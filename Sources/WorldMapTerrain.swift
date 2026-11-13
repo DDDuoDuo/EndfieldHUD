@@ -9,38 +9,22 @@ struct WorldMapTerrain {
     let bands: [WorldMapTerrainBand]
     let vertexCount: Int
 
-    enum LoadError: Error, LocalizedError {
-        case missingResource
-        case invalidData
-
-        var errorDescription: String? {
-            switch self {
-            case .missingResource: return "The bundled Earth terrain is unavailable."
-            case .invalidData: return "The bundled Earth terrain could not be read."
-            }
-        }
-    }
+    static let maximumBytes = 3 * 1024 * 1024
 
     static func load() throws -> WorldMapTerrain {
-        let relative = "WorldMap/Terrain.bin"
-        guard let url = HUDResources.url(for: relative) else {
-            throw LoadError.missingResource
-        }
-        return try load(from: url)
+        try WorldMapTerrain(data: WorldMapBinaryReader.bundledData("WorldMap/Terrain.bin", bytes: 12...maximumBytes))
     }
 
     static func load(from url: URL) throws -> WorldMapTerrain {
-        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size >= 12, size <= 3 * 1024 * 1024 else { throw LoadError.invalidData }
-        return try WorldMapTerrain(data: Data(contentsOf: url, options: .mappedIfSafe))
+        try WorldMapTerrain(data: WorldMapBinaryReader.data(at: url, bytes: 12...maximumBytes))
     }
 
     init(data: Data) throws {
-        guard data.count >= 12, data.count <= 3 * 1024 * 1024,
-              data.prefix(8) == Data("EHUDMAP1".utf8) else { throw LoadError.invalidData }
-        var reader = TerrainReader(data: data, offset: 8)
+        guard (12...Self.maximumBytes).contains(data.count),
+              data.prefix(8) == Data("EHUDMAP1".utf8) else { throw WorldMapResourceError.invalidData }
+        var reader = WorldMapBinaryReader(data: data, offset: 8, failure: WorldMapResourceError.invalidData)
         let bandCount = Int(try reader.uint32())
-        guard (1...32).contains(bandCount) else { throw LoadError.invalidData }
+        guard (1...32).contains(bandCount) else { throw WorldMapResourceError.invalidData }
         var decoded: [WorldMapTerrainBand] = []
         var pointCount = 0
         var pathCount = 0
@@ -49,7 +33,7 @@ struct WorldMapTerrain {
             let lineCount = Int(try reader.uint32())
             let fillCount = Int(try reader.uint32())
             guard (-12000...12000).contains(elevation), lineCount <= 20000, fillCount <= 20000,
-                  pathCount + lineCount + fillCount <= 40000 else { throw LoadError.invalidData }
+                  pathCount + lineCount + fillCount <= 40000 else { throw WorldMapResourceError.invalidData }
             pathCount += lineCount + fillCount
             let contours = CGMutablePath()
             let fills = CGMutablePath()
@@ -57,7 +41,7 @@ struct WorldMapTerrain {
                 let closed = try reader.byte()
                 let count = Int(try reader.uint32())
                 guard closed <= 1, count >= 2, count <= 150000,
-                      pointCount + count <= 150000 else { throw LoadError.invalidData }
+                      pointCount + count <= 150000 else { throw WorldMapResourceError.invalidData }
                 pointCount += count
                 let path = index < lineCount ? contours : fills
                 for pointIndex in 0..<count {
@@ -71,7 +55,7 @@ struct WorldMapTerrain {
             decoded.append(WorldMapTerrainBand(elevation: elevation, contourPath: contours,
                                                 fillPath: fillCount == 0 ? nil : fills))
         }
-        guard reader.offset == data.count else { throw LoadError.invalidData }
+        guard reader.offset == data.count else { throw WorldMapResourceError.invalidData }
         bands = decoded
         vertexCount = pointCount
     }
@@ -84,25 +68,4 @@ struct WorldMapTerrainBand {
     /// Land above this elevation. Render using even-odd fill to retain lakes
     /// and interior depressions; negative elevation bands deliberately omit it.
     let fillPath: CGPath?
-}
-
-private struct TerrainReader {
-    let data: Data
-    var offset: Int
-
-    mutating func byte() throws -> UInt8 {
-        guard offset < data.count else { throw WorldMapTerrain.LoadError.invalidData }
-        defer { offset += 1 }
-        return data[offset]
-    }
-
-    mutating func uint16() throws -> UInt16 {
-        let a = UInt16(try byte()), b = UInt16(try byte())
-        return a | (b << 8)
-    }
-
-    mutating func uint32() throws -> UInt32 {
-        let a = UInt32(try uint16()), b = UInt32(try uint16())
-        return a | (b << 16)
-    }
 }
