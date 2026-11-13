@@ -11,7 +11,7 @@ enum MapOperationRules {
     static let maximumAssignments = 64
     static let maximumOperations = 8
     /// With the assignment and operation caps, this bounds the file's items too.
-    static let maximumChecklistItemsPerOperation = 32
+    static let maximumChecklistItemsPerOperation = 3
     /// Text limits count Unicode scalars, so the largest legal file stays bounded.
     static let maximumTitleLength = 60
     static let maximumItemLength = 80
