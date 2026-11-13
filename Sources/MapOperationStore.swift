@@ -67,6 +67,8 @@ final class MapOperationController {
     var error: String? { failure?.localizedDescription }
     private var revision: UInt64 = 0, savedRevision: UInt64 = 0
     private var placing = false
+    /// TERRA / EARTH chosen while the file was still being read.
+    private var pendingMode: MapOperationMode?
     /// The revision the write in flight saves; nil while nothing is written.
     private var writingRevision: UInt64?
     private var writing: Bool { writingRevision != nil }
@@ -78,8 +80,13 @@ final class MapOperationController {
     private var saveWork: DispatchWorkItem?
     private let drains = HUDDrainBarrier()
     var onChange: (() -> Void)?
-    /// Called once when the module turns read-only (for one toast).
-    var onError: ((String) -> Void)?
+    /// Called once when the module turns read-only; the listener shows the
+    /// notice it takes with `takeNotice` (one toast).
+    var onError: (() -> Void)?
+    /// Why the module turned read-only, until a canvas has shown it: the
+    /// controller outlives each HUD, so a failure at launch, or one landing
+    /// after its HUD closed, waits for the next Map canvas.
+    private var notice: String?
 
     var state: MapOperationState { progress?.state ?? baseState }
     var hasUnsavedChanges: Bool { revision != savedRevision }
@@ -87,6 +94,20 @@ final class MapOperationController {
     convenience init() {
         let directory = WorldMapStore.applicationDirectory()
         self.init(loadStore: { try MapOperationStore(directory: directory) })
+    }
+
+    /// A controller over an empty temporary folder, for hosts built without
+    /// the app's own (the HUD's tests and previews), as `HUDCalendarController.fixture`.
+    /// The store creates the folder when it opens; it is removed once the controller is released.
+    static func fixture() -> MapOperationController {
+        let folder = FixtureFolder()
+        return MapOperationController(loadStore: { try MapOperationStore(directory: folder.url) })
+    }
+
+    /// The fixture's folder, held by its `loadStore`, so it lives as long as the controller.
+    private final class FixtureFolder {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("EndfieldHUD-MapOperation-Fixture-" + UUID().uuidString)
+        deinit { try? FileManager.default.removeItem(at: url) }
     }
 
     /// Injected executors keep tests deterministic; a supplied worker must keep FIFO order.
@@ -115,9 +136,12 @@ final class MapOperationController {
                 switch result {
                 case .success(let loaded):
                     if let map { progress = MapOperationProgress(map: map, state: loaded) } else { baseState = loaded }
+                    // The user's choice wins over the file's, and is saved.
+                    if let mode = pendingMode, mode != loaded.mode { applyMode(mode); scheduleSave() }
                 case .failure(let failure):
                     enterReadOnly(failure)
                 }
+                pendingMode = nil
                 onChange?()
                 placeIfNeeded()
                 finishDrainsIfIdle()
@@ -135,6 +159,15 @@ final class MapOperationController {
         placeIfNeeded()
     }
 
+    /// The HUD closed and released the Terra data: the controller lets go of
+    /// its map too, keeping the state for the next HUD's `attach`. A cycle
+    /// Archive is saving keeps the map until it lands.
+    func detachMap() {
+        guard map != nil, !isArchiving else { return }
+        if let progress { baseState = progress.state }
+        progress = nil; map = nil
+    }
+
     /// One edit of the in-memory state, saved after the merge window. Nil while
     /// unloaded, without a map, read-only or archiving.
     @discardableResult
@@ -147,21 +180,32 @@ final class MapOperationController {
     }
 
     /// TERRA / EARTH; Earth mode never loads the Terra map. Like every edit, it
-    /// waits while Archive saves a cycle.
+    /// waits while Archive saves a cycle. A choice made before the file is
+    /// read is kept and applied once it is.
     func setMode(_ mode: MapOperationMode) {
-        guard isLoaded, !isReadOnly, !isArchiving, state.mode != mode else { return }
-        if progress != nil { progress!.setMode(mode) } else { baseState.mode = mode }
+        guard isLoaded else { pendingMode = mode; return }
+        guard !isReadOnly, !isArchiving, state.mode != mode else { return }
+        applyMode(mode)
         changed()
     }
 
+    private func applyMode(_ mode: MapOperationMode) {
+        if progress != nil { progress!.setMode(mode) } else { baseState.mode = mode }
+    }
+
     private func changed() {
+        scheduleSave()
+        onChange?()
+        placeIfNeeded()
+    }
+
+    /// A new revision, written after the merge window.
+    private func scheduleSave() {
         revision &+= 1
         saveWork?.cancel()
         let item = DispatchWorkItem { [weak self] in self?.flush() }
         saveWork = item
         schedule(MapOperationRules.saveMergeWindow, item)
-        onChange?()
-        placeIfNeeded()
     }
 
     /// Saves now (module deactivation, drain).
@@ -201,7 +245,15 @@ final class MapOperationController {
         let first = !isReadOnly
         isReadOnly = true
         self.failure = failure
-        if first { onError?(failure.localizedDescription) }
+        guard first else { return }
+        notice = failure.localizedDescription
+        onError?()
+    }
+
+    /// The read-only notice not shown yet, once.
+    func takeNotice() -> String? {
+        defer { notice = nil }
+        return notice
     }
 
     /// Places operations that have no position on the worker (a start pick
@@ -275,12 +327,11 @@ final class MapOperationController {
 
     /// The finite shutdown barrier: flushes, then reports whether every edit
     /// reached the disk within `timeout`. A cycle Archive is saving belongs to
-    /// the drain too, so its reset is written before the app quits. Not called
-    /// yet: when the module's controller is created, it joins
+    /// the drain too, so its reset is written before the app quits. It joins
     /// `OverlayController.drainDocumentWrites` beside the Archive, Reader and
     /// Calendar controllers. A module made read-only by a failed write answers
-    /// false here for the rest of the session, which would cancel every quit,
-    /// so MAC-PLAN decision D12 must be settled before that wiring.
+    /// false here for the rest of the session; until MAC-PLAN decision D12
+    /// gives it a retry, the quit sequence does not let that cancel the quit.
     func drainPendingWrites(timeout: TimeInterval = HUDDrainBarrier.defaultSeconds, completion: @escaping (Bool) -> Void) {
         flush()
         guard writing || isLoading || isArchiving else { completion(!hasUnsavedChanges); return }

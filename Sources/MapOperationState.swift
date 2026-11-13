@@ -112,8 +112,6 @@ struct MapOperationState: Codable, Equatable {
     var progress = MapProgress()
     var assignments: [MapAssignment] = []
 
-    var checklistItemCount: Int { assignments.reduce(0) { $0 + $1.operations.reduce(0) { $0 + $1.checklist.count } } }
-
     /// Structural limits (`MapOperationRules`). Sector and cell IDs are checked against the map
     /// by `MapOperationProgress`, so a map revision never makes a save unreadable.
     var isValid: Bool {
@@ -122,8 +120,7 @@ struct MapOperationState: Codable, Equatable {
               progress.revealed.count <= TerraMap.maximumCells,
               progress.unlocked.count <= TerraMap.maximumSectors, Set(progress.unlocked).count == progress.unlocked.count,
               progress.unlocked.allSatisfy(TerraMap.isIdentifier), progress.home.map(TerraMap.isIdentifier) ?? true,
-              assignments.count <= MapOperationRules.maximumAssignments,
-              checklistItemCount <= MapOperationRules.maximumChecklistItems else { return false }
+              assignments.count <= MapOperationRules.maximumAssignments else { return false }
         var identifiers = Set<UUID>()
         for assignment in assignments {
             guard identifiers.insert(assignment.id).inserted, MapOperationCode.isValid(assignment.code),

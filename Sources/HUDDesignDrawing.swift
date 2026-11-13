@@ -39,6 +39,26 @@ enum HUDShape {
         return path
     }
 
+    /// Diagonal bands every `p` along x, each ending on a multiple of `p` at
+    /// the top edge. The defaults are the -45 degree hazard bands
+    /// (`repeating-linear-gradient(-45deg, c 0 p/2, transparent p/2 p)`):
+    /// bands where (x + y) mod p lies in [p/2, p), from bottom left to top
+    /// right. `band` is a band's width along x (nil: half the period) and
+    /// `lean` how far it moves right per unit down (-1: 45 degrees to the
+    /// left; 1 / tan(a) for a band at `a` degrees from the horizontal running
+    /// down to the right). One extra period on the left covers a drift to the right.
+    static func hazardBands(size: CGSize, period p: CGFloat, band: CGFloat? = nil, lean: CGFloat = -1) -> CGPath {
+        let path = CGMutablePath(), h = size.height, width = band ?? p / 2, shift = lean * h
+        var k = Int(floor(-max(0, shift) / p)) - 2
+        while CGFloat(k + 1) * p - width + min(0, shift) <= size.width + p {
+            let x1 = CGFloat(k + 1) * p, x0 = x1 - width
+            path.addLines(between: [CGPoint(x: x0, y: 0), CGPoint(x: x1, y: 0), CGPoint(x: x1 + shift, y: h), CGPoint(x: x0 + shift, y: h)])
+            path.closeSubpath()
+            k += 1
+        }
+        return path
+    }
+
     /// `count` ticks spread evenly over `width` (both ends included).
     static func ticks(count: Int, width: CGFloat, height: CGFloat, tick: CGFloat = 1) -> CGPath {
         let path = CGMutablePath()
@@ -164,8 +184,9 @@ enum HUDArtwork {
         cache.removeAll()
     }
 
-    /// Draws `body` in a top-down space of `size` points at `scale`, cached.
-    private static func image(_ name: String, size: CGSize, scale: CGFloat, body: (CGContext, CGSize) -> Void) -> CGImage? {
+    /// Draws `body` in a top-down space of `size` points at `scale`, cached
+    /// under `name` (which names everything the drawing depends on besides the size).
+    static func image(_ name: String, size: CGSize, scale: CGFloat, body: (CGContext, CGSize) -> Void) -> CGImage? {
         let scale = max(1, min(8, scale.isFinite ? scale.rounded(.up) : 2))
         let key = Key(name: name, width: size.width, height: size.height, scale: scale)
         lock.lock(); defer { lock.unlock() }
@@ -182,7 +203,8 @@ enum HUDArtwork {
         return image
     }
 
-    private static func draw(_ text: String, style: HUDTextStyle, in rect: CGRect, ctx: CGContext) {
+    /// One line of `text`, vertically centred in `rect` on the style's baseline (top-down space).
+    static func draw(_ text: String, style: HUDTextStyle, in rect: CGRect, ctx: CGContext) {
         let string = HUDText.attributed([HUDText.Run(text, style)], language: HUDTextLanguage.simplifiedChinese)
         let line = CTLineCreateWithAttributedString(string)
         let metrics = HUDText.metrics(style, language: HUDTextLanguage.simplifiedChinese)

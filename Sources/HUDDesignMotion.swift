@@ -20,13 +20,18 @@ final class HUDDesignEnvironment {
         HUDRenderScale.contentScale(for: layer, baseScale: renderScale, magnification: magnification)
     }
 
-    /// Applies the backing scale to a subtree; called when it is built or the scale changes.
+    /// Applies the backing scale to a subtree; called when it is built or the
+    /// scale changes. A `HUDSelfScaledLayer` inside it keeps its own scales.
     func applyScale(to layer: CALayer, magnification: CGFloat = 1) {
         if !(layer is CATransformLayer), !layer.isArtwork { layer.contentsScale = scale(for: layer, magnification: magnification) }
-        layer.sublayers?.forEach { applyScale(to: $0, magnification: magnification) }
+        for sublayer in layer.sublayers ?? [] where !(sublayer is HUDSelfScaledLayer) { applyScale(to: sublayer, magnification: magnification) }
         if let mask = layer.mask { applyScale(to: mask, magnification: magnification) }
     }
 }
+
+/// A subtree that sets its own backing scales (the Terra map draws its text
+/// at the camera's magnification): a page's `applyScale` walk stops at it.
+final class HUDSelfScaledLayer: HUDDecorativeContentLayer {}
 
 private extension CALayer {
     /// Cached raster motifs (and hatch panels) carry the scale they were drawn at.
@@ -163,10 +168,10 @@ enum HUDMotion {
         layer.add(hold, forKey: key)
     }
 
-    enum WipeOrigin { case left, top, centerX }
+    enum WipeOrigin { case left, top, bottom, centerX }
 
-    /// clip-path wipes (flick, menuIn, tabOn, bandIn): a temporary mask grows
-    /// from `origin`; the mask is removed when it finishes, so a settled layer
+    /// clip-path wipes (flick, menuIn, tabOn, bandIn, the Terra relief's
+    /// build): a temporary mask grows from `origin`; the mask is removed when it finishes, so a settled layer
     /// never pays for offscreen masking.
     static func wipe(_ layer: CALayer, from origin: WipeOrigin, duration: CFTimeInterval,
                      timing: CAMediaTimingFunction = HUDEasing.standard, delay: CFTimeInterval = 0,
@@ -179,12 +184,13 @@ enum HUDMotion {
         switch origin {
         case .left: mask.anchorPoint = CGPoint(x: 0, y: 0.5)
         case .top: mask.anchorPoint = CGPoint(x: 0.5, y: 0)
+        case .bottom: mask.anchorPoint = CGPoint(x: 0.5, y: 1)
         case .centerX: mask.anchorPoint = CGPoint(x: 0.5, y: 0.5)
         }
         mask.bounds = CGRect(origin: .zero, size: bounds.size)
         mask.position = CGPoint(x: bounds.minX + bounds.width * mask.anchorPoint.x, y: bounds.minY + bounds.height * mask.anchorPoint.y)
         layer.mask = mask
-        let grow = CABasicAnimation(keyPath: origin == .top ? "transform.scale.y" : "transform.scale.x")
+        let grow = CABasicAnimation(keyPath: origin == .top || origin == .bottom ? "transform.scale.y" : "transform.scale.x")
         grow.fromValue = 0; grow.toValue = 1; grow.duration = duration; grow.timingFunction = timing
         let begin = delay != 0 ? layer.convertTime(CACurrentMediaTime(), from: nil) + delay : 0
         if delay != 0 { grow.beginTime = begin; grow.fillMode = .backwards }
@@ -202,6 +208,14 @@ enum HUDMotion {
             layer.add(fade, forKey: key + ".fade")
         }
         CATransaction.commit()
+    }
+
+    /// Stops every animation in a subtree, its masks' too (a map surface
+    /// going inactive: nothing animates while it is hidden).
+    static func removeAnimations(in layer: CALayer) {
+        layer.removeAllAnimations()
+        if let mask = layer.mask { removeAnimations(in: mask) }
+        layer.sublayers?.forEach { removeAnimations(in: $0) }
     }
 
     static func removeWipe(_ layer: CALayer, key: String = "hud.wipe") {
@@ -224,14 +238,38 @@ enum HUDMotion {
     static func pop(_ layer: CALayer, duration: CFTimeInterval = HUDDuration.pop, delay: CFTimeInterval = 0, env: HUDDesignEnvironment) {
         layer.removeAnimation(forKey: "hud.pop")
         guard !env.reducesMotion else { return }
+        let group = popGroup(duration: duration, opacity: layer.opacity)
+        if delay > 0 { group.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay; group.fillMode = .backwards }
+        layer.add(group, forKey: "hud.pop")
+    }
+
+    /// `pop` for each layer in turn on the list stagger (`staggerDelay`), with
+    /// one animation built for layers at the same opacity (Core Animation
+    /// copies it as each layer takes it, replacing a pop still playing). The
+    /// layers share one time space (siblings in one tree, as a sector's dots).
+    static func popStaggered(_ layers: [CALayer], duration: CFTimeInterval = HUDDuration.pop, env: HUDDesignEnvironment) {
+        guard !env.reducesMotion else { layers.forEach { $0.removeAnimation(forKey: "hud.pop") }; return }
+        guard let first = layers.first else { return }
+        let now = first.convertTime(CACurrentMediaTime(), from: nil)
+        var opacity = first.opacity, group = popGroup(duration: duration, opacity: opacity)
+        group.fillMode = .backwards
+        for (index, layer) in layers.enumerated() {
+            if layer.opacity != opacity {
+                opacity = layer.opacity; group = popGroup(duration: duration, opacity: opacity); group.fillMode = .backwards
+            }
+            group.beginTime = now + staggerDelay(index)
+            layer.add(group, forKey: "hud.pop")
+        }
+    }
+
+    private static func popGroup(duration: CFTimeInterval, opacity: Float) -> CAAnimationGroup {
         let scale = CABasicAnimation(keyPath: "transform.scale"); scale.fromValue = 0.4; scale.toValue = 1
         let rotate = CABasicAnimation(keyPath: "transform.rotation.z")
         rotate.fromValue = -12 * CGFloat.pi / 180; rotate.toValue = 0; rotate.isAdditive = true
-        let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 0; fade.toValue = layer.opacity
+        let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 0; fade.toValue = opacity
         let group = CAAnimationGroup()
         group.animations = [scale, rotate, fade]; group.duration = duration; group.timingFunction = HUDEasing.snap
-        if delay > 0 { group.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay; group.fillMode = .backwards }
-        layer.add(group, forKey: "hud.pop")
+        return group
     }
 }
 

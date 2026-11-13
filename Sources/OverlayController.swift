@@ -30,6 +30,7 @@ final class OverlayController: NSObject {
     private var readerDocuments: ReaderController?
     private var mediaAssemblyDocuments: MediaAssemblyController?
     private var calendarDocuments: HUDCalendarController?
+    private var mapOperationDocuments: MapOperationController?
     private lazy var accountController: HypergryphAccountController = {
         let controller = HypergryphAccountController(profile: try? profileStore.get(), fileURL: HypergryphAccountController.applicationFile(),
             vault: Self.isDiagnosticRun ? HypergryphMemoryCredentialVault() : HypergryphAccountKeychain())
@@ -54,6 +55,16 @@ final class OverlayController: NSObject {
         calendarDocuments = value; return value
     }
     func startCalendarReminders() { calendarController.startIfExisting() }
+    /// Map & Operation's progress outlives each HUD, as the documents do; it
+    /// is read at launch so a HUD opens on the map it was left on, and its
+    /// writes join `drainDocumentWrites`.
+    private var mapOperationController: MapOperationController {
+        if let mapOperationDocuments { return mapOperationDocuments }
+        let value = MapOperationController()
+        value.load()
+        mapOperationDocuments = value; return value
+    }
+    func prepareMapOperations() { _ = mapOperationController }
     private var archiveController: ArchiveController {
         if let archiveDocuments { return archiveDocuments }
         let value = ArchiveController(store: ArchiveStore(directory: ArchiveStore.applicationDirectory()))
@@ -69,11 +80,17 @@ final class OverlayController: NSObject {
     func drainDocumentWrites(completion: @escaping (Bool) -> Void) {
         mediaAssemblyDocuments?.cancelExport()
         systemView?.prepareDocumentWriteDrain()
-        var pending = 3, succeeded = true
+        var pending = 4, succeeded = true
         func finished(_ value: Bool) { succeeded = succeeded && value; pending -= 1; if pending == 0 { completion(succeeded) } }
         if let archiveDocuments { archiveDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
         if let readerDocuments { readerDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
         if let calendarDocuments { calendarDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
+        // Until MAC-PLAN D12 is decided, a Map & Operation module made
+        // read-only by a failed write never cancels the quit: it has no retry
+        // yet, so its unsaved edits are lost after its one notice.
+        if let mapOperationDocuments {
+            mapOperationDocuments.drainPendingWrites { finished($0 || mapOperationDocuments.isReadOnly) }
+        } else { finished(true) }
     }
     private var systemView: SystemHUDView?
     private var latestBatterySnapshot: BatterySnapshot = .unavailable
@@ -885,7 +902,8 @@ final class OverlayController: NSObject {
                                      storage: storage, activity: activity, appActivity: appActivity, appShortcuts: appShortcutStore,
                                      settings: settingsController, profile: profileStore, mapStore: mapStore,
                                      archive: archiveController, reader: readerController,
-                                     mediaAssembly: mediaAssemblyController, calendar: calendarController, minigame: minigameSession, account: accountController,
+                                     mediaAssembly: mediaAssemblyController, calendar: calendarController, mapOperation: mapOperationController,
+                                     minigame: minigameSession, account: accountController,
                                      facility: facilityAlerts, initialConfiguration: configuration, initialSnapshot: snapshot ?? .unavailable,
                                      initialModule: opening)
             HUDStartupTrace.end("open.fullNativeView", since: &startup)
@@ -1227,6 +1245,9 @@ final class OverlayController: NSObject {
             // The centre's shared rasters served only the released pages; the
             // next open redraws the few its first screen shows.
             HUDArtwork.releaseCachedImages()
+            // Map & Operation keeps its progress, not the Terra map it was
+            // attached to (dropped below with the rest of the map data).
+            self.mapOperationDocuments?.detachMap()
             // Frame construction leaves reusable malloc pages after the views
             // are released. Return only free pages once, off the main thread;
             // live shader/document/image caches remain ready for the next open.

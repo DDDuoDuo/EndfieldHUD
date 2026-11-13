@@ -50,7 +50,7 @@ final class HUDHazardStripes {
             layer.backgroundColor = HUDColor.nearBlack
             band.frame = layer.bounds
             band.fillColor = color
-            band.path = Self.path(size: size, period: period)
+            band.path = HUDShape.hazardBands(size: size, period: period)
             layer.addSublayer(band)
         }
     }
@@ -73,19 +73,6 @@ final class HUDHazardStripes {
 
     func stop() { band.removeAnimation(forKey: "hud.hazard") }
 
-    /// Bands where (x + y) mod p lies in [p/2, p); one extra period on the left
-    /// covers the drift.
-    static func path(size: CGSize, period p: CGFloat) -> CGPath {
-        let path = CGMutablePath(), h = size.height
-        var k = -2
-        while CGFloat(k) * p + p / 2 - h <= size.width + p {
-            let x0 = CGFloat(k) * p + p / 2, x1 = CGFloat(k + 1) * p
-            path.addLines(between: [CGPoint(x: x0, y: 0), CGPoint(x: x1, y: 0), CGPoint(x: x1 - h, y: h), CGPoint(x: x0 - h, y: h)])
-            path.closeSubpath()
-            k += 1
-        }
-        return path
-    }
 }
 
 /// The facility alert banner (spec §3.29), flat in shell space at the top of

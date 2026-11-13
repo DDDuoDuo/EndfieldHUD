@@ -1568,10 +1568,7 @@ final class NotesWorkspace: NSObject {
 
     func cancelAnimations() {
         presentationGeneration += 1
-        func remove(_ layer: CALayer) {
-            layer.removeAllAnimations(); layer.sublayers?.forEach(remove)
-        }
-        remove(workspaceLayer)
+        HUDMotion.removeAnimations(in: workspaceLayer)
         retiringLayers.forEach { $0.removeFromSuperlayer() }; retiringLayers.removeAll()
         withoutActions {
             for item in notes {

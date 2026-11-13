@@ -154,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         completedNormalStartup = true
         if diagnosticDomain == nil && !args.contains("--ui-test") {
             overlay.startCalendarReminders()
+            overlay.prepareMapOperations()
             HUDSourceWatchDocument.prewarmDesktop()
             HUDSourceMetalRenderer.prewarmDesktopResources()
         }

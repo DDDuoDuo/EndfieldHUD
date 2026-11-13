@@ -48,9 +48,7 @@ final class WorldMapSurface {
     var isDragging: Bool { drag != nil }
     var isRasterSettledForVerification: Bool { raster.isSettled }
     /// v1.2.0's pin pulses now running: a live loop while the map is shown.
-    var pulseAnimationCount: Int {
-        markers.values.reduce(0) { $0 + ($1.sublayers ?? []).filter { $0.animation(forKey: "map.pulse") != nil }.count }
-    }
+    var pulseAnimationCount: Int { WorldMapPinMarker.pulseCount(in: pinLayer) }
     private let store: WorldMapStore?
     private var accent: CGColor
     private let reduceMotion: () -> Bool
@@ -73,7 +71,9 @@ final class WorldMapSurface {
     private var contentsScale: CGFloat = 2
     private var drag: (start: CGPoint, camera: WorldMapViewport, moved: Bool)?
     private var relievedPaintCount = 0
-    private static let loaderQueue = DispatchQueue(label: "EndfieldHUD.world-map", qos: .utility)
+    /// The one off-main loader of the maps' bundled data (Earth's terrain and
+    /// countries, the Terra map and its relief); `releaseSharedData` empties it.
+    static let loaderQueue = DispatchQueue(label: "EndfieldHUD.world-map", qos: .utility)
     private static var cachedTerrain: Result<WorldMapTerrain, Error>?
     private static var cachedCountries: Result<WorldMapCountries, Error>?
 
@@ -179,19 +179,24 @@ final class WorldMapSurface {
 
     /// A subtle dark veil over the top of the circle, behind the module
     /// header drawn there, down to `bottom` (map px) and fading out over
-    /// `feather` below it. One cached column image, stretched across.
-    func setHeaderScrim(bottom: CGFloat, feather: CGFloat = 32, alpha: CGFloat = 0.5) {
-        let frame = CGRect(x: 0, y: 0, width: Self.size.width, height: bottom + feather)
+    /// `headerScrim`'s feather below it. One cached column image, stretched across.
+    func setHeaderScrim(bottom: CGFloat) {
+        guard let scrimImage = Self.headerScrim(bottom: bottom) else { return }
+        withoutActions { scrim.frame = scrimImage.frame; scrim.contents = scrimImage.image; scrim.isHidden = false }
+    }
+
+    /// The header veil's column image and its frame in map px (the Terra map shows the same).
+    static func headerScrim(bottom: CGFloat, feather: CGFloat = 32, alpha: CGFloat = 0.5) -> (image: CGImage?, frame: CGRect)? {
+        let frame = CGRect(x: 0, y: 0, width: size.width, height: bottom + feather)
         let rows = Int(ceil(frame.height))
         guard rows > 0, bottom >= 0, let context = CGContext(data: nil, width: 1, height: rows, bitsPerComponent: 8, bytesPerRow: 0,
                                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
               let ramp = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
                                     colors: [CGColor(gray: 0.04, alpha: alpha), CGColor(gray: 0.04, alpha: alpha), CGColor(gray: 0.04, alpha: 0)] as CFArray,
-                                    locations: [0, bottom / frame.height, 1]) else { return }
+                                    locations: [0, bottom / frame.height, 1]) else { return nil }
         // Bitmap rows run bottom-up: the opaque end is the layer's top.
         context.drawLinearGradient(ramp, start: CGPoint(x: 0, y: CGFloat(rows)), end: .zero, options: [])
-        let image = context.makeImage()
-        withoutActions { scrim.frame = frame; scrim.contents = image; scrim.isHidden = false }
+        return (context.makeImage(), frame)
     }
 
     /// Starts the bounded painter (and the one-time data load) before input is enabled.
@@ -213,7 +218,7 @@ final class WorldMapSurface {
         endGesture()
         releaseWorkingSet()
         active = false; pulseKey = nil
-        withoutActions { removeAnimations(layer) }
+        withoutActions { HUDMotion.removeAnimations(in: layer) }
     }
 
     /// Ends the painter's geographic working set while the map takes no
@@ -231,10 +236,11 @@ final class WorldMapSurface {
     }
 
     /// The closed HUD keeps no map: the decoded terrain and country paths
-    /// (about 10 MB) are dropped and decoded again, off the main thread, when
-    /// a map is next shown. Call off the main thread; it waits for a load.
+    /// (about 10 MB), and the Terra map's relief and sector geometry (about
+    /// 35 MB), are dropped and decoded again, off the main thread, when a map
+    /// is next shown. Call off the main thread; it waits for a load.
     static func releaseSharedData() {
-        loaderQueue.sync { cachedTerrain = nil; cachedCountries = nil }
+        loaderQueue.sync { cachedTerrain = nil; cachedCountries = nil; TerraSurface.releaseCachedData() }
     }
 
     private func requestData() {
@@ -282,11 +288,13 @@ final class WorldMapSurface {
         return current.start
     }
 
-    /// An interrupted press neither pans further nor counts as a click.
-    func cancelDrag() {
-        guard let current = drag else { return }
+    /// An interrupted press neither pans further nor counts as a click. It
+    /// ends without a settle (`deactivate` settles, and so does the canvas
+    /// after `suspendInput` when the map stays shown); returns whether it moved the camera.
+    @discardableResult func cancelDrag() -> Bool {
+        guard let current = drag else { return false }
         drag = nil
-        if current.moved { endGesture() }
+        return current.moved
     }
 
     func zoom(at point: CGPoint, factor: Double, animated: Bool = false) {
@@ -380,13 +388,7 @@ final class WorldMapSurface {
         do {
             guard let updated = try store.cyclePinStyle(id: id) else { return }
             pinsChanged()
-            if active, !reduceMotion(), let marker = markers[id] {
-                let turn = CABasicAnimation(keyPath: "transform.rotation.z"); turn.fromValue = -0.12; turn.toValue = 0
-                let opacity = CABasicAnimation(keyPath: "opacity"); opacity.fromValue = 0.45; opacity.toValue = 1
-                let change = CAAnimationGroup(); change.animations = [turn, opacity]; change.duration = 0.16
-                change.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                marker.add(change, forKey: "map.style")
-            }
+            if active, !reduceMotion(), let marker = markers[id] { WorldMapPinMarker.playStyleChange(marker) }
             onPinStyleChanged?(updated.style)
         } catch { onError?(error.localizedDescription) }
     }
@@ -432,7 +434,9 @@ final class WorldMapSurface {
             guard Self.contains(point, within: Self.visibleRadius) else { continue }
             visible.append(pin)
             let marker = markers[pin.id] ?? makeMarker(pin.id)
-            if markerStyles[pin.id] != pin.style { style(marker, as: pin.style); markerStyles[pin.id] = pin.style }
+            if markerStyles[pin.id] != pin.style {
+                WorldMapPinMarker.style(marker, as: pin.style, contentsScale: contentsScale); markerStyles[pin.id] = pin.style
+            }
             let z: CGFloat = pin.id == selectedPinID ? 1 : 0
             if marker.zPosition != z { marker.zPosition = z }
             Self.move(marker, to: point, animated: animated)
@@ -444,22 +448,12 @@ final class WorldMapSurface {
         let pulses = active && !reduceMotion() && ambient()
         if let key = pulseKey, key.visible == ids, key.selected == selectedPinID, key.running == pulses { return }
         if pulseKey.map({ $0.visible != ids || $0.selected != selectedPinID }) ?? true {
-            pulsingIDs = Set(visible.sorted { ($0.id == selectedPinID ? 1 : 0, $0.createdAt) > ($1.id == selectedPinID ? 1 : 0, $1.createdAt) }
-                .prefix(Self.pulsingPinLimit).map(\.id))
+            pulsingIDs = WorldMapPinMarker.pulsing(visible.map { ($0.id, $0.id == selectedPinID, $0.createdAt) }, limit: Self.pulsingPinLimit)
         }
         pulseKey = (ids, selectedPinID, pulses)
         for pin in visible {
-            guard let ring = markers[pin.id]?.sublayers?.first(where: { $0.name == "map.pin.pulse" }) else { continue }
-            let pulsing = pulses && pulsingIDs.contains(pin.id)
-            let opacity: Float = pulsing ? 0 : (pin.id == selectedPinID ? 0.65 : 0.25)
-            if ring.opacity != opacity { ring.opacity = opacity }
-            if pulsing, ring.animation(forKey: "map.pulse") == nil {
-                let growth = CABasicAnimation(keyPath: "transform.scale"); growth.fromValue = 0.65; growth.toValue = 2.7
-                let fade = CAKeyframeAnimation(keyPath: "opacity"); fade.values = [0.05, 0.65, 0]; fade.keyTimes = [0, 0.12, 1]
-                let pulse = CAAnimationGroup(); pulse.animations = [growth, fade]; pulse.duration = 1.7; pulse.repeatCount = .infinity
-                pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                ring.add(pulse, forKey: "map.pulse")
-            } else if !pulsing, ring.animation(forKey: "map.pulse") != nil { ring.removeAnimation(forKey: "map.pulse") }
+            guard let marker = markers[pin.id] else { continue }
+            WorldMapPinMarker.setPulse(marker, pulsing: pulses && pulsingIDs.contains(pin.id), selected: pin.id == selectedPinID)
         }
     }
 
@@ -474,60 +468,11 @@ final class WorldMapSurface {
         if item.position != point { item.position = point }
     }
 
-    /// A v1.2.0 marker in its units × `unitScale`: a dark contrast disc, the
-    /// pulse ring, the ring and the dot; the player arrow's halo, beam and
-    /// glyph are added the first time a pin becomes the player.
+    /// A v1.2.0 marker (`WorldMapPinMarker`) in the pin layer.
     private func makeMarker(_ id: UUID) -> CALayer {
-        let k = Self.unitScale
-        func circle(_ name: String, _ r: CGFloat, lineWidth: CGFloat = 0) -> CAShapeLayer {
-            let shape = CAShapeLayer(); shape.name = name
-            shape.path = CGPath(ellipseIn: CGRect(x: -r * k, y: -r * k, width: 2 * r * k, height: 2 * r * k), transform: nil)
-            shape.lineWidth = lineWidth * k; shape.contentsScale = contentsScale
-            return shape
-        }
-        let marker = CALayer()
-        marker.name = "map.pin." + id.uuidString
-        marker.bounds = CGRect(x: -24 * k, y: -24 * k, width: 48 * k, height: 48 * k)
-        let contrast = circle("map.pin.contrast", 5.3)
-        contrast.fillColor = CGColor(gray: 0.06, alpha: 0.82)
-        let pulse = circle("map.pin.pulse", 8, lineWidth: 0.55), ring = circle("map.pin.ring", 4, lineWidth: 1.2)
-        pulse.fillColor = nil; ring.fillColor = nil
-        [contrast, pulse, ring, circle("map.pin.dot", 1.8)].forEach(marker.addSublayer)
+        let marker = WorldMapPinMarker.make(name: "map.pin." + id.uuidString, contentsScale: contentsScale)
         pinLayer.addSublayer(marker); markers[id] = marker
         return marker
-    }
-
-    private func style(_ marker: CALayer, as style: MapPinStyle) {
-        let player = style == .player, color = WorldMapPinArtwork.color(for: style).cgColor, k = Self.unitScale
-        if player, !(marker.sublayers ?? []).contains(where: { $0.name == "map.pin.player" }) {
-            let halo = CALayer(); halo.name = "map.pin.playerHalo"
-            halo.frame = CGRect(x: -24 * k, y: -26 * k, width: 48 * k, height: 52 * k)
-            halo.contents = WorldMapPinArtwork.playerHalo; halo.opacity = 0.149
-            // The original's narrow vertical beam (its material tint applied
-            // once in the shared image), screen-blended over the map.
-            let beam = CALayer(); beam.name = "map.pin.playerBeam"
-            beam.frame = CGRect(x: -3 * k, y: -106 * k, width: 6 * k, height: 102 * k)
-            beam.contents = WorldMapPinArtwork.playerBeam
-            beam.compositingFilter = "screenBlendMode"; beam.opacity = 0.72
-            let glyph = CALayer(); glyph.name = "map.pin.player"
-            glyph.frame = CGRect(x: -12 * k, y: -12 * k, width: 24 * k, height: 24 * k)
-            glyph.contents = WorldMapPinArtwork.playerGlyph; glyph.contentsGravity = .resizeAspect
-            [halo, beam, glyph].forEach { $0.contentsScale = contentsScale }
-            marker.insertSublayer(halo, at: 0); marker.addSublayer(beam); marker.addSublayer(glyph)
-        }
-        for item in marker.sublayers ?? [] {
-            switch item.name {
-            case "map.pin.contrast", "map.pin.ring": item.isHidden = player
-            case "map.pin.dot": item.isHidden = player; (item as? CAShapeLayer)?.fillColor = color
-            case "map.pin.pulse": break
-            default: item.isHidden = !player
-            }
-            if item.name == "map.pin.ring" || item.name == "map.pin.pulse" { (item as? CAShapeLayer)?.strokeColor = color }
-        }
-    }
-
-    private func removeAnimations(_ item: CALayer) {
-        item.removeAllAnimations(); item.sublayers?.forEach(removeAnimations)
     }
 
     private func withoutActions(_ body: () -> Void) {

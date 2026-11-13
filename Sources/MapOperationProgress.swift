@@ -182,8 +182,7 @@ struct MapOperationProgress {
 
     /// Within the caps, on an operation whose checklist can change (`isEditable`).
     func canAddChecklistItem(to operation: UUID, in assignment: UUID) -> Bool {
-        guard state.checklistItemCount < MapOperationRules.maximumChecklistItems,
-              let (a, o) = locate(operation, in: assignment), isEditable(a, o) else { return false }
+        guard let (a, o) = locate(operation, in: assignment), isEditable(a, o) else { return false }
         return state.assignments[a].operations[o].checklist.count < MapOperationRules.maximumChecklistItemsPerOperation
     }
 

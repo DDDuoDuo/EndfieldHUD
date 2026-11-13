@@ -34,6 +34,11 @@ enum HUDRuntimeAppearance {
         return fixtureReduceMotion || configuration.reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         #endif
     }
+    /// The interval of a frame loop (the minigame, the source shell's
+    /// desktop mode, and the map's briefing and cloud dissolve once they come),
+    /// and its longer interval under Low Power visual mode.
+    static let frameInterval: TimeInterval = 1.0 / 60
+    static let lowPowerFrameInterval: TimeInterval = 1.0 / 30
     static var ambientEnabled: Bool {
         configuration.ambientAnimation && !configuration.lowPowerVisualMode
     }

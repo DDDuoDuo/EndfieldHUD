@@ -10,6 +10,8 @@ enum TerraSectorKind: UInt8 {
 
 struct TerraColour: Equatable {
     let red: UInt8, green: UInt8, blue: UInt8
+    /// 0xRRGGBB, as `HUDColor.rgb` takes it.
+    var hex: UInt32 { UInt32(red) << 16 | UInt32(green) << 8 | UInt32(blue) }
 }
 
 struct TerraOval: Equatable {

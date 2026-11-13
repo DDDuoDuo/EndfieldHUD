@@ -273,6 +273,10 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
         HUDMotion.stagger(page.staggered, from: offset, delay: delay, env: env)
     }
 
+    /// Whether the end of the HUD's open keeps an animation `key` under this
+    /// canvas running (an entrance's), instead of cutting it off.
+    func keepsEntranceAnimation(_ key: String) -> Bool { HUDMotion.entranceKeys.contains(key) }
+
     /// The entrance playing on the page (its offset and start), until the
     /// module leaves; an in-place re-render carries it to the new page.
     private var entrance: (offset: CGPoint, start: CFTimeInterval)?

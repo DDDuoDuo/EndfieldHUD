@@ -280,7 +280,7 @@ final class ChargeIndicatorView: NSView {
         generation += 1
         scheduled.forEach { $0.cancel() }
         scheduled.removeAll()
-        Self.removeAnimations(from: canvas)
+        HUDMotion.removeAnimations(in: canvas)
     }
 
     /// A stable model-layer frame for documentation and local diagnostics.
@@ -603,11 +603,6 @@ final class ChargeIndicatorView: NSView {
             layer.sublayers?.forEach(applyScale)
         }
         applyScale(canvas)
-    }
-
-    private static func removeAnimations(from layer: CALayer) {
-        layer.removeAllAnimations()
-        layer.sublayers?.forEach(removeAnimations)
     }
 
     private static func boltPath() -> CGPath {

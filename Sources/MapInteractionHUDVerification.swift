@@ -44,6 +44,8 @@ enum MapInteractionHUDVerification {
             check(WorldMapStore.applicationDirectory().path.hasPrefix(FileManager.default.temporaryDirectory.path),
                   "The map archive is the diagnostic temporary one")
             open("Map deployment") { [self] in
+                // These are the Earth map's checks; the module may open on Terra.
+                map.showModeForVerification(.earth)
                 check(view.sourceWatchForVerification != nil, "The original source shell hosts Map")
                 check(view.reportGeometryMatchesSelectionForVerification, "The Map design box projection and native input agree")
                 check(view.designCanvasForVerification(.map) === map && map.root.bounds.size == HUDMetric.box,

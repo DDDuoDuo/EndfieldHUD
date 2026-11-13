@@ -1,0 +1,99 @@
+import AppKit
+import QuartzCore
+
+/// v1.2.0's map pin, shared by the Earth map (`WorldMapSurface`) and the Terra
+/// map's assignment dots and player marker (`TerraSurface`): a dark contrast
+/// disc, the pulse ring, the ring and the dot, in v1.2.0's units ×
+/// `WorldMapSurface.unitScale` × `scale`; the player arrow's halo, beam and
+/// glyph (`WorldMapPinArtwork`) are added the first time a marker becomes the
+/// player. Pin colours are `WorldMapPinArtwork`'s fixed colours.
+enum WorldMapPinMarker {
+    static let pulseKey = "map.pulse"
+    static let pulseName = "map.pin.pulse"
+    /// The pulse ring's resting opacity: the selected pin's is brighter.
+    static let restingPulseOpacity: Float = 0.25
+    static let selectedPulseOpacity: Float = 0.65
+
+    /// A marker centred on its position; `name` identifies it in the layer tree.
+    static func make(name: String, scale: CGFloat = 1, contentsScale: CGFloat) -> CALayer {
+        let k = WorldMapSurface.unitScale * scale
+        func circle(_ name: String, _ r: CGFloat, lineWidth: CGFloat = 0) -> CAShapeLayer {
+            let shape = CAShapeLayer(); shape.name = name
+            shape.path = CGPath(ellipseIn: CGRect(x: -r * k, y: -r * k, width: 2 * r * k, height: 2 * r * k), transform: nil)
+            shape.lineWidth = lineWidth * k; shape.contentsScale = contentsScale
+            return shape
+        }
+        let marker = CALayer()
+        marker.name = name
+        marker.bounds = CGRect(x: -24 * k, y: -24 * k, width: 48 * k, height: 48 * k)
+        let contrast = circle("map.pin.contrast", 5.3)
+        contrast.fillColor = CGColor(gray: 0.06, alpha: 0.82)
+        let pulse = circle(pulseName, 8, lineWidth: 0.55), ring = circle("map.pin.ring", 4, lineWidth: 1.2)
+        pulse.fillColor = nil; ring.fillColor = nil
+        [contrast, pulse, ring, circle("map.pin.dot", 1.8)].forEach(marker.addSublayer)
+        return marker
+    }
+
+    static func style(_ marker: CALayer, as style: MapPinStyle, scale: CGFloat = 1, contentsScale: CGFloat) {
+        let player = style == .player, color = WorldMapPinArtwork.color(for: style).cgColor, k = WorldMapSurface.unitScale * scale
+        if player, !(marker.sublayers ?? []).contains(where: { $0.name == "map.pin.player" }) {
+            let halo = CALayer(); halo.name = "map.pin.playerHalo"
+            halo.frame = CGRect(x: -24 * k, y: -26 * k, width: 48 * k, height: 52 * k)
+            halo.contents = WorldMapPinArtwork.playerHalo; halo.opacity = 0.149
+            // The original's narrow vertical beam (its material tint applied
+            // once in the shared image), screen-blended over the map.
+            let beam = CALayer(); beam.name = "map.pin.playerBeam"
+            beam.frame = CGRect(x: -3 * k, y: -106 * k, width: 6 * k, height: 102 * k)
+            beam.contents = WorldMapPinArtwork.playerBeam
+            beam.compositingFilter = "screenBlendMode"; beam.opacity = 0.72
+            let glyph = CALayer(); glyph.name = "map.pin.player"
+            glyph.frame = CGRect(x: -12 * k, y: -12 * k, width: 24 * k, height: 24 * k)
+            glyph.contents = WorldMapPinArtwork.playerGlyph; glyph.contentsGravity = .resizeAspect
+            [halo, beam, glyph].forEach { $0.contentsScale = contentsScale }
+            marker.insertSublayer(halo, at: 0); marker.addSublayer(beam); marker.addSublayer(glyph)
+        }
+        for item in marker.sublayers ?? [] {
+            switch item.name {
+            case "map.pin.contrast", "map.pin.ring": item.isHidden = player
+            case "map.pin.dot": item.isHidden = player; (item as? CAShapeLayer)?.fillColor = color
+            case pulseName: break
+            default: item.isHidden = !player
+            }
+            if item.name == "map.pin.ring" || item.name == pulseName { (item as? CAShapeLayer)?.strokeColor = color }
+        }
+    }
+
+    /// The pulse ring of a marker: its v1.2.0 loop while pulsing, otherwise at rest.
+    static func setPulse(_ marker: CALayer, pulsing: Bool, selected: Bool) {
+        guard let ring = marker.sublayers?.first(where: { $0.name == pulseName }) else { return }
+        let opacity: Float = pulsing ? 0 : (selected ? selectedPulseOpacity : restingPulseOpacity)
+        if ring.opacity != opacity { ring.opacity = opacity }
+        if pulsing, ring.animation(forKey: pulseKey) == nil {
+            let growth = CABasicAnimation(keyPath: "transform.scale"); growth.fromValue = 0.65; growth.toValue = 2.7
+            let fade = CAKeyframeAnimation(keyPath: "opacity"); fade.values = [0.05, 0.65, 0]; fade.keyTimes = [0, 0.12, 1]
+            let pulse = CAAnimationGroup(); pulse.animations = [growth, fade]; pulse.duration = 1.7; pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ring.add(pulse, forKey: pulseKey)
+        } else if !pulsing, ring.animation(forKey: pulseKey) != nil { ring.removeAnimation(forKey: pulseKey) }
+    }
+
+    /// Which pins pulse: at most `limit`, the selected first, then the newest
+    /// (v1.2.0's order, `WorldMapSurface.pulsingPinLimit`).
+    static func pulsing<ID: Hashable>(_ pins: [(id: ID, selected: Bool, created: Date)], limit: Int) -> Set<ID> {
+        Set(pins.sorted { ($0.selected ? 1 : 0, $0.created) > ($1.selected ? 1 : 0, $1.created) }.prefix(max(0, limit)).map(\.id))
+    }
+
+    /// Pulse loops running under `layer`.
+    static func pulseCount(in layer: CALayer) -> Int {
+        (layer.animation(forKey: pulseKey) != nil ? 1 : 0) + (layer.sublayers ?? []).reduce(0) { $0 + pulseCount(in: $1) }
+    }
+
+    /// The v1.2.0 style change: a short turn-in (callers skip it under Reduce Motion).
+    static func playStyleChange(_ marker: CALayer) {
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z"); turn.fromValue = -0.12; turn.toValue = 0
+        let opacity = CABasicAnimation(keyPath: "opacity"); opacity.fromValue = 0.45; opacity.toValue = 1
+        let change = CAAnimationGroup(); change.animations = [turn, opacity]; change.duration = 0.16
+        change.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        marker.add(change, forKey: "map.style")
+    }
+}

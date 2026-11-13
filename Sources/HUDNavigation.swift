@@ -1342,17 +1342,12 @@ final class HUDNavigationEntry {
     }
 
     private func inverseProject(_ point: CGPoint, through shown: CALayer, origin: CGPoint) -> CGPoint? {
-        let x = point.x - origin.x, y = point.y - origin.y
-        let t = shown.transform
         // Invert the face in its base plane; the host already removes the
         // common HUD perspective. The same map supports affine hinge poses.
-        let a = t.m11 - x * t.m14, b = t.m21 - x * t.m24
-        let c = t.m12 - y * t.m14, d = t.m22 - y * t.m24
-        let u = x * t.m44 - t.m41, v = y * t.m44 - t.m42
-        let determinant = a * d - b * c
-        guard determinant.isFinite, abs(determinant) > 0.000001 else { return nil }
-        let local = CGPoint(x: (u * d - b * v) / determinant + shown.bounds.width * shown.anchorPoint.x + shown.bounds.minX,
-                            y: (a * v - u * c) / determinant + shown.bounds.height * shown.anchorPoint.y + shown.bounds.minY)
+        guard let plane = HUDMotionMath.unproject(CGPoint(x: point.x - origin.x, y: point.y - origin.y), through: shown.transform,
+                                                  minimumDeterminant: 0.000001) else { return nil }
+        let local = CGPoint(x: plane.x + shown.bounds.width * shown.anchorPoint.x + shown.bounds.minX,
+                            y: plane.y + shown.bounds.height * shown.anchorPoint.y + shown.bounds.minY)
         return local.x.isFinite && local.y.isFinite ? local : nil
     }
 

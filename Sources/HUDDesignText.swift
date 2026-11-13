@@ -105,6 +105,19 @@ final class HUDTextLayer: CALayer {
     var truncates = true { didSet { if truncates != oldValue { setNeedsDisplay() } } }
     /// Shrink a single line down to this fraction of its size before truncating.
     var minimumScale: CGFloat = 1 { didSet { if minimumScale != oldValue { setNeedsDisplay() } } }
+    /// A hard shadow drawn under the text in the same buffer (the Terra map's
+    /// names), so it costs no second glyph buffer; the padding makes room for its offset.
+    var hardShadow: HardShadow? {
+        didSet {
+            guard hardShadow != oldValue else { return }
+            if lineFrame != .zero { layOutLineFrame() }
+            setNeedsDisplay()
+        }
+    }
+    struct HardShadow: Equatable {
+        let offset: CGSize
+        let color: CGColor
+    }
     private(set) var renderedLanguage = ""
 
     var text: String {
@@ -122,18 +135,19 @@ final class HUDTextLayer: CALayer {
 
     /// The CSS line box in the superlayer; the layer's own frame adds padding.
     var lineFrame: CGRect = .zero {
-        didSet {
-            guard lineFrame != oldValue else { return }
-            framePadding = padding
-            frame = lineFrame.insetBy(dx: -padding.width, dy: -padding.height)
-        }
+        didSet { if lineFrame != oldValue { layOutLineFrame() } }
+    }
+    private func layOutLineFrame() {
+        framePadding = padding
+        frame = lineFrame.insetBy(dx: -padding.width, dy: -padding.height)
     }
     /// The padding `lineFrame` was laid out with: runs set afterwards (a
     /// larger style) must not shrink the box their text is fitted into.
     private var framePadding: CGSize?
     private var padding: CGSize {
         let size = runs.map(\.style.size).max() ?? 12
-        return CGSize(width: ceil(size * 0.25), height: ceil(size * 0.45))
+        let shadow = hardShadow?.offset ?? .zero
+        return CGSize(width: ceil(size * 0.25 + abs(shadow.width)), height: ceil(size * 0.45 + abs(shadow.height)))
     }
 
     override init() {
@@ -179,8 +193,6 @@ final class HUDTextLayer: CALayer {
             let natural = HUDText.width(runs, language: language)
             if natural > box.width { scale = max(minimumScale, box.width / natural) }
         }
-        let string = HUDText.attributed(runs, language: language, scale: scale)
-        let lines = HUDText.lines(string, width: box.width, maximumLines: maximumLines, truncate: truncates)
         guard let first = runs.first else { return }
         let metrics = HUDText.metrics(first.style, language: language, scale: scale)
         ctx.saveGState()
@@ -189,6 +201,17 @@ final class HUDTextLayer: CALayer {
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
         ctx.setShouldSmoothFonts(false)
         ctx.setAllowsAntialiasing(true)
+        if let shadow = hardShadow {
+            let shade = runs.map { HUDText.Run($0.text, $0.style.colored(shadow.color)) }
+            drawLines(HUDText.attributed(shade, language: language, scale: scale), in: box.offsetBy(dx: shadow.offset.width, dy: shadow.offset.height),
+                      metrics: metrics, ctx: ctx)
+        }
+        drawLines(HUDText.attributed(runs, language: language, scale: scale), in: box, metrics: metrics, ctx: ctx)
+        ctx.restoreGState()
+    }
+
+    private func drawLines(_ string: NSAttributedString, in box: CGRect, metrics: HUDText.LineMetrics, ctx: CGContext) {
+        let lines = HUDText.lines(string, width: box.width, maximumLines: maximumLines, truncate: truncates)
         let total = metrics.height * CGFloat(lines.count)
         var top = box.minY + (box.height - total) / 2
         for line in lines {
@@ -203,7 +226,6 @@ final class HUDTextLayer: CALayer {
             CTLineDraw(line, ctx)
             top += metrics.height
         }
-        ctx.restoreGState()
     }
 }
 

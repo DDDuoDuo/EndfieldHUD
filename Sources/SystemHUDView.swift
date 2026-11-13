@@ -379,6 +379,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
          archive: ArchiveController = ArchiveController(store: ArchiveStore(directory: ArchiveStore.applicationDirectory())),
          reader: ReaderController = ReaderController(loadStore: { try ReaderStore(directory: ReaderStore.applicationDirectory()) }),
          mediaAssembly: MediaAssemblyController = MediaAssemblyController(), calendar: HUDCalendarController = .fixture(),
+         mapOperation: MapOperationController = .fixture(),
          minigame: OrbiPomSession = OrbiPomSession(), account: HypergryphAccountController? = nil,
          facility: FacilityAlertMonitor? = nil, initialConfiguration: AppConfiguration = .defaults,
          initialSnapshot: BatterySnapshot = .unavailable, initialModule: HUDModule = .power) {
@@ -396,8 +397,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // The context's shared overlay was built before Theme and the theme colour applied.
         context.refreshPalette()
         switch mapStore {
-        case .success(let store): mapCanvas = WorldMapCanvas(context: context, store: store)
-        case .failure(let error): mapCanvas = WorldMapCanvas(context: context, store: nil, error: error.localizedDescription)
+        case .success(let store): mapCanvas = WorldMapCanvas(context: context, store: store, operations: mapOperation)
+        case .failure(let error): mapCanvas = WorldMapCanvas(context: context, store: nil, error: error.localizedDescription, operations: mapOperation)
         }
         self.profileStore = try? profile.get()
         profileStore?.hidesSystemAccount = configuration.recordingMode
@@ -1094,7 +1095,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // the return after a File Shelf drag, keep the module's entrance
         // running under its canvas.
         let openingCanvas = preservingNowPlayingPresentation || preservingModuleEntrance
-            ? designCanvases[selectedModule]?.root : nil
+            ? designCanvases[selectedModule] : nil
         // The close keeps a facility banner or tag already leaving on its way
         // out, and desktop notes still entering or leaving with a switch. In
         // the module and the centre overlay, an entrance or exit already
@@ -1117,11 +1118,13 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             if preservingChargeAnimation && item === chargeBadge.layer { return }
             if preservingNowPlayingPresentation && (item === nowPlayingCanvas.root || item === archiveCanvas.root || item === readerCanvas.root
                 || item === mediaAssemblyCanvas.root || item === calendarCanvas.root || item === minigameCanvas.root) { return }
-            let keepingEntrance = keepingEntrance || item === openingCanvas
+            let keepingEntrance = keepingEntrance || item === openingCanvas?.root
             let leaveKeys = overlayLeaves[ObjectIdentifier(item)] ?? leaveKeys
             if preservingPointerMotion || keepingEntrance || !leaveKeys.isEmpty {
                 for key in item.animationKeys() ?? [] where !(preservingPointerMotion && key.hasPrefix("parallax."))
-                    && !(keepingEntrance && HUDMotion.entranceKeys.contains(key)) && !leaveKeys.contains(key) { item.removeAnimation(forKey: key) }
+                    && !(keepingEntrance && openingCanvas?.keepsEntranceAnimation(key) == true) && !leaveKeys.contains(key) {
+                    item.removeAnimation(forKey: key)
+                }
             } else { item.removeAllAnimations() }
             item.sublayers?.forEach { remove($0, keepingEntrance: keepingEntrance, keeping: leaveKeys) }
             if let mask = item.mask { remove(mask, keepingEntrance: keepingEntrance, keeping: leaveKeys) }
@@ -1282,7 +1285,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
     var deploymentAnimationCount: Int {
         activeAnimationCount - ambientAnimationCount - parallaxAnimationCount - workModeAnimationCount - telemetryAnimationCount
-            - batteryLiveAnimationCount - chargeBadge.animationCount - mapCanvas.surface.pulseAnimationCount
+            - batteryLiveAnimationCount - chargeBadge.animationCount - mapCanvas.pulseAnimationCount
     }
 
     func showAppShortcutError(_ message: String) {
@@ -1992,8 +1995,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                 let design = designPoint(point)
                 // These contours come from the frame just submitted by the
                 // source renderer, so invert its matching model projection.
-                guard let plane = Self.unproject(CGPoint(x: design.x - 500, y: design.y - 320),
-                    transform: corePlane.spatial.transform) else { return nil }
+                guard let plane = HUDMotionMath.unproject(CGPoint(x: design.x - 500, y: design.y - 320),
+                    through: corePlane.spatial.transform) else { return nil }
                 let core = CGPoint(x: plane.x + 500, y: plane.y + 320)
                 return CGPoint(x: (core.x - host.position.x) / scale + host.bounds.midX,
                                y: (core.y - host.position.y) / scale + host.bounds.midY)
@@ -2052,7 +2055,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
 
     private func clockPoint(_ point: CGPoint) -> CGPoint? {
         guard usesSourceShell, !statusPanel.isHidden,
-              let local = Self.unproject(designPoint(point), transform: statusPanel.transform),
+              let local = HUDMotionMath.unproject(designPoint(point), through: statusPanel.transform),
               HUDClockStyleArtwork.hitBounds.contains(local) else { return nil }
         return local
     }
@@ -2786,14 +2789,14 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
 
     private func chargeDesignPoint(_ point: CGPoint) -> CGPoint? {
         let transform = chargePlane.spatial.presentation()?.transform ?? chargePlane.spatial.transform
-        guard let local = Self.unproject(CGPoint(x: point.x - 500, y: point.y - 320), transform: transform) else { return nil }
+        guard let local = HUDMotionMath.unproject(CGPoint(x: point.x - 500, y: point.y - 320), through: transform) else { return nil }
         return CGPoint(x: local.x + 500, y: local.y + 320 - chargeSourceOffset)
     }
 
     private func navigationPoint(_ point: CGPoint) -> CGPoint? {
         let transform = panelsPlane.spatial.presentation()?.transform ?? panelsPlane.spatial.transform
         let centered = CGPoint(x: point.x - 500, y: point.y - 320)
-        guard let local = Self.unproject(centered, transform: transform) else { return nil }
+        guard let local = HUDMotionMath.unproject(centered, through: transform) else { return nil }
         return CGPoint(x: local.x + 500, y: local.y + 320)
     }
 
@@ -2843,18 +2846,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             }
         }
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-    }
-
-    private static func unproject(_ point: CGPoint, transform t: CATransform3D) -> CGPoint? {
-        // Solve the 2D homography with perspective divide; a 4D inverse at z=0
-        // would not recover a point from a tilted plane.
-        let a = t.m11 - point.x * t.m14, b = t.m21 - point.x * t.m24
-        let c = t.m12 - point.y * t.m14, d = t.m22 - point.y * t.m24
-        let x = point.x * t.m44 - t.m41, y = point.y * t.m44 - t.m42
-        let determinant = a * d - b * c
-        guard determinant.isFinite, abs(determinant) > 0.00001 else { return nil }
-        let result = CGPoint(x: (x * d - b * y) / determinant, y: (a * y - x * c) / determinant)
-        return result.x.isFinite && result.y.isFinite ? result : nil
     }
 
     private func updateContent() {
@@ -3111,7 +3102,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private func notesWorkspacePoint(_ point: CGPoint) -> CGPoint? {
         let transform = notesPlane.spatial.presentation()?.transform ?? notesPlane.spatial.transform
         let design = designPoint(point)
-        guard let local = Self.unproject(CGPoint(x: design.x - 500, y: design.y - 320), transform: transform) else { return nil }
+        guard let local = HUDMotionMath.unproject(CGPoint(x: design.x - 500, y: design.y - 320), through: transform) else { return nil }
         return CGPoint(x: designOrigin.x + (local.x + 500) * designScale,
                        y: designOrigin.y + (local.y + 320) * designScale)
     }
@@ -3128,7 +3119,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
 
     private func coreDesignPoint(_ point: CGPoint) -> CGPoint? {
         let transform = corePlane.spatial.presentation()?.transform ?? corePlane.spatial.transform
-        guard let local = Self.unproject(CGPoint(x: point.x - 500, y: point.y - 320), transform: transform) else { return nil }
+        guard let local = HUDMotionMath.unproject(CGPoint(x: point.x - 500, y: point.y - 320), through: transform) else { return nil }
         return CGPoint(x: local.x + 500, y: local.y + 320)
     }
 

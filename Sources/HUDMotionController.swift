@@ -139,13 +139,35 @@ enum HUDMotionMath {
     }
 
     static func project(_ point: CGPoint, through transform: CATransform3D) -> CGPoint {
-        guard point.x.isFinite, point.y.isFinite else { return .zero }
+        projection(point, through: transform)?.point ?? .zero
+    }
+
+    /// `project` with the homogeneous divisor `w` (1 / w is the perspective
+    /// magnification there); nil where the point does not project.
+    static func projection(_ point: CGPoint, through transform: CATransform3D) -> (point: CGPoint, w: CGFloat)? {
+        guard point.x.isFinite, point.y.isFinite else { return nil }
         let divisor = transform.m14 * point.x + transform.m24 * point.y + transform.m44
-        guard divisor.isFinite, abs(divisor) > 0.0001 else { return .zero }
+        guard divisor.isFinite, abs(divisor) > 0.0001 else { return nil }
         let x = (transform.m11 * point.x + transform.m21 * point.y + transform.m41) / divisor
         let y = (transform.m12 * point.x + transform.m22 * point.y + transform.m42) / divisor
-        guard x.isFinite, y.isFinite else { return .zero }
-        return CGPoint(x: x, y: y)
+        guard x.isFinite, y.isFinite else { return nil }
+        return (CGPoint(x: x, y: y), divisor)
+    }
+
+    /// The point on a plane (z = 0) that `transform` projects to `point`, both
+    /// relative to the same origin: the 2D homography with its perspective
+    /// divide solved directly, since a 4D inverse at z = 0 would not recover a
+    /// point from a tilted plane. Nil where the plane is seen edge-on (the
+    /// determinant is below `minimumDeterminant`). The host's design planes,
+    /// the navigation faces and the Terra map's tilt all pick through it.
+    static func unproject(_ point: CGPoint, through t: CATransform3D, minimumDeterminant: CGFloat = 0.00001) -> CGPoint? {
+        let a = t.m11 - point.x * t.m14, b = t.m21 - point.x * t.m24
+        let c = t.m12 - point.y * t.m14, d = t.m22 - point.y * t.m24
+        let x = point.x * t.m44 - t.m41, y = point.y * t.m44 - t.m42
+        let determinant = a * d - b * c
+        guard determinant.isFinite, abs(determinant) > minimumDeterminant else { return nil }
+        let result = CGPoint(x: (x * d - b * y) / determinant, y: (a * y - x * c) / determinant)
+        return result.x.isFinite && result.y.isFinite ? result : nil
     }
 }
 

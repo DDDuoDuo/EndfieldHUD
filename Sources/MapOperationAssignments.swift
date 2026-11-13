@@ -151,10 +151,14 @@ enum MapOperationAssignments {
     /// Checked items over all items; without items, the implicit "Mark as cleared".
     static func progress(_ operation: MapOperation) -> Double {
         guard !operation.checklist.isEmpty else { return operation.markedCleared ? 1 : 0 }
-        return Double(operation.checklist.filter(\.done).count) / Double(operation.checklist.count)
+        return Double(operation.checklist.reduce(0) { $0 + ($1.done ? 1 : 0) }) / Double(operation.checklist.count)
     }
 
-    static func isCleared(_ operation: MapOperation) -> Bool { progress(operation) >= 1 }
+    /// `progress` at 1, without counting: the map's model reads it for every
+    /// assignment on each edit.
+    static func isCleared(_ operation: MapOperation) -> Bool {
+        operation.checklist.isEmpty ? operation.markedCleared : operation.checklist.allSatisfy(\.done)
+    }
 
     static func progress(_ assignment: MapAssignment) -> Double {
         var done = 0, all = 0

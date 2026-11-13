@@ -105,12 +105,12 @@ final class ProjectionWorkspaceView: NSView, HUDControlFeedbackHost {
             pendingStroke = nil; gesture = nil; liveStroke.path = nil; cursor.path = nil
             closePopup(animated: false); router.cancel(); chromeTracking = false
             nodes.values.forEach { $0.presentation.setVisible(false) }
-            removeAnimations(layer)
+            if let layer { HUDMotion.removeAnimations(in: layer) }
         }
     }
     func update(configuration: AppConfiguration) {
         reduceMotion = configuration.reduceMotion; motion.reduced = reduceMotion
-        if reduceMotion { removeAnimations(layer) }
+        if reduceMotion, let layer { HUDMotion.removeAnimations(in: layer) }
     }
     func dispose() {
         setActive(false); nodes.values.forEach { $0.presentation.dispose() }
@@ -612,7 +612,6 @@ final class ProjectionWorkspaceView: NSView, HUDControlFeedbackHost {
               urls.count <= ProjectionModel.maximumMedia - model.media.count else { return false }
         return urls.allSatisfy(\.isFileURL)
     }
-    private func removeAnimations(_ root: CALayer?) { root?.removeAllAnimations(); root?.sublayers?.forEach { removeAnimations($0) } }
     var mediaPresentationCount: Int { nodes.count }
     var mediaArtworkCountForVerification: Int { nodes.values.filter { $0.presentation.layer.contents != nil }.count }
     var hasLiveMediaResources: Bool { nodes.values.contains { $0.presentation.hasActiveDecoder || $0.presentation.hasScheduledFrame || $0.presentation.hasProgressObserver } }
