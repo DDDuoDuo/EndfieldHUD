@@ -116,6 +116,7 @@ final class HUDCalendarController {
     private let observeSystemChanges: Bool
     private let queue = DispatchQueue(label: "EndfieldHUD.Calendar", qos: .utility)
     private let writes = DispatchGroup()
+    private let drains = HUDDrainBarrier()
     // Accessed only on queue, including initialization and the first stat/read.
     private var store: Result<HUDCalendarStore, Error>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -160,7 +161,7 @@ final class HUDCalendarController {
         let exists = hasStoredData
         queue.async { [weak self] in
             let found = exists()
-            Self.deliver { [weak self] in
+            HUDMainRunLoop.perform { [weak self] in
                 guard let self else { return }; self.busy = false
                 if found || self.active { self.load() } else { self.onChange?() }
             }
@@ -216,7 +217,7 @@ final class HUDCalendarController {
         busy = true; error = nil; writes.enter(); onChange?()
         queue.async { [self] in
             let result = Result { () throws -> [HUDCalendarEvent] in let store = try self.getStore(); try operation(store); return store.events }
-            Self.deliver { [self] in
+            HUDMainRunLoop.perform { [self] in
                 defer { self.writes.leave() }
                 self.busy = false
                 switch result {
@@ -232,14 +233,14 @@ final class HUDCalendarController {
         if scheduling { needsSchedule = true; requestPermissionPending = requestPermissionPending || requestPermission; return }
         scheduling = true; writes.enter()
         scheduler.authorization(request: requestPermission && !events.isEmpty) { [weak self] permission in
-            Self.deliver { [weak self] in
+            HUDMainRunLoop.perform { [weak self] in
                 guard let self else { return }; self.permission = permission; self.onChange?()
                 guard permission == .authorized else {
                     // Revoking authorization must not keep a deleted event's
                     // request alive, but valid future requests/receipts survive.
                     let ids = Set(HUDCalendarReminder.plan(events: self.events, now: self.now(), zone: self.zone).map(\.identifier))
                     self.scheduler.cancelObsolete(keepingIDs: ids) { [weak self] in
-                        Self.deliver { [weak self] in self?.finishSchedule() }
+                        HUDMainRunLoop.perform { [weak self] in self?.finishSchedule() }
                     }
                     return
                 }
@@ -248,7 +249,7 @@ final class HUDCalendarController {
                     guard let self else { return }; guard success else { self.finishSchedule(); return }
                     let plan = HUDCalendarReminder.plan(events: self.events, now: self.now(), zone: zone)
                     self.scheduler.reconcile(plan, zone: zone) { [weak self] result in
-                        Self.deliver { [weak self] in
+                        HUDMainRunLoop.perform { [weak self] in
                             guard let self else { return }
                             switch result {
                             case .failure(let error): self.error = error.localizedDescription; self.finishSchedule(); self.onChange?()
@@ -269,12 +270,9 @@ final class HUDCalendarController {
         }
         writes.leave()
     }
-    func drainPendingWrites(timeout: TimeInterval = 3, completion: @escaping (Bool) -> Void) {
-        var finished = false, timer: Timer?
-        let finish: (Bool) -> Void = { success in guard !finished else { return }; finished = true; timer?.invalidate(); timer = nil; completion(success) }
-        writes.notify(queue: queue) { [weak self] in Self.deliver { finish(self?.persistenceError == nil) } }
-        let deadline = Timer(timeInterval: max(0.01, timeout), repeats: false) { _ in finish(false) }; timer = deadline
-        RunLoop.main.add(deadline, forMode: .common); RunLoop.main.add(deadline, forMode: .modalPanel)
+    func drainPendingWrites(timeout: TimeInterval = HUDDrainBarrier.defaultSeconds, completion: @escaping (Bool) -> Void) {
+        drains.wait(for: writes, notifying: queue, seconds: timeout, success: { [weak self] in self?.persistenceError == nil },
+                    completion: completion)
     }
     private func startObservers() {
         guard observeSystemChanges, observers.isEmpty else { return }
@@ -287,5 +285,4 @@ final class HUDCalendarController {
         observers.append((workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.refreshForSystemChange() }))
     }
     private func stopObservers() { observers.forEach { $0.0.removeObserver($0.1) }; observers = [] }
-    private static func deliver(_ block: @escaping () -> Void) { RunLoop.main.perform(inModes: [.common, .modalPanel], block: block) }
 }

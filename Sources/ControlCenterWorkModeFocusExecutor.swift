@@ -44,8 +44,7 @@ final class ControlCenterWorkModeFocusExecutor: WorkModeFocusExecuting {
     init(access: ControlCenterFocusAccessing = NativeControlCenterFocusAccess(),
          scheduleNotificationDrain: @escaping (@escaping () -> Void) -> Void = { action in
              let timer = Timer(timeInterval: 0.15, repeats: false) { _ in action() }
-             RunLoop.main.add(timer, forMode: .common)
-             RunLoop.main.add(timer, forMode: RunLoop.Mode("NSModalPanelRunLoopMode"))
+             HUDMainRunLoop.add(timer)
          }) {
         self.access = access; self.scheduleNotificationDrain = scheduleNotificationDrain
     }
@@ -57,7 +56,7 @@ final class ControlCenterWorkModeFocusExecutor: WorkModeFocusExecuting {
             do { try self.access.open(); result = .success(try self.access.read()) }
             catch { result = .failure(error as? WorkModeFocusRunError ?? .controlCenterUnavailable) }
             self.access.close()
-            RunLoop.main.perform(inModes: [.common, RunLoop.Mode("NSModalPanelRunLoopMode")]) { completion(result) }
+            HUDMainRunLoop.perform { completion(result) }
         }
     }
     func run(_ command: WorkModeFocusCommand, completion: @escaping (Result<String, WorkModeFocusRunError>) -> Void) {
@@ -91,7 +90,7 @@ final class ControlCenterWorkModeFocusExecutor: WorkModeFocusExecuting {
                                   : (error as? WorkModeFocusRunError ?? .controlCenterUnavailable))
             }
             self.access.close()
-            RunLoop.main.perform(inModes: [.common, RunLoop.Mode("NSModalPanelRunLoopMode")]) {
+            HUDMainRunLoop.perform {
                 // Workspace/key-window notifications may already be queued on
                 // main when the AX worker dismisses the menu. Let that finite
                 // queue drain before normal focus-loss handling resumes.

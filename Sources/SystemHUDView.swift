@@ -3921,22 +3921,11 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
 
     /// Termination waits for document commits without opening another module or
-    /// preserving its decoders. Each store owns its own bounded write barrier.
+    /// preserving its decoders. Each store owns its own bounded write barrier,
+    /// and `OverlayController.drainDocumentWrites` waits for them.
     func prepareDocumentWriteDrain() {
         // NSTextInputClient marked text must commit before the write barrier.
         designCanvases.values.forEach { $0.endEditing(commit: true) }
-    }
-
-    func drainDocumentWrites(completion: @escaping (Bool) -> Void) {
-        let group = DispatchGroup()
-        var succeeded = true
-        let finished: (Bool) -> Void = { success in
-            DispatchQueue.main.async { succeeded = succeeded && success; group.leave() }
-        }
-        group.enter(); archiveCanvas.controller.drainPendingWrites(timeout: 3, completion: finished)
-        group.enter(); readerCanvas.controller.drainPendingWrites(timeout: 3, completion: finished)
-        group.enter(); calendarCanvas.controller.drainPendingWrites(timeout: 3, completion: finished)
-        group.notify(queue: .main) { completion(succeeded) }
     }
 
     private func refreshIdentityProfile() {

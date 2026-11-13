@@ -649,7 +649,6 @@ final class ArchiveStore {
 final class ArchiveController {
     typealias Executor = (@escaping () -> Void) -> Void
     private struct Pending { let entry: ArchiveEntry; let revision: UInt64 }
-    private struct Drain { let completion: (Bool) -> Void; let timeout: Timer }
     let store: ArchiveStore
     private let work: Executor
     private let deliver: Executor
@@ -683,7 +682,7 @@ final class ArchiveController {
     private var active = false
     private var writeErrors: [UUID: String] = [:]
     private var readError: String?
-    private var drains: [UUID: Drain] = [:]
+    private let drains = HUDDrainBarrier()
     private var revision: UInt64 = 0
     private var operations = 0
     private var generation = 0
@@ -706,11 +705,7 @@ final class ArchiveController {
         self.store = store
         let queue = DispatchQueue(label: "EndfieldHUD.Archive", qos: .utility)
         self.work = work ?? { queue.async(execute: $0) }
-        // AppKit can enter its termination/modal run loop from a main GCD
-        // callback. That loop cannot re-enter the same dispatch queue.
-        self.deliver = deliver ?? { operation in
-            RunLoop.main.perform(inModes: [.common, .modalPanel], block: operation)
-        }
+        self.deliver = deliver ?? HUDMainRunLoop.perform
         self.ownerAuthentication = ownerAuthentication ?? ArchiveDeviceOwnerAuthentication()
     }
     func activate() {
@@ -1207,17 +1202,10 @@ final class ArchiveController {
     }
     /// Finite shutdown barrier. Failure returns false with dirty drafts retained;
     /// timeout stops waiting but does not cancel or misreport an in-flight save.
-    func drainPendingWrites(timeout: TimeInterval = 3, completion: @escaping (Bool) -> Void) {
+    func drainPendingWrites(timeout: TimeInterval = HUDDrainBarrier.defaultSeconds, completion: @escaping (Bool) -> Void) {
         flush()
         guard isBusy else { completion(!hasUnsavedChanges && writeErrors.isEmpty && categoryErrors.isEmpty); return }
-        let id = UUID()
-        let seconds = max(0, min(10, timeout.isFinite ? timeout : 3))
-        let deadline = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
-            guard let drain = self?.drains.removeValue(forKey: id) else { return }; drain.completion(false)
-        }
-        drains[id] = Drain(completion: completion, timeout: deadline)
-        RunLoop.main.add(deadline, forMode: .common)
-        RunLoop.main.add(deadline, forMode: .modalPanel)
+        drains.wait(seconds: timeout, completion: completion)
     }
     private func perform<T>(_ action: @escaping () throws -> T, completion: @escaping (Result<T, Error>) -> Void) {
         operations += 1
@@ -1226,8 +1214,7 @@ final class ArchiveController {
             deliver { [self] in
                 operations -= 1; completion(result)
                 guard !isBusy else { return }
-                let waiting = Array(drains.values); drains.removeAll()
-                for drain in waiting { drain.timeout.invalidate(); drain.completion(!hasUnsavedChanges && writeErrors.isEmpty && categoryErrors.isEmpty) }
+                drains.finish(!hasUnsavedChanges && writeErrors.isEmpty && categoryErrors.isEmpty)
             }
         }
     }

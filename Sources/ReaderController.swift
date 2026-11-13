@@ -35,6 +35,7 @@ final class ReaderController {
     private let queue = DispatchQueue(label: "EndfieldHUD.Reader", qos: .userInitiated)
     private let writer = DispatchQueue(label: "EndfieldHUD.Reader.library", qos: .utility)
     private let writes = DispatchGroup()
+    private let drains = HUDDrainBarrier()
     private let worker = ReaderWorker()
     private var generation = 0
     private let gate = ReaderWorkGate()
@@ -90,7 +91,7 @@ final class ReaderController {
                 worker.release(); worker.document = try ReaderDocument(access: ReaderFileAccess(url: url))
                 return worker.document!.title
             }
-            RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in
+            HUDMainRunLoop.perform { [weak self] in
                 guard let self, self.active, self.generation == token else { retainedAccess?.close(); return }
                 switch result {
                 case .success(let title):
@@ -120,7 +121,7 @@ final class ReaderController {
                 guard gate.allows(token) else { throw CocoaError(.userCancelled) }
                 worker.release(); worker.document = try ReaderDocument(access: ReaderFileAccess(book: book))
             }
-            RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in
+            HUDMainRunLoop.perform { [weak self] in
                 guard let self, self.active, self.generation == token else { return }
                 switch result { case .success: self.request(location: book.location); case .failure(let error): self.fail(error) }
             }
@@ -194,7 +195,7 @@ final class ReaderController {
                 guard gate.allows(token), let document = worker.document else { throw CocoaError(.userCancelled) }
                 return try document.render(at: location, preferences: preferences, size: size, dark: dark, imageView: view)
             }
-            RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in
+            HUDMainRunLoop.perform { [weak self] in
                 guard let self, self.active, self.generation == token else { return }
                 self.detailRendering = false
                 if self.detailRevision == revision, self.current?.location == location, case .success(let page) = result {
@@ -220,7 +221,7 @@ final class ReaderController {
         queue.async { [weak self] in
             let result = Result { try worker.render(location: request.location, progress: request.progress, preferences: preferences, size: size, dark: dark,
                                                     ahead: preferences.vertical ? 2 : 1, cancelled: { !gate.allows(token) }) }
-            RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in
+            HUDMainRunLoop.perform { [weak self] in
                 guard let self, self.active, self.generation == token else { return }
                 self.rendering = false
                 if self.pending != nil { self.startRender(); return }
@@ -268,7 +269,7 @@ final class ReaderController {
             let result = Result { () throws -> ReaderLibrarySnapshot in
                 let store = try library.get(); try operation(store); return ReaderLibrarySnapshot(store)
             }
-            RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in
+            HUDMainRunLoop.perform { [weak self] in
                 defer { writes.leave() }
                 guard let self else { return }
                 switch result {
@@ -281,21 +282,13 @@ final class ReaderController {
     }
     private func fail(_ error: Error) { loading = false; rendering = false; self.error = error.localizedDescription; onChange?() }
     func report(_ error: Error) { fail(error) }
-    func drainPendingWrites(timeout: TimeInterval = 3, completion: @escaping (Bool) -> Void) {
+    func drainPendingWrites(timeout: TimeInterval = HUDDrainBarrier.defaultSeconds, completion: @escaping (Bool) -> Void) {
         // A failure on one book must survive successful writes to another.
         // Each dictionary is bounded by the library's maximum 50 references.
         for (id, value) in failedProgress where pendingProgress[id] == nil { pendingProgress[id] = latestProgress[id] ?? value }
         if !writingProgress { writeProgress() }
-        var finished = false
-        var deadline: Timer?
-        let finish: (Bool) -> Void = { success in
-            guard !finished else { return }; finished = true; deadline?.invalidate(); deadline = nil; completion(success)
-        }
-        writes.notify(queue: writer) { [weak self] in
-            RunLoop.main.perform(inModes: [.common, .modalPanel]) { finish(self?.failedProgress.isEmpty == true) }
-        }
-        let timer = Timer(timeInterval: max(0.01, timeout), repeats: false) { _ in finish(false) }
-        deadline = timer; RunLoop.main.add(timer, forMode: .common); RunLoop.main.add(timer, forMode: .modalPanel)
+        drains.wait(for: writes, notifying: writer, seconds: timeout, success: { [weak self] in self?.failedProgress.isEmpty == true },
+                    completion: completion)
     }
 }
 

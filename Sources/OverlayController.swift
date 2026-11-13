@@ -71,9 +71,9 @@ final class OverlayController: NSObject {
         systemView?.prepareDocumentWriteDrain()
         var pending = 3, succeeded = true
         func finished(_ value: Bool) { succeeded = succeeded && value; pending -= 1; if pending == 0 { completion(succeeded) } }
-        if let archiveDocuments { archiveDocuments.drainPendingWrites(timeout: 3, completion: finished) } else { finished(true) }
-        if let readerDocuments { readerDocuments.drainPendingWrites(timeout: 3, completion: finished) } else { finished(true) }
-        if let calendarDocuments { calendarDocuments.drainPendingWrites(timeout: 3, completion: finished) } else { finished(true) }
+        if let archiveDocuments { archiveDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
+        if let readerDocuments { readerDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
+        if let calendarDocuments { calendarDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
     }
     private var systemView: SystemHUDView?
     private var latestBatterySnapshot: BatterySnapshot = .unavailable

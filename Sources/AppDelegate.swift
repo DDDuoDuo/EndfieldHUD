@@ -266,7 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         documentTerminationFinished = false; documentTerminationSucceeded = true
         overlay.prepareForDocumentTermination()
         overlay.drainDocumentWrites { [weak self] success in
-            RunLoop.main.perform(inModes: [.common, .modalPanel]) {
+            HUDMainRunLoop.perform {
                 guard let self else { return }
                 self.documentTerminationFinished = true; self.documentTerminationSucceeded = success
                 if success { self.beginFocusTermination() }
@@ -279,14 +279,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         focusTerminationPending = true
         if let workFocus {
             workFocus.shutdown { [weak self] _ in
-                RunLoop.main.perform(inModes: [.common, .modalPanel]) { self?.finishFocusTermination() }
+                HUDMainRunLoop.perform { self?.finishFocusTermination() }
             }
             let deadline = Timer(timeInterval: 8, repeats: false) { [weak self] _ in self?.finishFocusTermination() }
             focusTerminationDeadline = deadline
-            RunLoop.main.add(deadline, forMode: .common)
-            RunLoop.main.add(deadline, forMode: .modalPanel)
+            HUDMainRunLoop.add(deadline)
         } else {
-            RunLoop.main.perform(inModes: [.common, .modalPanel]) { [weak self] in self?.finishFocusTermination() }
+            HUDMainRunLoop.perform { [weak self] in self?.finishFocusTermination() }
         }
     }
 
