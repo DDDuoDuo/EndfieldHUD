@@ -362,14 +362,23 @@ final class WorldMapCanvas: HUDDesignCanvas {
             [earthHost, terraHost].forEach(well.addSublayer)
             page.layer.addSublayer(well)
         }
-        if let scrim = WorldMapSurface.headerScrim(bottom: HUDMetric.headerHeight - Self.mapFrame.minY) {
-            terra.setHeaderScrim(scrim.image, frame: scrim.frame)
-        }
         terra.setContentsScale(env.renderScale)
         terra.setAccent(HUDColor.yellow)
         readout = nil; coordinates = nil; zoomIn = nil; zoomOut = nil; placePin = nil
         chrome = []
-        if let pick { chrome.append(buildPickBanner(pick, page: page, well: well)) }
+        let banner = pick.map { buildPickBanner($0, page: page, well: well) }
+        if let banner { chrome.append(banner) }
+        // Terra's relief is bright: its veil follows the demo's horizon, longer and denser than Earth's.
+        let metric = MapOperationMetric.self
+        let headerBottom = HUDMetric.headerHeight - Self.mapFrame.minY
+        if let scrim = WorldMapSurface.headerScrim(bottom: headerBottom,
+                                                   feather: metric.headerVeilFeather * metric.demoScale, alpha: metric.headerVeilAlpha,
+                                                   shoulder: (metric.headerVeilShoulderRise * metric.demoScale, metric.headerVeilShoulderAlpha)) {
+            // The names the header band and the banner cover fade out (map px).
+            let header = CGRect(x: scrim.frame.minX, y: 0, width: scrim.frame.width, height: headerBottom)
+            let covers = [header] + (banner.map { [$0.frame.offsetBy(dx: -Self.mapFrame.minX, dy: -Self.mapFrame.minY)] } ?? [])
+            terra.setHeaderScrim(scrim.image, frame: scrim.frame, covering: covers)
+        }
         builtTerraPage = terraPageState
         refreshTerraModel()
     }
@@ -616,9 +625,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     /// A click on the Terra map: a pickable sector asks to start or unlock
     /// there; a held sector becomes home and is framed (the country view comes
-    /// with the next phase).
+    /// with the next phase). A press on a shown assignment dot does nothing
+    /// in the world view, as in the demo.
     private func terraClick(at point: CGPoint) {
-        guard let sector = terra.sector(at: point) else { return }
+        guard terra.shownDot(at: point) == nil, let sector = terra.sector(at: point) else { return }
         activateSector(sector)
     }
 

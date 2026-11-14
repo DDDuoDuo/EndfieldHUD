@@ -267,6 +267,19 @@ extension MapOperationMetric {
     static let pickBannerCancelSpace: CGFloat = 140
     static let pickBannerTextSize: CGFloat = 10
     static let pickBannerTracking: CGFloat = 0.16
+    /// The veil over Terra behind the module header (the demo's `#horizon`,
+    /// drawn over the map and its marks): `WorldMapSurface.headerScrim` from
+    /// `headerVeilAlpha` at the top to `headerVeilShoulderAlpha`
+    /// `headerVeilShoulderRise` demo px above the header's bottom, then
+    /// fading out `headerVeilFeather` demo px below it. The demo's horizon is
+    /// 88 % at 83 px and ends at 260 px; its header ends at 118 px. Names
+    /// the header or a pick banner would cover fade out instead
+    /// (`TerraSurface.setHeaderScrim`), so the veil keeps the demo's density.
+    /// Earth keeps its lighter veil.
+    static let headerVeilAlpha: CGFloat = 1
+    static let headerVeilShoulderAlpha: CGFloat = 0.88
+    static let headerVeilShoulderRise: CGFloat = 35
+    static let headerVeilFeather: CGFloat = 142
 
     /// The Terra intro's loader (demo px; the loader is centred on the disc).
     /// The CRT line shows fully at `crtShowShare` of its run, then fades; the

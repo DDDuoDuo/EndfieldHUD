@@ -185,15 +185,20 @@ final class WorldMapSurface {
         withoutActions { scrim.frame = scrimImage.frame; scrim.contents = scrimImage.image; scrim.isHidden = false }
     }
 
-    /// The header veil's column image and its frame in map px (the Terra map shows the same).
-    static func headerScrim(bottom: CGFloat, feather: CGFloat = 32, alpha: CGFloat = 0.5) -> (image: CGImage?, frame: CGRect)? {
+    /// The header veil's column image and its frame in map px (the Terra map
+    /// shows the same, denser): `alpha` down to `bottom`, or with a
+    /// `shoulder` from `alpha` at the top to the shoulder's alpha `rise` px
+    /// above `bottom`; then a fade to clear over `feather` below `bottom`.
+    static func headerScrim(bottom: CGFloat, feather: CGFloat = 32, alpha: CGFloat = 0.5,
+                            shoulder: (rise: CGFloat, alpha: CGFloat)? = nil) -> (image: CGImage?, frame: CGRect)? {
         let frame = CGRect(x: 0, y: 0, width: size.width, height: bottom + feather)
         let rows = Int(ceil(frame.height))
-        guard rows > 0, bottom >= 0, let context = CGContext(data: nil, width: 1, height: rows, bitsPerComponent: 8, bytesPerRow: 0,
-                                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+        let knee = shoulder.map { (y: bottom - $0.rise, alpha: $0.alpha) } ?? (y: bottom, alpha: alpha)
+        guard rows > 0, knee.y >= 0, let context = CGContext(data: nil, width: 1, height: rows, bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
               let ramp = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
-                                    colors: [CGColor(gray: 0.04, alpha: alpha), CGColor(gray: 0.04, alpha: alpha), CGColor(gray: 0.04, alpha: 0)] as CFArray,
-                                    locations: [0, bottom / frame.height, 1]) else { return nil }
+                                    colors: [CGColor(gray: 0.04, alpha: alpha), CGColor(gray: 0.04, alpha: knee.alpha), CGColor(gray: 0.04, alpha: 0)] as CFArray,
+                                    locations: [0, knee.y / frame.height, 1]) else { return nil }
         // Bitmap rows run bottom-up: the opaque end is the layer's top.
         context.drawLinearGradient(ramp, start: CGPoint(x: 0, y: CGFloat(rows)), end: .zero, options: [])
         return (context.makeImage(), frame)

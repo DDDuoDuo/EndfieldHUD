@@ -104,6 +104,8 @@ final class TerraSurface {
     private var player: (mark: CALayer, marker: CALayer, rings: [CAShapeLayer])?
     private var dots: [UUID: (mark: CALayer, marker: CALayer, cleared: Bool)] = [:]
     private var shownDots: Set<UUID> = []
+    /// What covers the names (surface px): the header band and a pick banner (`updateCover`).
+    private var covers: [CGRect] = []
     /// The dots whose pulse ring loops now.
     private var pulsingDots: Set<UUID> = []
     private var blocks: [Int: Block] = [:]
@@ -238,9 +240,14 @@ final class TerraSurface {
         updateLabels()
     }
 
-    /// The header veil, as `WorldMapSurface.setHeaderScrim` draws it.
-    func setHeaderScrim(_ image: CGImage?, frame: CGRect) {
-        HUDMotion.perform { scrim.frame = frame; scrim.contents = image; scrim.isHidden = image == nil }
+    /// The header veil (`WorldMapSurface.headerScrim`'s image, at Terra's
+    /// strength), over the labels and pins as the demo's horizon covers its
+    /// marks. `covering` holds the header band and a pick banner (surface
+    /// px): a name they cover fades out (`updateCover`), so none reads
+    /// through the header or the banner.
+    func setHeaderScrim(_ image: CGImage?, frame: CGRect, covering: [CGRect]) {
+        covers = covering
+        HUDMotion.perform { scrim.frame = frame; scrim.contents = image; scrim.isHidden = image == nil; updateCover() }
     }
 
     /// Starts the one-time data load before input is enabled. Shown again
@@ -262,7 +269,7 @@ final class TerraSurface {
         guard !isActive else { return }
         isActive = true
         painter.activate()
-        HUDMotion.perform { updatePulses(); renderLabels() }
+        HUDMotion.perform { updatePulses(); renderLabels(); updateCover() }
         refreshBlocks()
     }
 
@@ -377,6 +384,8 @@ final class TerraSurface {
     func install(_ data: TerraSurfaceData, relief image: CGImage?) {
         self.data = data
         reliefImage = image
+        // The names are built and covered for the camera the map opens at.
+        camera = TerraProjection.constrained(camera, bounds: data.bounds)
         HUDMotion.perform {
             world.bounds = CGRect(origin: .zero, size: data.map.worldSize)
             relief.frame = world.bounds
@@ -385,7 +394,6 @@ final class TerraSurface {
             places.frame = world.bounds
             buildNames(data)
         }
-        camera = TerraProjection.constrained(camera, bounds: data.bounds)
         applyCamera(animated: false, interacting: false)
         onData?(data)
         painter.invalidate()
@@ -501,7 +509,7 @@ final class TerraSurface {
     /// Labels and blocks for the camera at rest (the outline raster follows
     /// through the painter's own settle).
     private func settleMarks() {
-        HUDMotion.perform { renderLabels() }
+        HUDMotion.perform { renderLabels(); updateCover() }
         refreshBlocks()
     }
 
@@ -643,11 +651,12 @@ final class TerraSurface {
     func screen(_ world: CGPoint) -> CGPoint { TerraProjection.screen(world, camera: camera) }
 
     /// The sector a surface point belongs to: a label first (so the
-    /// highlight never drops over a name), then the country around the cell.
+    /// highlight never drops over a name; one the header or a pick banner
+    /// covers is skipped), then the country around the cell.
     func sector(at point: CGPoint) -> Int? {
         guard let data, point.x.isFinite, point.y.isFinite else { return nil }
         var best: (sector: Int, distance: CGFloat)?
-        for label in labels {
+        for label in labels where !label.isCovered {
             let box = labelBox(label)
             guard box.contains(point) else { continue }
             let distance = abs(point.x - box.midX) + abs(point.y - box.maxY)
@@ -655,6 +664,72 @@ final class TerraSurface {
         }
         if let best { return best.sector }
         return world(at: point).flatMap { data.hover.sector(at: $0) }
+    }
+
+    /// The shown dot under a surface point: within `WorldMapSurface.pinHitRadius`
+    /// at the dots' pin scale and their anchor's depth scale, so the hit circle
+    /// matches the drawn pin. Only the hovered sector's few dots are shown.
+    /// Hover keeps the dot's sector there, and a press on it does nothing in
+    /// the world view, as the demo's dots above its hit layer do.
+    func shownDot(at point: CGPoint) -> Dot? {
+        guard !shownDots.isEmpty else { return nil }
+        var best: (dot: Dot, distance: CGFloat)?
+        for dot in model.dots where shownDots.contains(dot.id) {
+            let pin = pinCircle(dot)
+            let distance = hypot(point.x - pin.centre.x, point.y - pin.centre.y)
+            if distance <= pin.radius, distance < best?.distance ?? .infinity { best = (dot, distance) }
+        }
+        return best?.dot
+    }
+
+    /// A dot's pin on the surface: its centre and its hit radius at its anchor's depth scale.
+    private func pinCircle(_ dot: Dot) -> (centre: CGPoint, radius: CGFloat) {
+        let projected = TerraProjection.surface(fromGround: TerraProjection.ground(dot.point, camera: camera))
+        return (projected.point, WorldMapSurface.pinHitRadius(dot.cleared ? .green : .yellow) * Metric.pinScale * projected.depthScale)
+    }
+
+    /// Fades out the names the header or a pick banner covers: a label whose
+    /// name line, or a ground name whose projected text, reaches above a
+    /// cover's bottom within its x range, so no name is cut by a cover's
+    /// edge. The assignment dots simply draw over the names, as in the demo.
+    /// Runs once per change (a settle, the labels' look, the names, the
+    /// header), never per camera frame: a gesture or a fly-to keeps what was
+    /// faded until it settles. Names just built take it at once (`animated`).
+    private func updateCover(animated: Bool = true) {
+        for label in labels {
+            let shown = labelPlacement(label), line = label.text.lineFrame
+            let name = CGRect(x: shown.box.minX + line.minX * shown.scale, y: shown.box.minY + line.minY * shown.scale,
+                              width: line.width * shown.scale, height: line.height * shown.scale)
+            label.isCovered = isCovered(name)
+            setCovered(label.mark, label.isCovered, animated: animated)
+        }
+        for place in geographyLabels {
+            // The name lies on the tilted ground: its box on the surface bounds its four corners.
+            let frame = place.text.frame
+            let corners = [CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.minY),
+                           CGPoint(x: frame.minX, y: frame.maxY), CGPoint(x: frame.maxX, y: frame.maxY)]
+                .map { TerraProjection.screen($0, camera: camera) }
+            let xs = corners.map(\.x), ys = corners.map(\.y)
+            let name = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+            setCovered(place.text, isCovered(name), animated: animated)
+        }
+    }
+
+    /// A cover hides a name whose top lies above its bottom within its x
+    /// range (the header band reaches the surface's top; a banner sits just under it).
+    private func isCovered(_ name: CGRect) -> Bool {
+        covers.contains { name.minY < $0.maxY && name.minX < $0.maxX && $0.minX < name.maxX }
+    }
+
+    private func setCovered(_ item: CALayer, _ covered: Bool, animated: Bool) {
+        let opacity: Float = covered ? 0 : 1
+        guard item.opacity != opacity else { return }
+        if animated {
+            HUDMotion.animate(item, "opacity", to: opacity, duration: HUDDuration.hover, env: env, key: "terra.cover")
+        } else {
+            item.removeAnimation(forKey: "terra.cover")
+            HUDMotion.perform { item.opacity = opacity }
+        }
     }
 
     /// A label's rect on the surface (upright, so its anchor's depth scale applies).
@@ -680,7 +755,7 @@ final class TerraSurface {
     func hover(at point: CGPoint?) {
         pointer = point
         guard !isFlying, drag?.moved != true else { return }
-        setHovered(point.flatMap { sector(at: $0) })
+        setHovered(point.flatMap { shownDot(at: $0)?.sector ?? sector(at: $0) })
     }
 
     /// Only the dots of the sectors left and entered change.
@@ -693,9 +768,10 @@ final class TerraSurface {
         onHover?(sector)
     }
 
-    /// Accessibility and the canvas: each sector's name and its label's rect.
+    /// Accessibility and the canvas: each sector's name and its label's rect,
+    /// leaving out the names the header or a pick banner covers.
     var sectorLabels: [(sector: Int, name: String, rect: CGRect)] {
-        labels.filter { !$0.isCity }.map { ($0.sector, $0.name, labelBox($0)) }
+        labels.filter { !$0.isCity && !$0.isCovered }.map { ($0.sector, $0.name, labelBox($0)) }
     }
 
     // MARK: Outline raster
@@ -873,6 +949,8 @@ final class TerraSurface {
         var state: State?
         /// The magnification its text was last drawn at (0: not yet).
         var magnification: CGFloat = 0
+        /// The header or a pick banner covers it: faded out and not hit-tested (`updateCover`).
+        var isCovered = false
 
         init(sector: Int, isCity: Bool, point: CGPoint, name: String, tag: String, sea: Bool, env: HUDDesignEnvironment) {
             self.sector = sector; self.isCity = isCity; self.point = point; self.name = name
@@ -894,6 +972,8 @@ final class TerraSurface {
         namesLanguage = L10n.resolvedLanguage
         buildLabels(data)
         buildPlaces(data)
+        // Fresh names show nothing yet: what a cover hides is hidden at once.
+        updateCover(animated: false)
     }
 
     private func buildLabels(_ data: TerraSurfaceData) {
@@ -921,6 +1001,8 @@ final class TerraSurface {
         typealias L = MapOperationMetric.Label
         let ds = Metric.demoScale
         var changed = false
+        // Labels just built are covered by `buildNames`, once the ground's names exist too.
+        let built = labels.contains { $0.state == nil }
         for label in labels {
             let sector = data.map.sectors[label.sector]
             let held = model.isHeld(label.sector), pickable = model.isPickable(label.sector)
@@ -952,7 +1034,7 @@ final class TerraSurface {
             } else if let chip = label.status { chip.layer.removeFromSuperlayer(); label.status = nil }
             layout(label, nameSize: size, large: large)
         }
-        if changed { HUDMotion.perform { renderLabels() } }
+        if changed { HUDMotion.perform { renderLabels(); if !built { updateCover() } } }
     }
 
     private func layout(_ label: Label, nameSize: CGFloat, large: Bool) {
@@ -1249,6 +1331,7 @@ final class TerraSurface {
 
     var outlineFrameForVerification: TerraOutlineFrame? { outlineFrame }
     var labelsForVerification: [Label] { labels }
+    var placeLayersForVerification: [HUDTextLayer] { geographyLabels.map(\.text) }
     var dotLayersForVerification: [UUID: CALayer] { dots.mapValues(\.mark) }
     var playerForVerification: CALayer? { player?.mark }
     var blockSectorsForVerification: Set<Int> { Set(blocks.keys) }
