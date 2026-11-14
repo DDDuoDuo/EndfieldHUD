@@ -46,12 +46,14 @@ enum HUDMotion {
         CATransaction.begin(); CATransaction.setDisableActions(true); changes(); CATransaction.commit()
     }
 
-    /// Moves `keyPath` to `value`, animating from what is on screen now.
+    /// Moves `keyPath` to `value`, animating from what is on screen now:
+    /// `shown` when the caller knows it (such as the model value of a layer
+    /// with no animation on that key), which skips reading the presentation layer.
     static func animate(_ layer: CALayer, _ keyPath: String, to value: Any?, duration: CFTimeInterval,
                         timing: CAMediaTimingFunction = HUDEasing.standard, delay: CFTimeInterval = 0,
-                        env: HUDDesignEnvironment, key: String? = nil) {
+                        env: HUDDesignEnvironment, key: String? = nil, shown: Any? = nil) {
         let key = key ?? "hud." + keyPath
-        let from = (layer.presentation() ?? layer).value(forKeyPath: keyPath)
+        let from = shown ?? (layer.presentation() ?? layer).value(forKeyPath: keyPath)
         perform { layer.setValue(value, forKeyPath: keyPath) }
         layer.removeAnimation(forKey: key)
         guard !env.reducesMotion, duration > 0, layer.superlayer != nil || layer.presentation() != nil else { return }

@@ -81,13 +81,14 @@ enum TerraProjection {
     }
 
     /// Ground px relative to the perspective origin → surface px relative to
-    /// it: the pivot's offset, the tilt, then the perspective.
-    static var groundToSurface: CATransform3D {
+    /// it: the pivot's offset, the tilt, then the perspective. Built once (the
+    /// tilt and the disc are fixed): every projection of a camera event goes through it.
+    static let groundToSurface: CATransform3D = {
         let pivot = CGPoint(x: tiltOrigin.x - perspectiveOrigin.x, y: tiltOrigin.y - perspectiveOrigin.y)
         return CATransform3DConcat(CATransform3DConcat(CATransform3DConcat(
             CATransform3DMakeTranslation(-pivot.x, -pivot.y, 0), tiltTransform),
             CATransform3DMakeTranslation(pivot.x, pivot.y, 0)), perspective)
-    }
+    }()
 
     /// Surface px of a ground point, and the perspective magnification there
     /// (NaN behind the eye).

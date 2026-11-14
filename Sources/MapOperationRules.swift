@@ -145,8 +145,11 @@ extension MapOperationMetric {
         static let sectorZoom: ClosedRange<CGFloat> = 0.7...1.5
         /// A reopened map shows its home sector's centre at this zoom.
         static let homeZoom: CGFloat = 1
-        /// A fly-to's mark scales are sampled this many steps along its zoom.
+        /// A fly-to is sampled this many steps along its path, for the marks'
+        /// scales and the names' cover; a name's crossing of a cover's edge
+        /// is then found by halving its step `flightCrossingHalvings` times.
         static let flightScaleSteps = 6
+        static let flightCrossingHalvings = 8
     }
 
     /// Nation, city and geography labels (demo px at their zoom-1 size).
