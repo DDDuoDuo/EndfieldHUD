@@ -72,8 +72,9 @@ bool NativeWatchAppearance::update(const WatchContentCatalog::Actions&actions,co
   }else if(const auto snapshot=e.originalImageKey.empty()?nullptr:e.originalImages->acquire(e.originalImageKey,e.originalImageRevision)){
    // AppShortcutArtwork.image(for: .original, original:) trimmed
    // (HUDSourceDesktopIconLayout.image, by the App shortcuts area): the exact
-   // published snapshot placed by its pixels (content events only).
-   content=i.templates.localOriginalIcon(e.originalImageKey,e.originalImageRevision,s.binding.surfaceID,modules::desktopIconGlyphFrame(snapshot->width(),snapshot->height()));images=e.originalImages.get();++i.stats.iconsCompiled;++i.stats.originalImages;
+   // published snapshot placed by its pixels and their painted share
+   // (content events only).
+   content=i.templates.localOriginalIcon(e.originalImageKey,e.originalImageRevision,s.binding.surfaceID,modules::desktopIconGlyphFrame(snapshot->width(),snapshot->height(),modules::desktopIconCoverage(snapshot->premultipliedBGRA(),4,3)));images=e.originalImages.get();++i.stats.iconsCompiled;++i.stats.originalImages;
   }else{
    // A retired or evicted snapshot paints the source grid (Mac: a nil icon)
    // instead of failing the frame; its owner rebinds a new revision.

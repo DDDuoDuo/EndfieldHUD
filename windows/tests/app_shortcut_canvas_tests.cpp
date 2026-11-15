@@ -77,9 +77,11 @@ std::unique_ptr<n::NativeAppShortcutAssets> assets(const char* root) { return st
 
 // --- Artwork and icon layout ----------------------------------------------------------------
 void layoutRules() {
-    // HUDSourceDesktopIconLayout.glyphSize (:11-16).
-    check(near(m::desktopIconGlyphFrame(96, 96), {4.5, 4.5, 23, 23}) && near(m::desktopIconGlyphFrame(60, 40), {2, 32. / 2 - 28. * 40 / 60 / 2, 28, 28. * 40 / 60})
-          && near(m::desktopIconGlyphFrame(0, 5), {3, 3, 26, 26}), "Glyphs share a 23 x 23 area, never past 28 (:11-21)");
+    // HUDSourceDesktopIconLayout.glyphSize: sparse ink grows, dense ink shrinks, never past 28.
+    check(m::desktopIconGlyphFrame(40, 40, .25).width > m::desktopIconGlyphFrame(40, 40, .56).width
+          && m::desktopIconGlyphFrame(40, 40, 1).width < m::desktopIconGlyphFrame(40, 40, .56).width
+          && near(m::desktopIconGlyphFrame(40, 40, .01), {2, 2, 28, 28}), "Painted share sizes the glyph, capped at 28");
+    check(near(m::desktopIconCoverage(std::vector<std::uint8_t>{0, 0, 0, 255, 0, 0, 0, 0}, 4, 3), .5), "Coverage is the mean alpha");
     std::vector<std::uint8_t> icon(96 * 96 * 4, 0);
     check(!m::trimDesktopIcon(96, 96, icon), "A transparent icon trims to nothing (the Mac keeps the source)");
     for (unsigned y = 30; y < 40; ++y) for (unsigned x = 10; x < 15; ++x) icon[(y * 96 + x) * 4 + 3] = 9;
@@ -106,13 +108,23 @@ void artworkOracle(const Json& data, const m::AppShortcutArtwork& art, const cha
             check(art.title(ours.id, language) == mac["titles"][std::string(tag)].string(), "Preset title " + ours.id + " in " + std::string(tag));
         const auto png = ehud::data::detail::readFile(std::filesystem::path(root) / ours.file, 256 * 1024);
         check(png && endfield::core::packet::sha256({reinterpret_cast<const std::uint8_t*>(png->data()), png->size()}) == ours.sha256, "Preset PNG " + ours.id + " is pinned");
-        // placedImage (:180-186): the trimmed raster's glyphFrame in the 30-point box.
-        const auto g = m::desktopIconGlyphFrame(ours.width, ours.height);
-        check(near(ours.frame, {5 + g.x * 30 / 32, 5 + g.y * 30 / 32, g.width * 30 / 32, g.height * 30 / 32}, 1e-6), "Preset " + ours.id + " frame = glyphFrame x 30/32");
     }
     for (const auto& row : data["glyphFrames"].array()) {
         const auto& s = row["size"].array();
-        check(near(m::desktopIconGlyphFrame(s[0].number(), s[1].number()), rectOf(row["glyph"]), 1e-6), "glyphFrame matches the Mac");
+        check(near(m::desktopIconGlyphFrame(s[0].number(), s[1].number(), row["coverage"].number()), rectOf(row["glyph"]), 1e-6), "glyphFrame matches the Mac");
+    }
+    // glyphFrame(image): the Mac measures coverage on a 64 x 64 resample, Windows
+    // takes the exact mean alpha (coverageIcon in tools/app_shortcut_reference.swift).
+    for (const auto& row : data["measuredGlyphFrames"].array()) {
+        const auto kind = row["kind"].string();
+        const unsigned width = unsigned(row["size"].array()[0].integer()), height = unsigned(row["size"].array()[1].integer());
+        std::vector<std::uint8_t> pixels(std::size_t(width) * height * 4, 255);
+        for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
+            const double dx = x + .5 - width / 2., dy = y + .5 - height / 2., distance = std::sqrt(dx * dx + dy * dy);
+            pixels[(std::size_t(y) * width + x) * 4 + 3] = kind == "triangle" ? (x * height <= y * width ? 255 : 0)
+                : kind == "ring" ? (distance >= 30 && distance <= 44 ? 255 : 0) : kind == "faint" ? 64 : 255;
+        }
+        check(near(m::desktopIconGlyphFrame(width, height, m::desktopIconCoverage(pixels, 4, 3)), rectOf(row["glyph"]), .1), "Measured glyphFrame of the " + kind + " sample matches the Mac's");
     }
     // HUDSourceDesktopIconLayout.image and AppShortcutCanvas.averageColor of the shared synthetic icon.
     std::vector<std::uint8_t> icon(96 * 96 * 4, 0);
@@ -585,7 +597,7 @@ int main(int argc, char** argv) {
         canvasRules(packaged->artwork());
         reorderRules(packaged->artwork());
         lateIcons(packaged->artwork());
-        if (const auto data = loadOracle(argv[1], {"states"}, {"text", "layerDefaults", "presets", "glyphFrames", "trim"})) {
+        if (const auto data = loadOracle(argv[1], {"states"}, {"text", "layerDefaults", "presets", "glyphFrames", "measuredGlyphFrames", "trim"})) {
             artworkOracle(*data, packaged->artwork(), argv[2]);
             Oracle oracle(*data);
             canvasOracle(oracle, packaged->artwork());

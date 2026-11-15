@@ -34,18 +34,38 @@
 
 namespace endfield::modules {
 // HUDSourceDesktopIconLayout.box / glyphFrame: every desktop button icon is
-// drawn in a 32-point box with the bounding area of a 23 x 23 square (never
-// past 28 x 28), centred; a non-positive or non-finite size is 26 x 26.
+// drawn in a 32-point box, centred and sized by its visible ink. The bounding
+// area is that of a 23 x 23 square scaled by (0.56 / coverage)^(1/4), where
+// coverage is the painted share of the bounds (0.56, the module artwork's
+// median, when nothing is painted), and no side passes 28. A non-positive or
+// non-finite size is 26 x 26.
 // Inline (header only): the native side list (native/watch_appearance.cpp)
 // places a trimmed application icon with it without linking this library.
 inline constexpr double desktopIconBox = 32;
-inline core::Rect desktopIconGlyphFrame(double width, double height) noexcept {
+inline constexpr double desktopIconMaximumSide = 28;
+inline constexpr double desktopIconSquareSide = 23;
+inline constexpr double desktopIconReferenceCoverage = 0.56;
+inline core::Rect desktopIconGlyphFrame(double width, double height, double coverage) noexcept {
     double w = 26, h = 26;
     if (width > 0 && height > 0 && std::isfinite(width) && std::isfinite(height)) {
-        const double scale = std::min(28 / std::max(width, height), 23 / std::sqrt(width * height));
+        const double painted = coverage > 0 && std::isfinite(coverage) ? std::min(1.0, coverage) : desktopIconReferenceCoverage;
+        const double optical = desktopIconSquareSide * std::sqrt(std::sqrt(desktopIconReferenceCoverage / painted));
+        const double scale = std::min(desktopIconMaximumSide / std::max(width, height), optical / std::sqrt(width * height));
         w = width * scale; h = height * scale;
     }
     return {(desktopIconBox - w) / 2, (desktopIconBox - h) / 2, w, h};
+}
+// HUDSourceDesktopIconLayout.coverage of a raster: the mean alpha (0...1) of
+// its pixels, `stride` bytes apart with alpha at `alphaOffset`. The Mac draws
+// the image stretched into a 64 x 64 alpha grid with high-quality
+// interpolation and averages that; the exact mean differs from it only by the
+// grid's resampling and rounding.
+inline double desktopIconCoverage(std::span<const std::uint8_t> pixels, std::size_t stride, std::size_t alphaOffset) noexcept {
+    if (stride == 0 || alphaOffset >= stride || pixels.size() < stride) return 0;
+    const std::size_t count = pixels.size() / stride;
+    std::uint64_t painted = 0;
+    for (std::size_t i = 0; i < count; ++i) painted += pixels[i * stride + alphaOffset];
+    return double(painted) / (double(count) * 255);
 }
 
 // HUDSourceDesktopIconLayout.image: a 96 x 96 straight-RGBA icon cropped to

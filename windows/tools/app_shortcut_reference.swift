@@ -42,6 +42,27 @@ private func patternIcon() -> CGImage {
                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider, decode: nil, shouldInterpolate: true,
                    intent: .defaultIntent)!
 }
+/// The deterministic straight-alpha coverage samples the Windows suite generates too
+/// (white; alpha 255 inside the shape, else 0, or `flat` everywhere).
+private func coverageIcon(_ kind: String, width: Int, height: Int) -> CGImage {
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    for y in 0..<height { for x in 0..<width {
+        let i = (y * width + x) * 4
+        let dx = Double(x) + 0.5 - Double(width) / 2, dy = Double(y) + 0.5 - Double(height) / 2
+        let distance = (dx * dx + dy * dy).squareRoot()
+        let alpha: UInt8 = switch kind {
+        case "triangle": x * height <= y * width ? 255 : 0
+        case "ring": distance >= 30 && distance <= 44 ? 255 : 0
+        case "faint": 64
+        default: 255
+        }
+        bytes[i] = 255; bytes[i + 1] = 255; bytes[i + 2] = 255; bytes[i + 3] = alpha
+    } }
+    let provider = CGDataProvider(data: Data(bytes) as CFData)!
+    return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider, decode: nil, shouldInterpolate: true,
+                   intent: .defaultIntent)!
+}
 private func application(_ root: URL, _ name: String, identifier: String) throws -> URL {
     let app = root.appendingPathComponent(name + ".app", isDirectory: true)
     let macos = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
@@ -90,9 +111,15 @@ private func application(_ root: URL, _ name: String, identifier: String) throws
         payload["presets"] = presets
 
         // MARK: Icon layout (HUDSourceDesktopIconLayout)
-        payload["glyphFrames"] = [[96, 96], [60, 40], [40, 60], [12, 8], [1, 50], [30, 30], [76, 50]].map { size -> [String: Any] in
-            let s = CGSize(width: size[0], height: size[1])
-            return ["size": size, "glyph": rect(HUDSourceDesktopIconLayout.glyphFrame(s))]
+        let coverages: [CGFloat] = [0.56, 1, 0.25, 0.9, 0, 2]
+        payload["glyphFrames"] = [[96, 96], [60, 40], [40, 60], [12, 8], [1, 50], [30, 30], [76, 50], [0, 5]].flatMap { size in
+            coverages.map { coverage -> [String: Any] in
+                let s = CGSize(width: size[0], height: size[1])
+                return ["size": size, "coverage": coverage, "glyph": rect(HUDSourceDesktopIconLayout.glyphFrame(s, coverage: coverage))]
+            }
+        }
+        payload["measuredGlyphFrames"] = [("triangle", 80, 60), ("ring", 90, 90), ("faint", 40, 40), ("dense", 50, 70)].map { kind, width, height -> [String: Any] in
+            ["kind": kind, "size": [width, height], "glyph": rect(HUDSourceDesktopIconLayout.glyphFrame(coverageIcon(kind, width: width, height: height)))]
         }
         let bitmap = CGContext(data: nil, width: 12, height: 8, bitsPerComponent: 8, bytesPerRow: 48, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

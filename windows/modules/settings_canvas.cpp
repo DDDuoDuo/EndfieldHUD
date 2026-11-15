@@ -1,5 +1,6 @@
 // Sources/HUDSettingsCanvas.swift, statement by statement (line numbers cite it).
 #include "modules/settings_canvas.hpp"
+#include "modules/app_shortcut_artwork.hpp"
 #include "modules/module_titles.hpp"
 #include <algorithm>
 #include <cmath>
@@ -59,22 +60,27 @@ std::pair<std::string, std::string> hostAndPath(std::string_view url) {
     const auto slash = url.find('/');
     return {std::string(url.substr(0, slash)), slash == std::string_view::npos ? std::string() : std::string(url.substr(slash))};
 }
-// HUDNavigationEntry.glyphLayer (HUDNavigation.swift:1186-1201): the right-hand
-// list's glyph as one `side`-px node in ink white .12. The list's 32 px source
-// tree (resources/watch-appearance) holds the visible form: a game icon raster
-// (the trimmed artwork, drawn aspect-fit into the whole side and tinted
-// source-in) or a vector already fitted to the 32 px box (scaled by side / 32).
+// HUDNavigationEntry.glyphLayer (HUDNavigation.swift:1328-1346): the right-hand
+// list's glyph as one `side`-px node in ink white .12, at its desktop size
+// scaled from the 32 px icon box to `side`. The list's 32 px source tree
+// (resources/watch-appearance) holds the visible form: a game icon raster (the
+// trimmed artwork at its glyph frame, drawn aspect-fit and tinted source-in)
+// or a vector already fitted to the box.
 std::optional<Json> glyphNode(const std::string& id, const Json& tree, double side) {
     const d::Color ink{.12, .12, .12, 1}; // NSColor(white: 0.12, alpha: 1)
     if (!tree["children"].isArray()) return std::nullopt;
+    const double k = side / desktopIconBox;
     for (const auto& child : tree["children"].array()) {
         if (child["hidden"].isBool() && child["hidden"].boolean()) continue;
         const auto& contents = child["contents"];
-        if (contents.isObject() && contents["asset"].isString() && contents["sha256"].isString())
-            return d::image(id, {0, 0, side, side}, {d::ImageSource::Kind::asset, contents["asset"].string(), contents["sha256"].string(), 0}, "resizeAspect", ink);
+        const auto& frame = child["frame"];
+        if (contents.isObject() && contents["asset"].isString() && contents["sha256"].isString() && frame.isArray() && frame.array().size() == 4) {
+            const auto& f = frame.array();
+            return d::image(id, {f[0].number() * k, f[1].number() * k, f[2].number() * k, f[3].number() * k},
+                            {d::ImageSource::Kind::asset, contents["asset"].string(), contents["sha256"].string(), 0}, "resizeAspect", ink);
+        }
         const auto& shape = child["shape"];
         if (!shape.isObject() || !shape["path"].isArray()) continue;
-        const double k = side / 32;
         d::PathBuilder path;
         for (const auto& command : shape["path"].array()) {
             std::vector<d::Point> points;

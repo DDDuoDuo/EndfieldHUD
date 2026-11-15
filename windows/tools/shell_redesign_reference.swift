@@ -157,7 +157,7 @@ import QuartzCore
                                CGSize(width: 81, height: 77), CGSize(width: 1, height: 1), CGSize(width: 0, height: 10), CGSize(width: 12, height: 0)]
         return ["box": Double(HUDSourceDesktopIconLayout.box),
                 "glyphs": sizes.map { s -> [String: Any] in
-                    ["size": [Double(s.width), Double(s.height)], "glyph": rect(HUDSourceDesktopIconLayout.glyphFrame(s))] },
+                    ["size": [Double(s.width), Double(s.height)], "glyph": rect(HUDSourceDesktopIconLayout.glyphFrame(s, coverage: HUDSourceDesktopIconLayout.referenceCoverage))] },
                 "leftIconSide": HUDSourceWatchView.desktopLeftIconSide, "leftIconGap": HUDSourceWatchView.desktopLeftIconGap]
     }
 

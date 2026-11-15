@@ -16,7 +16,7 @@ public:
     explicit NativeAppShortcutAssets(std::filesystem::path root);
     const std::filesystem::path&root()const noexcept{return root_;}
     const modules::AppShortcutArtwork&artwork()const noexcept{return artwork_;}
-    static constexpr std::string_view artworkSHA256="b0e37c9015c9ba59f504c1bcf7db9f5298137c563ca5aff53890239e32bd5cba";
+    static constexpr std::string_view artworkSHA256="93365f8dbc40aab87a6585de2a4a807833a7b272793bad7e3fbdb97be7699c6e";
 private:
     std::filesystem::path root_;modules::AppShortcutArtwork artwork_;
 };
