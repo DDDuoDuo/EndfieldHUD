@@ -810,7 +810,7 @@ public:
     }
     ClipboardWriteResult write(HWND owner, std::span<const ClipboardFormatWrite> formats) override {
         ClipboardWriteResult result;
-        struct Prepared { std::array<HGLOBAL, 8> memory{}; ~Prepared() { for (const auto m : memory) if (m) GlobalFree(m); } } prepared;
+        struct Prepared { std::array<HGLOBAL, maximum_formats> memory{}; ~Prepared() { for (const auto m : memory) if (m) GlobalFree(m); } } prepared;
         if (formats.size() > prepared.memory.size()) { result.prepared = false; result.status = E_INVALIDARG; return result; }
         for (std::size_t n = 0; n < formats.size(); ++n) {
             const auto& format = formats[n];
@@ -1255,6 +1255,10 @@ public:
     }
     // ClipboardStore.copy(id:to:): one item, text as the string; a link as
     // the URL type plus the original string; files; the original image bytes.
+    // A PNG or TIFF image also goes on as CF_DIBV5 and CF_DIB: Windows makes
+    // no DIB from "PNG" or CF_TIFF, and most apps read only DIBs (macOS
+    // converts the Mac's PNG/TIFF for other apps itself). A DIB capture stays
+    // one format, since Windows makes the other DIB and CF_BITMAP from it
     HRESULT copy_clipboard_item(std::uint64_t id) {
         if (!owner_thread()) return RPC_E_WRONG_THREAD;
         if (!board || !route) return E_UNEXPECTED;
@@ -1262,7 +1266,9 @@ public:
         if (!item) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         const auto& payload = item->payload;
         std::vector<std::uint8_t> primary, secondary;
+        std::optional<ClipboardImageDIBs> dibs;
         std::array<ClipboardFormatWrite, 4> writes{};
+        static_assert(std::tuple_size_v<decltype(writes)> <= ClipboardBackend::maximum_formats);
         std::size_t count{};
         if (payload.kind == ClipboardKind::text) {
             primary = utf16_terminated(payload.text);
@@ -1287,6 +1293,13 @@ public:
                 payload.image_format == ClipboardImageFormat::dib ? CF_DIB : payload.image_format==ClipboardImageFormat::tiff?CF_TIFF:png_format;
             if (!format) return E_UNEXPECTED;
             writes[count++] = {format, payload.image_bytes()};
+            // Optional: if they cannot be made (too large, undecodable, out of
+            // memory) the copy is the original alone, as before
+            if ((format == png_format || format == CF_TIFF) && payload.decodedImage) {
+                const auto encoded = payload.decodedImage->encoded; // its own reference to the bytes
+                dibs = clipboardImageDIBs(encoded, ClipboardHistory::maximum_image_bytes);
+                if (dibs) { writes[count++] = {CF_DIBV5, dibs->v5, false}; writes[count++] = {CF_DIB, dibs->info, false}; }
+            }
         }
         // Optional metadata: the owner marker (no self-capture) and the copy
         // drop effect for files. The content succeeds independently of them;

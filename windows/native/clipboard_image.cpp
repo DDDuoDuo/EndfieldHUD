@@ -121,31 +121,68 @@ unsigned orientation(const ClipboardEncodedImage&i){const Bytes b=*i.bytes;if(i.
 // Select the first source color context without making a second image buffer.
 // WIC's color transform performs profile conversion lazily at thumbnail size.
 ComPtr<IWICColorContext> sourceColor(IWICImagingFactory*factory,IWICBitmapFrameDecode*frame){UINT count{};const auto status=frame->GetColorContexts(0,nullptr,&count);if(status==WINCODEC_ERR_UNSUPPORTEDOPERATION||status==E_NOTIMPL)return {};checked(status);if(!count)return {};ComPtr<IWICColorContext>context;checked(factory->CreateColorContext(&context));IWICColorContext*raw=context.Get();checked(frame->GetColorContexts(1,&raw,&count));WICColorContextType type{};checked(context->GetType(&type));if(type==WICColorContextUninitialized)return {};if(type==WICColorContextExifColorSpace){UINT space{};checked(context->GetExifColorSpace(&space));if(space!=1&&space!=2)return {};}if(type==WICColorContextProfile){UINT size{};checked(context->GetProfileBytes(0,nullptr,&size));if(size>ClipboardHistory::maximum_image_bytes)throw DecodeError{ClipboardImageError::unsupportedProfile,E_INVALIDARG};}return context;}
-ClipboardImageResult wic(const ClipboardEncodedImage&input){
+// The payload's first frame, checked the same way for the thumbnail and the
+// copy-back DIBs
+struct Frame {ComPtr<IWICImagingFactory>factory;ComPtr<IWICBitmapFrameDecode>frame;UINT width{},height{};};
+Frame openFrame(const ClipboardEncodedImage&input){
     const Bytes bytes=*input.bytes;const bool dib=input.format==ClipboardEncodedFormat::dib||input.format==ClipboardEncodedFormat::dibV5;
-    if(input.format==ClipboardEncodedFormat::png&&(!ClipboardHistory::valid_image(ClipboardImageFormat::png,bytes)||!pngCRC(bytes)))return {{},ClipboardImageError::invalidPayload,0};
+    if(input.format==ClipboardEncodedFormat::png&&(!ClipboardHistory::valid_image(ClipboardImageFormat::png,bytes)||!pngCRC(bytes)))throw DecodeError{ClipboardImageError::invalidPayload,S_OK};
     // A packed DIB may name an external ICC file; clipboard decoding must never
     // follow that filename. Embedded profiles remain supported by WIC.
-    if(dib&&le32(bytes,0)>=108&&le32(bytes,56)==0x4c494e4bu)return {{},ClipboardImageError::unsupportedProfile,0};
-    Apartment apartment;ComPtr<IWICImagingFactory>factory;checked(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));
+    if(dib&&le32(bytes,0)>=108&&le32(bytes,56)==0x4c494e4bu)throw DecodeError{ClipboardImageError::unsupportedProfile,S_OK};
+    Frame f;checked(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&f.factory)));
     ComPtr<IStream>stream;stream.Attach(new EncodedStream(input.bytes,dib,dib?dibPixelOffset(bytes):0));ComPtr<IWICBitmapDecoder>decoder;
     const auto decoderClass=dib?CLSID_WICBmpDecoder:input.format==ClipboardEncodedFormat::png?CLSID_WICPngDecoder:CLSID_WICTiffDecoder;
     checked(CoCreateInstance(decoderClass,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&decoder)));checked(decoder->Initialize(stream.Get(),WICDecodeMetadataCacheOnDemand));UINT count{};checked(decoder->GetFrameCount(&count));if(!count)throw DecodeError{ClipboardImageError::decode,WINCODEC_ERR_FRAMEMISSING};
-    ComPtr<IWICBitmapFrameDecode>frame;checked(decoder->GetFrame(0,&frame));UINT width{},height{};checked(frame->GetSize(&width,&height));if(!ClipboardHistory::valid_image_metadata(width,height,bytes.size()))throw DecodeError{ClipboardImageError::dimensions,E_INVALIDARG};
+    checked(decoder->GetFrame(0,&f.frame));checked(f.frame->GetSize(&f.width,&f.height));if(!ClipboardHistory::valid_image_metadata(f.width,f.height,bytes.size()))throw DecodeError{ClipboardImageError::dimensions,E_INVALIDARG};
+    return f;
+}
+// `source` (the frame, or a scaler on it, at its final size) upright and in
+// sRGB as `format`. Keep the codec transform lazy until the caller's single
+// CopyPixels. WIC itself can allocate codec-private working memory; this is
+// not a promise of a hard process-RSS cap for arbitrary compressed input.
+ComPtr<IWICBitmapSource> uprightSRGB(const Frame&f,ComPtr<IWICBitmapSource>source,unsigned rotation,const GUID&format){
+    {ComPtr<IWICBitmapSource>upright;checked(orientWICSource(f.factory.Get(),source.Get(),rotation,&upright));source=upright;}
+    const auto color=sourceColor(f.factory.Get(),f.frame.Get());ComPtr<IWICColorTransform>colorTransform;ComPtr<IWICColorContext>srgb;if(color){checked(f.factory->CreateColorContext(&srgb));checked(srgb->InitializeFromExifColorSpace(1));checked(f.factory->CreateColorTransformer(&colorTransform));checked(colorTransform->Initialize(source.Get(),color.Get(),srgb.Get(),format));source=colorTransform;}
+    ComPtr<IWICFormatConverter>converter;checked(f.factory->CreateFormatConverter(&converter));checked(converter->Initialize(source.Get(),format,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));
+    return converter;
+}
+// Bytes per pixel of the frame's own format: what orientWICSource decodes a
+// turned image into before the conversion
+std::uint64_t frameBytesPerPixel(const Frame&f){
+    WICPixelFormatGUID format{};checked(f.frame->GetPixelFormat(&format));ComPtr<IWICComponentInfo>component;checked(f.factory->CreateComponentInfo(format,&component));
+    ComPtr<IWICPixelFormatInfo>info;checked(component.As(&info));UINT bits{};checked(info->GetBitsPerPixel(&bits));return (std::uint64_t(bits)+7)/8;
+}
+ClipboardImageResult wic(const ClipboardEncodedImage&input){
+    Apartment apartment;const auto f=openFrame(input);const auto width=f.width,height=f.height;
     const double scale=std::min(1.,96./double(std::max(width,height)));UINT tw=std::max(1u,static_cast<UINT>(std::floor(width*scale+.5))),th=std::max(1u,static_cast<UINT>(std::floor(height*scale+.5)));
-    ComPtr<IWICBitmapSource>source=frame;ComPtr<IWICBitmapScaler>scaler;if(width!=tw||height!=th){checked(factory->CreateBitmapScaler(&scaler));checked(scaler->Initialize(source.Get(),tw,th,WICBitmapInterpolationModeFant));source=scaler;}
-    const auto rotation=orientation(input);{ComPtr<IWICBitmapSource>upright;checked(orientWICSource(factory.Get(),source.Get(),rotation,&upright));source=upright;}if(rotation>=5)std::swap(tw,th);
-    // Keep the codec transform lazy until the bounded final CopyPixels. WIC
-    // itself can allocate codec-private working memory; this is not a promise
-    // of a hard process-RSS cap for arbitrary compressed input.
-    const auto color=sourceColor(factory.Get(),frame.Get());ComPtr<IWICColorTransform>colorTransform;ComPtr<IWICColorContext>srgb;if(color){checked(factory->CreateColorContext(&srgb));checked(srgb->InitializeFromExifColorSpace(1));checked(factory->CreateColorTransformer(&colorTransform));checked(colorTransform->Initialize(source.Get(),color.Get(),srgb.Get(),GUID_WICPixelFormat32bppRGBA));source=colorTransform;}
-    ComPtr<IWICFormatConverter>converter;checked(factory->CreateFormatConverter(&converter));checked(converter->Initialize(source.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));
+    ComPtr<IWICBitmapSource>source=f.frame;ComPtr<IWICBitmapScaler>scaler;if(width!=tw||height!=th){checked(f.factory->CreateBitmapScaler(&scaler));checked(scaler->Initialize(source.Get(),tw,th,WICBitmapInterpolationModeFant));source=scaler;}
+    const auto rotation=orientation(input);const auto converted=uprightSRGB(f,source,rotation,GUID_WICPixelFormat32bppRGBA);if(rotation>=5)std::swap(tw,th);
     auto thumbnail=std::make_shared<ClipboardImageThumbnail>();thumbnail->encoded=input;thumbnail->sourceWidth=width;thumbnail->sourceHeight=height;thumbnail->width=tw;thumbnail->height=th;thumbnail->rgba.resize(std::size_t(tw)*th*4);
-    checked(converter->CopyPixels(nullptr,tw*4,static_cast<UINT>(thumbnail->rgba.size()),thumbnail->rgba.data()));return {std::move(thumbnail),ClipboardImageError::none,0};
+    checked(converted->CopyPixels(nullptr,tw*4,static_cast<UINT>(thumbnail->rgba.size()),thumbnail->rgba.data()));return {std::move(thumbnail),ClipboardImageError::none,0};
+}
+ClipboardImageDIBs dibs(const ClipboardEncodedImage&input,std::size_t maximumBytes){
+    Apartment apartment;const auto f=openFrame(input);UINT w=f.width,h=f.height;const auto rotation=orientation(input);
+    const auto pixels=std::uint64_t(w)*h;const auto turned=wicOrientationTransform(rotation)!=WICBitmapTransformRotate0;
+    if(pixels*4>maximumBytes||(turned&&pixels*frameBytesPerPixel(f)>maximumBytes))throw DecodeError{ClipboardImageError::dimensions,E_INVALIDARG};
+    const auto converted=uprightSRGB(f,f.frame,rotation,GUID_WICPixelFormat32bppBGRA);if(rotation>=5)std::swap(w,h);
+    const std::size_t stride=std::size_t(w)*4,size=stride*h;
+    BITMAPV5HEADER v5{};v5.bV5Size=sizeof v5;v5.bV5Width=LONG(w);v5.bV5Height=LONG(h);v5.bV5Planes=1;v5.bV5BitCount=32;v5.bV5Compression=BI_BITFIELDS;v5.bV5SizeImage=DWORD(size);
+    v5.bV5RedMask=0x00ff0000u;v5.bV5GreenMask=0x0000ff00u;v5.bV5BlueMask=0x000000ffu;v5.bV5AlphaMask=0xff000000u;v5.bV5CSType=LCS_sRGB;v5.bV5Intent=LCS_GM_IMAGES;
+    BITMAPINFOHEADER info{};info.biSize=sizeof info;info.biWidth=LONG(w);info.biHeight=LONG(h);info.biPlanes=1;info.biBitCount=32;info.biCompression=BI_RGB;info.biSizeImage=DWORD(size);
+    ClipboardImageDIBs out;out.v5.resize(sizeof v5+size);std::memcpy(out.v5.data(),&v5,sizeof v5);auto*bits=out.v5.data()+sizeof v5;
+    // One CopyPixels of the whole image (a turned source is read once), then
+    // the rows in place bottom-up, which DIB readers expect
+    checked(converted->CopyPixels(nullptr,static_cast<UINT>(stride),static_cast<UINT>(size),bits));
+    for(std::size_t top=0,bottom=h?h-1:0;top<bottom;++top,--bottom)std::swap_ranges(bits+top*stride,bits+(top+1)*stride,bits+bottom*stride);
+    out.info.resize(sizeof info+size);std::memcpy(out.info.data(),&info,sizeof info);std::memcpy(out.info.data()+sizeof info,bits,size);
+    return out;
 }
 }
 ClipboardImageResult decodeClipboardImage(const ClipboardEncodedImage&i){if(!validClipboardEncodedImage(i))return {{},ClipboardImageError::invalidPayload,0};try{return wic(i);}catch(const DecodeError&e){return {{},e.kind,static_cast<std::int32_t>(e.code)};}}
+std::optional<ClipboardImageDIBs> clipboardImageDIBs(const ClipboardEncodedImage&i,std::size_t maximumBytes){if(!validClipboardEncodedImage(i))return std::nullopt;try{return dibs(i,maximumBytes);}catch(const DecodeError&){return std::nullopt;}catch(const std::bad_alloc&){return std::nullopt;}}
 }
 #else
-namespace endfield::native {ClipboardImageResult decodeClipboardImage(const ClipboardEncodedImage&i){return {{},validClipboardEncodedImage(i)?ClipboardImageError::unavailable:ClipboardImageError::invalidPayload,0};}}
+namespace endfield::native {ClipboardImageResult decodeClipboardImage(const ClipboardEncodedImage&i){return {{},validClipboardEncodedImage(i)?ClipboardImageError::unavailable:ClipboardImageError::invalidPayload,0};}
+std::optional<ClipboardImageDIBs> clipboardImageDIBs(const ClipboardEncodedImage&,std::size_t){return std::nullopt;}}
 #endif

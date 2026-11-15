@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -38,6 +39,17 @@ bool clipboardEncodedImageTooLarge(const ClipboardEncodedImage&) noexcept;
 // PNG/TIFF/BMP codecs. On other platforms returns unavailable. Input/output are
 // independently owned; callbacks/controllers/windows are never passed to WIC.
 ClipboardImageResult decodeClipboardImage(const ClipboardEncodedImage&);
+// Full-size, upright, sRGB packed DIBs of a history image, for copying it
+// back to apps that read only CF_DIBV5/CF_DIB (Windows never makes them from
+// "PNG" or CF_TIFF). v5: BITMAPV5HEADER, 32bpp BI_BITFIELDS BGRA with straight
+// alpha, LCS_sRGB. info: BITMAPINFOHEADER, 32bpp BI_RGB, the same pixels. Both
+// bottom-up. None when the image's pixels (or a turned image's decoded source)
+// exceed maximumBytes (copy-back passes ClipboardHistory::maximum_image_bytes,
+// the clipboard reader's own bound), or it does not decode; on other
+// platforms always none
+// Runs synchronously on the caller's thread (an explicit copy)
+struct ClipboardImageDIBs { std::vector<std::uint8_t> v5,info; };
+std::optional<ClipboardImageDIBs> clipboardImageDIBs(const ClipboardEncodedImage&,std::size_t maximumBytes);
 
 // Borrow one application UtilityExecutor. No thread, timer, service or pixel
 // cache is created. The executor MUST outlive this object. Public calls belong

@@ -313,6 +313,14 @@ void services(){
     check(front().kind!=ClipboardKind::image,"The interrupted image never enters history while suspended");
     services.set_clipboard_suspended(false);drain();
     check(front().kind==ClipboardKind::image&&front().image_format==ClipboardImageFormat::png&&services.clipboard_status()==S_OK,"Resuming reads the interrupted image again");
+    // A PNG goes back as itself plus CF_DIBV5 and CF_DIB for apps that read only DIBs
+    {const auto imageID=services.clipboard().items().front().id;const auto&thumb=front().decodedImage->rgba;
+     check(services.copy_clipboard_item(imageID)==S_OK&&board->written.back()==std::vector<UINT>{pngFormat,CF_DIBV5,CF_DIB,owner},"A PNG image is written back as PNG, CF_DIBV5 and CF_DIB");
+     check(board->content[pngFormat]==png(),"The PNG bytes go back unchanged");
+     const auto&v5=board->content[CF_DIBV5];const auto&info=board->content[CF_DIB];
+     check(ClipboardHistory::valid_image(ClipboardImageFormat::dib_v5,v5)&&ClipboardHistory::valid_image(ClipboardImageFormat::dib,info),"Both DIBs pass the clipboard reader's own checks");
+     check(v5.size()==124+4&&info.size()==40+4&&v5[124]==thumb[2]&&v5[125]==thumb[1]&&v5[126]==thumb[0]&&v5[127]==thumb[3]&&std::equal(info.begin()+40,info.end(),v5.begin()+124),"The DIB pixel is the image's pixel as BGRA");
+     const auto afterImage=board->opens;change();check(board->opens==afterImage&&services.clipboard().items().front().id==imageID,"The image copy-back is not captured again");}
 
     // Explicit URL type (Mac .URL before .string) and link copy-back.
     board->copy({{url,wide(u"https://例子.com/路径")},{CF_UNICODETEXT,wide(u"例子 link")}});change();

@@ -53,7 +53,24 @@ void rotatedThumbnail(){
     check(seconds<5,"A sideways photo's thumbnail decodes without decoding the image again per turned row");
     check(endfield::tests::rotatedPhotoUpright(result.thumbnail->rgba.data(),result.thumbnail->width,result.thumbnail->height,0,2),"eXIf orientation 6 puts the photo's left (red) half on top");
 }
-void nativeTests(){rotatedThumbnail();
+// Copy-back DIBs: what an app that reads only CF_DIBV5/CF_DIB gets for a
+// history image captured as PNG or TIFF
+void copyBackDIBs(){
+    const auto u32=[](const Bytes&b,std::size_t p){return std::uint32_t(b[p])|std::uint32_t(b[p+1])<<8|std::uint32_t(b[p+2])<<16|std::uint32_t(b[p+3])<<24;};
+    const auto dibs=n::clipboardImageDIBs(image(png(2,1)),n::ClipboardHistory::maximum_image_bytes);check(dibs.has_value(),"A PNG history image makes copy-back DIBs");
+    const auto&v5=dibs->v5;check(v5.size()==124+8&&u32(v5,0)==124&&u32(v5,4)==2&&u32(v5,8)==1&&u32(v5,16)==3,"CF_DIBV5 is a 2x1 bottom-up 32bpp BI_BITFIELDS image");
+    check(u32(v5,40)==0x00ff0000u&&u32(v5,44)==0x0000ff00u&&u32(v5,48)==0x000000ffu&&u32(v5,52)==0xff000000u&&u32(v5,56)==0x73524742u,"CF_DIBV5 names BGRA masks with alpha and sRGB");
+    check(Bytes(v5.begin()+124,v5.end())==Bytes{10,20,240,255,10,20,240,128},"CF_DIBV5 keeps the PNG's colour and straight alpha");
+    const auto&info=dibs->info;check(info.size()==40+8&&u32(info,0)==40&&u32(info,16)==0&&Bytes(info.begin()+40,info.end())==Bytes(v5.begin()+124,v5.end()),"CF_DIB is the same pixels behind a 32bpp BI_RGB header");
+    check(n::ClipboardHistory::valid_image(n::ClipboardImageFormat::dib_v5,v5)&&n::ClipboardHistory::valid_image(n::ClipboardImageFormat::dib,info),"Both DIBs pass the clipboard reader's own checks");
+    const auto back=n::decodeClipboardImage(image(v5,n::ClipboardEncodedFormat::dibV5));check(back.thumbnail&&back.thumbnail->rgba==Bytes{240,20,10,255,240,20,10,128},"The CF_DIBV5 reads back as the PNG, alpha included");
+    const auto turned=n::clipboardImageDIBs(image(tiff(6),n::ClipboardEncodedFormat::tiff),n::ClipboardHistory::maximum_image_bytes);
+    check(turned&&u32(turned->v5,4)==1&&u32(turned->v5,8)==2,"A turned TIFF goes on upright");
+    check(Bytes(turned->v5.begin()+124,turned->v5.end())==Bytes{240,20,10,255,10,20,240,255},"Its rows are stored bottom-up: the blue bottom first, the red top last");
+    check(!n::clipboardImageDIBs(image(png(2,1)),7),"An image over the byte bound makes no DIBs");
+    auto corrupt=png();corrupt.back()^=1;check(!n::clipboardImageDIBs(image(std::move(corrupt)),n::ClipboardHistory::maximum_image_bytes),"A PNG that fails its CRC makes no DIBs");
+}
+void nativeTests(){rotatedThumbnail();copyBackDIBs();
     const auto input=image(png());const auto result=n::decodeClipboardImage(input);check(result.thumbnail&&result.error==n::ClipboardImageError::none,"Microsoft WIC actually decodes owned PNG");const auto&t=*result.thumbnail;check(t.width==2&&t.height==1&&t.rgba[0]==240&&t.rgba[3]==255&&t.rgba[7]==128,"PNG color and straight alpha survive bounded decode");check(t.encoded.bytes==input.bytes,"WIC holds unchanged encoded copyback reference");
     const auto scaled=n::decodeClipboardImage(image(png(200,50)));check(scaled.thumbnail&&scaled.thumbnail->sourceWidth==200&&scaled.thumbnail->sourceHeight==50&&scaled.thumbnail->width==96&&scaled.thumbnail->height==24&&scaled.thumbnail->rgba.size()==96*24*4,"Original dimensions preserved while only96px pixels allocated");
     auto corrupt=*input.bytes;corrupt[corrupt.size()-1]^=1;check(!n::decodeClipboardImage(image(std::move(corrupt))).thumbnail,"PNG CRC corruption rejected, not just structurally accepted");// Original ClipboardStore ImageIO options recover these two malformed

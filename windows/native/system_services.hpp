@@ -277,6 +277,7 @@ struct ClipboardWriteResult {
 };
 class ClipboardBackend {
 public:
+    static constexpr std::size_t maximum_formats = 8; // formats one write() can set
     virtual ~ClipboardBackend() = default;
     virtual UINT register_format(const wchar_t* name) = 0; // RegisterClipboardFormatW; 0 on failure
     virtual bool listen(HWND owner) = 0;                    // AddClipboardFormatListener
