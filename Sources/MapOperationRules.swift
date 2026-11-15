@@ -100,11 +100,18 @@ enum MapOperationMetric {
         return min(maximumEnlargement, max(1, (enlargementReferenceCells / CGFloat(max(1, sector.cellCount))).squareRoot()))
     }
 
+    /// Points per world unit when a box of world units (an enlarged sector,
+    /// with its operations in the country view) is fitted into the country view.
+    static func countryViewScale(fitting size: CGSize) -> CGFloat {
+        let fit = countryViewFit
+        let width = size.width + countryViewMargin, height = size.height + countryViewMargin
+        return min(countryViewScale.upperBound, max(countryViewScale.lowerBound, min(fit.width / width, fit.height / height)))
+    }
+
     /// Points per world unit when the enlarged sector is fitted into the country view.
     static func countryViewScale(of sector: TerraSector) -> CGFloat {
-        let factor = enlargement(of: sector), fit = countryViewFit
-        let width = sector.bounds.width * factor + countryViewMargin, height = sector.bounds.height * factor + countryViewMargin
-        return min(countryViewScale.upperBound, max(countryViewScale.lowerBound, min(fit.width / width, fit.height / height)))
+        let factor = enlargement(of: sector)
+        return countryViewScale(fitting: CGSize(width: sector.bounds.width * factor, height: sector.bounds.height * factor))
     }
 
     /// `operationSpacing` in world units for operations of this sector.
@@ -150,6 +157,8 @@ extension MapOperationMetric {
         /// is then found by halving its step `flightCrossingHalvings` times.
         static let flightScaleSteps = 6
         static let flightCrossingHalvings = 8
+        /// A tilt share this close to another is the same tilt (read back from a transform).
+        static let tiltTolerance: CGFloat = 0.001
     }
 
     /// Nation, city and geography labels (demo px at their zoom-1 size).
@@ -284,6 +293,350 @@ extension MapOperationMetric {
     static let headerVeilShoulderRise: CGFloat = 35
     static let headerVeilFeather: CGFloat = 142
 
+    /// The clouds over locked land (DESIGN §5; the demo's `cloudField` and
+    /// `renderFog`), on the prepared fog grid (`TerraFogNoise`). Cell sizes
+    /// are in cell radii (half-sizes of the squares stamped for each cell),
+    /// blur sizes in grid px; densities, noise and alpha are shares of 1.
+    enum Fog {
+        /// The sea and the map's margin: a light haze of the same cloud.
+        static let baseDensity: Float = 88.0 / 255
+        /// A cell that is not cleared stamps full cloud; a held sector's cell
+        /// and cleared wild ground clear wider squares.
+        static let lockedSquare: CGFloat = 0.95
+        static let heldSquare: CGFloat = 2.3
+        static let wildSquare: CGFloat = 1.25
+        /// The field is stamped at half the grid's resolution, blurred
+        /// (Gaussian, sigma `cloudBlur` grid px, `blurReach` sigmas each side),
+        /// then warped up to the grid.
+        static let fieldReduction = 2
+        static let cloudBlur: Float = 5.5
+        static let blurReach: Float = 3
+        /// The warp's bilinear read stays this far inside the half field's last pixel.
+        static let warpEdgeGuard: Float = 1.001
+        /// Noise planes are bytes centred on this share.
+        static let noiseCentre: Float = 0.5
+        /// Cloud alpha: a smooth step over `threshold` of the density plus the
+        /// coarse and fine noise, weighted `edgeBase` plus `edgeWeight` of the
+        /// edge factor (1 at half density, falling by `edgeGain` per share
+        /// away from it), so the lumps are strongest at the cloud's edge.
+        static let threshold: ClosedRange<Float> = 0.26...0.74
+        static let noiseWeight: Float = 0.5
+        static let fineWeight: Float = 0.55
+        static let edgeBase: Float = 0.25
+        static let edgeWeight: Float = 0.75
+        static let edgeGain: Float = 1.6
+        /// Pixels under this alpha stay clear.
+        static let alphaFloor: Float = 0.004
+        /// The dissolve: a pixel's share of the change runs
+        /// `progress * dissolveSpeed - delay * delayWeight`, smoothed, so the
+        /// cloud edges erode in lumps over `MapOperationDuration.fogDissolve`.
+        static let dissolveSpeed: Float = 1.7
+        static let delayWeight: Float = 0.7
+        /// A pixel whose density moved by more than this many levels changed.
+        static let changeThreshold = 1
+        /// Changed pixels are gathered on tiles this many grid px wide; each
+        /// group of touching tiles gives one rectangle, `dissolveMargin` px
+        /// wider on every side. Rectangles whose union is at most
+        /// `mergeSlack` times their own areas are joined, and no more than
+        /// `maximumDissolveRects` are kept.
+        static let dissolveTile = 16
+        static let dissolveMargin = 2
+        static let mergeSlack: CGFloat = 1.5
+        static let maximumDissolveRects = 4
+        /// Mask images per dissolve (one more than this, from start to end),
+        /// which Core Animation cross-fades between.
+        static let dissolveFrames = 12
+        /// The disk cache of the built field (`TerraFogCache`).
+        static let cacheMaximumBytes = 1024 * 1024
+    }
+
+    /// The country view (DESIGN §2 item 2; the demo's `enterNation`,
+    /// `clampCam`, `drawMist` and its coordinate tag), in world units unless stated.
+    enum CountryView {
+        /// The camera's centre stays within the enlarged sector's box and this margin.
+        static let panMargin: CGFloat = 260
+        /// Leaving flies out to the sector's centre at this zoom, tilted again.
+        static let leaveZoom: CGFloat = 0.8
+        /// Each operation spot of the country's assignments joins the framed box with this margin.
+        static let spotMargin: CGFloat = 10
+        /// The framed box's centre moves this many demo px down at the landing zoom.
+        static let framingDrop: CGFloat = 10
+        /// The mist's clearing: computed over the enlarged sector's box with
+        /// `mistBoxMargin` and `mistClearing` enlarged cell radii around it; each
+        /// cell clears a hexagon of `mistClearing` cell radii, enlarged with the
+        /// country, and Aegir its oval at the hexagon scale `seaMistScale`.
+        static let mistBoxMargin: CGFloat = 120
+        static let mistClearing: CGFloat = 2.8
+        static let seaMistScale: CGFloat = 1.5
+        /// The coordinate tag stands this many cell widths from the centroid,
+        /// enlarged with the country (`TerraProjection.coordinateSpot`), and
+        /// draws over the resting pins, under a hovered one (`coordinateDepth`).
+        static let coordinateOffset = CGVector(dx: 1.5, dy: -1)
+        static let coordinateDepth: CGFloat = 0.5
+        /// Its target ring and dot, the ring's line, the plate's offset from the
+        /// target's centre and the plate's height (demo px).
+        static let targetSize: CGFloat = 18
+        static let targetDot: CGFloat = 6
+        static let targetLine: CGFloat = 1
+        static let tagOffset = CGPoint(x: 14, y: -9)
+        static let tagHeight: CGFloat = 15
+        /// The tag's year: this plus the cycle; its code is the sector's code
+        /// followed by `codeSuffix` (the demo's `YAN0000`).
+        static let yearBase = 1095
+        static let codeSuffix = "0000"
+        /// Countries whose art (mist, slab, decoration) is kept painted.
+        static let cachedCountries = 2
+        /// Dragged pins and operation tags stay in the clearing around the
+        /// country (the demo's `inSector`): a land sector holds a point within
+        /// `dragReach` cell radii of one of its cells, Aegir one inside its oval
+        /// grown by `seaDragMargin`. A push past it slides along the edge,
+        /// found in `dragHalvings` halvings (the demo's `markDrag`).
+        static let dragReach: CGFloat = 2.6
+        static let seaDragMargin: CGFloat = 28
+        static let dragHalvings = 10
+        /// A hovered pin grows to `pinHoverScale`, its plate moves
+        /// `pinLabelNudge` demo px right, and it draws over the other pins
+        /// (`pinHoverDepth`, as the Earth map's selected pin).
+        static let pinHoverScale: CGFloat = 1.28
+        static let pinLabelNudge: CGFloat = 5
+        static let pinHoverDepth: CGFloat = 1
+    }
+
+    /// An assignment pin's label plate (demo px; the demo's `.dot .lb`): it
+    /// starts at `offset` from the pin, `height` tall: the code on its chip
+    /// (`codePadding` either side), the title and the percent `gap` apart
+    /// with `trailing` after them, and a hard shadow `shadow` down-left.
+    enum PinPlate {
+        static let offset = CGPoint(x: 16, y: -11)
+        static let height: CGFloat = 22
+        static let codePadding: CGFloat = 6
+        static let gap: CGFloat = 6
+        static let trailing: CGFloat = 8
+        static let textSize: CGFloat = 11
+        static let shadow = CGSize(width: -2, height: 2)
+        /// Plates and operation tags' pictures land at most this many bytes
+        /// per run-loop turn: a window's commit prepares new images at about
+        /// 0.8 MB per ms on the main thread (measured), so a turn stays near 1 ms.
+        static let landingBytes = 768 * 1024
+    }
+
+    /// An operation tag (demo px from the operation's point; the demo's
+    /// `.nd` and `hexBadge`): the cap pill with its glow, the lead line, and
+    /// the tag (the band over the plate) standing on `origin`, its bottom-left
+    /// corner, about which it scales from `restScale` to `hoverScale`.
+    enum Tag {
+        static let pill = CGRect(x: -3, y: -14, width: 6, height: 13)
+        /// The pill's glow (the demo's box-shadow blur), its gradient's stops
+        /// across it, and its hop on hover in the country levels (`pillHop`
+        /// up, highest at `pillHopPeak` of the hop's time).
+        static let pillGlow: CGFloat = 8
+        static let pillStops: [CGFloat] = [0, 0.35, 0.65, 1]
+        static let pillHop: CGFloat = 5
+        static let pillHopPeak = 0.4
+        static let lead = [CGPoint(x: 0, y: -14), CGPoint(x: 8, y: -22), CGPoint(x: 22, y: -22)]
+        static let leadWidth: CGFloat = 1
+        static let origin = CGPoint(x: 19, y: -25)
+        static let restScale: CGFloat = 0.86
+        static let hoverScale: CGFloat = 0.94
+        /// The band (its text `bandTextSize`, tracked, starting `bandInset` in).
+        static let bandHeight: CGFloat = 9
+        static let bandTextSize: CGFloat = 6
+        static let bandTracking: CGFloat = 0.1
+        static let bandInset: CGFloat = 26
+        /// The plate: the code at `codeSize` between the two insets, a fine
+        /// dot texture (`dotRadius` every `dotPitch`) and a soft shadow
+        /// `shadowDrop` down with a `shadowBlur` blur.
+        static let plateHeight: CGFloat = 26
+        static let codeSize: CGFloat = 16
+        static let plateInsets = (leading: CGFloat(27), trailing: CGFloat(10))
+        static let dotPitch: CGFloat = 3
+        static let dotRadius: CGFloat = 1
+        static let shadowDrop: CGFloat = 4
+        static let shadowBlur: CGFloat = 10
+        /// The hex badge, drawn in its `badgeBox` and shown `badgeSize` with
+        /// its left edge `badgeLeft` from the plate's, centred on it: the
+        /// outline (`badgeRing`, or `badgeFineRing` on the theme colour's
+        /// gradient), the progress hexagon filled from the bottom, the
+        /// overdue mark and the on-time glyph.
+        static let badgeBox = CGSize(width: 44, height: 50)
+        static let badgeSize = CGSize(width: 26, height: 30)
+        static let badgeLeft: CGFloat = -7
+        static let badgeOutline = [CGPoint(x: 22, y: 2), CGPoint(x: 41, y: 13), CGPoint(x: 41, y: 37), CGPoint(x: 22, y: 48),
+                                   CGPoint(x: 3, y: 37), CGPoint(x: 3, y: 13)]
+        static let badgeInner = [CGPoint(x: 22, y: 9), CGPoint(x: 35, y: 16.5), CGPoint(x: 35, y: 33.5), CGPoint(x: 22, y: 41),
+                                 CGPoint(x: 9, y: 33.5), CGPoint(x: 9, y: 16.5)]
+        static let badgeGlyph = [[CGPoint(x: 22, y: 12), CGPoint(x: 26, y: 19), CGPoint(x: 18, y: 19)],
+                                 [CGPoint(x: 14, y: 24), CGPoint(x: 18, y: 31), CGPoint(x: 10, y: 31)],
+                                 [CGPoint(x: 30, y: 24), CGPoint(x: 34, y: 31), CGPoint(x: 26, y: 31)]]
+        static let badgeStem = CGRect(x: 21, y: 21, width: 2, height: 16)
+        static let badgeRing: CGFloat = 3
+        static let badgeFineRing: CGFloat = 1.5
+        static let badgeInnerRing: CGFloat = 1
+        static let badgeMarkSize: CGFloat = 20
+    }
+
+    /// The mist around the open country (the demo's `mistPx`), on the fog
+    /// grid: the clearing's field is blurred (Gaussian, sigma `blur` grid px)
+    /// and warped as the clouds are; alpha is a smooth step over `threshold`
+    /// of the field plus the weighted noise, at most `maximumAlpha`. Over the
+    /// last `reliefEdgeBand` world units inside the relief's edge it thickens
+    /// to full and stays full beyond, so the edge never shows through it.
+    enum Mist {
+        static let blur: Float = 12
+        static let threshold: ClosedRange<Float> = 0.16...0.9
+        static let noiseWeight: Float = 0.3
+        static let fineWeight: Float = 0.34
+        static let maximumAlpha: Float = 0.95
+        static let reliefEdgeBand: CGFloat = 48
+    }
+
+    /// The country view's slab (DESIGN §5; the demo's `drawSlab`), in world
+    /// units before the enlargement, which divides them, so they keep their
+    /// size on the enlarged slab.
+    enum Slab {
+        /// The gradient fill is dropped this far under the border, its shadow twice as far.
+        static let drop: CGFloat = 5
+        /// The light bevel under the border: its offset and line.
+        static let bevelOffset: CGFloat = 1.9
+        static let bevelWidth: CGFloat = 1.3
+        /// The border: the nation colour mixed toward white by `edgeTints.side`
+        /// on the left and right edges and `edgeTints.lower` on the lower ones,
+        /// and darkened to `edgeShade` on the upper ones.
+        static let edgeWidth: CGFloat = 2.2
+        static let edgeTints = (side: CGFloat(0.08), lower: CGFloat(0.22))
+        static let edgeShade: CGFloat = 0.78
+        /// The relief texture: the sector's box with `reliefPadding` around it,
+        /// in grey, darkened by `reliefFloor` levels and scaled by `reliefGain`
+        /// (the demo's build step), screened over the fill at `reliefAlpha`.
+        static let reliefPadding: CGFloat = 6
+        static let reliefFloor: Float = 60
+        static let reliefGain: Float = 0.3
+        static let reliefAlpha: CGFloat = 0.45
+        /// Aegir: the bevel ring's offset and the oval's tint.
+        static let seaBevelOffset: CGFloat = 1.8
+        static let seaEdgeTint: CGFloat = 0.2
+    }
+
+    /// The country view's decoration (DESIGN §2 item 2; the demo's
+    /// `drawDeco`), in demo px at the country's zoom unless a share. The
+    /// random draws follow the demo's order, so each country's layout matches it.
+    enum Decoration {
+        /// The image reaches `padding` (or `paddingShare` of the box's longer
+        /// side) beyond the box at the sides, `topShare` of it above and below.
+        static let padding: CGFloat = 330
+        static let paddingShare: CGFloat = 0.9
+        static let topShare: CGFloat = 0.75
+        /// The faint dot grid, fading out from `fadeInner` of the box's half
+        /// size to the image's half size.
+        static let dotPitch: CGFloat = 11
+        static let dotSize: CGFloat = 1.2
+        static let fadeInner: CGFloat = 0.6
+        /// The two long lines, as shares of the padding from the box's corners
+        /// (start x, start y, end x, end y), and the ring `ringGap` outside the box.
+        static let firstLine: [CGFloat] = [0.7, 0.3, 0.5, 0.4]
+        static let secondLine: [CGFloat] = [0.6, 0.4, 0.4, 0.5]
+        static let ringGap: CGFloat = 70
+        /// The node network: `nodeCount` plus up to `nodeExtra` square nodes of
+        /// `nodeSize`, each `nodeReach` (plus up to `nodeReachRandom`) beyond
+        /// the box, their angles jittered by `nodeJitter` radians; the loop
+        /// skips the line after the node at `loopGapShare` of them.
+        static let nodeCount = 6
+        static let nodeExtra = 2
+        static let nodeSize: CGFloat = 10
+        static let nodeOutline: CGFloat = 0.9
+        static let nodeReach = CGSize(width: 48, height: 40)
+        static let nodeReachRandom = CGSize(width: 26, height: 22)
+        static let nodeJitter: CGFloat = 0.35
+        static let loopGapShare: CGFloat = 0.6
+        static let loopWidth: CGFloat = 0.8
+        /// The node icon: three bars and a stem (half size, bar height, the middle bar's offset, the lower bar's offset).
+        static let iconHalf: CGFloat = 2.6
+        static let iconBar: CGFloat = 1.1
+        static let iconMiddle: CGFloat = 0.55
+        static let iconLower: CGFloat = 1.5
+        /// Node codes: the sector's code, a separator and a number in `codeNumbers`, beside the node.
+        static let codeSize: CGFloat = 6.5
+        static let codeOffsets = (right: CGFloat(8), left: CGFloat(-34))
+        static let codeNumbers = 100..<1000
+        static let codeSeparator = "~"
+        /// Short connectors from border corners to small nodes.
+        static let connectorCount = 4
+        static let connectorLength: CGFloat = 26
+        static let connectorRandom: CGFloat = 30
+        static let connectorWidth: CGFloat = 0.9
+        /// The dot matrix: columns, rows, pitch, dot radius, the share left out,
+        /// and its spot (shares of the padding left of the box and of the box's height above its bottom).
+        static let matrixColumns = 8
+        static let matrixRows = 6
+        static let matrixPitch: CGFloat = 10
+        static let matrixDot: CGFloat = 1.3
+        static let matrixGaps = 0.12
+        static let matrixSpot = CGPoint(x: 0.5, y: 0.25)
+        /// The mosaics: a walk of `length` steps on a grid of `tile`,
+        /// `heights` tiles high plus 0 to `heightSpread - 1` more (two or
+        /// three), turning with chance `turnChance`; `strayShare` of the length
+        /// in tiles beside it and `looseTiles` loose ones in the rows
+        /// `looseRows` plus 0 to `looseSpread - 1`; greys wandering by
+        /// `toneStep` within `toneRange` from `toneStart`.
+        static let mosaicTurnChance = 0.3
+        static let mosaicStrayShare: CGFloat = 0.35
+        static let mosaicLooseTiles = 5
+        static let mosaicLooseRows = (above: -3, below: 4)
+        static let mosaicToneStart: CGFloat = 150
+        static let mosaicToneStep: CGFloat = 60
+        static let mosaicToneRange: ClosedRange<CGFloat> = 70...225
+        static let mosaicHeights = 2
+        static let mosaicHeightSpread = 2
+        static let mosaicLooseSpread = 2
+        /// Under the box (offset from its centre and bottom), and left of it (a share of the padding, and an offset up from its centre).
+        static let lowerMosaic = (x: CGFloat(-80), y: CGFloat(26), length: 20, tile: CGFloat(7))
+        static let leftMosaic = (padding: CGFloat(0.6), y: CGFloat(-10), length: 12, tile: CGFloat(6))
+        /// By the emblem's spot (shares of the emblem's size).
+        static let emblemMosaic = (x: CGFloat(0.05), y: CGFloat(0.86), length: 13, tile: CGFloat(7))
+        /// The hatched band over the box's upper left (a share of the padding, and its height above the box).
+        static let band = CGRect(x: 0.45, y: 26, width: 110, height: 16)
+        /// Crosses around the country, `crossReach` plus up to `crossRandom`
+        /// beyond the box's half size, squashed by `crossSquash` vertically.
+        static let crossCount = 8
+        static let crossSize: CGFloat = 14
+        static let crossReach: CGFloat = 70
+        static let crossRandom: CGFloat = 130
+        static let crossSquash: CGFloat = 0.8
+        /// The barcode: bars `barPitch` apart, 1 to `barWidths` wide, `barHeight` high, from its spot by the box's lower right.
+        static let barCount = 22
+        static let barPitch: CGFloat = 5
+        static let barWidths = 3
+        static let barHeight: CGFloat = 12
+        static let barSpot = CGPoint(x: -40, y: 46)
+        /// The authorisation key and its number (`keyDigits` digits), at `keySpot` of the padding under the box.
+        static let keySize: CGFloat = 8
+        static let keyLine: CGFloat = 11
+        static let keySpot: CGFloat = 0.55
+        static let keyDigits = 8
+        /// The emblem's spot (no emblem is drawn until D1): `emblemShare` of
+        /// the box's height within `emblemSize`, moved in by `emblemOffset` of its size from the box's upper right.
+        static let emblemSize: ClosedRange<CGFloat> = 150...260
+        static let emblemShare: CGFloat = 0.9
+        static let emblemOffset = CGPoint(x: 0.42, y: 0.22)
+        /// Striped hexagons, never overlapping (`hexGap` apart): near the
+        /// emblem (`emblemHexes`, its lower part) and around the country
+        /// (`aroundHexes`, `hexReach` plus up to `hexReachRandom` beyond the box's half size, squashed by `hexSquash`).
+        static let emblemHexes = (count: 3, tries: 20, radius: CGFloat(16), random: CGFloat(12))
+        static let emblemHexSpot = CGRect(x: 0.15, y: 0.65, width: 0.7, height: 0.35)
+        static let aroundHexes = (count: 5, tries: 30, radius: CGFloat(14), random: CGFloat(12))
+        static let hexReach: CGFloat = 20
+        static let hexReachRandom: CGFloat = 60
+        static let hexSquash: CGFloat = 0.85
+        static let hexGap: CGFloat = 6
+        static let hexOutline: CGFloat = 0.8
+        /// The white mist over the emblem's lower half: its centre and radius (shares of the emblem's size) and its stops.
+        static let puffCentre = CGPoint(x: 0.55, y: 1.02)
+        static let puffRadius: CGFloat = 0.62
+        static let puffStops: [(location: CGFloat, alpha: CGFloat)] = [(0, 0.92), (0.6, 0.55), (1, 0)]
+        /// Line widths: the long lines, the crosses and the connectors' default.
+        static let lineWidth: CGFloat = 1
+    }
+
     /// The Terra intro's loader (demo px; the loader is centred on the disc).
     /// The CRT line shows fully at `crtShowShare` of its run, then fades; the
     /// caption takes `captionShare` of the plate's width. The scan line is in
@@ -337,13 +690,23 @@ enum MapOperationDuration {
     /// The CRT line's whole run (the demo's `crt`), and one step of the loader's stripes.
     static let introCRT: TimeInterval = 0.5
     static let introStripeTravel: TimeInterval = 1
+    /// The clouds break apart over a newly held sector, or grow back for a new cycle.
+    static let fogDissolve: TimeInterval = 2
+    /// The country view: the camera flies in (and untilts) over `countryFly`;
+    /// the mist, the decoration and the light well fade over `countryFade`;
+    /// the outlines, the ground's names and the labels over `countryOutlineFade`.
+    static let countryFly: TimeInterval = 1
+    static let countryFade: TimeInterval = 0.7
+    static let countryOutlineFade: TimeInterval = 0.5
+    /// An operation tag's cap pill hops on hover in the country levels.
+    static let pillHop: TimeInterval = 0.5
 
     static func resolved(_ value: TimeInterval, reduceMotion: Bool) -> TimeInterval { reduceMotion ? 0 : value }
 }
 
 /// Terra map content colours, fixed in both themes (the map stays dark): the
 /// geography inks, the held wash and edge shadow, Aegir's sea, the pick
-/// banner's plate and the intro's lines. Nation colours come from `Terra.bin`;
+/// banner's plate, the intro's lines and the clouds. Nation colours come from `Terra.bin`;
 /// pins keep `WorldMapPinArtwork`'s colours.
 enum MapOperationPalette {
     static let landInk = HUDColor.white(0.94)
@@ -352,8 +715,6 @@ enum MapOperationPalette {
     /// A held sector's light wash (DESIGN §5: `HUDColor.white` at low alpha;
     /// the alpha brings it near the demo's grey wash on the dark relief).
     static let heldWash = HUDColor.white(0.09)
-    /// Land not held, until the clouds cover it (MAC-PLAN Phase 3).
-    static let lockedWash = HUDColor.black(0.36)
     /// The thin black line under a held sector's outline.
     static let edgeShadow = HUDColor.black(0.62)
     static let seaGlowCentre = HUDColor.rgb(0x50A0DC, 0.46)
@@ -366,4 +727,83 @@ enum MapOperationPalette {
     static let introStripes = HUDColor.white(0.85)
     static let introTicks = HUDColor.white(0.55)
     static let introScan = HUDColor.white(0.9)
+
+    /// The clouds' fixed greys, in levels of 255 (the demo's `renderFog`):
+    /// `base` plus the north-west light, the coarse and fine noise, darker by
+    /// `edgeDarken` where the cloud thins, kept within `range`; green and
+    /// blue are lifted a little, so the cloud reads cool.
+    enum Cloud {
+        static let base: Float = 200
+        static let light: Float = 290
+        static let noise: Float = 60
+        static let fine: Float = 46
+        static let edgeDarken: Float = 20
+        static let range: ClosedRange<Float> = 112...246
+        static let greenLift: Float = 1
+        static let blueLift: Float = 5
+    }
+
+    /// The light well beyond the country view's mist (the demo's `--map-well-light`).
+    static let countryWell = HUDColor.rgb(0xDFE1E3)
+
+    /// The mist's fixed greys, as `Cloud` (the demo's `mistPx`).
+    enum Mist {
+        static let base: Float = 226
+        static let light: Float = 70
+        static let noise: Float = 18
+        static let fine: Float = 20
+        static let range: ClosedRange<Float> = 186...248
+        static let greenLift: Float = 1
+        static let blueLift: Float = 3
+    }
+
+    /// The slab: its shadow, the gradient fill (black at the top to light grey
+    /// at the bottom; Aegir deep blue to light blue), and the bevel.
+    static let slabShadow = HUDColor.black(0.14)
+    static let slabFill: [(location: CGFloat, colour: CGColor)] = [
+        (0, HUDColor.rgb(0x08090A, 0.98)), (0.48, HUDColor.rgb(0x1A1B1E, 0.96)), (0.78, HUDColor.rgb(0x54565A, 0.92)), (1, HUDColor.rgb(0xC4C6CA, 0.82))
+    ]
+    static let seaSlabFill: [(location: CGFloat, colour: CGColor)] = [
+        (0, HUDColor.rgb(0x061424, 0.97)), (0.5, HUDColor.rgb(0x18385A, 0.92)), (1, HUDColor.rgb(0x96BEDC, 0.62))
+    ]
+    static let slabBevel = HUDColor.white(0.88)
+    static let seaBevel = HUDColor.white(0.85)
+
+    /// The decoration's neutral greys and whites (the demo's `drawDeco`):
+    /// its ink at the alphas it uses, the dot grid, the nodes' fill, the
+    /// hexagons, the barcode, the key, the mosaics' alpha and the puff.
+    enum Decoration {
+        static func ink(_ alpha: CGFloat) -> CGColor { HUDColor.rgb(0x5C5E62, alpha) }
+        static let faint: CGFloat = 0.26
+        static let loop: CGFloat = 0.42
+        static let link: CGFloat = 0.5
+        static let connector: CGFloat = 0.55
+        static let cross: CGFloat = 0.65
+        static let matrix: CGFloat = 0.7
+        static let nodeLine: CGFloat = 0.8
+        static let nodeInk: CGFloat = 0.85
+        static let dots = HUDColor.rgb(0x6E7074, 0.38)
+        static let nodeFill = HUDColor.rgb(0xF0F1F2, 0.95)
+        static let hexOutline = HUDColor.rgb(0x787A7E, 0.6)
+        static let barcode = HUDColor.rgb(0x323234, 0.75)
+        static let key = HUDColor.rgb(0x606266, 0.9)
+        /// A mosaic tile's grey `v` is (v, v + 2, v + 5) at `mosaicAlpha`.
+        static let mosaicLifts: (green: CGFloat, blue: CGFloat) = (2, 5)
+        static let mosaicAlpha: CGFloat = 0.82
+        static let puff = HUDColor.rgb(0xECEDEF)
+    }
+
+    /// The country view's marks: an assignment pin's label plate and its hard
+    /// shadow; an operation tag's pill highlight and shade, its plate's dot
+    /// texture and soft shadow, and the overdue badge's fill (the red's share
+    /// in black). The rest are `HUDTheme.dark` and `HUDColor` tokens.
+    enum Marks {
+        static let pinPlate = HUDColor.nearBlack.copy(alpha: 0.88)!
+        static let pinPlateShadow = HUDColor.black(0.6)
+        static let pillHighlight = HUDColor.white(0.25)
+        static let pillShade = HUDColor.black(0.35)
+        static let plateDots = HUDColor.black(0.08)
+        static let plateShadow = HUDColor.black(0.45)
+        static let overdueBadgeTint: CGFloat = 0.18
+    }
 }

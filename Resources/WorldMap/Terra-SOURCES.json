@@ -9,7 +9,9 @@
   "cell_radius": 8.623,
   "inputs": {
     "terra-cells.json": "ce9220d30a735e8ea4a873e9665cb742af7d5b358a06b56fb4c35236c363a202",
-    "terra-base.jpg": "7a2969e958ffc21059442c6e239cc6f190bd9bf2765d0306448f9a25781e0a74"
+    "terra-base.jpg": "7a2969e958ffc21059442c6e239cc6f190bd9bf2765d0306448f9a25781e0a74",
+    "fog-noise.png": "60c8f1794edce4839c8d17b0337831165f21e8655d49dfcdc7fa591b78f1033b",
+    "fog-warp.png": "1b0eb4d26af594e0d22f5eee0038f675fec5fff9ae35efecf74568dd078e8a06"
   },
   "outputs": {
     "Terra.bin": {
@@ -30,6 +32,15 @@
       "pixels": [
         606,
         800
+      ]
+    },
+    "TerraFog.bin": {
+      "bytes": 1629456,
+      "sha256": "8f148eeaa9500b12707bf148e7016c2ff1f387343e33de505785a4d3f48271ff",
+      "fog_revision": 1,
+      "grid": [
+        661,
+        816
       ]
     }
   },

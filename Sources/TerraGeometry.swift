@@ -3,9 +3,11 @@ import QuartzCore
 
 /// The Terra map's camera: the world point (`TerraMap.worldSize` units) at the
 /// disc centre and the zoom in demo px per world unit (`MapOperationMetric`).
+/// The country view looks straight down (`isFlat`); the wider map is tilted.
 struct TerraCamera: Equatable {
     var center: CGPoint
     var zoom: CGFloat
+    var isFlat = false
 
     static var overview: TerraCamera {
         TerraCamera(center: MapOperationMetric.Camera.overview, zoom: MapOperationMetric.Camera.overviewZoom)
@@ -41,11 +43,11 @@ enum TerraProjection {
         return transform
     }
 
-    /// The ground's and the marks' tilt about their anchor (the pivot).
-    static var tiltTransform: CATransform3D { CATransform3DMakeRotation(tilt, 1, 0, 0) }
-
-    /// The marks stand upright: each undoes the tilt about its own anchor.
-    static var counterTilt: CATransform3D { CATransform3DMakeRotation(-tilt, 1, 0, 0) }
+    /// The ground's and the marks' tilt about their anchor (the pivot) at
+    /// `share` of the full tilt (1 tilted, 0 the country view's flat camera,
+    /// in between while it untilts). A mark stands upright by undoing its
+    /// plane's share about its own anchor (the negative share).
+    static func tiltTransform(share: CGFloat = 1) -> CATransform3D { CATransform3DMakeRotation(tilt * share, 1, 0, 0) }
 
     /// Ground px of a world point: the camera alone.
     static func ground(_ world: CGPoint, camera: TerraCamera) -> CGPoint {
@@ -82,34 +84,39 @@ enum TerraProjection {
 
     /// Ground px relative to the perspective origin → surface px relative to
     /// it: the pivot's offset, the tilt, then the perspective. Built once (the
-    /// tilt and the disc are fixed): every projection of a camera event goes through it.
+    /// tilt and the disc are fixed): every projection of a camera event goes
+    /// through it. The country view's flat ground has no tilt, which the
+    /// perspective leaves unchanged.
     static let groundToSurface: CATransform3D = {
         let pivot = CGPoint(x: tiltOrigin.x - perspectiveOrigin.x, y: tiltOrigin.y - perspectiveOrigin.y)
         return CATransform3DConcat(CATransform3DConcat(CATransform3DConcat(
-            CATransform3DMakeTranslation(-pivot.x, -pivot.y, 0), tiltTransform),
+            CATransform3DMakeTranslation(-pivot.x, -pivot.y, 0), tiltTransform()),
             CATransform3DMakeTranslation(pivot.x, pivot.y, 0)), perspective)
     }()
+    static let flatGroundToSurface = perspective
 
     /// Surface px of a ground point, and the perspective magnification there
     /// (NaN behind the eye).
-    static func surface(fromGround point: CGPoint) -> (point: CGPoint, depthScale: CGFloat) {
+    static func surface(fromGround point: CGPoint, flat: Bool = false) -> (point: CGPoint, depthScale: CGFloat) {
         let o = perspectiveOrigin
-        guard let projected = HUDMotionMath.projection(CGPoint(x: point.x - o.x, y: point.y - o.y), through: groundToSurface),
+        guard let projected = HUDMotionMath.projection(CGPoint(x: point.x - o.x, y: point.y - o.y), through: flat ? flatGroundToSurface : groundToSurface),
               projected.w > 0 else { return (CGPoint(x: CGFloat.nan, y: .nan), 0) }
         return (CGPoint(x: o.x + projected.point.x, y: o.y + projected.point.y), 1 / projected.w)
     }
 
-    static func ground(fromSurface point: CGPoint) -> CGPoint? {
+    static func ground(fromSurface point: CGPoint, flat: Bool = false) -> CGPoint? {
         let o = perspectiveOrigin
-        return HUDMotionMath.unproject(CGPoint(x: point.x - o.x, y: point.y - o.y), through: groundToSurface)
+        return HUDMotionMath.unproject(CGPoint(x: point.x - o.x, y: point.y - o.y), through: flat ? flatGroundToSurface : groundToSurface)
             .map { CGPoint(x: $0.x + o.x, y: $0.y + o.y) }
     }
 
-    static func screen(_ world: CGPoint, camera: TerraCamera) -> CGPoint { surface(fromGround: ground(world, camera: camera)).point }
+    static func screen(_ world: CGPoint, camera: TerraCamera) -> CGPoint {
+        surface(fromGround: ground(world, camera: camera), flat: camera.isFlat).point
+    }
 
     /// The world point under a surface point, through the tilt; nil above the horizon.
     static func world(at point: CGPoint, camera: TerraCamera) -> CGPoint? {
-        ground(fromSurface: point).map { world(fromGround: $0, camera: camera) }
+        ground(fromSurface: point, flat: camera.isFlat).map { world(fromGround: $0, camera: camera) }
     }
 
     /// The world rect the disc shows (its square's corners through the tilt).
@@ -118,13 +125,52 @@ enum TerraProjection {
         return corners.compactMap { world(at: $0, camera: camera) }.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
     }
 
+    /// The open country's limits: its enlarged box, the zoom it may reach
+    /// (its landing, when that is closer than `Camera.zoomRange` allows), and
+    /// the floor the flat disc must stay on (the fog grid, which the mist covers).
+    struct CountryLimit: Equatable {
+        let box: CGRect
+        let maximumZoom: CGFloat
+        let floor: CGRect
+    }
+
+    /// The flat disc's half width in world units at `zoom` (the country view's camera).
+    static func flatDiscReach(zoom: CGFloat) -> CGFloat { MapOperationMetric.demoDisc / 2 / zoom }
+
+    /// The zoom range: the wider map's, raised to the open country's landing
+    /// (a small country lands closer than the wider map may go; the demo's
+    /// wheel drops it to the wider map's limit at the first notch). In the
+    /// country view it zooms out only until the flat disc spans its floor.
+    static func zoomRange(country: CountryLimit?) -> ClosedRange<CGFloat> {
+        let upper = max(Metric.zoomRange.upperBound, country?.maximumZoom ?? 0)
+        guard let floor = country?.floor, floor.width > 0, floor.height > 0 else { return Metric.zoomRange.lowerBound...upper }
+        let spanning = MapOperationMetric.demoDisc / min(floor.width, floor.height)
+        return min(upper, max(Metric.zoomRange.lowerBound, spanning))...upper
+    }
+
     /// Zoom within range; the centre keeps the disc over the map, so only a
     /// thin band of floor beyond `bounds` (the land and Aegir with the edge
-    /// margin) can come into view (the demo's `clampCam`).
-    static func constrained(_ camera: TerraCamera, bounds: CGRect) -> TerraCamera {
+    /// margin) can come into view (the demo's `clampCam`). In the country
+    /// view the mist hides the edge: the centre stays within the enlarged
+    /// sector's box and `CountryView.panMargin`, and the flat disc on the
+    /// country's floor, so the mist's edge never comes into view (the floor wins).
+    static func constrained(_ camera: TerraCamera, bounds: CGRect, country: CountryLimit? = nil) -> TerraCamera {
         var next = camera
         guard next.center.x.isFinite, next.center.y.isFinite, next.zoom.isFinite else { return .overview }
-        next.zoom = min(Metric.zoomRange.upperBound, max(Metric.zoomRange.lowerBound, next.zoom))
+        let range = zoomRange(country: country)
+        next.zoom = min(range.upperBound, max(range.lowerBound, next.zoom))
+        if let country {
+            let box = country.box.insetBy(dx: -MapOperationMetric.CountryView.panMargin, dy: -MapOperationMetric.CountryView.panMargin)
+            let reach = flatDiscReach(zoom: next.zoom), floor = country.floor
+            func clamp(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat, floor floorLow: CGFloat, _ floorHigh: CGFloat) -> CGFloat {
+                let kept = min(high, max(low, value))
+                guard floorLow + reach <= floorHigh - reach else { return (floorLow + floorHigh) / 2 }
+                return min(floorHigh - reach, max(floorLow + reach, kept))
+            }
+            next.center.x = clamp(next.center.x, box.minX, box.maxX, floor: floor.minX, floor.maxX)
+            next.center.y = clamp(next.center.y, box.minY, box.maxY, floor: floor.minY, floor.maxY)
+            return next
+        }
         guard !bounds.isNull, !bounds.isEmpty else { return next }
         let halfWidth = MapOperationMetric.demoDisc / 2 / next.zoom
         let halfHeight = halfWidth / max(Metric.minimumTiltCosine, cos(tilt))
@@ -135,10 +181,11 @@ enum TerraProjection {
     }
 
     /// The camera that keeps `world` under `point` at `zoom` (pan and zoom at the pointer).
-    static func camera(keeping world: CGPoint, at point: CGPoint, zoom: CGFloat) -> TerraCamera? {
-        guard let ground = ground(fromSurface: point) else { return nil }
+    static func camera(keeping world: CGPoint, at point: CGPoint, zoom: CGFloat, flat: Bool) -> TerraCamera? {
+        guard let ground = ground(fromSurface: point, flat: flat) else { return nil }
         let k = scale(zoom)
-        return TerraCamera(center: CGPoint(x: world.x - (ground.x - groundCentre.x) / k, y: world.y - (ground.y - groundCentre.y) / k), zoom: zoom)
+        return TerraCamera(center: CGPoint(x: world.x - (ground.x - groundCentre.x) / k, y: world.y - (ground.y - groundCentre.y) / k),
+                           zoom: zoom, isFlat: flat)
     }
 
     /// A sector's frame after a start, an unlock or an open.
@@ -146,6 +193,130 @@ enum TerraProjection {
         let fit = Metric.sectorFit, range = Metric.sectorZoom
         let zoom = min(range.upperBound, max(range.lowerBound, min(fit.width / max(1, box.width), fit.height / max(1, box.height))))
         return TerraCamera(center: CGPoint(x: box.midX, y: box.midY), zoom: zoom)
+    }
+
+    /// A point of a sector drawn larger about its centroid in the country
+    /// view (`MapOperationMetric.enlargement`; the demo's `D`), and back (`Dinv`).
+    static func enlarged(_ point: CGPoint, in sector: TerraSector) -> CGPoint {
+        let f = MapOperationMetric.enlargement(of: sector), c = sector.centroid
+        return CGPoint(x: c.x + (point.x - c.x) * f, y: c.y + (point.y - c.y) * f)
+    }
+
+    static func reduced(_ point: CGPoint, in sector: TerraSector) -> CGPoint {
+        let f = MapOperationMetric.enlargement(of: sector), c = sector.centroid
+        return CGPoint(x: c.x + (point.x - c.x) / f, y: c.y + (point.y - c.y) / f)
+    }
+
+    static func enlarged(_ rect: CGRect, in sector: TerraSector) -> CGRect {
+        let a = enlarged(CGPoint(x: rect.minX, y: rect.minY), in: sector), b = enlarged(CGPoint(x: rect.maxX, y: rect.maxY), in: sector)
+        return CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
+    }
+
+    /// The coordinate tag's spot in the country view (the demo's `coord`):
+    /// `CountryView.coordinateOffset` cell widths from the centroid, enlarged
+    /// with the country as the demo does, but no further out than its target
+    /// standing one target width (`CountryView.targetSize` demo px at `zoom`)
+    /// beyond the enlarged sector's box, so a small country's tag stands
+    /// beside its slab, in its clearing and on the disc, not off it. `tag` is
+    /// what the tag covers around its target (demo px at `zoom`): where that
+    /// would cover the emblem's square (`emblemSpot`), the tag moves straight
+    /// down until it clears the square's bottom, along the slab's side.
+    static func coordinateSpot(_ sector: TerraSector, cellWidth: CGFloat, zoom: CGFloat, tag: CGRect) -> CGPoint {
+        typealias V = MapOperationMetric.CountryView
+        let c = sector.centroid, box = enlarged(sector.bounds, in: sector), unit = 1 / max(zoom, .ulpOfOne), clearance = V.targetSize * unit
+        let step = CGVector(dx: V.coordinateOffset.dx * cellWidth, dy: V.coordinateOffset.dy * cellWidth)
+        // The share of `step` that takes the target just past the box on its first side out.
+        var leaves = CGFloat.infinity
+        if step.dx > 0 { leaves = min(leaves, (box.maxX + clearance - c.x) / step.dx) }
+        if step.dx < 0 { leaves = min(leaves, (box.minX - clearance - c.x) / step.dx) }
+        if step.dy > 0 { leaves = min(leaves, (box.maxY + clearance - c.y) / step.dy) }
+        if step.dy < 0 { leaves = min(leaves, (box.minY - clearance - c.y) / step.dy) }
+        let share = min(MapOperationMetric.enlargement(of: sector), max(1, leaves))
+        let spot = CGPoint(x: c.x + step.dx * share, y: c.y + step.dy * share)
+        let covered = CGRect(x: spot.x + tag.minX * unit, y: spot.y + tag.minY * unit, width: tag.width * unit, height: tag.height * unit)
+        let emblem = emblemSpot(sector)
+        guard covered.intersects(emblem) else { return spot }
+        return CGPoint(x: spot.x, y: emblem.maxY - tag.minY * unit)
+    }
+
+    /// The emblem's square in the country view, in world units (the demo's
+    /// `drawDeco`; no emblem is drawn until D1): `Decoration.emblemShare` of
+    /// the enlarged box's height within `Decoration.emblemSize` demo px at the
+    /// country's box-only zoom, moved in by `emblemOffset` of its side from
+    /// the box's upper right. The decoration places its hexagons, mosaic and
+    /// puff around it, and the coordinate tag stays out of it.
+    static func emblemSpot(_ sector: TerraSector) -> CGRect {
+        typealias D = MapOperationMetric.Decoration
+        let box = enlarged(sector.bounds, in: sector), unit = MapOperationMetric.demoScale / MapOperationMetric.countryViewScale(of: sector)
+        let side = min(D.emblemSize.upperBound * unit, max(D.emblemSize.lowerBound * unit, box.height * D.emblemShare))
+        return CGRect(x: box.maxX - side * D.emblemOffset.x, y: box.minY - side * D.emblemOffset.y, width: side, height: side)
+    }
+
+    /// The country view's camera, flat (the demo's `enterNation`): the
+    /// enlarged sector with its assignments' operation spots (`spots`, stored
+    /// world points; each with `CountryView.spotMargin` around it), fitted
+    /// into `countryViewFit`, the centre moved down `CountryView.framingDrop`
+    /// demo px. The demo also moves it left for the assignment list, which comes with Phase 4.
+    static func countryFraming(_ sector: TerraSector, spots: [CGPoint]) -> TerraCamera {
+        let margin = MapOperationMetric.CountryView.spotMargin
+        var box = enlarged(sector.bounds, in: sector)
+        for spot in spots {
+            let point = enlarged(spot, in: sector)
+            box = box.union(CGRect(x: point.x - margin, y: point.y - margin, width: 2 * margin, height: 2 * margin))
+        }
+        let zoom = MapOperationMetric.countryViewScale(fitting: box.size) / MapOperationMetric.demoScale
+        return TerraCamera(center: CGPoint(x: box.midX, y: box.midY + MapOperationMetric.CountryView.framingDrop / zoom), zoom: zoom, isFlat: true)
+    }
+}
+
+/// The clearing around an open country, where its pins and operation tags
+/// may be dragged (DESIGN §2 item 2; the demo's `inSector` and `markDrag`),
+/// in stored world points (before the country view's enlargement).
+enum TerraClearing {
+    /// A land sector holds a point within `CountryView.dragReach` cell radii
+    /// of one of its cells; Aegir one inside its oval grown by `seaDragMargin`.
+    static func contains(_ point: CGPoint, sector index: Int, map: TerraMap) -> Bool {
+        guard point.x.isFinite, point.y.isFinite, map.sectors.indices.contains(index) else { return false }
+        typealias V = MapOperationMetric.CountryView
+        if let oval = map.sectors[index].oval {
+            let dx = (point.x - oval.centre.x) / (oval.radii.width + V.seaDragMargin)
+            let dy = (point.y - oval.centre.y) / (oval.radii.height + V.seaDragMargin)
+            return dx * dx + dy * dy <= 1
+        }
+        var holds = false
+        map.forEachCell(near: point, radius: map.cellRadius * V.dragReach) { cell, _ in
+            if !holds, map.cells[cell].kind.sectorIndex == index { holds = true }
+        }
+        return holds
+    }
+
+    /// The offset from `origin` a drag that wants `desired` reaches: all of
+    /// it inside the clearing; otherwise the clearing's edge on the way from
+    /// the sector's cell nearest the wanted point (Aegir: its centre) to it,
+    /// found in `CountryView.dragHalvings` halvings, so a push outward stops
+    /// at the edge and a push along it slides. The demo halves from the last
+    /// point reached instead, which sticks on a rounded edge pushed from outside.
+    static func clamp(origin: CGPoint, desired: CGVector, sector index: Int, map: TerraMap) -> CGVector {
+        let wanted = CGPoint(x: origin.x + desired.dx, y: origin.y + desired.dy)
+        guard map.sectors.indices.contains(index), !contains(wanted, sector: index, map: map) else { return desired }
+        let sector = map.sectors[index]
+        func distance(_ cell: Int) -> CGFloat {
+            let p = map.cells[cell].position
+            return (p.x - wanted.x) * (p.x - wanted.x) + (p.y - wanted.y) * (p.y - wanted.y)
+        }
+        guard let anchor = sector.oval?.centre ?? sector.cells.min(by: { distance($0) < distance($1) }).map({ map.cells[$0].position }) else {
+            return .zero
+        }
+        func toward(_ share: CGFloat) -> CGPoint {
+            CGPoint(x: anchor.x + (wanted.x - anchor.x) * share, y: anchor.y + (wanted.y - anchor.y) * share)
+        }
+        var low: CGFloat = 0, high: CGFloat = 1
+        for _ in 0..<MapOperationMetric.CountryView.dragHalvings {
+            let middle = (low + high) / 2
+            if contains(toward(middle), sector: index, map: map) { low = middle } else { high = middle }
+        }
+        let reached = toward(low)
+        return CGVector(dx: reached.x - origin.x, dy: reached.y - origin.y)
     }
 }
 
@@ -159,13 +330,17 @@ final class TerraSectorGeometry {
     let outline: CGPath
     let borders: [(colour: CGColor, path: CGPath)]
     let ring: (centre: CGPoint, radius: CGFloat)
+    /// The traced edges in the demo's order (`sectorEdges`: by cell, then by
+    /// side 0 right to 5 up-right, y down): the slab colours them by side,
+    /// and the decoration links its nodes to their corners. Empty for Aegir.
+    let edges: [(a: CGPoint, b: CGPoint, side: Int)]
     /// The wash's box, which the raised block and its image cover.
     let bounds: CGRect
     let oval: TerraOval?
 
     init(colour: CGColor, wash: CGPath, outline: CGPath, borders: [(colour: CGColor, path: CGPath)],
-         ring: (centre: CGPoint, radius: CGFloat), oval: TerraOval?) {
-        self.colour = colour; self.wash = wash; self.outline = outline; self.borders = borders; self.ring = ring; self.oval = oval
+         ring: (centre: CGPoint, radius: CGFloat), edges: [(a: CGPoint, b: CGPoint, side: Int)], oval: TerraOval?) {
+        self.colour = colour; self.wash = wash; self.outline = outline; self.borders = borders; self.ring = ring; self.edges = edges; self.oval = oval
         bounds = wash.boundingBoxOfPath
     }
 
@@ -193,10 +368,11 @@ final class TerraSectorGeometry {
             let ring = (centre: sector.centroid, radius: rr)
             if let oval = sector.oval {
                 return TerraSectorGeometry(colour: nation, wash: ovalPath(oval, scale: S.washScale / S.ovalScale), outline: ovalPath(oval, scale: 1),
-                                           borders: [], ring: ring, oval: oval)
+                                           borders: [], ring: ring, edges: [], oval: oval)
             }
             let wash = CGMutablePath(), outline = CGMutablePath()
             var groups: [Int: (CGColor, CGMutablePath)] = [:]
+            var edges: [(a: CGPoint, b: CGPoint, side: Int)] = []
             for cell in sector.cells {
                 let centre = map.cells[cell].position
                 addHexagon(to: wash, centre: centre, radius: r * S.washScale)
@@ -207,6 +383,7 @@ final class TerraSectorGeometry {
                     let a = CGPoint(x: centre.x + r * cos(angle - .pi / 6), y: centre.y + r * sin(angle - .pi / 6))
                     let b = CGPoint(x: centre.x + r * cos(angle + .pi / 6), y: centre.y + r * sin(angle + .pi / 6))
                     outline.move(to: a); outline.addLine(to: b)
+                    edges.append((a, b, side))
                     let tone = edgeTone(map, sector: index, at: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2))
                     let key = tone.red << 16 | tone.green << 8 | tone.blue
                     let group = groups[key] ?? (HUDTheme.mixed(HUDColor.rgb(UInt32(key)), HUDColor.white(1), S.outlineTint), CGMutablePath())
@@ -215,7 +392,8 @@ final class TerraSectorGeometry {
                 }
             }
             return TerraSectorGeometry(colour: nation, wash: wash, outline: outline,
-                                       borders: groups.keys.sorted().map { (groups[$0]!.0, groups[$0]!.1 as CGPath) }, ring: ring, oval: nil)
+                                       borders: groups.keys.sorted().map { (groups[$0]!.0, groups[$0]!.1 as CGPath) }, ring: ring,
+                                       edges: edges, oval: nil)
         }
     }
 
@@ -292,11 +470,14 @@ final class TerraSurfaceData {
     let map: TerraMap
     let sectors: [TerraSectorGeometry]
     let hover: TerraHoverGrid
+    /// The clouds' prepared noise on the fog grid.
+    let fog: TerraFogNoise
     /// The land and Aegir with the edge margin: the camera's limit.
     let bounds: CGRect
 
-    init(map: TerraMap) {
+    init(map: TerraMap, fog: TerraFogNoise) {
         self.map = map
+        self.fog = fog
         sectors = TerraSectorGeometry.build(map)
         hover = TerraHoverGrid(map: map)
         var land = map.cells.reduce(CGRect.null) { $0.union(CGRect(origin: $1.position, size: .zero)) }
@@ -308,6 +489,7 @@ final class TerraSurfaceData {
 
     /// Reads and builds everything; call off the main thread.
     static func load() throws -> TerraSurfaceData {
-        TerraSurfaceData(map: try TerraMap.load())
+        let map = try TerraMap.load()
+        return TerraSurfaceData(map: map, fog: try TerraFogNoise.load(map: map))
     }
 }

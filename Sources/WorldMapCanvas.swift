@@ -66,6 +66,18 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private var builtTerraPage: String?
     /// The pointer shows the pointing hand over the hovered Terra sector.
     private var pointsAtSector = false
+    /// Terra's levels below the map (DESIGN §2): the open country (its
+    /// country view) and, in it, the open assignment. The canvas owns them;
+    /// each surface model carries them (`refreshTerraModel`).
+    private var openCountry: Int?
+    private var openAssignment: UUID?
+    /// A level left open by a module leave or the HUD's close: the leaving
+    /// picture keeps it, and it closes once the module transition has
+    /// played, or when the map is next shown (`closeLeftLevel`).
+    private var leftLevelClose: DispatchWorkItem?
+    /// The level open at the first press of a click sequence (its country
+    /// and assignment): a double-click goes up only from a level open before it began.
+    private var levelAtFirstClick: (country: Int?, assignment: UUID?)?
 
     /// The camera centre in content-box px: the backdrop disc's centre.
     static let mapCenter = HUDCentreBackdrop.centre
@@ -102,7 +114,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
                                   accent: HUDColor.yellow, reduceMotion: { [env = context.env] in env.reducesMotion },
                                   ambient: { HUDRuntimeAppearance.ambientEnabled })
         terra = TerraSurface(env: context.env, accent: HUDColor.yellow, data: terraData, relief: terraRelief, loadsData: loadsTerrain,
-                             ambient: { HUDRuntimeAppearance.ambientEnabled })
+                             fogCache: operations.directory.map(TerraFogCache.init(folder:)), ambient: { HUDRuntimeAppearance.ambientEnabled })
         self.operations = operations
         shownMode = operations.state.mode
         followedSavedMode = operations.isLoaded
@@ -123,6 +135,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
             }
             host(of: shownMode == .earth ? .terra : .earth).isHidden = true
         }
+        // The loader builds the first clouds for the saved sectors once the file
+        // is read (a HUD opened again keeps the controller's state).
+        terra.heldSectors = { [weak operations] in operations.flatMap { $0.isLoaded ? $0.state.progress.unlocked : nil } }
         operations.load()
         if let terraData { terraDataArrived(terraData) }
     }
@@ -146,7 +161,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
     /// Module input stopped (the host calls this for every module switch and
     /// at the end of the opening): the painter's working set is released.
-    func releaseRasterWorkingSet() { if !isActive { surface.releaseWorkingSet() } }
+    func releaseRasterWorkingSet() {
+        guard !isActive else { return }
+        surface.releaseWorkingSet()
+        // A level still open is the leaving picture; it lets go when it closes.
+        terra.releaseCountryArt(keepingShown: true)
+    }
 
     override var isDragging: Bool { super.isDragging || surface.isDragging || terra.isDragging }
     override var isInputLocked: Bool { super.isInputLocked || gestureHeld }
@@ -167,12 +187,17 @@ final class WorldMapCanvas: HUDDesignCanvas {
     // MARK: Lifecycle
 
     override func makeContent(for module: HUDModule, style: HUDModuleContentStyle) -> CALayer {
+        closeLeftLevel()
         let content = super.makeContent(for: module, style: style)
+        if builtMode == .terra, terraPageState != builtTerraPage { rerender() }
         prepareForPresentation()
         return content
     }
 
     override func didActivate() {
+        // Shown again without makeContent (a cancelled module swap): the level the picture kept stays open.
+        leftLevelClose?.cancel(); leftLevelClose = nil
+        if builtMode == .terra, terraPageState != builtTerraPage { rerender() }
         prepareForPresentation()
         if shownMode == .earth {
             surface.activate()
@@ -193,6 +218,13 @@ final class WorldMapCanvas: HUDDesignCanvas {
         releaseGesture(commit: false)
         surface.deactivate()
         terra.deactivate()
+        // A module that is left, and the closing HUD, come back at the top
+        // level; the leaving picture keeps the level until it has gone.
+        if openCountry != nil || openAssignment != nil, leftLevelClose == nil {
+            let close = DispatchWorkItem { [weak self] in self?.closeLeftLevel() }
+            leftLevelClose = close
+            DispatchQueue.main.asyncAfter(deadline: .now() + HUDModuleContent.transitionDuration, execute: close)
+        }
         subpageEntrance = false
         cameraUnsettled = false
         operations.flush()
@@ -352,16 +384,24 @@ final class WorldMapCanvas: HUDDesignCanvas {
         // The unlock pick keeps the points it spends in view (not ready).
         if let points = makePointsButton() { actions.append(points) }
         actions.append(modeSwitch)
-        header.configure(crumbs: ["MAP", L10n.text("TERRA", "泰拉")], code: "MOD-13", title: HUDModuleTitle("Map", "地图"),
-                         counter: counterText, showsBack: pick == .unlock, actions: actions)
-        if pick == .unlock { wireBack(page) { [weak self] in self?.cancelPick() } }
+        // The levels below the map: MAP / TERRA / YAN, then the assignment's code.
+        var crumbs = ["MAP", L10n.text("TERRA", "泰拉")]
+        if let progress = operations.progress, let country = openCountry, progress.map.sectors.indices.contains(country) {
+            // Every sector of the bundled data is named (TerraNames).
+            crumbs.append(TerraNames.sector(progress.map.sectors[country].id)!)
+            if let assignment = openAssignment.flatMap({ id in progress.state.assignments.first { $0.id == id } }) { crumbs.append(assignment.code) }
+        }
+        let goesUp = pick == .unlock || openCountry != nil
+        header.configure(crumbs: crumbs, code: "MOD-13", title: HUDModuleTitle("Map", "地图"),
+                         counter: counterText, showsBack: goesUp, actions: actions)
+        if goesUp { wireBack(page) { [weak self] in self?.goUp() } }
         let well = HUDLayer.plain("map.well")
         HUDMotion.perform {
             well.frame = CGRect(origin: .zero, size: HUDMetric.box)
-            terra.layer.backgroundColor = Self.well
             [earthHost, terraHost].forEach(well.addSublayer)
             page.layer.addSublayer(well)
         }
+        terra.setWell(Self.well)
         terra.setContentsScale(env.renderScale)
         terra.setAccent(HUDColor.yellow)
         readout = nil; coordinates = nil; zoomIn = nil; zoomOut = nil; placePin = nil
@@ -454,10 +494,11 @@ final class WorldMapCanvas: HUDDesignCanvas {
         return (title, ready)
     }
 
-    /// Everything of the progress the Terra page draws.
+    /// Everything of the progress the Terra page draws, and the level shown.
     private var terraPageState: String {
         let pick = currentPick.map { "\($0)" } ?? "", points = pointsButtonState.map { "\($0.title)|\($0.ready)" } ?? ""
-        return pick + "|" + points + "|" + counterText
+        let level = (openCountry.map(String.init) ?? "") + "/" + (openAssignment?.uuidString ?? "")
+        return pick + "|" + points + "|" + counterText + "|" + level
     }
 
     /// v1.2.0's title and readout sat centred at the top of the circle; the
@@ -490,6 +531,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         let releasesEntrance = shownMode == .terra && terra.introHoldsEntrance
         if shownMode == .earth { surface.deactivate() } else { terra.deactivate() }
         if releasesEntrance { super.playEntrance(from: .zero, delay: 0) }
+        // The country view closes at once (the map it was on is leaving).
+        if clearLevels() { refreshTerraModel() }
         shownMode = mode
         operations.setMode(mode)
         prepareForPresentation()
@@ -559,6 +602,11 @@ final class WorldMapCanvas: HUDDesignCanvas {
             followedSavedMode = true
             if operations.state.mode != shownMode { adoptMode(operations.state.mode) }
         }
+        // A level whose country is no longer held (a new cycle, a reloaded
+        // file) closes as Back does (flying out while the map is shown), and
+        // one whose assignment is gone goes up to its country.
+        if let country = openCountry, operations.progress?.isHeld(index: country) != true { clearLevels() }
+        if let id = openAssignment, !operations.state.assignments.contains(where: { $0.id == id }) { openAssignment = nil }
         refreshTerraModel()
         placeTerraCamera()
         guard shownMode == .terra, !isTransitioning else { return }
@@ -573,6 +621,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private func adoptMode(_ mode: MapOperationMode) {
         skipIntro()
         if isActive { if shownMode == .earth { surface.deactivate() } else { terra.deactivate() } }
+        if clearLevels() { refreshTerraModel() }
         shownMode = mode
         HUDMotion.perform { host(of: mode).isHidden = false }
         // Terra hidden this way lets go of its images too.
@@ -597,6 +646,15 @@ final class WorldMapCanvas: HUDDesignCanvas {
         }
         model.home = progress.state.progress.home.flatMap(map.sectorIndex(id:))
         model.surveyed = map.sectors.map { progress.surveyed($0.id) }
+        model.country = openCountry
+        model.assignment = openAssignment
+        model.cycle = progress.state.progress.cycle
+        model.editable = !operations.isReadOnly && !operations.isArchiving
+        if let country = openCountry {
+            let id = map.sectors[country].id
+            model.countrySpots = progress.state.assignments.filter { $0.sector == id }
+                .flatMap { $0.operations.compactMap { $0.position.map(map.worldPoint) } }
+        }
         let today = HUDCalendarDay(Date())
         for assignment in progress.state.assignments {
             guard let sector = map.sectorIndex(id: assignment.sector), progress.isHeld(index: sector) else { continue }
@@ -604,13 +662,42 @@ final class WorldMapCanvas: HUDDesignCanvas {
             if status == .overdue { model.overdue |= 1 << UInt32(sector) }
             guard let spot = assignment.pin ?? assignment.operations.first?.position else { continue }
             model.dots.append(TerraSurface.Dot(id: assignment.id, sector: sector, point: map.worldPoint(spot), cleared: status == .cleared,
-                                               created: assignment.created))
+                                               created: assignment.created, code: assignment.code, title: assignment.title,
+                                               progress: MapOperationAssignments.progress(assignment)))
+        }
+        if let id = openAssignment, let assignment = progress.state.assignments.first(where: { $0.id == id }) {
+            model.tags = Self.tags(of: assignment, map: map, today: today)
         }
         terra.setModel(model)
     }
 
+    /// The assignment level's operation tags: each placed operation's code,
+    /// status and badge (the demo's `fillNode` and `opBadge`).
+    private static func tags(of assignment: MapAssignment, map: TerraMap, today: HUDCalendarDay) -> [TerraSurface.Tag] {
+        let labels = MapOperationAssignments.labels(assignment)
+        return assignment.operations.compactMap { operation in
+            guard let spot = operation.position else { return nil }
+            let status = MapOperationAssignments.status(operation, in: assignment, today: today)
+            let badge: TerraSurface.Tag.Badge
+            switch status {
+            case .cleared:
+                let onTime = operation.clearedAt.map { MapOperationAssignments.isOnTime($0, deadline: assignment.deadline, zone: .current) } ?? false
+                badge = onTime ? .onTime : .late
+            case .overdue:
+                badge = .overdue
+            case .active, .locked:
+                let share = MapOperationAssignments.progress(operation)
+                badge = share > 0 ? .progress(share) : .none
+            }
+            return TerraSurface.Tag(id: operation.id, point: map.worldPoint(spot), label: labels[operation.id] ?? assignment.code,
+                                    status: status, badge: badge)
+        }
+    }
+
     private func startUnlockPick() {
         guard shownMode == .terra, !isTransitioning, operations.progress != nil else { return }
+        // The pick opens on the tilted map: the country view flies out first.
+        clearLevels()
         unlockPicking = true
         refreshTerraModel()
         rerender()
@@ -623,11 +710,98 @@ final class WorldMapCanvas: HUDDesignCanvas {
         rerender()
     }
 
+    /// Back, Esc and a double-click on the map go up one level: from the
+    /// assignment to its country, from the country to the wider map, or out
+    /// of the unlock pick.
+    private func goUp() {
+        guard !isTransitioning else { return }
+        if openAssignment != nil {
+            openAssignment = nil
+            refreshTerraModel()
+            rerender()
+        } else if openCountry != nil {
+            closeCountry()
+        } else {
+            cancelPick()
+        }
+    }
+
+    /// Opens a held sector's country view (the demo's `enterNation`): it
+    /// becomes home (the country opened last; a read-only store still
+    /// opens it), and the surface flies in.
+    private func openCountryView(_ sector: Int) {
+        guard shownMode == .terra, !isTransitioning, let id = operations.progress?.map.sectors[sector].id else { return }
+        operations.edit { $0.setHome(id) }
+        openCountry = sector; openAssignment = nil
+        refreshTerraModel()
+        rerender()
+    }
+
+    /// Opens an assignment's level from its pin in the country view: its
+    /// operation tags come in, and the crumbs add its code.
+    private func openAssignmentLevel(_ id: UUID) {
+        guard shownMode == .terra, !isTransitioning, openCountry != nil,
+              operations.state.assignments.contains(where: { $0.id == id }) else { return }
+        openAssignment = id
+        refreshTerraModel()
+        rerender()
+    }
+
+    /// A pin or tag dragged in the country levels is saved once, where the
+    /// drag left it (stored world point, normalised). A pin never moves its
+    /// operations, and a tag never moves its pin.
+    private func saveMark(_ mark: TerraSurface.Mark, at point: CGPoint) {
+        guard let map = operations.progress?.map else { return }
+        let spot = map.normalised(point)
+        let saved: Void?
+        switch mark {
+        case .pin(let id):
+            saved = operations.edit { $0.setPin(spot, of: id) }
+        case .tag(let id):
+            guard let assignment = openAssignment else { return }
+            saved = operations.edit { $0.setPosition(spot, of: id, in: assignment) }
+        }
+        // A store that stopped taking edits during the drag (read-only, or
+        // Archive saving a cycle) saves nothing: the mark goes back to its stored spot.
+        if saved == nil { refreshTerraModel() }
+    }
+
+    /// Leaves the country view: the surface flies out (and lands at once under Reduce Motion).
+    private func closeCountry() {
+        guard clearLevels() else { return }
+        refreshTerraModel()
+        if !isTransitioning, builtMode == .terra { rerender() }
+    }
+
+    /// Closes the level a module leave or the HUD's close kept for its
+    /// leaving picture, while the map is not shown: the surface lands at the
+    /// top level at once and lets go of the country art; the page follows
+    /// when the map is next shown (`makeContent`, `didActivate`).
+    private func closeLeftLevel() {
+        guard let close = leftLevelClose else { return }
+        close.cancel(); leftLevelClose = nil
+        guard !isActive, clearLevels() else { return }
+        refreshTerraModel()
+        terra.releaseCountryArt(keepingShown: false)
+    }
+
+    /// Clears the levels; returns whether one was open.
+    @discardableResult private func clearLevels() -> Bool {
+        guard openCountry != nil || openAssignment != nil else { return false }
+        openCountry = nil; openAssignment = nil
+        return true
+    }
+
     /// A click on the Terra map: a pickable sector asks to start or unlock
-    /// there; a held sector becomes home and is framed (the country view comes
-    /// with the next phase). A press on a shown assignment dot does nothing
-    /// in the world view, as in the demo.
+    /// there; a held sector opens its country view. A press on a shown
+    /// assignment dot does nothing in the world view, as in the demo, and
+    /// the country view takes no sector clicks (a pin opens its assignment).
     private func terraClick(at point: CGPoint) {
+        if openCountry != nil {
+            // A store that takes no edits holds no pin: a click on one still opens its assignment.
+            if case .pin(let id)? = terra.mark(at: point) { openAssignmentLevel(id) }
+            return
+        }
         guard terra.shownDot(at: point) == nil, let sector = terra.sector(at: point) else { return }
         activateSector(sector)
     }
@@ -652,8 +826,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
             return
         }
         guard progress.isHeld(index: sector) else { return }
-        operations.edit { $0.setHome(target.id) }
-        terra.fly(toSector: sector)
+        openCountryView(sector)
     }
 
     /// Holds the picked sector (no toast: the map changes) and frames it.
@@ -760,6 +933,18 @@ final class WorldMapCanvas: HUDDesignCanvas {
     override func handlePointerDown(at point: CGPoint, event: NSEvent?) -> Bool {
         guard onTerrain(point) else { return false }
         releaseGesture(commit: true)
+        // A double-click on empty map goes up a level from the country view
+        // (the demo's `dblclick`). One whose first click opened a level (a
+        // country, or a pin's assignment) does nothing more: the fly-in plays on.
+        let clicks = event?.clickCount ?? 0
+        if clicks <= 1 { levelAtFirstClick = (openCountry, openAssignment) }
+        if shownMode == .terra, clicks >= 2 {
+            if levelAtFirstClick?.country != openCountry || levelAtFirstClick?.assignment != openAssignment { return true }
+            if openCountry != nil, terra.mark(at: local(point)) == nil {
+                goUp()
+                return true
+            }
+        }
         if shownMode == .earth { surface.beginDrag(at: local(point)) } else { terra.beginDrag(at: local(point)) }
         context.onLockParallax?()
         return true
@@ -772,7 +957,13 @@ final class WorldMapCanvas: HUDDesignCanvas {
     override func handlePointerUp(at point: CGPoint) {
         if shownMode == .terra {
             guard terra.isDragging else { return }
-            if let press = terra.endDrag() { terraClick(at: press) }
+            switch terra.endDrag() {
+            case .click(let press)?: terraClick(at: press)
+            // A press on a pin opens its assignment; on a tag, its panel comes with Phase 4.
+            case .markClick(.pin(let id))?: openAssignmentLevel(id)
+            case .markMoved(let mark, let point)?: saveMark(mark, at: point)
+            case .markClick(.tag)?, nil: break
+            }
             context.onInputStateChange?()
             return
         }
@@ -938,6 +1129,11 @@ final class WorldMapCanvas: HUDDesignCanvas {
                 items.append(HUDAccessibilityItem(id: "terra.sector:\(label.sector)", label: label.name, role: .button,
                                                   rect: label.rect.offsetBy(dx: origin.x, dy: origin.y)))
             }
+            // In the country view each pin opens its assignment.
+            for pin in terra.pinTargets where WorldMapSurface.contains(CGPoint(x: pin.rect.midX, y: pin.rect.midY)) {
+                items.append(HUDAccessibilityItem(id: "terra.pin:" + pin.id.uuidString, label: pin.title, role: .button,
+                                                  rect: pin.rect.offsetBy(dx: origin.x, dy: origin.y)))
+            }
             return items
         }
         for (index, pin) in surface.pins.enumerated() {
@@ -959,6 +1155,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     override func performAccessibilityAction(_ id: String) {
         if id.hasPrefix("map.pin:"), let uuid = UUID(uuidString: String(id.dropFirst(8))) { surface.activatePin(id: uuid); return }
         if id.hasPrefix("terra.sector:"), let sector = Int(id.dropFirst(13)) { activateSector(sector); return }
+        if id.hasPrefix("terra.pin:"), let uuid = UUID(uuidString: String(id.dropFirst(10))) { openAssignmentLevel(uuid); return }
         switch id {
         case "map.removePin": if let selected = surface.selectedPinID { deletePin(selected) }
         default: super.performAccessibilityAction(id)

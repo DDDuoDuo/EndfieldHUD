@@ -5,8 +5,8 @@ import QuartzCore
 /// tilted 26 degrees inside the centre backdrop, with the nation, city and
 /// geography labels, held sectors' outlines, the raised block of the hovered
 /// and the home sector, the cost and survey chips, the start and unlock pick,
-/// the player marker and the assignment dots. Until Phase 3's clouds, land not
-/// held is dimmed by one wash in the outline raster and by its smaller, dimmed label.
+/// the player marker and the assignment dots, and the clouds over land not
+/// held (`TerraFogLayer`), which break apart when a sector is held.
 ///
 /// Performance (MAC-PLAN Phase 2): a camera event moves two transforms (the
 /// world layer and the marks' plane) and, on a zoom, a shared scale set on
@@ -15,6 +15,9 @@ import QuartzCore
 /// raster painted on the maps' paint worker (`WorldMapPaintScheduler`) when
 /// the camera settles, and at a lower scale during a gesture; a raised block
 /// is painted there on demand and kept only for the hovered and home sectors.
+/// The clouds are one image built there when the held sectors change (the
+/// first with the data, on the loader queue), and their dissolve is played
+/// by Core Animation from mask frames built with it.
 /// Labels are scaled by the GPU while the camera moves and drawn again, sharp,
 /// once it settles (a fly-to's landing too); only those on the disc are drawn
 /// at their on-screen size. The surface's layer sets its own text scales
@@ -27,13 +30,40 @@ final class TerraSurface {
     typealias Metric = MapOperationMetric
     enum Pick: Equatable { case start, unlock }
 
-    /// An assignment dot: its pin's world point.
+    /// An assignment dot: its pin's world point, and what its label plate
+    /// reads (the assignment's code, title and progress).
     struct Dot: Equatable {
         let id: UUID
         let sector: Int
         let point: CGPoint
         let cleared: Bool
         let created: Date
+        var code = ""
+        var title = ""
+        var progress: Double = 0
+    }
+
+    /// An operation tag of the open assignment (the demo's `fillNode`): its
+    /// stored world point, its code (`QR-1`), its status and its badge (the
+    /// demo's `opBadge`: none, the progress, overdue, cleared on time or late).
+    struct Tag: Equatable {
+        enum Badge: Equatable { case none, progress(Double), overdue, onTime, late }
+        let id: UUID
+        let point: CGPoint
+        let label: String
+        let status: MapOperationAssignments.OperationStatus
+        let badge: Badge
+    }
+
+    /// A pin (an assignment, by its ID) or an operation tag (an operation) in the country levels.
+    enum Mark: Hashable { case pin(UUID), tag(UUID) }
+
+    /// How a press on the map ended (`endDrag`): a click on the map, a click
+    /// on a pin or tag, or a pin or tag dragged to a stored world point.
+    enum Release: Equatable {
+        case click(CGPoint)
+        case markClick(Mark)
+        case markMoved(Mark, to: CGPoint)
     }
 
     /// What the map shows of the player's progress (sector bits of `TerraMap`).
@@ -48,6 +78,19 @@ final class TerraSurface {
         /// Held sectors with an overdue assignment (their ring turns red).
         var overdue: UInt32 = 0
         var dots: [Dot] = []
+        /// The open country (the country view) and, inside it, the open
+        /// assignment: the canvas owns both levels, so each model carries them.
+        var country: Int?
+        var assignment: UUID?
+        /// The open country's assignments' operation spots (stored world
+        /// points), which its framing takes in.
+        var countrySpots: [CGPoint] = []
+        /// The progress cycle (the coordinate tag reads it as a year).
+        var cycle = 1
+        /// The open assignment's operation tags (the assignment level).
+        var tags: [Tag] = []
+        /// The store takes edits (not read-only, not archiving): pins and tags can be dragged.
+        var editable = false
 
         func isHeld(_ sector: Int) -> Bool { held & (1 << UInt32(sector)) != 0 }
         func isPickable(_ sector: Int) -> Bool { pick != nil && pickable & (1 << UInt32(sector)) != 0 }
@@ -62,6 +105,10 @@ final class TerraSurface {
     var onError: ((String) -> Void)?
     /// The bundled data arrived (once per surface).
     var onData: ((TerraSurfaceData) -> Void)?
+    /// The saved held sector IDs while the surface has no model yet (nil
+    /// while the file is still being read): the loader builds the first
+    /// clouds for them, so they need no second build when the model comes.
+    var heldSectors: () -> [String]? = { nil }
     private(set) var camera = TerraCamera.overview
     private(set) var data: TerraSurfaceData?
     private(set) var model = Model()
@@ -69,13 +116,17 @@ final class TerraSurface {
     /// The pointer's last surface point on the map (nil off it), hit-tested again when a fly-to lands.
     private var pointer: CGPoint?
     private(set) var isActive = false
-    var isDragging: Bool { drag != nil }
+    var isDragging: Bool { drag != nil || markDrag != nil }
     var isFlying: Bool { (flight?.ends ?? 0) > CACurrentMediaTime() }
     var pulseAnimationCount: Int { WorldMapPinMarker.pulseCount(in: pinPlane) }
     /// The loops the surface last started (rings and dots), whether or not a
     /// layer tree outside a window kept them.
     private(set) var pulsingMarks = 0
-    var isRasterSettledForVerification: Bool { outlineSettled }
+    /// Settled: the outlines painted for the camera (the country view paints
+    /// none: its art landed instead) and no clouds on their way.
+    var isRasterSettledForVerification: Bool {
+        (model.country == nil ? outlineSettled : countryJob == nil && countryArt != nil && countryArtInstalling == nil) && !fog.isBuilding && markJob == nil
+    }
 
     private let env: HUDDesignEnvironment
     private let ambient: () -> Bool
@@ -89,8 +140,39 @@ final class TerraSurface {
     private let world = HUDLayer.plain("terra.world")
     private let relief = HUDLayer.plain("terra.relief")
     private let outlines = HUDLayer.plain("terra.outlines")
+    /// The pickable sectors' dashed outlines, over the clouds.
+    private let pickOutlines = HUDLayer.plain("terra.outlines.pick")
+    private let fog: TerraFogLayer
+    /// The model has been set once (until then the first field is the saved
+    /// sectors' or the all-cloud one).
+    private var modelSeen = false
+    /// The installed field was built before the model was known: the first
+    /// change from it lands without a dissolve.
+    private var fogPlaceholder = false
     private let places = HUDLayer.plain("terra.geography")
     private let scan = HUDLayer.gradient("terra.scan")
+    /// The country view (DESIGN §2 item 2): the mist (one picture over the
+    /// fog grid with the country's clearing), the decoration and the slab,
+    /// painted per country on the paint worker.
+    private let mist = HUDLayer.plain("terra.mist")
+    private let decoration = HUDLayer.plain("terra.decoration")
+    private let slab = HUDLayer.plain("terra.slab")
+    /// The open country's limits for the camera.
+    private var countryLimit: TerraProjection.CountryLimit?
+    private let countryCache = TerraCountryCache()
+    /// The art shown, the job on the paint worker, and whether the home country was prepared ahead.
+    private var countryArt: TerraCountryArt?
+    private var countryJob: (key: TerraCountryArt.Key, cancellation: WorldMapPaintScheduler<TerraOutlineFrame>.Cancellation)?
+    /// The art whose decoration and slab are still on their way to the layers (`installCountryArt`).
+    private var countryArtInstalling: TerraCountryArt.Key?
+    /// Counts the leaves from a country: the faded art's release belongs to the last one.
+    private var countryLeave = 0
+    private var homeCountryPrepared = false
+    /// The coordinate tag of the open country (country level only).
+    private var coordinate: (sector: Int, title: String, mark: CALayer)?
+    /// The well behind the map (`setWell`); the country view shows the light one.
+    private var well: CGColor?
+    private static let countryKey = "terra.country"
     /// Labels, then pins: each set stands in its own tilted 3D plane (nearer
     /// marks over farther ones), and the pins' plane is drawn over the labels'.
     private let labelTilt = CATransformLayer(), labelPlane = CATransformLayer()
@@ -105,8 +187,42 @@ final class TerraSurface {
     private var tallestNameLine: CGFloat = 0
     private var geographyLabels: [Place] = []
     private var player: (mark: CALayer, marker: CALayer, rings: [CAShapeLayer])?
-    private var dots: [UUID: (mark: CALayer, marker: CALayer, cleared: Bool)] = [:]
+    private var dots: [UUID: DotMark] = [:]
     private var shownDots: Set<UUID> = []
+    /// The open assignment's operation tags, and the assignment they were shown for (its tags pop in when it opens).
+    private var tags: [UUID: TerraOperationTag] = [:]
+    private var tagsShownFor: UUID?
+    /// The pin or tag under the pointer: it grows (a pin also glows, `updatePulses`).
+    private var hoveredMark: Mark?
+    /// A pin or tag held by a press in the country levels: its sector, the
+    /// stored point it started from, the press's reduced world point and
+    /// surface point, the offset the clearing let it reach last, and whether
+    /// it moved or cut a fly-to short.
+    private var markDrag: (mark: Mark, sector: Int, origin: CGPoint, press: CGPoint, start: CGPoint, accepted: CGVector, moved: Bool,
+                           cutFlight: Bool)?
+
+    /// An assignment dot's layers: the mark (the pin plane's transform), the
+    /// body (it pops in and grows on hover), the marker and the label plate,
+    /// whose picture is painted on the paint worker while the dot is shown:
+    /// the look it wants (nil while hidden), the look painted and its rect.
+    private final class DotMark {
+        let mark: CALayer
+        let body: CALayer
+        let marker: CALayer
+        let plate: CALayer
+        var cleared: Bool
+        var wanted: TerraPinPlate.Look?
+        var painted: TerraPinPlate.Look?
+        var plateRect: CGRect = .zero
+
+        init(mark: CALayer, body: CALayer, marker: CALayer, plate: CALayer, cleared: Bool) {
+            self.mark = mark; self.body = body; self.marker = marker; self.plate = plate; self.cleared = cleared
+        }
+    }
+    /// The job painting the shown plates' and the tags' pictures (at most one
+    /// runs; a change waits for it), and the pins whose plates it paints.
+    private var markJob: WorldMapPaintScheduler<TerraOutlineFrame>.Cancellation?
+    private var markJobPlates: Set<UUID> = []
     /// What covers the names (surface px): the header band and a pick banner (`updateCover`).
     private var covers: [CGRect] = []
     /// The dots whose pulse ring loops now.
@@ -124,11 +240,17 @@ final class TerraSurface {
     /// moved or cut a fly-to short (either way the camera settles when it ends).
     private var drag: (start: CGPoint, world: CGPoint, camera: TerraCamera, moved: Bool, cutFlight: Bool)?
     /// The fly-to under way: the world layer's transform on screen when it
-    /// began, and when it began and ends (media time). The camera holds its landing.
-    private var flight: (start: CGAffineTransform, begins: CFTimeInterval, ends: CFTimeInterval)?
+    /// began, the tilt's share it untilts or tilts from and to (1 tilted, 0
+    /// the country view's flat camera), and when it began and ends (media
+    /// time). The camera holds its landing.
+    private var flight: (start: CGAffineTransform, tilt: (from: CGFloat, to: CGFloat), begins: CFTimeInterval, ends: CFTimeInterval)?
     /// The fly-to whose landing settles the labels and blocks (a newer flight,
     /// a gesture taking over or a deactivation moves it on).
     private var flightToken = 0
+    /// Leaving a country, the labels' host fades in from nothing: the names'
+    /// scale keyframes and cover fades of the fly-out are added on the next
+    /// run-loop turn, on the flight's clock, so the leaving event stays light.
+    private var labelFlightWaits = false
     private var dataRequested = false
     /// The relief shown (the quarter-size one until the full one is decoded),
     /// kept while the layers let go of their images behind the other map.
@@ -142,7 +264,7 @@ final class TerraSurface {
     private var introHeld = false
     /// The backing scale labels and the outlines were last set up for.
     private var contentsScale: CGFloat = 0
-    private var pulseKey: (dots: Set<UUID>, running: Bool, player: Bool)?
+    private var pulseKey: (dots: Set<UUID>, running: Bool, player: Bool, selected: UUID?)?
 
     /// A geography name on the ground and the magnification it was drawn at.
     private struct Place {
@@ -177,9 +299,12 @@ final class TerraSurface {
         cachedData = nil; cachedRelief = nil; cachedPreview = nil
     }
 
+    /// `fogCache`: where the built clouds are kept between opens (the app's
+    /// `WorldMap/` folder; tests and previews pass their own, or none).
     init(env: HUDDesignEnvironment, accent: CGColor, data: TerraSurfaceData? = nil, relief image: CGImage? = nil, loadsData: Bool = true,
-         ambient: @escaping () -> Bool) {
+         fogCache: TerraFogCache? = nil, ambient: @escaping () -> Bool) {
         self.env = env; self.accent = accent; self.loadsData = loadsData; self.ambient = ambient
+        fog = TerraFogLayer(cache: fogCache)
         let side = TerraProjection.side
         HUDMotion.perform {
             layer.name = "terra.surface"; layer.bounds = CGRect(x: 0, y: 0, width: side, height: side); layer.masksToBounds = true
@@ -191,21 +316,27 @@ final class TerraSurface {
                 host.position = TerraProjection.perspectiveOrigin
                 host.sublayerTransform = TerraProjection.perspective
             }
-            for tilted in [ground, labelTilt, pinTilt] {
+            for tilted in tiltedLayers {
                 tilted.bounds = layer.bounds
                 tilted.anchorPoint = CGPoint(x: TerraProjection.tiltOrigin.x / side, y: TerraProjection.tiltOrigin.y / side)
                 // The pivot in the host's own coordinates (whose bounds are the square).
                 tilted.position = TerraProjection.tiltOrigin
-                tilted.transform = TerraProjection.tiltTransform
+                tilted.transform = TerraProjection.tiltTransform()
             }
             labelTilt.name = "terra.labels"; pinTilt.name = "terra.pins"
             world.anchorPoint = .zero; world.position = .zero
             relief.anchorPoint = .zero; relief.contentsGravity = .resize
             relief.minificationFilter = .trilinear; relief.magnificationFilter = .linear
-            outlines.anchorPoint = .zero; outlines.contentsGravity = .resize
-            outlines.minificationFilter = .linear; outlines.magnificationFilter = .linear
+            for raster in [outlines, pickOutlines, mist, decoration, slab] {
+                raster.anchorPoint = .zero; raster.contentsGravity = .resize
+                raster.minificationFilter = .linear; raster.magnificationFilter = .linear
+            }
+            mist.opacity = 0; decoration.opacity = 0
             scan.isHidden = true
-            [relief, places, outlines, scan].forEach(world.addSublayer)
+            // The demo's order: relief, held sectors, clouds, the country
+            // view's mist and decoration, then the pick outlines and blocks,
+            // the slab, the scan line and the ground's names over them.
+            [relief, outlines, fog.layer, mist, decoration, pickOutlines, slab, scan, places].forEach(world.addSublayer)
             ground.addSublayer(world)
             for (plane, tilted, name) in [(labelPlane, labelTilt, "terra.labelPlane"), (pinPlane, pinTilt, "terra.pinPlane")] {
                 plane.name = name; plane.anchorPoint = .zero; plane.position = .zero
@@ -220,7 +351,9 @@ final class TerraSurface {
         painter.needsPaint = { [unowned self] in self.outlineNeedsPaint }
         painter.prepare = { [unowned self] job in self.prepareOutlines(job) }
         painter.install = { [unowned self] frame, job in self.install(frame, job: job) }
-        if let data { install(data, relief: image) }
+        fog.canAnimate = { [unowned self] in self.isActive && !self.env.reducesMotion }
+        // Injected data lands before any model: the all-cloud field, not cached.
+        if let data { install(data, relief: image, fog: TerraFogLayer.prepare(held: nil, data: data, cache: fogCache)) }
         applyCamera(animated: false, interacting: false)
     }
 
@@ -240,6 +373,9 @@ final class TerraSurface {
         }
         painter.invalidate()
         refreshBlocks()
+        // The open country's art, the pins' plates and the tags are painted again for the new backing scale.
+        if let country = model.country { showCountryArt(country) }
+        if let data { HUDMotion.perform { updateDots(); updateTags(data) } }
     }
 
     func setAccent(_ value: CGColor) {
@@ -247,6 +383,15 @@ final class TerraSurface {
         accent = value
         if model.pick != nil { painter.invalidate(); refreshBlocks() }
         updateLabels()
+    }
+
+    /// The well behind the map (`WorldMapCanvas.well`). The surface keeps it,
+    /// so a page rebuilt after a level change keeps the country view's light
+    /// well (`MapOperationPalette.countryWell`) while a country is open.
+    func setWell(_ value: CGColor) {
+        well = value
+        guard layer.animation(forKey: Self.countryKey) == nil else { return }
+        HUDMotion.perform { layer.backgroundColor = model.country == nil ? value : MapOperationPalette.countryWell }
     }
 
     /// The header veil (`WorldMapSurface.headerScrim`'s image, at Terra's
@@ -271,13 +416,15 @@ final class TerraSurface {
         if fade.contents == nil { HUDMotion.perform { fade.contents = HUDCentreBackdrop.mask } }
         if imagesReleased {
             imagesReleased = false
-            HUDMotion.perform { relief.contents = reliefImage; forEachText { $0.setNeedsDisplay() }; renderLabels() }
+            HUDMotion.perform { relief.contents = reliefImage; fog.restoreContents(); forEachText { $0.setNeedsDisplay() }; renderLabels() }
         }
         requestData()
     }
 
     /// The labels are drawn for the camera again: a fly-to or a gesture that
-    /// the deactivation cut short never reached its settle.
+    /// the deactivation cut short never reached its settle. An open country's
+    /// art that landed while inactive (cached only) is installed, and one a
+    /// working-set release cancelled is asked for again.
     func activate() {
         endHeldIntro()
         guard !isActive else { return }
@@ -285,6 +432,8 @@ final class TerraSurface {
         painter.activate()
         HUDMotion.perform { updatePulses(); renderLabels(); updateCover() }
         refreshBlocks()
+        requestMarkPictures()
+        if let country = model.country, !imagesReleased { showCountryArt(country) }
     }
 
     /// Stops first, so ending a drag or a hover leaves no paint behind. The
@@ -298,10 +447,16 @@ final class TerraSurface {
         // Blocks still on their way are asked for again when shown.
         for sector in Set(blockRequests.keys).union(blockJob.map { [$0.sector] } ?? []) { blocks[sector]?.density = 0 }
         blockJob?.cancellation.cancel(); blockRequests = [:]
+        // Pictures still on their way are asked for again when shown.
+        markJob?.cancel(); markJob = nil; markJobPlates = []
         flightToken += 1; flight = nil
         if cancelDrag() { endGesture() }
         pointer = nil
+        setHoveredMark(nil)
         setHovered(nil)
+        // A dissolve still playing ends at its end state; a fog job still
+        // running lands without one (`TerraFogLayer.canAnimate`).
+        fog.endDissolve()
         if isIntroPlaying && !introHeld {
             introStart = nil; introBuilt = false; introHeld = true
             HUDMotion.perform { layer.timeOffset = layer.convertTime(CACurrentMediaTime(), from: nil); layer.speed = 0 }
@@ -313,6 +468,7 @@ final class TerraSurface {
         HUDMotion.perform {
             for id in pulsingDots { if let dot = dots[id] { WorldMapPinMarker.setPulse(dot.marker, pulsing: false, selected: false) } }
             hosts.forEach { HUDMotion.removeAnimations(in: $0) }
+            layer.removeAnimation(forKey: Self.countryKey)
         }
         pulsingDots = []
     }
@@ -328,20 +484,27 @@ final class TerraSurface {
     }
 
     /// The map is hidden behind the other one (the TERRA / EARTH wipe ended):
-    /// the layers let go of the relief, the outline raster, the raised blocks
-    /// and the text's glyph buffers. The relief comes back from the decoded
-    /// image the surface keeps (the loader's cache holds it until the HUD
-    /// closes), the text is drawn again when the map is shown, and the rest is
-    /// painted again when it is shown and active.
+    /// the layers let go of the relief, the clouds, the outline raster, the
+    /// raised blocks and the text's glyph buffers. The relief and the clouds
+    /// come back from the images the surface keeps (the loader's cache holds
+    /// the relief until the HUD closes), the text is drawn again when the map
+    /// is shown, and the rest is painted again when it is shown and active.
     func releaseImages() {
         endHeldIntro()
         guard !isActive, !imagesReleased else { return }
         imagesReleased = true
         blockJob?.cancellation.cancel(); blockRequests = [:]
+        fog.releaseContents()
+        releaseCountryArt(keepingShown: false)
         HUDMotion.perform {
-            relief.contents = nil; outlines.contents = nil
+            relief.contents = nil; outlines.contents = nil; pickOutlines.contents = nil
             blocks.values.forEach { $0.layer.removeFromSuperlayer() }
             forEachText { $0.contents = nil }
+        }
+        // The pins' plates are painted again when shown.
+        for dot in dots.values where dot.painted != nil {
+            HUDMotion.perform { dot.plate.contents = nil }
+            dot.painted = nil; dot.plateRect = .zero
         }
         // Drawn again at the camera's scale when shown (`renderLabels`).
         for label in labels { label.magnification = 0 }
@@ -350,9 +513,16 @@ final class TerraSurface {
         outlineFrame = nil; outlineRevision = -1
     }
 
+    /// The data, the relief and the first clouds, on the loader queue: the
+    /// field for the held sectors the model shows now, or before the canvas
+    /// has set one the saved sectors (`heldSectors`), read from the disk
+    /// cache or built, so the relief never shows locked land uncovered. With
+    /// neither (the file still being read) it is the all-cloud field, which
+    /// is not cached.
     private func requestData() {
         guard data == nil, !dataRequested, loadsData else { return }
         dataRequested = true
+        let modelHeld = modelSeen ? model.held : nil, saved = modelSeen ? nil : heldSectors(), cache = fog.cache
         WorldMapSurface.loaderQueue.async { [weak self] in
             if Self.cachedData == nil { Self.cachedData = Result { try TerraSurfaceData.load() } }
             let full = Self.cachedRelief
@@ -360,12 +530,12 @@ final class TerraSurface {
                 if let full { return .success((data, full)) }
                 if Self.cachedPreview == nil { Self.cachedPreview = Result { try TerraRelief.loadPreview(worldSize: data.map.worldSize) } }
                 return Self.cachedPreview!.map { (data, $0) }
-            }
+            }.map { ($0.0, $0.1, TerraFogLayer.prepare(held: modelHeld ?? saved.map($0.0.map.heldMask(of:)), data: $0.0, cache: cache)) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 switch loaded {
-                case .success(let (data, relief)):
-                    self.install(data, relief: relief)
+                case .success(let (data, relief, fog)):
+                    self.install(data, relief: relief, fog: fog)
                     if full == nil { self.requestFullRelief(data) }
                 case .failure(let error): self.onError?(error.localizedDescription)
                 }
@@ -386,29 +556,49 @@ final class TerraSurface {
                 case .success(let full): image = full
                 case .failure(let error): self.onError?(error.localizedDescription); return
                 }
-                self.reliefImage = image
-                // Behind the other map the layer waits for the next show.
-                if !self.imagesReleased { HUDMotion.perform { self.relief.contents = image } }
+                self.installFullRelief(image)
             }
         }
     }
 
+    /// The full relief landed (`requestFullRelief`; tests call it with
+    /// their own image). A slab painted from the quarter relief is painted
+    /// again from the full one: the open country's at once, the home
+    /// country's ahead, so opening it still paints nothing.
+    func installFullRelief(_ image: CGImage) {
+        reliefImage = image
+        // Behind the other map the layer waits for the next show.
+        if !imagesReleased { HUDMotion.perform { relief.contents = image } }
+        if let country = model.country {
+            showCountryArt(country)
+        } else if homeCountryPrepared {
+            homeCountryPrepared = false
+            prepareHomeCountry()
+        }
+    }
+
     /// The loader's result, on the main thread (`requestData`; the
-    /// performance harness times this step).
-    func install(_ data: TerraSurfaceData, relief image: CGImage?) {
+    /// performance harness times this step). The first clouds land in the
+    /// relief's transaction.
+    func install(_ data: TerraSurfaceData, relief image: CGImage?, fog field: TerraFogLayer.Prepared) {
         self.data = data
         reliefImage = image
+        fogPlaceholder = !modelSeen || field.held != model.held
         // The names are built and covered for the camera the map opens at.
-        camera = TerraProjection.constrained(camera, bounds: data.bounds)
+        camera = TerraProjection.constrained(camera, bounds: data.bounds, country: countryLimit)
         HUDMotion.perform {
             world.bounds = CGRect(origin: .zero, size: data.map.worldSize)
             relief.frame = world.bounds
-            // Behind the other map the layer waits for the next show.
+            mist.frame = data.fog.worldRect
+            // Behind the other map the layers wait for the next show.
+            if imagesReleased { fog.releaseContents() }
             relief.contents = imagesReleased ? nil : image
+            fog.install(field, noise: data.fog)
             places.frame = world.bounds
             buildNames(data)
         }
         applyCamera(animated: false, interacting: false)
+        if modelSeen { updateFog(data) }
         onData?(data)
         painter.invalidate()
         playIntroBuild()
@@ -419,19 +609,38 @@ final class TerraSurface {
     func setModel(_ next: Model) {
         let previous = model
         model = next
+        modelSeen = true
         guard let data else { return }
+        updateFog(data)
         // The app's language changed while the HUD was open (its Settings):
         // the names are drawn again in it (the page's rebuild brings the model).
         if namesLanguage != L10n.resolvedLanguage { HUDMotion.perform { buildNames(data) } }
         if previous.held != next.held || previous.pickable != next.pickable || previous.pick != next.pick || previous.overdue != next.overdue {
             painter.invalidate()
         }
+        if previous.country != next.country {
+            updateCountry(leaving: previous.country, data: data)
+        } else if previous.assignment != next.assignment, cancelDrag() {
+            // A press held across the level change (Esc during a tag drag) ends, as across a country change.
+            endGesture()
+        }
         HUDMotion.perform {
             updateLabels()
             updatePlayer()
             updateDots()
+            updateTags(data)
+            updateCoordinateTag(data)
         }
         refreshBlocks()
+    }
+
+    /// The clouds follow the held sectors: a change breaks them apart (or
+    /// grows them back) over the changed area while the surface is active and
+    /// motion is allowed; the first change from the all-cloud field, a change
+    /// while hidden or inactive, and every change under Reduce Motion land at once.
+    private func updateFog(_ data: TerraSurfaceData) {
+        fog.setHeld(model.held, data: data, animated: !fogPlaceholder && fog.canAnimate())
+        fogPlaceholder = false
     }
 
     // MARK: Camera
@@ -441,7 +650,7 @@ final class TerraSurface {
     func setCamera(_ next: TerraCamera, animated: Bool = false, duration: TimeInterval = MapOperationDuration.flyTo) {
         let flies = animated && !env.reducesMotion
         if !flies { settleFlight() }
-        let constrained = data.map { TerraProjection.constrained(next, bounds: $0.bounds) } ?? next
+        let constrained = data.map { TerraProjection.constrained(next, bounds: $0.bounds, country: countryLimit) } ?? next
         guard constrained != camera else { return }
         camera = constrained
         applyCamera(animated: flies, interacting: false, duration: duration)
@@ -455,36 +664,73 @@ final class TerraSurface {
     }
 
     /// A fly-to lands where it is on screen first, so the press holds the
-    /// world point drawn under it, not one under the flight's target.
+    /// world point drawn under it, not one under the flight's target. In the
+    /// country levels, while the store takes edits, a press on a pin (the
+    /// country level) or a tag (the assignment level) holds that mark instead of the camera.
     func beginDrag(at point: CGPoint) {
         let cutFlight = settleFlight()
         guard let world = TerraProjection.world(at: point, camera: camera) else {
             if cutFlight { endGesture() }
             return
         }
+        if let data, let country = model.country, model.editable, let mark = mark(at: point), let origin = storedPoint(of: mark) {
+            let press = TerraProjection.reduced(world, in: data.map.sectors[country])
+            markDrag = (mark, country, origin, press, point, .zero, false, cutFlight)
+            return
+        }
         drag = (point, world, camera, false, cutFlight)
     }
 
+    /// A camera pan, or a held pin or tag following the pointer within the
+    /// clearing (`TerraClearing`): one unprojection, the clearing's tests and
+    /// one layer's position per event.
     func drag(to point: CGPoint) {
-        guard var current = drag, point.x.isFinite, point.y.isFinite else { return }
+        guard point.x.isFinite, point.y.isFinite else { return }
+        if var held = markDrag {
+            guard held.moved || abs(point.x - held.start.x) + abs(point.y - held.start.y) > WorldMapSurface.dragThreshold,
+                  let data, let world = TerraProjection.world(at: point, camera: camera) else { return }
+            held.moved = true
+            let sector = data.map.sectors[held.sector], reduced = TerraProjection.reduced(world, in: sector)
+            held.accepted = TerraClearing.clamp(origin: held.origin, desired: CGVector(dx: reduced.x - held.press.x, dy: reduced.y - held.press.y),
+                                                sector: held.sector, map: data.map)
+            markDrag = held
+            let stored = CGPoint(x: held.origin.x + held.accepted.dx, y: held.origin.y + held.accepted.dy)
+            if let layer = markLayer(held.mark) { HUDMotion.perform { layer.position = TerraProjection.enlarged(stored, in: sector) } }
+            return
+        }
+        guard var current = drag else { return }
         guard current.moved || abs(point.x - current.start.x) + abs(point.y - current.start.y) > WorldMapSurface.dragThreshold else { return }
         current.moved = true; drag = current
-        guard let moved = TerraProjection.camera(keeping: current.world, at: point, zoom: current.camera.zoom) else { return }
+        guard let moved = TerraProjection.camera(keeping: current.world, at: point, zoom: current.camera.zoom, flat: current.camera.isFlat) else { return }
         move(to: moved)
     }
 
-    /// Ends a press. Returns its start point when it was a click, not a pan.
-    /// A click that cut a fly-to short settles the camera where it stopped.
-    @discardableResult func endDrag() -> CGPoint? {
+    /// Ends a press: a click on the map (its start point), a click on a pin
+    /// or tag, a pin or tag moved (its new stored world point, which the
+    /// canvas saves), or nil for a pan. A press that cut a fly-to short
+    /// settles the camera where it stopped.
+    @discardableResult func endDrag() -> Release? {
+        if let held = markDrag {
+            markDrag = nil
+            if held.cutFlight { endGesture() }
+            guard held.moved else { return .markClick(held.mark) }
+            return .markMoved(held.mark, to: CGPoint(x: held.origin.x + held.accepted.dx, y: held.origin.y + held.accepted.dy))
+        }
         guard let current = drag else { return nil }
         drag = nil
         if current.moved || current.cutFlight { endGesture() }
-        return current.moved ? nil : current.start
+        return current.moved ? nil : .click(current.start)
     }
 
     /// Drops a press without settling, so nothing is painted while input is
-    /// suspended; returns whether the camera moved (or a fly-to was cut short) and needs `endGesture`.
+    /// suspended; a held pin or tag goes back to its spot and nothing is
+    /// saved. Returns whether the camera moved (or a fly-to was cut short) and needs `endGesture`.
     @discardableResult func cancelDrag() -> Bool {
+        if let held = markDrag {
+            markDrag = nil
+            placeMark(held.mark)
+            return held.cutFlight
+        }
         guard let current = drag else { return false }
         drag = nil
         return current.moved || current.cutFlight
@@ -495,8 +741,9 @@ final class TerraSurface {
         guard factor.isFinite, factor > 0 else { return }
         settleFlight()
         let anchor = TerraProjection.world(at: point, camera: camera) ?? camera.center
-        let zoom = min(Metric.Camera.zoomRange.upperBound, max(Metric.Camera.zoomRange.lowerBound, camera.zoom * factor))
-        guard let next = TerraProjection.camera(keeping: anchor, at: point, zoom: zoom) else { return }
+        let range = TerraProjection.zoomRange(country: countryLimit)
+        let zoom = min(range.upperBound, max(range.lowerBound, camera.zoom * factor))
+        guard let next = TerraProjection.camera(keeping: anchor, at: point, zoom: zoom, flat: camera.isFlat) else { return }
         move(to: next)
     }
 
@@ -504,11 +751,11 @@ final class TerraSurface {
     func pan(by delta: CGPoint) {
         settleFlight()
         let k = TerraProjection.scale(camera.zoom)
-        move(to: TerraCamera(center: CGPoint(x: camera.center.x - delta.x / k, y: camera.center.y - delta.y / k), zoom: camera.zoom))
+        move(to: TerraCamera(center: CGPoint(x: camera.center.x - delta.x / k, y: camera.center.y - delta.y / k), zoom: camera.zoom, isFlat: camera.isFlat))
     }
 
     private func move(to next: TerraCamera) {
-        let constrained = data.map { TerraProjection.constrained(next, bounds: $0.bounds) } ?? next
+        let constrained = data.map { TerraProjection.constrained(next, bounds: $0.bounds, country: countryLimit) } ?? next
         guard constrained != camera else { return }
         camera = constrained
         applyCamera(animated: false, interacting: true)
@@ -523,7 +770,8 @@ final class TerraSurface {
     /// Labels and blocks for the camera at rest (the outline raster follows
     /// through the painter's own settle; the cover already follows each camera event).
     private func settleMarks() {
-        HUDMotion.perform { renderLabels() }
+        // The country view hides the labels; they are drawn again on the way out.
+        if model.country == nil { HUDMotion.perform { renderLabels() } }
         refreshBlocks()
     }
 
@@ -539,17 +787,20 @@ final class TerraSurface {
 
     /// A fly-to in progress lands where it is on screen now (a gesture took
     /// over): the camera is read back from the world layer's presentation.
-    /// Returns whether a flight was cut short (the outlines are then in the
-    /// gesture's mode until the caller ends it).
+    /// A flight into or out of the country view, which also tilts, lands at
+    /// its end instead (one frame's jump): a half-tilted camera has no
+    /// projection to read back. Returns whether a flight was cut short (the
+    /// outlines are then in the gesture's mode until the caller ends it).
     @discardableResult private func settleFlight() -> Bool {
-        guard isFlying else { return false }
+        guard let current = flight, isFlying else { return false }
         flight = nil; flightToken += 1
-        if let shown = world.presentation()?.affineTransform() {
-            let current = TerraProjection.camera(showing: shown)
-            camera = data.map { TerraProjection.constrained(current, bounds: $0.bounds) } ?? current
+        if current.tilt.from == current.tilt.to, let shown = world.presentation()?.affineTransform() {
+            var read = TerraProjection.camera(showing: shown)
+            read.isFlat = camera.isFlat
+            camera = data.map { TerraProjection.constrained(read, bounds: $0.bounds, country: countryLimit) } ?? read
         }
         HUDMotion.perform {
-            for item in [world] + planes + allMarks { item.removeAnimation(forKey: Self.flyKey) }
+            for item in [world] + planes + tiltedLayers + allMarks { item.removeAnimation(forKey: Self.flyKey) }
             holdCoverFades()
         }
         applyCamera(animated: false, interacting: true)
@@ -559,7 +810,24 @@ final class TerraSurface {
     private static let flyKey = "terra.fly"
 
     private var allMarks: [CALayer] {
-        labels.map(\.mark) + (player.map { [$0.mark] } ?? []) + dots.values.map(\.mark)
+        labels.map(\.mark) + pinPlaneMarks
+    }
+
+    /// The marks in the pin plane: the player, the dots, the operation tags and the coordinate tag.
+    private var pinPlaneMarks: [CALayer] {
+        (player.map { [$0.mark] } ?? []) + dots.values.map(\.mark) + tags.values.map(\.mark) + (coordinate.map { [$0.mark] } ?? [])
+    }
+
+    /// The layers the tilt turns: the ground and the marks' two planes.
+    private var tiltedLayers: [CALayer] { [ground, labelTilt, pinTilt] }
+
+    /// The tilt's share a camera shows: 1 tilted, 0 flat.
+    private static func tiltShare(_ camera: TerraCamera) -> CGFloat { camera.isFlat ? 0 : 1 }
+
+    /// The share a transform of a tilted layer shows (a rotation about x:
+    /// its angle over the tilt's; `TerraProjection.tiltTransform` backwards).
+    private static func tiltShare(of transform: CATransform3D) -> CGFloat {
+        CGFloat(atan2(Double(transform.m23), Double(transform.m22))) / TerraProjection.tilt
     }
 
     /// One transaction per camera event: the world layer's affine camera, the
@@ -583,17 +851,37 @@ final class TerraSurface {
         }
         let start = animated ? (world.presentation() ?? world).affineTransform() : nil
         let startPlane = animated ? (labelPlane.presentation() ?? labelPlane).transform : nil
+        let tilt = Self.tiltShare(camera)
+        let startTilt = animated ? Self.tiltShare(of: (ground.presentation() ?? ground).transform) : tilt
         world.setAffineTransform(TerraProjection.worldTransform(camera))
         let plane = TerraProjection.markPlaneTransform(camera)
         planes.forEach { $0.transform = plane }
+        // Into the country view the camera untilts, and tilts again on the way out.
+        let tilted = TerraProjection.tiltTransform(share: tilt)
+        if !CATransform3DEqualToTransform(ground.transform, tilted) { tiltedLayers.forEach { $0.transform = tilted } }
         updateMarkScales()
         if let start, let startPlane {
             let begins = CACurrentMediaTime()
-            flight = (start, begins, begins + MapOperationDuration.resolved(duration, reduceMotion: env.reducesMotion))
+            flight = (start, (from: startTilt, to: tilt), begins, begins + MapOperationDuration.resolved(duration, reduceMotion: env.reducesMotion))
             animate(world, from: CATransform3DMakeAffineTransform(start), to: CATransform3DMakeAffineTransform(world.affineTransform()))
             planes.forEach { animate($0, from: startPlane, to: plane) }
-            animateMarkScales(from: start)
-            coverFlight(at: 0)
+            if abs(startTilt - tilt) > Metric.Camera.tiltTolerance {
+                tiltedLayers.forEach { animate($0, from: TerraProjection.tiltTransform(share: startTilt), to: tilted) }
+            }
+            if labelFlightWaits {
+                animateMarkScales(from: start, marks: pinPlaneMarks)
+                let token = flightToken
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.flightToken == token, self.isFlying else { return }
+                    HUDMotion.perform {
+                        self.animateMarkScales(from: start, marks: self.labels.map(\.mark))
+                        self.coverFlight(at: self.flightProgress)
+                    }
+                }
+            } else {
+                animateMarkScales(from: start, marks: allMarks)
+                coverFlight(at: 0)
+            }
         } else {
             updateCover(flipsOnly: true)
         }
@@ -637,19 +925,30 @@ final class TerraSurface {
     }
 
     /// The marks' own scale follows the zoom through a fly-to in step with
-    /// their plane, sampled `flightScaleSteps` times along the flight.
-    private func animateMarkScales(from start: CGAffineTransform) {
-        let end = TerraProjection.worldTransform(camera)
-        guard start.a != end.a else { return }
+    /// their plane, and their counter-tilt the untilt, sampled
+    /// `flightScaleSteps` times along the flight.
+    private func animateMarkScales(from start: CGAffineTransform, marks: [CALayer]) {
+        let end = TerraProjection.worldTransform(camera), tilt = flight?.tilt ?? (from: 1, to: 1)
+        guard start.a != end.a || abs(tilt.from - tilt.to) > Metric.Camera.tiltTolerance else { return }
         let samples = Metric.Camera.flightScaleSteps
-        let zooms = (0...samples).map { Self.flightCamera(from: start, to: end, at: CGFloat($0) / CGFloat(samples)).zoom }
-        for mark in allMarks where !mark.isHidden {
-            let isLabel = mark.name == Label.markName
+        let steps = (0...samples).map { index -> (zoom: CGFloat, tilt: CGFloat) in
+            let progress = CGFloat(index) / CGFloat(samples)
+            return (Self.flightCamera(from: start, to: end, at: progress).zoom, tilt.from + (tilt.to - tilt.from) * progress)
+        }
+        // The plane's scale is linear in time; its inverse is sampled, once
+        // for every label and once for every pin-plane mark (they share it).
+        func values(_ scale: @escaping (CGFloat) -> CGFloat) -> [NSValue] {
+            steps.map { NSValue(caTransform3D: Self.markTransform(scale: scale($0.zoom) / TerraProjection.scale($0.zoom), tiltShare: $0.tilt)) }
+        }
+        var labelValues: [NSValue]?, pinValues: [NSValue]?
+        for mark in marks where !mark.isHidden {
             let motion = CAKeyframeAnimation(keyPath: "transform")
-            // The plane's scale is linear in time; its inverse is sampled.
-            motion.values = zooms.map { zoom in
-                let k = TerraProjection.scale(zoom)
-                return NSValue(caTransform3D: Self.markTransform(scale: isLabel ? Self.labelScale(zoom) / k : 1 / k))
+            if mark.name == Label.markName {
+                if labelValues == nil { labelValues = values(Self.labelScale) }
+                motion.values = labelValues
+            } else {
+                if pinValues == nil { pinValues = values { _ in 1 } }
+                motion.values = pinValues
             }
             timeFlight(motion, on: mark)
             mark.add(motion, forKey: Self.flyKey)
@@ -662,22 +961,27 @@ final class TerraSurface {
         min(Metric.Label.scaleRange.upperBound, max(Metric.Label.scaleRange.lowerBound, zoom))
     }
 
-    /// A mark's own transform: its scale, then the counter-tilt.
-    static func markTransform(scale: CGFloat) -> CATransform3D {
-        CATransform3DConcat(CATransform3DMakeScale(scale, scale, scale), TerraProjection.counterTilt)
+    /// A mark's own transform: its scale, then the counter-tilt at
+    /// `tiltShare` of the tilt (none on the country view's flat camera).
+    static func markTransform(scale: CGFloat, tiltShare: CGFloat = 1) -> CATransform3D {
+        CATransform3DConcat(CATransform3DMakeScale(scale, scale, scale), TerraProjection.tiltTransform(share: -tiltShare))
     }
 
-    private var markScaleZoom: CGFloat = 0
+    /// A pin-plane mark's transform for the camera now (dots, the player, the coordinate tag).
+    private var pinTransform: CATransform3D {
+        Self.markTransform(scale: 1 / TerraProjection.scale(camera.zoom), tiltShare: Self.tiltShare(camera))
+    }
+
+    private var markScaleKey: (zoom: CGFloat, flat: Bool) = (0, false)
 
     private func updateMarkScales() {
-        guard markScaleZoom != camera.zoom else { return }
-        markScaleZoom = camera.zoom
+        guard markScaleKey.zoom != camera.zoom || markScaleKey.flat != camera.isFlat else { return }
+        markScaleKey = (camera.zoom, camera.isFlat)
         let k = TerraProjection.scale(camera.zoom)
-        let label = Self.markTransform(scale: Self.labelScale(camera.zoom) / k), pin = Self.markTransform(scale: 1 / k)
+        let label = Self.markTransform(scale: Self.labelScale(camera.zoom) / k, tiltShare: Self.tiltShare(camera)), pin = pinTransform
         for item in labels where !CATransform3DEqualToTransform(item.mark.transform, label) { item.mark.transform = label }
         // Hidden dots take their scale when they are shown.
-        for mark in (player.map { [$0.mark] } ?? []) + dots.values.map(\.mark)
-        where !mark.isHidden && !CATransform3DEqualToTransform(mark.transform, pin) {
+        for mark in pinPlaneMarks where !mark.isHidden && !CATransform3DEqualToTransform(mark.transform, pin) {
             mark.transform = pin
         }
     }
@@ -706,24 +1010,116 @@ final class TerraSurface {
 
     /// The shown dot under a surface point: within `WorldMapSurface.pinHitRadius`
     /// at the dots' pin scale and their anchor's depth scale, so the hit circle
-    /// matches the drawn pin. Only the hovered sector's few dots are shown.
-    /// Hover keeps the dot's sector there, and a press on it does nothing in
-    /// the world view, as the demo's dots above its hit layer do.
+    /// matches the drawn pin, or on its label plate (part of the pin, as in
+    /// the demo). Only the hovered sector's few dots are shown, or the open
+    /// country's. Hover keeps the dot's sector there, and a press on it does
+    /// nothing in the world view, as the demo's dots above its hit layer do.
     func shownDot(at point: CGPoint) -> Dot? {
-        guard !shownDots.isEmpty else { return nil }
+        guard !shownDots.isEmpty, point.x.isFinite, point.y.isFinite else { return nil }
         var best: (dot: Dot, distance: CGFloat)?
         for dot in model.dots where shownDots.contains(dot.id) {
             let pin = pinCircle(dot)
             let distance = hypot(point.x - pin.centre.x, point.y - pin.centre.y)
-            if distance <= pin.radius, distance < best?.distance ?? .infinity { best = (dot, distance) }
+            let onPlate = dots[dot.id].map { entry -> Bool in
+                let plate = entry.plateRect
+                return CGRect(x: pin.centre.x + plate.minX * pin.depthScale, y: pin.centre.y + plate.minY * pin.depthScale,
+                              width: plate.width * pin.depthScale, height: plate.height * pin.depthScale).contains(point)
+            } ?? false
+            guard distance <= pin.radius || onPlate else { continue }
+            // On a plate, a pin under the pointer still wins.
+            let rank = distance <= pin.radius ? distance : pin.radius + distance
+            if rank < best?.distance ?? .infinity { best = (dot, rank) }
         }
         return best?.dot
     }
 
-    /// A dot's pin on the surface: its centre and its hit radius at its anchor's depth scale.
-    private func pinCircle(_ dot: Dot) -> (centre: CGPoint, radius: CGFloat) {
-        let projected = TerraProjection.surface(fromGround: TerraProjection.ground(dot.point, camera: camera))
-        return (projected.point, WorldMapSurface.pinHitRadius(dot.cleared ? .green : .yellow) * Metric.pinScale * projected.depthScale)
+    /// A dot's pin on the surface: its centre, its hit radius and its anchor's depth scale.
+    private func pinCircle(_ dot: Dot) -> (centre: CGPoint, radius: CGFloat, depthScale: CGFloat) {
+        let projected = TerraProjection.surface(fromGround: TerraProjection.ground(shownPoint(of: dot), camera: camera), flat: camera.isFlat)
+        return (projected.point, WorldMapSurface.pinHitRadius(dot.cleared ? .green : .yellow) * Metric.pinScale * projected.depthScale,
+                projected.depthScale)
+    }
+
+    /// Where a dot stands: at its enlarged spot in its open country.
+    private func shownPoint(of dot: Dot) -> CGPoint {
+        guard model.country == dot.sector, let data, data.map.sectors.indices.contains(dot.sector) else { return dot.point }
+        return TerraProjection.enlarged(dot.point, in: data.map.sectors[dot.sector])
+    }
+
+    /// The pin (the country level) or operation tag (the assignment level)
+    /// under a surface point; nil elsewhere and on the wider map.
+    func mark(at point: CGPoint) -> Mark? {
+        guard model.country != nil else { return nil }
+        if model.assignment == nil { return shownDot(at: point).map { .pin($0.id) } }
+        let flat = model.tags.reversed().first { tag in
+            guard let shown = tags[tag.id] else { return false }
+            let spot = TerraProjection.screen(shown.mark.position, camera: camera)
+            return shown.hitBox.offsetBy(dx: spot.x, dy: spot.y).contains(point)
+        }
+        return flat.map { .tag($0.id) }
+    }
+
+    /// A pin's or tag's stored world point in the model.
+    private func storedPoint(of mark: Mark) -> CGPoint? {
+        switch mark {
+        case .pin(let id): return model.dots.first { $0.id == id }?.point
+        case .tag(let id): return model.tags.first { $0.id == id }?.point
+        }
+    }
+
+    private func markLayer(_ mark: Mark) -> CALayer? {
+        switch mark {
+        case .pin(let id): return dots[id]?.mark
+        case .tag(let id): return tags[id]?.mark
+        }
+    }
+
+    /// A pin or tag back at its model spot (a drag cancelled).
+    private func placeMark(_ mark: Mark) {
+        guard let data, let country = model.country, let point = storedPoint(of: mark), let layer = markLayer(mark) else { return }
+        HUDMotion.perform { layer.position = TerraProjection.enlarged(point, in: data.map.sectors[country]) }
+    }
+
+    /// The pin or tag under the pointer grows: a pin to `CountryView.pinHoverScale`
+    /// with its plate nudged right, drawn over the others with the selected
+    /// pin's brighter ring (`updatePulses`); a tag to `Tag.hoverScale`, its
+    /// pill hopping in the country levels.
+    private func setHoveredMark(_ next: Mark?) {
+        guard next != hoveredMark else { return }
+        let previous = hoveredMark
+        hoveredMark = next
+        typealias V = MapOperationMetric.CountryView
+        for (mark, hovered) in [(previous, false), (next, true)] {
+            switch mark {
+            case .pin(let id)?:
+                guard let dot = dots[id] else { continue }
+                let scale = hovered ? V.pinHoverScale : 1, nudge = hovered ? V.pinLabelNudge * Metric.demoScale : 0
+                HUDMotion.perform { dot.mark.zPosition = hovered ? V.pinHoverDepth : 0 }
+                HUDMotion.animate(dot.body, "transform", to: CATransform3DMakeScale(scale, scale, 1), duration: HUDDuration.hover,
+                                  timing: HUDEasing.snap, env: env, key: Self.hoverKey)
+                HUDMotion.animate(dot.plate, "transform", to: CATransform3DMakeTranslation(nudge, 0, 0), duration: HUDDuration.hover,
+                                  timing: HUDEasing.snap, env: env, key: Self.hoverKey)
+            case .tag(let id)?:
+                tags[id]?.setHovered(hovered, hops: model.country != nil, env: env)
+            case nil:
+                continue
+            }
+        }
+        HUDMotion.perform { updatePulses() }
+    }
+
+    private static let hoverKey = "terra.mark.hover"
+
+    /// In the country level each shown pin, for accessibility: its
+    /// assignment, title and rect on the surface (its plate and pin).
+    var pinTargets: [(id: UUID, title: String, rect: CGRect)] {
+        guard model.country != nil, model.assignment == nil else { return [] }
+        return model.dots.filter { shownDots.contains($0.id) }.compactMap { dot in
+            guard let entry = dots[dot.id] else { return nil }
+            let pin = pinCircle(dot), plate = entry.plateRect
+            let circle = CGRect(x: pin.centre.x - pin.radius, y: pin.centre.y - pin.radius, width: 2 * pin.radius, height: 2 * pin.radius)
+            return (dot.id, dot.title, circle.union(plate.offsetBy(dx: pin.centre.x, dy: pin.centre.y)))
+        }
     }
 
     /// Fades out the names the header or a pick banner covers: a label whose
@@ -744,6 +1140,8 @@ final class TerraSurface {
     /// at once (`animated`), and so does a name off the disc, which the
     /// disc's mask hides.
     private func updateCover(animated: Bool = true, flipsOnly: Bool = false) {
+        // The country view hides the labels' host and the ground's names.
+        guard model.country == nil else { return }
         if isFlying { return coverFlight(at: flightProgress, fresh: !animated) }
         // With no covers every name already shows (the covers' change set it), so a camera event checks none.
         if flipsOnly && covers.isEmpty { return }
@@ -795,7 +1193,7 @@ final class TerraSurface {
     /// stays below every cover keeps no track, and one that stays above the
     /// disc, where its mask hides it, takes the landing's state at once.
     private func coverFlight(at progress: CGFloat, fresh: Bool = false) {
-        guard let flight else { return }
+        guard let flight, model.country == nil else { return }
         let end = TerraProjection.worldTransform(camera), steps = Metric.Camera.flightScaleSteps
         let samples = (0...steps).map { progress + (1 - progress) * CGFloat($0) / CGFloat(steps) }
         let cameras = samples.map { Self.flightCamera(from: flight.start, to: end, at: $0) }
@@ -991,7 +1389,7 @@ final class TerraSurface {
     /// A label's rect on the surface and its on-screen scale at `camera` (the
     /// zoom's, times its anchor's depth scale).
     private func labelPlacement(_ label: Label, camera: TerraCamera) -> (box: CGRect, scale: CGFloat) {
-        let projected = TerraProjection.surface(fromGround: TerraProjection.ground(label.point, camera: camera))
+        let projected = TerraProjection.surface(fromGround: TerraProjection.ground(label.point, camera: camera), flat: camera.isFlat)
         let scale = Self.labelScale(camera.zoom) * projected.depthScale
         let size = CGSize(width: label.size.width * scale, height: label.size.height * scale)
         return (CGRect(x: projected.point.x - size.width / 2, y: projected.point.y - size.height, width: size.width, height: size.height), scale)
@@ -1001,8 +1399,15 @@ final class TerraSurface {
     /// point is kept, for the landing.
     func hover(at point: CGPoint?) {
         pointer = point
-        guard !isFlying, drag?.moved != true else { return }
-        setHovered(point.flatMap { shownDot(at: $0)?.sector ?? sector(at: $0) })
+        guard !isFlying, drag?.moved != true, markDrag == nil else { return }
+        // The country view raises no sector; its pins or tags take the hover.
+        guard model.country == nil else {
+            setHovered(nil)
+            return setHoveredMark(point.flatMap(mark(at:)))
+        }
+        let dot = point.flatMap(shownDot(at:))
+        setHoveredMark(dot.map { .pin($0.id) })
+        setHovered(point.flatMap { dot?.sector ?? sector(at: $0) })
     }
 
     /// Only the dots of the sectors left and entered change.
@@ -1010,15 +1415,18 @@ final class TerraSurface {
         guard sector != hovered else { return }
         let left = hovered
         hovered = sector
-        HUDMotion.perform { updateDots(in: Set([left, sector].compactMap { $0 })) }
+        // The raised block is asked for first, so its paint goes ahead of the entered sector's plates.
         refreshBlocks()
+        HUDMotion.perform { updateDots(in: Set([left, sector].compactMap { $0 })) }
         onHover?(sector)
     }
 
     /// Accessibility and the canvas: each sector's name and its label's rect,
     /// leaving out the names the header or a pick banner covers.
     var sectorLabels: [(sector: Int, name: String, rect: CGRect)] {
-        labels.filter { !$0.isCity && !$0.isCovered }.map { ($0.sector, $0.name, labelBox($0)) }
+        // The country view hides them.
+        guard model.country == nil else { return [] }
+        return labels.filter { !$0.isCity && !$0.isCovered }.map { ($0.sector, $0.name, labelBox($0)) }
     }
 
     // MARK: Outline raster
@@ -1058,6 +1466,8 @@ final class TerraSurface {
     private var outlineSettled: Bool { outlineIsExact && !painter.isPainting && !painter.isScheduled && !outlineNeedsPaint }
 
     private var outlineNeedsPaint: Bool {
+        // Nothing to paint under the country view's mist; leaving invalidates.
+        guard model.country == nil else { return false }
         let painted = outlineFrame.flatMap { frame -> (CGFloat, Bool, CGFloat, CGRect)? in
             guard outlineRevision == painter.revision else { return nil }
             return (frame.request.contentsScale, frame.request.camera == camera, camera.zoom / frame.request.camera.zoom, frame.request.worldRect)
@@ -1077,8 +1487,11 @@ final class TerraSurface {
             outlineFrame = frame; outlineRevision = job.revision
             outlines.frame = frame.request.worldRect
             outlines.contents = frame.image
+            pickOutlines.frame = frame.request.worldRect
+            pickOutlines.contents = frame.overlay
         }
         if frame.request.camera == camera { painter.exactRequested = false }
+        prepareHomeCountry()
         return true
     }
 
@@ -1090,7 +1503,9 @@ final class TerraSurface {
     private func refreshBlocks() {
         guard let data else { return }
         var wanted: [Int: TerraOutlinePainter.Block] = [:]
-        if model.pick == nil {
+        if model.country != nil {
+            // The country view shows its slab instead.
+        } else if model.pick == nil {
             for sector in [model.home, hovered].compactMap({ $0 }) where model.isHeld(sector) { wanted[sector] = .raised }
         } else if let hovered, model.isPickable(hovered) {
             wanted[hovered] = .pick(accent: accent)
@@ -1128,7 +1543,7 @@ final class TerraSurface {
         let existing = blocks[sector]?.layer ?? {
             let item = HUDLayer.plain("terra.block")
             item.anchorPoint = .zero; item.contentsGravity = .resize; item.opacity = 0
-            HUDMotion.perform { world.insertSublayer(item, above: outlines) }
+            HUDMotion.perform { world.insertSublayer(item, above: pickOutlines) }
             return item
         }()
         blocks[sector] = Block(layer: existing, kind: kind, density: density, token: blockToken)
@@ -1163,6 +1578,232 @@ final class TerraSurface {
                 if let data = self.data { self.startBlockPaint(data) }
             }
         }
+    }
+
+    // MARK: Country view
+
+    /// The open country changed (`setModel`): entering, the camera flies in
+    /// and untilts over `countryFly`; the outlines, the ground's names and
+    /// the labels fade out while the mist, the decoration and the light well
+    /// fade in, and the country's art is installed (from the cache, or once
+    /// painted). Leaving, the camera flies out to the sector's centre at
+    /// `CountryView.leaveZoom`, tilted, and the rest fades back. Only an
+    /// active surface animates; otherwise (and under Reduce Motion) all of
+    /// it lands at once. The fog stays.
+    private func updateCountry(leaving previous: Int?, data: TerraSurfaceData) {
+        // A press held across the change (Esc during a drag) ends: it holds the other camera's projection.
+        if cancelDrag() { endGesture() }
+        setHovered(nil)
+        if let country = model.country, data.map.sectors.indices.contains(country) {
+            let sector = data.map.sectors[country]
+            let landing = TerraProjection.countryFraming(sector, spots: model.countrySpots)
+            countryLimit = TerraProjection.CountryLimit(box: TerraProjection.enlarged(sector.bounds, in: sector), maximumZoom: landing.zoom,
+                                                        floor: data.fog.worldRect)
+            fadeCountry(shown: true)
+            showCountryArt(country)
+            setCamera(landing, animated: isActive, duration: MapOperationDuration.countryFly)
+        } else {
+            countryLimit = nil
+            HUDMotion.perform { slab.contents = nil }
+            countryArt = nil; countryArtInstalling = nil
+            fadeCountry(shown: false)
+            // The mist and the decoration let go of their images once faded
+            // out (the cache keeps its own), in a wake of their own; a newer
+            // leave takes it over and an open country keeps them. The outlines,
+            // the names and the labels keep theirs while a country is open:
+            // they fade back in on the way out.
+            countryLeave += 1
+            let leave = countryLeave
+            let release = { [weak self] in
+                guard let self, self.countryLeave == leave, self.model.country == nil else { return }
+                HUDMotion.perform { self.mist.contents = nil; self.decoration.contents = nil }
+            }
+            if isActive && !env.reducesMotion {
+                DispatchQueue.main.asyncAfter(deadline: .now() + MapOperationDuration.countryFade, execute: release)
+            } else {
+                release()
+            }
+            if let previous, data.map.sectors.indices.contains(previous) {
+                let leave = TerraCamera(center: data.map.sectors[previous].centroid, zoom: MapOperationMetric.CountryView.leaveZoom)
+                labelFlightWaits = true
+                setCamera(leave, animated: isActive, duration: MapOperationDuration.flyTo)
+                labelFlightWaits = false
+            }
+            // After the camera, so the outlines are painted for the landing once the flight ends.
+            painter.invalidate()
+        }
+    }
+
+    /// The fades in and out of the country view (DESIGN §2 item 2; the demo's `body.country` rules).
+    private func fadeCountry(shown: Bool) {
+        let animates = isActive
+        let outlineFade = animates ? MapOperationDuration.countryOutlineFade : 0, fade = animates ? MapOperationDuration.countryFade : 0
+        for item in [outlines, pickOutlines, places, hosts[1]] {
+            HUDMotion.animate(item, "opacity", to: Float(shown ? 0 : 1), duration: outlineFade, env: env, key: Self.countryKey)
+        }
+        for item in [mist, decoration] {
+            HUDMotion.animate(item, "opacity", to: Float(shown ? 1 : 0), duration: fade, env: env, key: Self.countryKey)
+        }
+        if let well {
+            HUDMotion.animate(layer, "backgroundColor", to: shown ? MapOperationPalette.countryWell : well, duration: fade, env: env, key: Self.countryKey)
+        }
+    }
+
+    /// What the open country's art is painted for now.
+    private func countryArtKey(_ sector: Int) -> TerraCountryArt.Key? {
+        guard let data else { return nil }
+        return TerraCountryArt.Key(sector: sector, density: TerraCountryArt.density(of: data.map.sectors[sector], contentsScale: env.renderScale),
+                                   reliefWidth: reliefImage?.width ?? 0, language: HUDTextLanguage.tag())
+    }
+
+    /// Shows the open country's art: at once from the cache, otherwise
+    /// nothing until the paint worker's job lands (the slab then fades in).
+    private func showCountryArt(_ sector: Int) {
+        guard let key = countryArtKey(sector), countryArt?.key != key else { return }
+        if let cached = countryCache.art(for: key) {
+            installCountryArt(cached, fades: false)
+        } else {
+            // A sector's art painted for another density or relief is kept until its own lands.
+            if countryArt?.key.sector != sector { installCountryArt(nil, fades: false) }
+            requestCountryArt(key)
+        }
+    }
+
+    /// The home country's art, painted ahead once the first outlines landed
+    /// (and again once the full relief replaced the quarter one), so opening it needs no paint.
+    private func prepareHomeCountry() {
+        guard !homeCountryPrepared, isActive, model.country == nil, let home = model.home, model.isHeld(home),
+              let key = countryArtKey(home) else { return }
+        homeCountryPrepared = true
+        if countryCache.art(for: key) == nil { requestCountryArt(key) }
+    }
+
+    /// One job on the paint worker for `key` (a running one for another key
+    /// is cancelled). Its art fills the cache, and is shown when its country is open.
+    private func requestCountryArt(_ key: TerraCountryArt.Key) {
+        guard let data, countryJob?.key != key else { return }
+        countryJob?.cancellation.cancel()
+        let cancellation = WorldMapPaintScheduler<TerraOutlineFrame>.Cancellation()
+        countryJob = (key, cancellation)
+        let relief = reliefImage
+        // Text a worker draws is resolved here, on the main thread (its language is in the key).
+        let keyText = L10n.text("authorisation key", "授权密钥")
+        painter.queue.async { [weak self] in
+            let art = autoreleasepool {
+                TerraCountryArt.paint(key, data: data, relief: relief, keyText: keyText, isCancelled: { cancellation.isCancelled })
+            }
+            DispatchQueue.main.async { [weak self] in self?.finishCountryArt(art, key: key, cancellation: cancellation) }
+        }
+    }
+
+    private func finishCountryArt(_ art: TerraCountryArt?, key: TerraCountryArt.Key,
+                                  cancellation: WorldMapPaintScheduler<TerraOutlineFrame>.Cancellation) {
+        guard countryJob?.cancellation === cancellation else { return }
+        countryJob = nil
+        guard !cancellation.isCancelled, let art else { return }
+        countryCache.insert(art)
+        guard isActive, !imagesReleased, let open = model.country else { return }
+        if open == key.sector { installCountryArt(art, fades: true) }
+        // The country's wanted art changed meanwhile (the full relief, the backing scale).
+        showCountryArt(open)
+    }
+
+    /// The art's layers: the mist (over the fog grid), then the decoration,
+    /// then the slab (which fades in when it lands after the country opened),
+    /// each on its own run-loop turn: a window's commit prepares every new
+    /// image on the main thread, and all three in one commit take more than
+    /// a frame. Another country's decoration and slab go at once. Nil clears them.
+    private func installCountryArt(_ art: TerraCountryArt?, fades: Bool) {
+        let previous = countryArt?.key.sector
+        countryArt = art
+        countryArtInstalling = art?.key
+        guard let art else {
+            HUDMotion.perform { [mist, decoration, slab].forEach { $0.contents = nil } }
+            return
+        }
+        HUDMotion.perform {
+            mist.contents = art.mist
+            if previous != art.key.sector { decoration.contents = nil; slab.contents = nil }
+        }
+        let key = art.key
+        /// Whether a step still installs the art asked for (a newer install, a clear or a release ends it).
+        func stillWanted(_ surface: TerraSurface) -> Bool {
+            guard surface.countryArtInstalling == key else { return false }
+            guard !surface.imagesReleased else { surface.countryArtInstalling = nil; return false }
+            return true
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, stillWanted(self) else { return }
+            HUDMotion.perform { self.decoration.frame = art.decoration.rect; self.decoration.contents = art.decoration.image }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, stillWanted(self) else { return }
+                self.countryArtInstalling = nil
+                HUDMotion.perform {
+                    self.slab.frame = art.slab.rect; self.slab.contents = art.slab.image
+                    if fades { self.slab.opacity = 0 }
+                }
+                if fades { HUDMotion.animate(self.slab, "opacity", to: Float(1), duration: HUDDuration.hover, env: self.env, key: Self.countryKey) }
+            }
+        }
+    }
+
+    /// The coordinate tag (the demo's `coord`, CSS lines 443 to 446): a target
+    /// ring and dot in near-black and a dark chip reading the first word of
+    /// the sector's name, its code with `CountryView.codeSuffix` and the year
+    /// (`CountryView.yearBase` plus the cycle), at
+    /// `TerraProjection.coordinateSpot` for the landing zoom. As in the demo
+    /// it draws over the resting pins (`coordinateDepth`), under a hovered
+    /// one. Shown in the country level only; built again when its text
+    /// changes (the app's language, a new cycle).
+    private func updateCoordinateTag(_ data: TerraSurfaceData) {
+        let wanted = model.assignment == nil ? model.country.flatMap { data.map.sectors.indices.contains($0) ? $0 : nil } : nil
+        typealias V = MapOperationMetric.CountryView
+        // Every ID of the bundled data is named (TerraNames); a name of several words gives its first.
+        let title = wanted.map { index -> String in
+            let sector = data.map.sectors[index]
+            let name = TerraNames.sector(sector.id)!.split(separator: " ").first.map(String.init) ?? ""
+            return [name, sector.code + V.codeSuffix, String(V.yearBase + model.cycle)].joined(separator: ",")
+        }
+        guard coordinate?.sector != wanted || coordinate?.title != title else { return }
+        coordinate?.mark.removeFromSuperlayer(); coordinate = nil
+        guard let wanted, let title else { return }
+        let sector = data.map.sectors[wanted], ds = Metric.demoScale
+        let mark = HUDLayer.plain("terra.coordinate")
+        let ring = HUDLayer.shape("terra.coordinate.target"), dot = HUDLayer.shape("terra.coordinate.dot")
+        let r = V.targetSize * ds / 2, d = V.targetDot * ds / 2, line = V.targetLine * ds
+        ring.path = CGPath(ellipseIn: CGRect(x: -r + line / 2, y: -r + line / 2, width: 2 * r - line, height: 2 * r - line), transform: nil)
+        ring.fillColor = nil; ring.strokeColor = HUDColor.nearBlack; ring.lineWidth = line
+        dot.path = CGPath(ellipseIn: CGRect(x: -d, y: -d, width: 2 * d, height: 2 * d), transform: nil)
+        dot.fillColor = HUDColor.nearBlack
+        let chip = HUDChip(title, variant: .dark, env: env)
+        let chipScale = V.tagHeight * ds / chip.layer.bounds.height
+        chip.layer.anchorPoint = .zero
+        chip.layer.position = CGPoint(x: V.tagOffset.x * ds, y: V.tagOffset.y * ds)
+        chip.layer.setAffineTransform(CGAffineTransform(scaleX: chipScale, y: chipScale))
+        [ring, dot].forEach { $0.contentsScale = env.renderScale }
+        [ring, dot, chip.layer].forEach(mark.addSublayer)
+        let landing = TerraProjection.countryFraming(sector, spots: model.countrySpots)
+        // What the tag covers around its target (demo px): the ring, and the chip on its right.
+        let ringBox = CGRect(x: -V.targetSize / 2, y: -V.targetSize / 2, width: V.targetSize, height: V.targetSize)
+        let chipBox = CGRect(origin: V.tagOffset, size: CGSize(width: chip.layer.bounds.width * chipScale / ds, height: V.tagHeight))
+        mark.position = TerraProjection.coordinateSpot(sector, cellWidth: data.map.cellWidth, zoom: landing.zoom, tag: ringBox.union(chipBox))
+        mark.transform = pinTransform
+        mark.zPosition = V.coordinateDepth
+        pinPlane.addSublayer(mark)
+        coordinate = (wanted, title, mark)
+    }
+
+    /// Lets go of the country art (the surface hidden behind Earth, or a
+    /// module switch's working-set release): the cache, the job and the
+    /// layers' images; the home country is prepared again when shown. With
+    /// `keepingShown`, an open country's layers stay: they are the picture
+    /// of a module that is leaving, let go when its level closes.
+    func releaseCountryArt(keepingShown: Bool) {
+        countryJob?.cancellation.cancel(); countryJob = nil
+        countryCache.removeAll()
+        homeCountryPrepared = false
+        guard !keepingShown || model.country == nil else { return }
+        installCountryArt(nil, fades: false)
     }
 
     // MARK: Labels
@@ -1235,7 +1876,7 @@ final class TerraSurface {
                          tag: TerraNames.cityTag(parent), sea: false, env: env)
         }
         for label in labels { labelPlane.addSublayer(label.mark) }
-        markScaleZoom = 0
+        markScaleKey = (0, false)
         updateMarkScales()
         updateLabels()
     }
@@ -1405,59 +2046,196 @@ final class TerraSurface {
             mark.addSublayer(groundLayer); mark.addSublayer(marker)
             pinPlane.addSublayer(mark)
             player = (mark, marker, rings)
-            mark.transform = Self.markTransform(scale: 1 / TerraProjection.scale(camera.zoom))
+            mark.transform = pinTransform
             pulseKey = nil
         }
-        player?.mark.position = point
+        // In its country's view the player stands at its enlarged spot.
+        player?.mark.position = model.country == home ? TerraProjection.enlarged(point, in: data.map.sectors[home]) : point
         updatePulses()
     }
 
     /// The hovered sector's assignment dots pop in one after another; other
-    /// sectors' dots stay hidden, and none show while picking. `sectors`
-    /// limits the pass to those sectors' dots (a hover change).
+    /// sectors' dots stay hidden, and none show while picking. In the country
+    /// level the open country's dots show at their enlarged spots, and none
+    /// in the assignment level (the demo's `updateMarks`). `sectors` limits
+    /// the pass to those sectors' dots (a hover change). A dot held by a
+    /// drag stays where the pointer holds it.
     private func updateDots(in sectors: Set<Int>? = nil) {
-        let visible = Set(model.pick == nil ? model.dots.filter { $0.sector == hovered }.map(\.id) : [])
+        let visible: Set<UUID>
+        if model.pick != nil || model.assignment != nil {
+            visible = []
+        } else {
+            let shown = model.country ?? hovered
+            visible = Set(model.dots.filter { $0.sector == shown }.map(\.id))
+        }
         if sectors == nil {
             let known = Set(model.dots.map(\.id))
-            for (id, dot) in dots where !known.contains(id) { dot.mark.removeFromSuperlayer(); dots[id] = nil; pulsingDots.remove(id) }
+            for (id, dot) in dots where !known.contains(id) {
+                dot.mark.removeFromSuperlayer(); dots[id] = nil; pulsingDots.remove(id)
+                if hoveredMark == .pin(id) { hoveredMark = nil }
+            }
         }
         var popping: [CALayer] = []
-        let pin = Self.markTransform(scale: 1 / TerraProjection.scale(camera.zoom))
+        let pin = pinTransform
+        // The UI's language, read once a plate is wanted.
+        var language: String?
         for dot in model.dots where sectors?.contains(dot.sector) ?? true {
-            var entry = dots[dot.id], changed = entry == nil
-            if entry == nil {
-                let mark = HUDLayer.plain("terra.dot")
+            let current = dots[dot.id] ?? {
+                let mark = HUDLayer.plain("terra.dot"), body = HUDLayer.plain("terra.dot.body")
                 let marker = WorldMapPinMarker.make(name: "terra.dot.marker", scale: Metric.pinScale, contentsScale: env.renderScale)
                 WorldMapPinMarker.setPulse(marker, pulsing: false, selected: false)
-                mark.addSublayer(marker); pinPlane.addSublayer(mark)
+                let plate = HUDLayer.plain("terra.dot.plate")
+                plate.anchorPoint = .zero; plate.contentsGravity = .resize
+                body.addSublayer(marker); body.addSublayer(plate)
+                mark.addSublayer(body); pinPlane.addSublayer(mark)
                 mark.transform = pin
-                entry = (mark, marker, !dot.cleared)
-            }
-            guard var current = entry else { continue }
+                let made = DotMark(mark: mark, body: body, marker: marker, plate: plate, cleared: !dot.cleared)
+                dots[dot.id] = made
+                return made
+            }()
             if current.cleared != dot.cleared {
                 WorldMapPinMarker.style(current.marker, as: dot.cleared ? .green : .yellow, scale: Metric.pinScale, contentsScale: env.renderScale)
-                current.cleared = dot.cleared; changed = true
+                current.cleared = dot.cleared
             }
-            if current.mark.position != dot.point { current.mark.position = dot.point }
+            let spot = shownPoint(of: dot)
+            if markDrag?.mark != .pin(dot.id), current.mark.position != spot { current.mark.position = spot }
             let show = visible.contains(dot.id)
+            // A shown pin wants its plate painted for its look now; a hidden one lets its picture go.
+            if show, language == nil { language = HUDTextLanguage.tag() }
+            current.wanted = show ? TerraPinPlate.Look(code: dot.code, title: dot.title, percent: Int((dot.progress * 100).rounded()),
+                                                       cleared: dot.cleared, language: language ?? "", scale: env.renderScale) : nil
+            if !show, current.painted != nil { current.plate.contents = nil; current.painted = nil; current.plateRect = .zero }
             if show, current.mark.isHidden || !shownDots.contains(dot.id) {
                 current.mark.isHidden = false
                 if !CATransform3DEqualToTransform(current.mark.transform, pin) { current.mark.transform = pin }
-                popping.append(current.marker)
+                popping.append(current.body)
             } else if !show, !current.mark.isHidden { current.mark.isHidden = true }
-            if changed { dots[dot.id] = current }
         }
         HUDMotion.popStaggered(popping, env: env)
         shownDots = visible
         updatePulses()
+        requestMarkPictures()
     }
 
-    /// The idle loops: the player's rings first, then the newest shown dots,
+    /// The open assignment's operation tags (the assignment level) at their
+    /// enlarged spots; they pop in one after another when it opens (the
+    /// demo's white-block reveal, with the app's pop). A tag held by a drag
+    /// stays where the pointer holds it.
+    private func updateTags(_ data: TerraSurfaceData) {
+        let country = model.country.flatMap { data.map.sectors.indices.contains($0) ? data.map.sectors[$0] : nil }
+        let wanted = country != nil && model.assignment != nil ? model.tags : []
+        let ids = Set(wanted.map(\.id))
+        for (id, tag) in tags where !ids.contains(id) {
+            tag.mark.removeFromSuperlayer(); tags[id] = nil
+            if hoveredMark == .tag(id) { hoveredMark = nil }
+        }
+        let opening = model.assignment != tagsShownFor
+        tagsShownFor = model.assignment
+        guard let country else { return }
+        var popping: [CALayer] = []
+        let sea = country.kind == .sea, pin = pinTransform, language = HUDTextLanguage.tag(), inks = TerraOperationTag.Inks.current
+        let bands: [MapOperationAssignments.OperationStatus: String] = [
+            .active: L10n.text("OPERATION", "OPERATION"), .cleared: L10n.text("OPERATION", "OPERATION"),
+            .overdue: L10n.text("OVERDUE", "已逾期"), .locked: L10n.text("LOCKED", "未解锁")
+        ]
+        for item in wanted {
+            let tag = tags[item.id] ?? {
+                let made = TerraOperationTag()
+                made.mark.transform = pin
+                pinPlane.addSublayer(made.mark)
+                tags[item.id] = made
+                popping.append(made.body)
+                return made
+            }()
+            tag.update(TerraOperationTag.Look(label: item.label, status: item.status, badge: item.badge, band: bands[item.status] ?? "",
+                                              language: language, inks: inks, sea: sea, scale: env.renderScale))
+            let spot = TerraProjection.enlarged(item.point, in: country)
+            if markDrag?.mark != .tag(item.id), tag.mark.position != spot { tag.mark.position = spot }
+            if opening, !popping.contains(where: { $0 === tag.body }) { popping.append(tag.body) }
+        }
+        HUDMotion.popStaggered(popping, env: env)
+        requestMarkPictures()
+    }
+
+    /// Paints the shown pins' plates and the tags whose picture is not the
+    /// one their look wants, in one job on the paint worker; while one runs,
+    /// the next waits for it. A running job whose pins are no longer shown
+    /// (the hover moved on) stops at its next plate, so it does not hold the
+    /// paint worker for a sector already left. Results land only for marks
+    /// that still want them.
+    private func requestMarkPictures() {
+        if let markJob {
+            if !markJobPlates.isSubset(of: shownDots) { markJob.cancel() }
+            return
+        }
+        guard isActive else { return }
+        let plates = shownDots.compactMap { id in dots[id].flatMap { dot in dot.wanted.flatMap { $0 != dot.painted ? (id, $0) : nil } } }
+        let tagLooks = tags.compactMap { id, tag in tag.look.flatMap { $0 != tag.paintedLook ? (id, $0) : nil } }
+        guard !plates.isEmpty || !tagLooks.isEmpty else { return }
+        let cancellation = WorldMapPaintScheduler<TerraOutlineFrame>.Cancellation()
+        markJob = cancellation; markJobPlates = Set(plates.map(\.0))
+        painter.queue.async { [weak self] in
+            let painted = autoreleasepool { () -> (plates: [(UUID, TerraPinPlate.Look, TerraMarkPicture?)],
+                                                   tags: [(UUID, TerraOperationTag.Look, TerraOperationTag.Painted?)]) in
+                (plates.map { ($0.0, $0.1, cancellation.isCancelled ? nil : TerraPinPlate.picture($0.1)) },
+                 tagLooks.map { ($0.0, $0.1, cancellation.isCancelled ? nil : TerraOperationTag.picture($0.1)) })
+            }
+            DispatchQueue.main.async { [weak self] in self?.showMarkPictures(painted, cancellation: cancellation) }
+        }
+    }
+
+    /// A finished job's pictures land a few at a time, at most
+    /// `PinPlate.landingBytes` per run-loop turn (a window's commit prepares
+    /// each new image on the main thread), the job held until the last turn.
+    /// A job a hover stopped asks again for what is shown now.
+    private func showMarkPictures(_ painted: (plates: [(UUID, TerraPinPlate.Look, TerraMarkPicture?)],
+                                              tags: [(UUID, TerraOperationTag.Look, TerraOperationTag.Painted?)]),
+                                  cancellation: WorldMapPaintScheduler<TerraOutlineFrame>.Cancellation) {
+        guard markJob === cancellation else { return }
+        guard !cancellation.isCancelled else {
+            markJob = nil; markJobPlates = []
+            return requestMarkPictures()
+        }
+        var plates = painted.plates[...], pictures = painted.tags[...], budget = MapOperationMetric.PinPlate.landingBytes
+        HUDMotion.perform {
+            // Each turn lands at least one picture, so a large one still lands.
+            while budget > 0, let item = plates.popFirst() {
+                let (id, look, picture) = item
+                guard let dot = dots[id], dot.wanted == look, let picture else { continue }
+                dot.plate.bounds = CGRect(origin: .zero, size: picture.rect.size); dot.plate.position = picture.rect.origin
+                dot.plate.contentsScale = look.scale; dot.plate.contents = picture.image
+                dot.painted = look; dot.plateRect = picture.rect
+                budget -= picture.byteCount
+            }
+            while budget > 0, let item = pictures.popFirst() {
+                let (id, look, painted) = item
+                guard let painted, let tag = tags[id] else { continue }
+                tag.show(painted, for: look)
+                budget -= painted.picture.byteCount + TerraWorldImage.bytes(of: painted.pill)
+            }
+        }
+        guard plates.isEmpty, pictures.isEmpty else {
+            DispatchQueue.main.async { [weak self] in
+                self?.showMarkPictures((Array(plates), Array(pictures)), cancellation: cancellation)
+            }
+            return
+        }
+        markJob = nil; markJobPlates = []
+        // Looks that changed while it ran.
+        requestMarkPictures()
+    }
+
+    /// The idle loops: the player's rings first, then the hovered pin (with
+    /// the selected pin's brighter ring), then the newest shown dots,
     /// `WorldMapSurface.pulsingPinLimit` in all, under the Earth map's gate.
     private func updatePulses() {
         let running = isActive && !env.reducesMotion && ambient()
-        let key = (dots: shownDots, running: running, player: player != nil)
-        if let current = pulseKey, current.dots == key.dots, current.running == key.running, current.player == key.player { return }
+        var selected: UUID?
+        if case .pin(let id)? = hoveredMark, shownDots.contains(id) { selected = id }
+        let key = (dots: shownDots, running: running, player: player != nil, selected: selected)
+        if let current = pulseKey, current.dots == key.dots, current.running == key.running, current.player == key.player,
+           current.selected == key.selected { return }
+        let wasSelected = pulseKey?.selected
         pulseKey = key
         var budget = WorldMapSurface.pulsingPinLimit
         if let player {
@@ -1468,10 +2246,10 @@ final class TerraSurface {
             }
         }
         let shown = model.dots.filter { shownDots.contains($0.id) }
-        let pulsing = running ? WorldMapPinMarker.pulsing(shown.map { ($0.id, false, $0.created) }, limit: budget) : []
-        // Only the dots whose loop starts or stops are touched.
-        for id in pulsing.symmetricDifference(pulsingDots) {
-            if let dot = dots[id] { WorldMapPinMarker.setPulse(dot.marker, pulsing: pulsing.contains(id), selected: false) }
+        let pulsing = running ? WorldMapPinMarker.pulsing(shown.map { ($0.id, $0.id == selected, $0.created) }, limit: budget) : []
+        // Only the dots whose loop starts or stops, or whose selection changed, are touched.
+        for id in pulsing.symmetricDifference(pulsingDots).union([wasSelected, selected].compactMap { $0 }) {
+            if let dot = dots[id] { WorldMapPinMarker.setPulse(dot.marker, pulsing: pulsing.contains(id), selected: id == selected) }
         }
         pulsingDots = pulsing
         pulsingMarks = WorldMapSurface.pulsingPinLimit - budget + pulsing.count
@@ -1523,7 +2301,7 @@ final class TerraSurface {
         if introHeld { endHeldIntro(); return }
         introStart = nil; introBuilt = false
         guard !cover.isHidden || (cover.animationKeys()?.isEmpty == false) else { return }
-        TerraIntro.remove(from: [cover, relief, outlines, places, scan] + blocks.values.map(\.layer) + allMarks + planes)
+        TerraIntro.remove(from: [cover, relief, outlines, fog.layer, pickOutlines, places, scan] + blocks.values.map(\.layer) + allMarks + planes)
         HUDMotion.removeWipe(relief, key: TerraIntro.key)
         HUDMotion.perform { cover.isHidden = true; scan.isHidden = true; cover.sublayers?.forEach { $0.removeFromSuperlayer() } }
     }
@@ -1539,7 +2317,7 @@ final class TerraSurface {
 
     /// The intro's targets, read by `TerraIntro`.
     var introTargets: (relief: CALayer, overlays: [CALayer], scan: CAGradientLayer, marks: [CALayer], world: CGRect, env: HUDDesignEnvironment) {
-        (relief, [outlines, places] + blocks.values.map(\.layer), scan, allMarks.filter { !$0.isHidden }, world.bounds, env)
+        (relief, [outlines, fog.layer, pickOutlines, places] + blocks.values.map(\.layer), scan, allMarks.filter { !$0.isHidden }, world.bounds, env)
     }
 
     // MARK: Verification
@@ -1550,15 +2328,26 @@ final class TerraSurface {
         return count(layer)
     }
 
-    /// Bytes of the images the surface holds: the relief, the outline raster and the blocks.
+    /// Bytes of the images the surface shows: the relief, the outline
+    /// rasters, the blocks and the clouds (with a dissolve's pictures and masks).
     var retainedImageBytes: Int {
-        func bytes(_ contents: Any?) -> Int {
-            guard let contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return 0 }
-            let image = contents as! CGImage
-            return image.bytesPerRow * image.height
-        }
-        return bytes(relief.contents) + bytes(outlines.contents) + blocks.values.reduce(0) { $0 + bytes($1.layer.contents) }
+        let bytes = TerraWorldImage.bytes(of:)
+        return bytes(relief.contents) + bytes(outlines.contents) + bytes(pickOutlines.contents)
+            + blocks.values.reduce(0) { $0 + bytes($1.layer.contents) } + fog.retainedImageBytes
+            + bytes(slab.contents) + bytes(decoration.contents) + bytes(mist.contents)
+            + dots.values.reduce(0) { $0 + bytes($1.plate.contents) } + tags.values.reduce(0) { $0 + $1.pictureBytes }
     }
+
+    /// The same without the pins' plates (the harness reports the plates apart).
+    var retainedImageBytesWithoutPlates: Int {
+        retainedImageBytes - dots.values.reduce(0) { $0 + TerraWorldImage.bytes(of: $1.plate.contents) }
+    }
+
+    /// Bytes of the country art the cache keeps (installed or not), and of its mist pictures alone.
+    var countryCacheBytes: Int { countryCache.byteCount }
+    var countryCacheMistBytes: Int { countryCache.entries.reduce(0) { $0 + TerraWorldImage.bytes(of: $1.mist) } }
+    /// Bytes of the cached art not shown (the shown art's images are in `retainedImageBytes`).
+    var countryCacheBytesNotShown: Int { countryCache.entries.filter { $0.key != countryArt?.key }.reduce(0) { $0 + $1.byteCount } }
 
     /// Bytes of the glyph buffers the labels and the ground's names hold
     /// (bounds × backing scale², 4 bytes a pixel, for each text layer drawn),
@@ -1586,9 +2375,24 @@ final class TerraSurface {
     var labelsForVerification: [Label] { labels }
     var placeLayersForVerification: [HUDTextLayer] { geographyLabels.map(\.text) }
     var dotLayersForVerification: [UUID: CALayer] { dots.mapValues(\.mark) }
+    var tagLayersForVerification: [UUID: CALayer] { tags.mapValues(\.mark) }
+    var hoveredMarkForVerification: Mark? { hoveredMark }
     var playerForVerification: CALayer? { player?.mark }
     var blockSectorsForVerification: Set<Int> { Set(blocks.keys) }
+    /// The sectors whose raised or pick block has its picture.
+    var landedBlockSectorsForVerification: Set<Int> { Set(blocks.filter { $0.value.layer.contents != nil }.keys) }
     var worldLayerForVerification: CALayer { world }
+    var fogForVerification: TerraFogLayer { fog }
+    var reliefLayerForVerification: CALayer { relief }
+    var countryLayersForVerification: (outlines: CALayer, places: CALayer, labels: CALayer, mist: CALayer, decoration: CALayer, slab: CALayer) {
+        (outlines, places, hosts[1], mist, decoration, slab)
+    }
+    var countryCacheSectorsForVerification: [Int] { countryCache.sectors }
+    var countryCacheKeysForVerification: [TerraCountryArt.Key] { countryCache.entries.map(\.key) }
+    var countryArtForVerification: TerraCountryArt? { countryArt }
+    var coordinateTagForVerification: CALayer? { coordinate?.mark }
+    var isCountryArtPaintingForVerification: Bool { countryJob != nil }
+    var isCountryArtInstallingForVerification: Bool { countryArtInstalling != nil }
 }
 
 extension TerraProjection {

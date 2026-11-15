@@ -19,10 +19,13 @@ struct TerraOutlineRequest: Equatable {
 }
 
 struct TerraOutlineFrame {
-    /// Nil when the rect holds nothing to draw.
+    /// The held sectors, under the clouds; nil when the rect holds none.
     let image: CGImage?
+    /// The pickable sectors' dashed outlines, over the clouds (the demo draws
+    /// them with the blocks); nil when the rect holds none.
+    let overlay: CGImage?
     let request: TerraOutlineRequest
-    var byteCount: Int { image.map { $0.bytesPerRow * $0.height } ?? 0 }
+    var byteCount: Int { [image, overlay].reduce(0) { $0 + ($1.map { $0.bytesPerRow * $0.height } ?? 0) } }
 }
 
 /// Paints the Terra map's held-sector outlines and its raised blocks with
@@ -31,14 +34,17 @@ struct TerraOutlineFrame {
 /// grey wash inside a held sector, its outline traced along the hexagon edges
 /// over a thin dark line, the faint ring around it, and Aegir as deep water
 /// with sonar rings and a dashed oval; while picking, pickable sectors are
-/// outlined dashed in the theme colour. Until the clouds cover it (MAC-PLAN
-/// Phase 3), land not held is dimmed by one wash over all of it.
+/// outlined dashed in the theme colour, in a second image shown over the
+/// clouds (`TerraFogLayer`), which cover land not held.
 enum TerraOutlinePainter {
     typealias S = MapOperationMetric.Sector
-    private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    /// The sRGB space every Terra painter draws in (the fog, the mist, the
+    /// country art, the plates and tags).
+    static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
-    /// A bitmap for `rect` at `density` with world units y down, or nil when too large.
-    private static func context(for rect: CGRect, density: CGFloat) -> CGContext? {
+    /// A bitmap for `rect` at `density` with world units y down, or nil when
+    /// too large (the country view's slab and decoration paint in one too).
+    static func context(for rect: CGRect, density: CGFloat) -> CGContext? {
         let limit = WorldMapRasterPainter.maximumPixelDimension
         let width = min(limit, Int((rect.width * density).rounded(.up))), height = min(limit, Int((rect.height * density).rounded(.up)))
         guard width > 0, height > 0,
@@ -52,34 +58,31 @@ enum TerraOutlinePainter {
 
     static func render(_ request: TerraOutlineRequest, data: TerraSurfaceData, isCancelled: () -> Bool = { false }) -> TerraOutlineFrame? {
         let rect = request.worldRect
-        let drawn = data.sectors.indices.filter { index in
-            let bit = UInt32(1) << UInt32(index)
-            return (request.held | request.pickable) & bit != 0 && data.sectors[index].bounds.union(ringBounds(data.sectors[index])).intersects(rect)
+        func drawn(_ mask: UInt32) -> [Int] {
+            data.sectors.indices.filter { index in
+                mask & (1 << UInt32(index)) != 0 && data.sectors[index].bounds.union(ringBounds(data.sectors[index])).intersects(rect)
+            }
         }
-        let locked = data.sectors.indices.filter { request.held & (1 << UInt32($0)) == 0 && data.sectors[$0].bounds.intersects(rect) }
-        guard !drawn.isEmpty || !locked.isEmpty else { return TerraOutlineFrame(image: nil, request: request) }
-        guard !isCancelled(), let context = context(for: rect, density: request.density) else { return nil }
-        if !locked.isEmpty {
-            // One layer, so the washes' overlaps between neighbours dim once.
-            context.setAlpha(MapOperationPalette.lockedWash.alpha)
-            context.beginTransparencyLayer(auxiliaryInfo: nil)
-            context.setFillColor(MapOperationPalette.lockedWash.copy(alpha: 1)!)
-            for index in locked { context.addPath(data.sectors[index].wash); context.fillPath() }
-            context.endTransparencyLayer()
-            context.setAlpha(1)
+        let held = drawn(request.held), pickable = drawn(request.pickable)
+        var image: CGImage?, overlay: CGImage?
+        if !held.isEmpty {
+            guard !isCancelled(), let context = context(for: rect, density: request.density) else { return nil }
+            for index in held {
+                guard !isCancelled() else { return nil }
+                drawHeld(data.sectors[index], overdue: request.overdue & (1 << UInt32(index)) != 0, in: context)
+            }
+            guard !isCancelled(), let made = context.makeImage() else { return nil }
+            image = made
         }
-        for index in drawn where request.held & (1 << UInt32(index)) != 0 {
-            guard !isCancelled() else { return nil }
-            drawHeld(data.sectors[index], overdue: request.overdue & (1 << UInt32(index)) != 0, in: context)
-        }
-        for index in drawn where request.pickable & (1 << UInt32(index)) != 0 {
+        if !pickable.isEmpty {
+            guard !isCancelled(), let context = context(for: rect, density: request.density) else { return nil }
             context.setStrokeColor(request.accent.copy(alpha: S.pickAlpha) ?? request.accent)
             context.setLineWidth(S.pickWidth); context.setLineDash(phase: 0, lengths: S.pickDash)
-            context.addPath(data.sectors[index].outline); context.strokePath()
-            context.setLineDash(phase: 0, lengths: [])
+            for index in pickable { context.addPath(data.sectors[index].outline); context.strokePath() }
+            guard !isCancelled(), let made = context.makeImage() else { return nil }
+            overlay = made
         }
-        guard !isCancelled(), let image = context.makeImage() else { return nil }
-        return TerraOutlineFrame(image: image, request: request)
+        return TerraOutlineFrame(image: image, overlay: overlay, request: request)
     }
 
     private static func ringBounds(_ sector: TerraSectorGeometry) -> CGRect {
@@ -108,8 +111,9 @@ enum TerraOutlinePainter {
         context.strokePath(); context.setLineDash(phase: 0, lengths: [])
     }
 
-    /// Aegir: deep water lit from the centre, sonar rings and the cross-hair.
-    private static func drawSea(_ sector: TerraSectorGeometry, oval: TerraOval, in context: CGContext) {
+    /// Aegir: deep water lit from the centre, sonar rings and the cross-hair
+    /// (the held sector, and the country view's slab).
+    static func drawSea(_ sector: TerraSectorGeometry, oval: TerraOval, in context: CGContext) {
         let c = oval.centre, r = oval.radii
         context.saveGState()
         context.addPath(sector.outline); context.clip()
