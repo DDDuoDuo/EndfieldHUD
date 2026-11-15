@@ -240,11 +240,11 @@ final class HUDSourceFrostedGlass {
         var reflection: MTLRenderPipelineReflection?
         let pipeline = try device.makeRenderPipelineState(descriptor: descriptor, options: .argumentInfo, reflection: &reflection)
         guard let reflection else { throw HUDSourceError.invalid("Compiled FrostedGlass reflection unavailable") }
-        func uniforms(_ stage: HUDSourceJSONValue, _ arguments: [MTLArgument]?) throws -> [Uniform] {
+        func uniforms(_ stage: HUDSourceJSONValue, _ arguments: [MTLArgument]) throws -> [Uniform] {
             try stage["uniforms"].array.map { source in
                 guard let name = source["name"].string, let slot = source["msl_index"].number,
                       let size = source["size"].number,
-                      let argument = arguments?.first(where: { $0.type == .buffer && $0.index == Int(slot) }),
+                      let argument = arguments.first(where: { $0.index == Int(slot) }),
                       let structure = argument.bufferStructType,
                       argument.bufferDataSize >= Int(size),
                       argument.bufferDataSize <= ((Int(size) + 15) / 16) * 16 else {
@@ -268,8 +268,8 @@ final class HUDSourceFrostedGlass {
                 return Uniform(name: name, index: Int(slot), byteCount: argument.bufferDataSize, fields: fields)
             }
         }
-        return Pass(pipeline: pipeline, vertexUniforms: try uniforms(vertex, reflection.vertexArguments),
-            fragmentUniforms: try uniforms(fragment, reflection.fragmentArguments),
+        return Pass(pipeline: pipeline, vertexUniforms: try uniforms(vertex, reflection.bufferArguments(vertex: true)),
+            fragmentUniforms: try uniforms(fragment, reflection.bufferArguments(vertex: false)),
             textureIndex: Int(textureSlot), samplerIndex: Int(samplerSlot))
     }
 }

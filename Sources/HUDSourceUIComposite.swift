@@ -67,7 +67,7 @@ final class HUDSourceUIComposite {
         color.writeMask = .all
         var reflection: MTLRenderPipelineReflection?
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor, options: .argumentInfo, reflection: &reflection)
-        guard reflection?.vertexArguments?.first(where: { $0.type == .buffer && $0.index == Int(constantSlot) })?.bufferDataSize == 32 else {
+        guard reflection?.bufferArguments(vertex: true).first(where: { $0.index == Int(constantSlot) })?.bufferDataSize == 32 else {
             throw HUDSourceError.invalid("Compiled UI composite constant-buffer ABI differs")
         }
         // Platform mapping of the separately named sampler_LinearClamp. Its

@@ -1,4 +1,10 @@
 import AppKit
+import Metal
+
+// Register the Metal devices on the main thread before the first window.
+// Otherwise AppKit registers them on a background queue while creating that
+// window, which crashes the NVK driver used on some Hackintoshes (GitHub #31)
+_ = MTLCopyAllDevices()
 
 #if HUD_CURSOR_DIAGNOSTICS
 // Included only by the opt-in native diagnostic build, never release packaging.

@@ -3414,10 +3414,10 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
 
     private static func reflectedBufferSizes(_ reflection: MTLRenderPipelineReflection) -> [String: [Int: Int]] {
         var result: [String: [Int: Int]] = [:]
-        for (stage, arguments) in [("vertex", reflection.vertexArguments ?? []),
-                                   ("fragment", reflection.fragmentArguments ?? [])] {
+        for (stage, arguments) in [("vertex", reflection.bufferArguments(vertex: true)),
+                                   ("fragment", reflection.bufferArguments(vertex: false))] {
             var sizes: [Int: Int] = [:]
-            for argument in arguments where argument.type == .buffer && sizes[argument.index] == nil {
+            for argument in arguments where sizes[argument.index] == nil {
                 // Match the original first(where:) lookup even if a driver
                 // supplies repeated argument indices.
                 sizes[argument.index] = argument.bufferDataSize
