@@ -141,6 +141,8 @@ Profile decodeProfile(const Json& object) {
     // Cards saved before issue #17 follow the account only while they still
     // carry the default name (the name as stored); nothing is rewritten here.
     profile.autoName=flag("autoName",profile.name==Profile::defaultName);profile.autoAvatar=flag("autoAvatar",true);
+    // Cards saved before GitHub #29 have no custom labels: every label shows its default name.
+    for(const auto& [key,label]:profileLabelKeys) {const std::string name(key);profile.*label=present(name.c_str())?std::optional(text(name.c_str())):std::nullopt;}
     return profile;
 }
 void validateProfile(const Profile& profile) {
@@ -148,7 +150,7 @@ void validateProfile(const Profile& profile) {
     // reject valid imported names made of multi-scalar emoji/combining clusters.
     require(!profile.name.empty() && clean(profile.name,4096),"Invalid profile name");
     require(!profile.tag.empty() && clean(profile.tag,4096) && profile.tag.find_first_of(" #\t\r\n")==std::string::npos,"Invalid profile tag");
-    require(clean(profile.introduction,32768,true),"Invalid profile introduction");
+    require(clean(profile.introduction,Profile::textBytes,true),"Invalid profile introduction");
     require(profile.uid.size()==10 && std::all_of(profile.uid.begin(),profile.uid.end(),[](char c){return c>='0'&&c<='9';}),"Invalid original profile UID");
     for(const auto& id:{profile.gamePlayerID,profile.playerIDOverride}) if(id) require(!id->empty()&&clean(*id,1024),"Invalid game profile identity");
     static constexpr int days[]{31,29,31,30,31,30,31,31,30,31,30,31};
@@ -161,6 +163,7 @@ void validateProfile(const Profile& profile) {
         between(profile.thumbnailZoom,1,20)&&between(profile.thumbnailOffsetX,-1,1)&&between(profile.thumbnailOffsetY,-1,1),"Invalid profile image positioning");
     for(const auto& filename:{profile.avatarFilename,profile.backgroundFilename}) if(filename) require(imageName(*filename),"Invalid managed profile image name");
     if(profile.themeColorHex) require(hex(*profile.themeColorHex),"Invalid profile theme color");
+    for(const auto& entry:profileLabelKeys) if(const auto& label=profile.*entry.second) require(!label->empty()&&clean(*label,Profile::textBytes),"Invalid profile label");
     require(profile.originalFields.isObject(),"Invalid profile retained fields");
 }
 Json encodeProfile(const Profile& profile) {
@@ -176,7 +179,9 @@ Json encodeProfile(const Profile& profile) {
     number(object,"backgroundWidth",profile.backgroundWidth);number(object,"backgroundZoom",profile.backgroundZoom);number(object,"backgroundOffsetX",profile.backgroundOffsetX);number(object,"backgroundOffsetY",profile.backgroundOffsetY);
     number(object,"thumbnailZoom",profile.thumbnailZoom);number(object,"thumbnailOffsetX",profile.thumbnailOffsetX);number(object,"thumbnailOffsetY",profile.thumbnailOffsetY);
     number(object,"accumulatedWorkSeconds",profile.accumulatedWorkSeconds);
-    object["autoName"]=profile.autoName;object["autoAvatar"]=profile.autoAvatar;return object;
+    object["autoName"]=profile.autoName;object["autoAvatar"]=profile.autoAvatar;
+    for(const auto& [key,label]:profileLabelKeys) optional(object,std::string(key).c_str(),profile.*label);
+    return object;
 }
 void validateSettings(const Settings& value) {
     require(value.fields.isObject(),"Invalid settings object");const auto defaults=Settings::defaults();
@@ -601,6 +606,15 @@ Profile normalizedEditableProfile(Profile value) {
     value.backgroundWidth=bound(value.backgroundWidth,400,900,600);value.backgroundZoom=bound(value.backgroundZoom,1,20,1);
     value.backgroundOffsetX=bound(value.backgroundOffsetX,-400,400,0);value.backgroundOffsetY=bound(value.backgroundOffsetY,-250,250,0);
     value.thumbnailZoom=bound(value.thumbnailZoom,1,20,1);value.thumbnailOffsetX=bound(value.thumbnailOffsetX,-1,1,0);value.thumbnailOffsetY=bound(value.thumbnailOffsetY,-1,1,0);
+    // UserProfile.cleanLabel without character tables: line breaks and C0/C1
+    // controls go, the ends are trimmed, empty is none. The profile state then
+    // applies the full rule (profileCleanLabel, with every format character)
+    for(const auto& entry:profileLabelKeys) if(auto& label=value.*entry.second) {
+        std::string kept;
+        for(const auto& scalar:scalars(*label)) if(!swiftNewline(scalar.value)&&!(scalar.value<0x20||(scalar.value>=0x7F&&scalar.value<=0x9F))) kept.append(*label,scalar.offset,scalar.size);
+        auto clean=trimmed(kept,[](char32_t c){return swiftWhitespace(c);});
+        label=clean.empty()?std::nullopt:std::optional(std::move(clean));
+    }
     return value;
 }
 std::string Profile::displayedName() const {

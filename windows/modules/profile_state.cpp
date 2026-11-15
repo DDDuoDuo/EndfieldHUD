@@ -9,8 +9,9 @@
 
 namespace endfield::modules {
 namespace {
-constexpr std::array<std::string_view,21>ids{"name","tag","playerID","introduction","awakeningDate","birthday","permissionLevel","explorationLevel","operatorsCount","weaponsCount","archivesCount",
-    "backgroundWidth","backgroundZoom","backgroundOffsetX","backgroundOffsetY","thumbnailZoom","thumbnailOffsetX","thumbnailOffsetY","avatarZoom","avatarOffsetX","avatarOffsetY"};
+constexpr std::array<std::string_view,26>ids{"name","tag","playerID","introduction","awakeningDate","birthday","permissionLevel","explorationLevel","operatorsCount","weaponsCount","archivesCount",
+    "backgroundWidth","backgroundZoom","backgroundOffsetX","backgroundOffsetY","thumbnailZoom","thumbnailOffsetX","thumbnailOffsetY","avatarZoom","avatarOffsetX","avatarOffsetY",
+    "permissionLevelLabel","explorationLevelLabel","operatorsLabel","weaponsLabel","archivesLabel"};
 std::string L(const char*english,const char*chinese,core::Language language){return core::localized(english,chinese,language);}
 double bound(double v,double lo,double hi,double fallback)noexcept{return std::isfinite(v)?std::clamp(v,lo,hi):fallback;}
 // UserProfile.maximumBirthdayDay (Feb 29 allowed).
@@ -85,13 +86,30 @@ std::optional<ProfileField>profileField(std::string_view s)noexcept{const auto i
 std::string profileFieldTitle(ProfileField f,core::Language l){switch(f){
     case ProfileField::name:return L("Name","名称",l);case ProfileField::playerID:return L("Player ID","玩家 ID",l);case ProfileField::tag:return "#";
     case ProfileField::introduction:return L("Introduction","个人介绍",l);case ProfileField::awakeningDate:return L("Awakening day","苏醒日",l);case ProfileField::birthday:return L("Birthday","生日",l);
-    case ProfileField::permissionLevel:return L("Authority level","权限等级",l);case ProfileField::explorationLevel:return L("Exploration level","探索等级",l);
-    case ProfileField::operatorsCount:return L("Operators","干员",l);case ProfileField::weaponsCount:return L("Weapons","武器",l);case ProfileField::archivesCount:return L("Archives","档案",l);
+    case ProfileField::permissionLevel:case ProfileField::permissionLevelLabel:return L("Authority level","权限等级",l);
+    case ProfileField::explorationLevel:case ProfileField::explorationLevelLabel:return L("Exploration level","探索等级",l);
+    case ProfileField::operatorsCount:case ProfileField::operatorsLabel:return L("Operators","干员",l);
+    case ProfileField::weaponsCount:case ProfileField::weaponsLabel:return L("Weapons","武器",l);
+    case ProfileField::archivesCount:case ProfileField::archivesLabel:return L("Archives","档案",l);
     case ProfileField::backgroundWidth:return L("Background width","背景宽度",l);case ProfileField::backgroundZoom:return L("Background zoom","背景缩放",l);
     case ProfileField::backgroundOffsetX:return L("Background X","背景 X",l);case ProfileField::backgroundOffsetY:return L("Background Y","背景 Y",l);
     case ProfileField::thumbnailZoom:return L("Thumbnail zoom","缩略图缩放",l);case ProfileField::thumbnailOffsetX:return L("Thumbnail X","缩略图 X",l);case ProfileField::thumbnailOffsetY:return L("Thumbnail Y","缩略图 Y",l);
     case ProfileField::avatarZoom:return L("Zoom","缩放",l);case ProfileField::avatarOffsetX:return L("Portrait X","头像 X",l);case ProfileField::avatarOffsetY:return L("Portrait Y","头像 Y",l);
     }return {};}
+std::optional<ProfileField>profileValueLabel(ProfileField f)noexcept{
+    using F=ProfileField;
+    switch(f){case F::permissionLevel:return F::permissionLevelLabel;case F::explorationLevel:return F::explorationLevelLabel;
+        case F::operatorsCount:return F::operatorsLabel;case F::weaponsCount:return F::weaponsLabel;case F::archivesCount:return F::archivesLabel;default:return std::nullopt;}
+}
+std::optional<std::string> PersonalProfile::*profileLabelMember(ProfileField f)noexcept{
+    if(f<ProfileField::permissionLevelLabel)return nullptr;
+    const auto n=static_cast<std::size_t>(f)-static_cast<std::size_t>(ProfileField::permissionLevelLabel);
+    return n<ehud::data::profileLabelKeys.size()?ehud::data::profileLabelKeys[n].second:nullptr;
+}
+std::optional<std::string>profileCleanLabel(std::string_view raw,const ProfileTextRules&r){
+    auto clean=r.trim(r.removeControl(r.removeNewlines(raw)),false);
+    return clean.empty()?std::nullopt:std::optional(std::move(clean));
+}
 bool profileGeometryField(ProfileField f)noexcept{return f>=ProfileField::backgroundWidth&&f<=ProfileField::avatarOffsetY;}
 bool profileNumericField(ProfileField f)noexcept{return f>=ProfileField::permissionLevel&&f<=ProfileField::archivesCount;}
 std::optional<std::size_t>profileTextLimit(ProfileField f)noexcept{
@@ -193,10 +211,12 @@ bool sameProfileValues(const PersonalProfile&a,const PersonalProfile&b)noexcept{
         a.weaponsCount==b.weaponsCount&&a.archivesCount==b.archivesCount&&a.avatarFilename==b.avatarFilename&&a.backgroundFilename==b.backgroundFilename&&
         a.themeColorHex==b.themeColorHex&&a.avatarZoom==b.avatarZoom&&a.avatarOffsetX==b.avatarOffsetX&&a.avatarOffsetY==b.avatarOffsetY&&
         a.backgroundWidth==b.backgroundWidth&&a.backgroundZoom==b.backgroundZoom&&a.backgroundOffsetX==b.backgroundOffsetX&&a.backgroundOffsetY==b.backgroundOffsetY&&
-        a.thumbnailZoom==b.thumbnailZoom&&a.thumbnailOffsetX==b.thumbnailOffsetX&&a.thumbnailOffsetY==b.thumbnailOffsetY&&a.accumulatedWorkSeconds==b.accumulatedWorkSeconds;
+        a.thumbnailZoom==b.thumbnailZoom&&a.thumbnailOffsetX==b.thumbnailOffsetX&&a.thumbnailOffsetY==b.thumbnailOffsetY&&a.accumulatedWorkSeconds==b.accumulatedWorkSeconds&&
+        std::all_of(ehud::data::profileLabelKeys.begin(),ehud::data::profileLabelKeys.end(),[&](const auto&k){return a.*k.second==b.*k.second;});
 }
 PersonalProfile normalizedProfile(PersonalProfile p,const ProfileTextRules&r){
-    if(!r.characters||!r.prefix||!r.trim||!r.removeNewlines||!r.hasControl||!r.hasWhitespace||!r.uppercase)throw std::invalid_argument("Profile Unicode rules are required");
+    if(!r.characters||!r.prefix||!r.trim||!r.removeNewlines||!r.removeControl||!r.hasControl||!r.hasWhitespace||!r.uppercase)throw std::invalid_argument("Profile Unicode rules are required");
+    for(const auto&k:ehud::data::profileLabelKeys)if(auto&label=p.*k.second)label=profileCleanLabel(*label,r);
     if(p.playerIDOverride){auto v=r.prefix(r.trim(r.removeNewlines(*p.playerIDOverride),false),64);p.playerIDOverride=v.empty()?std::nullopt:std::optional(std::move(v));}
     p.name=profileCappedName(p.name,r);p.tag=r.prefix(r.trim(p.tag,true),10);p.introduction=r.prefix(p.introduction,150);
     p.permissionLevel=std::clamp(p.permissionLevel,1,60);p.explorationLevel=std::clamp(p.explorationLevel,1,7);
@@ -218,6 +238,7 @@ void validatePersonalProfile(const PersonalProfile&p,const ProfileTextRules&r){
        !within(p.backgroundZoom,1,20)||!within(p.thumbnailZoom,1,20)||!within(p.backgroundOffsetX,-400,400)||!within(p.backgroundOffsetY,-250,250)||
        !within(p.thumbnailOffsetX,-1,1)||!within(p.thumbnailOffsetY,-1,1)||p.operatorsCount<0||p.weaponsCount<0||p.archivesCount<0||
        !std::isfinite(p.accumulatedWorkSeconds)||p.accumulatedWorkSeconds<0)throw ProfileError(ProfileFailure::value);
+    for(const auto&k:ehud::data::profileLabelKeys)if(const auto&label=p.*k.second;label&&profileCleanLabel(*label,r)!=label)throw ProfileError(ProfileFailure::value);
     if(p.uid.size()!=10||!std::all_of(p.uid.begin(),p.uid.end(),[](char c){return c>='0'&&c<='9';})||!std::isfinite(p.awakeningDate)||
        (p.avatarFilename&&!validImageName(*p.avatarFilename))||(p.backgroundFilename&&!validImageName(*p.backgroundFilename)))throw ProfileError(ProfileFailure::record);
 }
@@ -244,7 +265,8 @@ void profileApplyGeometry(ProfileField f,double v,PersonalProfile&p)noexcept{swi
     case ProfileField::thumbnailZoom:p.thumbnailZoom=v;break;case ProfileField::thumbnailOffsetX:p.thumbnailOffsetX=v/100;break;case ProfileField::thumbnailOffsetY:p.thumbnailOffsetY=v/100;break;
     case ProfileField::avatarZoom:p.avatarZoom=v;break;case ProfileField::avatarOffsetX:p.avatarOffsetX=v/100;break;case ProfileField::avatarOffsetY:p.avatarOffsetY=v/100;break;
     default:break;}}
-std::string profileValue(ProfileField f,const PersonalProfile&p,const ProfileDateRules&dates){
+std::string profileValue(ProfileField f,const PersonalProfile&p,const ProfileDateRules&dates,core::Language language){
+    if(const auto member=profileLabelMember(f))return (p.*member).value_or(profileFieldTitle(f,language));
     switch(f){
     // The shown name (the account's while the card follows it): the editor
     // starts from it and an unchanged Return stores nothing.

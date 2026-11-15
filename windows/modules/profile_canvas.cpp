@@ -49,10 +49,23 @@ constexpr std::array<ProfileField, 7> geometryFields{ProfileField::backgroundWid
     ProfileField::backgroundOffsetY, ProfileField::thumbnailZoom, ProfileField::thumbnailOffsetX, ProfileField::thumbnailOffsetY};
 constexpr std::array<ProfileField, 3> portraitFields{ProfileField::avatarZoom, ProfileField::avatarOffsetX, ProfileField::avatarOffsetY};
 constexpr std::array<ProfileField, 3> counters{ProfileField::operatorsCount, ProfileField::weaponsCount, ProfileField::archivesCount};
-// PersonalProfileField.shown (:66).
-constexpr std::array<ProfileField, 11> shown{ProfileField::name, ProfileField::tag, ProfileField::playerID, ProfileField::introduction,
+// PersonalProfileField.shown (:70).
+constexpr std::array<ProfileField, 16> shown{ProfileField::name, ProfileField::tag, ProfileField::playerID, ProfileField::introduction,
     ProfileField::awakeningDate, ProfileField::birthday, ProfileField::permissionLevel, ProfileField::explorationLevel,
-    ProfileField::operatorsCount, ProfileField::weaponsCount, ProfileField::archivesCount};
+    ProfileField::operatorsCount, ProfileField::weaponsCount, ProfileField::archivesCount, ProfileField::permissionLevelLabel,
+    ProfileField::explorationLevelLabel, ProfileField::operatorsLabel, ProfileField::weaponsLabel, ProfileField::archivesLabel};
+// A counter's value line, with its label 3 below it.
+const Rect counterValueFrame{9, 6, 78, style::counterValue({}).size * style::counterValue({}).lineHeight};
+const Rect counterLabelFrame{17, counterValueFrame.y + counterValueFrame.height + 3, 70, 11};
+// labelBox: a label's box (in its level bar or counter) and its own text style.
+struct LabelBox { Rect frame; d::TextStyle style; };
+std::optional<LabelBox> labelBox(ProfileField f, Color accent) {
+    switch (f) {
+    case ProfileField::permissionLevelLabel: case ProfileField::explorationLevelLabel: return LabelBox{ProfileCanvas::levelLabelFrame, style::levelLabel};
+    case ProfileField::operatorsLabel: case ProfileField::weaponsLabel: case ProfileField::archivesLabel: return LabelBox{counterLabelFrame, style::counterLabel(accent)};
+    default: return std::nullopt;
+    }
+}
 // sliderSpec (:1020-1029).
 std::pair<d::Slider::Range, d::ValueFormat> sliderSpec(ProfileField f) {
     switch (f) {
@@ -290,7 +303,7 @@ void ProfileCanvas::setHudAccent(std::array<double, 3> accent) {
 }
 std::array<double, 3> ProfileCanvas::resolvedAccent() const { return profileAccent(displayed(), hudAccent_); }
 Color ProfileCanvas::accent() const { return srgb(resolvedAccent()); }
-std::string ProfileCanvas::value(ProfileField field, const PersonalProfile& p) const { return profileValue(field, p, dates_); }
+std::string ProfileCanvas::value(ProfileField field, const PersonalProfile& p) const { return profileValue(field, p, dates_, env().language); }
 
 // --- Lifecycle (:161-199) -------------------------------------------------------------------
 void ProfileCanvas::didActivate() {
@@ -664,9 +677,9 @@ void ProfileCanvas::buildLevels(d::Page& page, Layer& main, std::vector<d::Contr
         Layer& icon = page.makeLayer(id + ".icon");
         icon.setFrame({8, 5, 26, 24});
         icon.setContent(levelArtwork(icon.id(), authority, {0, 0, 26, 24}, d::white(1)));
-        Layer& label = d::makeText(page.builder(), id + ".label", profileFieldTitle(field, env().language), style::levelLabel, {44, 10, 180, 14});
-        bar.add(icon); bar.add(label);
+        bar.add(icon);
         main.add(bar);
+        if (const auto label = profileValueLabel(field)) labelEditable(page, *label, {bar.frame().x, bar.frame().y}, main, controls);
         auto& valueControl = editable(page, field, main, controls);
         Layer& valueText = d::makeText(page.builder(), id + ".value", value(field, p), style::levelValue, {}, d::TextAlignment::right);
         const double width = std::ceil(d::preferredWidth(d::textOf(valueText), env().text)) + 8;
@@ -677,15 +690,17 @@ void ProfileCanvas::buildLevels(d::Page& page, Layer& main, std::vector<d::Contr
         const auto field = counters[index];
         const std::string id = std::string("profile.counter.") + std::string(profileFieldID(field));
         auto& counter = editable(page, field, main, controls);
-        Layer& valueText = d::makeText(page.builder(), id + ".value", value(field, p), style::counterValue(accent()), {9, 6, 78, 27 * 1.05});
-        Layer& label = d::makeText(page.builder(), id + ".label", profileFieldTitle(field, env().language), style::counterLabel(accent()), {17, 6 + 27 * 1.05 + 3, 70, 11});
+        Layer& valueText = d::makeText(page.builder(), id + ".value", value(field, p), style::counterValue(accent()), counterValueFrame);
         Layer& bullet = page.makeLayer(id + ".bullet");
-        bullet.setFrame({9, 6 + 27 * 1.05 + 3 + 4, 3, 3});
-        counter.setFrame({22 + double(index) * 102, countersY, 96, 58}, {&valueText, &bullet, &label});
+        bullet.setFrame({9, counterLabelFrame.y + 4, 3, 3});
+        counter.setFrame({22 + double(index) * 102, countersY, 96, 58}, {&valueText, &bullet});
         d::setBackground(counter.layer(), d::rgb(0x030303, .32));
-        accentBinders_.push_back([&valueText, &label, &bullet](Color c) {
+        // The label edits on its own, over the counter.
+        const auto labelField = profileValueLabel(field);
+        Layer* label = labelField ? labelEditable(page, *labelField, {counter.layer().frame().x, counter.layer().frame().y}, main, controls) : nullptr;
+        accentBinders_.push_back([&valueText, label, &bullet](Color c) {
             d::editText(valueText, [&](d::TextBlock& b) { b.setColor(c); });
-            d::editText(label, [&](d::TextBlock& b) { b.setColor(withAlpha(c, .9)); });
+            if (label) d::editText(*label, [&](d::TextBlock& b) { b.setColor(withAlpha(c, .9)); });
             d::setBackground(bullet, withAlpha(c, .9));
         });
     }
@@ -786,10 +801,30 @@ void ProfileCanvas::buildToolbar(d::Page& page, Layer& card, std::vector<d::Cont
     controls.push_back(&theme); controls.push_back(&eye);
 }
 
-// editable (:625-635).
+// labelEditable (:582-599): a renameable label (GitHub #29), its text in its
+// box (placed in the level bar or counter at `origin`), inside an editable
+// that opens the same inline editor as the values.
+Layer* ProfileCanvas::labelEditable(d::Page& page, ProfileField field, d::Point origin, Layer& main, std::vector<d::Control*>& controls) {
+    const auto box = labelBox(field, accent());
+    if (!box) return nullptr;
+    auto& control = editable(page, field, main, controls);
+    const auto shownText = value(field, displayed());
+    Layer& label = d::makeText(page.builder(), "profile.label." + std::string(profileFieldID(field)), shownText, box->style,
+                               {editableInset, editableInset, box->frame.width, box->frame.height});
+    control.setFrame({origin.x + box->frame.x - editableInset, origin.y + box->frame.y - editableInset,
+                      box->frame.width + editableInset * 2, box->frame.height + editableInset * 2}, {&label});
+    control.label = text("Rename label", "重命名标签") + ", " + shownText;
+    return &label;
+}
+// A value's name as the card shows it: its custom label, if renamed.
+std::string ProfileCanvas::shownTitle(ProfileField field) const {
+    if (const auto label = profileValueLabel(field)) return value(*label, displayed());
+    return profileFieldTitle(field, env().language);
+}
+// editable (:679-689).
 ProfileEditable& ProfileCanvas::editable(d::Page& page, ProfileField field, Layer& main, std::vector<d::Control*>& controls) {
     auto& control = page.make<ProfileEditable>("profile:" + std::string(profileFieldID(field)),
-        profileFieldTitle(field, env().language) + ": " + value(field, displayed()));
+        shownTitle(field) + ": " + value(field, displayed()));
     control.setEnabled(canEdit(field) && !textHidden_);
     control.onActivate = [this, field] { beginEdit(field); };
     main.add(control.layer());
@@ -925,9 +960,19 @@ void ProfileCanvas::beginEdit(ProfileField field) {
     if (!refs_.card || anchorIt == refs_.editables.end()) return;
     const Rect rect = anchorIt->second->layer().frame();
     const bool wide = field == ProfileField::name || field == ProfileField::tag, intro = field == ProfileField::introduction;
-    const d::Size size{std::max(rect.width, wide ? 220. : 60.), rect.height};
-    const d::TextStyle style{intro ? 13 : std::min(22., std::max(12., rect.height * .55)), d::FontWeight::bold, ink, intro ? 1.5 : 1};
-    const auto label = profileFieldTitle(field, env().language);
+    const d::Size fieldInset{8, intro ? 6. : 0.};
+    d::Size size{std::max(rect.width, wide ? 220. : 60.), rect.height};
+    d::Point origin{rect.x, rect.y};
+    d::TextStyle style{intro ? 13 : std::min(22., std::max(12., rect.height * .55)), d::FontWeight::bold, ink, intro ? 1.5 : 1};
+    if (auto box = labelBox(field, accent())) {
+        // A label edits in its own style over its whole box, with its text
+        // where the label's is, so text fits the editor exactly when isValid
+        // accepts it.
+        style = box->style.colored(ink);
+        size.width = d::singleLineWidth(box->frame.width) + fieldInset.width * 2;
+        origin.x = rect.x + editableInset - fieldInset.width - d::singleLineInset;
+    }
+    const auto label = shownTitle(field);
     const auto initial = field == ProfileField::tag ? displayed().tag : value(field, displayed());
     // The Mac makes a new HUDDesignTextField "edit:<field>" at every open.
     // The page's arena makes an id once, so the page makes the field's editor
@@ -952,7 +997,7 @@ void ProfileCanvas::beginEdit(ProfileField field) {
         options.maximumLength = profileTextLimit(field);
         options.selectsAllOnBegin = true;
         options.style = style;
-        options.inset = {8, intro ? 6. : 0.};
+        options.inset = fieldInset;
         options.accent = accent(); options.background = d::rgb(0x212121);
         options.alignment = profileNumericField(field) ? d::TextAlignment::right : d::TextAlignment::left;
         editor = &page().make<d::TextField>("edit:" + std::string(profileFieldID(field)), label, initial, "", size, options);
@@ -964,11 +1009,12 @@ void ProfileCanvas::beginEdit(ProfileField field) {
         // editor is never on the card during a fade (leaving ends editing first).
         editor->layer().setAnimatable(); editor->layer().setPartRoot(true);
     }
-    editor->layer().setOrigin({rect.x, rect.y});
+    editor->layer().setOrigin(origin);
     editor->layer().setValue(d::Channel::opacity, 0);
     refs_.card->add(editor->layer());
     d::motion::animate(editor->layer(), d::Channel::opacity, 1, .14, clock(), d::easing::easeOut);
-    editor->onChange = [this, field, editor](const std::string& t) { editor->setInvalid(!isValid(field, t)); };
+    // Raw IME composition is wider than its converted text: check once it is committed.
+    editor->onChange = [this, field, editor](const std::string& t) { if (!editor->isComposing()) editor->setInvalid(!isValid(field, t)); };
     editor->onCommit = [this, field](const std::string& t) { finishEdit(field, t); };
     editor->onCancel = [this, field] { finishEdit(field, std::nullopt); };
     editing_ = Editing{field, editor};
@@ -992,7 +1038,10 @@ void ProfileCanvas::finishEdit(ProfileField field, std::optional<std::string> ra
     if (context().onInputStateChange) context().onInputStateChange();
 }
 // isValid (:794-813).
-bool ProfileCanvas::isValid(ProfileField field, std::string_view raw, const ProfileTextRules& text_, const ProfileDateRules* dates) {
+bool ProfileCanvas::isValid(ProfileField field, std::string_view raw, const ProfileTextRules& text_, const ProfileDateRules* dates, const d::TextServices* text) {
+    // A label has no length limit (only its box), so a paste can exceed what
+    // the text rules read: such text never fits and is never saved.
+    if (raw.size() > ehud::data::Profile::textBytes) return false;
     const auto value = text_.trim(raw, true);
     const auto digits = [](std::string_view v) { return !v.empty() && std::all_of(v.begin(), v.end(), [](char c) { return c >= '0' && c <= '9'; }); };
     const auto number = [&](std::int64_t lo, std::int64_t hi) {
@@ -1013,6 +1062,14 @@ bool ProfileCanvas::isValid(ProfileField field, std::string_view raw, const Prof
     case ProfileField::permissionLevel: return number(1, 60);
     case ProfileField::explorationLevel: return number(1, 7);
     case ProfileField::operatorsCount: case ProfileField::weaponsCount: case ProfileField::archivesCount: return number(0, 99'999);
+    case ProfileField::permissionLevelLabel: case ProfileField::explorationLevelLabel:
+    case ProfileField::operatorsLabel: case ProfileField::weaponsLabel: case ProfileField::archivesLabel: {
+        // Empty brings back the default name. Otherwise the text must fit the
+        // label's box in its own style, so the limit is the same for Latin,
+        // Chinese, Japanese and Korean text.
+        const auto box = labelBox(field, {});
+        return box && text && !text_.hasControl(value) && text->width(value, box->style) <= box->frame.width;
+    }
     default: return false;
     }
 }
@@ -1040,7 +1097,10 @@ void ProfileCanvas::commit(ProfileField field, const std::string& raw) {
             case ProfileField::operatorsCount: p.operatorsCount = swiftInteger(input).value_or(p.operatorsCount); break;
             case ProfileField::weaponsCount: p.weaponsCount = swiftInteger(input).value_or(p.weaponsCount); break;
             case ProfileField::archivesCount: p.archivesCount = swiftInteger(input).value_or(p.archivesCount); break;
-            default: break;
+            default:
+                // Typing the default name keeps the label following the app language.
+                if (const auto member = profileLabelMember(field)) p.*member = input == profileFieldTitle(field, env().language) ? std::nullopt : std::optional(input);
+                break;
             }
         });
     } catch (const std::exception& e) { showError(profileErrorText(e, env().language)); }

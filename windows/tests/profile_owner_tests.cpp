@@ -241,8 +241,8 @@ void run(const std::filesystem::path&shader,const std::filesystem::path&resource
     check(owner->state()->profile().avatarFilename==gameAvatar&&avatars.back()==gameAvatar,"Game avatar imports synchronously and is reported");
     check(rejects([&]{owner->importGameAvatar(std::vector<std::uint8_t>{1,2,3},time);})&&owner->state()->profile().avatarFilename==gameAvatar,"Invalid game avatar bytes throw and change nothing");
     // 8. Time-zone change, flush, release.
-    check(m::profileValue(m::ProfileField::awakeningDate,owner->state()->profile(),owner->state()->dates())=="2025/12/31","Awakening day in UTC");
-    owner->setTimeZone(u"Asia/Tokyo",time);check(m::profileValue(m::ProfileField::awakeningDate,owner->state()->profile(),owner->state()->dates())=="2026/01/01","Zone change re-renders the date");
+    check(m::profileValue(m::ProfileField::awakeningDate,owner->state()->profile(),owner->state()->dates(),endfield::core::Language::english)=="2025/12/31","Awakening day in UTC");
+    owner->setTimeZone(u"Asia/Tokyo",time);check(m::profileValue(m::ProfileField::awakeningDate,owner->state()->profile(),owner->state()->dates(),endfield::core::Language::english)=="2026/01/01","Zone change re-renders the date");
     // Settled frames rasterize nothing.
     for(unsigned n=0;n<30;++n)paint();
     {const auto before=raster.stats().rasterizations;for(unsigned n=0;n<30;++n)paint();check(raster.stats().rasterizations==before&&!core.requiresFrames(time),"Settled page frames rasterize nothing and need no frames");}

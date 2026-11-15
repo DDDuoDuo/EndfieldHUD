@@ -106,6 +106,17 @@ void profileTests() {
     profile.avatarZoom=20;profile.themeColorHex="A1B2C3";profile.gamePlayerID="9007199254740993";store.update(profile);
     ProfileStore restored(temporary.path);check(restored.value().uid==uid&&restored.value().displayedUID()=="9007199254740993","Original and canonical game UID remain distinct strings");
     check(restored.value().avatarZoom==20&&restored.value().name==profile.name,"Profile appearance and Unicode persist");
+    // GitHub #29: a card saved before custom labels has none; a label is written only while set.
+    const auto labelKeys=[&]{std::size_t n=0;const auto saved=Json::parse(read(store.path()));for(const auto& [key,label]:ehud::data::profileLabelKeys) n+=saved["profile"].contains(std::string(key));return n;};
+    check(!restored.value().operatorsLabel&&labelKeys()==0,"An older card reads with default labels and writes none");
+    profile=restored.value();profile.operatorsLabel="Crew";restored.update(profile);
+    check(labelKeys()==1&&Json::parse(read(store.path()))["profile"]["operatorsLabel"].string()=="Crew"&&ProfileStore(temporary.path).value().operatorsLabel==std::optional<std::string>("Crew"),"A custom label is saved and read back");
+    profile=restored.value();profile.operatorsLabel.reset();restored.update(profile);check(labelKeys()==0,"A cleared label is removed from the file");
+    profile=restored.value();profile.weaponsLabel="";rejects(StoreErrorCode::invalid,[&]{restored.update(profile);},"An empty label is never stored");
+    auto dirty=Json::parse(read(store.path()));dirty["profile"]["archivesLabel"]=" Files\n";write(store.path(),dirty.encode());
+    check(ProfileStore(temporary.path).value().archivesLabel==std::optional<std::string>("Files"),"A saved label is read back clean");
+    dirty["profile"]["archivesLabel"]=7;write(store.path(),dirty.encode());rejects(StoreErrorCode::invalid,[&]{ProfileStore bad(temporary.path);},"A label that is not text is invalid");
+    dirty["profile"].erase("archivesLabel");write(store.path(),dirty.encode());
     auto bytes=Json::parse(read(store.path()));bytes["futureEnvelope"]="opaque";bytes["profile"]["futureField"]=Json::parse("18446744073709551615");
     bytes["profile"]["awakeningDate"]=Json::parse("812345678.12500001");write(store.path(),bytes.encode());
     ProfileStore imported(temporary.path);profile=imported.value();profile.introduction="Edited";imported.update(profile);const auto edited=Json::parse(read(store.path()));

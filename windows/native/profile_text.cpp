@@ -19,7 +19,7 @@ namespace endfield::native {
 namespace {
 constexpr double referenceEpoch=978307200.;
 void need(bool b,const char*m){if(!b)throw std::invalid_argument(m);}
-void bounded(std::string_view s){need(s.size()<=32768&&ehud::data::Json::validUtf8(s),"Profile text exceeds retained payload safety bound or is not UTF8");}
+void bounded(std::string_view s){need(s.size()<=ehud::data::Profile::textBytes&&ehud::data::Json::validUtf8(s),"Profile text exceeds retained payload safety bound or is not UTF8");}
 std::u16string utf16(std::string_view s){
     bounded(s);
     if(s.empty())return {};

@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ehud::data {
@@ -346,6 +347,9 @@ struct Profile {
     // UserProfile.defaultName and nameLimit (the longest name the card keeps, in characters).
     static constexpr std::string_view defaultName{"Endministrator"};
     static constexpr std::size_t nameLimit{20};
+    // The longest text the card keeps in one field, in UTF-8 bytes (the
+    // introduction, a custom label): the profile text rules' payload bound.
+    static constexpr std::size_t textBytes{32768};
     std::string name{defaultName}, tag{"0000"}, introduction, uid;
     double awakeningDate{};
     std::optional<std::string> gamePlayerID, playerIDOverride;
@@ -356,6 +360,11 @@ struct Profile {
     double avatarZoom{1}, avatarOffsetX{}, avatarOffsetY{};
     double backgroundWidth{600}, backgroundZoom{1}, backgroundOffsetX{}, backgroundOffsetY{};
     double thumbnailZoom{1}, thumbnailOffsetX{}, thumbnailOffsetY{}, accumulatedWorkSeconds{};
+    // UserProfile's custom names of the card's five labels (GitHub #29). None
+    // shows the default name, which follows the app language; a custom name
+    // stays as typed. Read only when present and written only when set
+    // (profileLabelKeys).
+    std::optional<std::string> permissionLevelLabel, explorationLevelLabel, operatorsLabel, weaponsLabel, archivesLabel;
     Json originalFields{Json::Object{}}; // unknown additive Mac fields survive edits
     // Issue #17's saved flags, always written. A record without autoName
     // follows the account only while it carries the default name; a missing
@@ -418,6 +427,10 @@ struct ProfileSyncFields {
 // the profile owner applies them with its ICU text rules
 // (modules::normalizedProfile); this store keeps longer text within its byte
 // bounds rather than rejecting it.
+// UserProfile.labelKeys: each custom label's JSON key and member, in card order.
+inline constexpr std::array<std::pair<std::string_view, std::optional<std::string> Profile::*>, 5> profileLabelKeys{{
+    {"permissionLevelLabel", &Profile::permissionLevelLabel}, {"explorationLevelLabel", &Profile::explorationLevelLabel},
+    {"operatorsLabel", &Profile::operatorsLabel}, {"weaponsLabel", &Profile::weaponsLabel}, {"archivesLabel", &Profile::archivesLabel}}};
 Profile normalizedEditableProfile(Profile);
 class ProfileStore final {
 public:

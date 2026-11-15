@@ -5,6 +5,7 @@
 #include "native/rich_text_paint.hpp"
 #include "native/layer_image_source.hpp"
 #include "native/layer_text_layout.hpp"
+#include "modules/hud_design_text_field.hpp"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -833,12 +834,12 @@ struct LayerRasterizer::Impl {
         // font's natural line, a finite container as wide as the laid-out
         // text (after its runs) and the first natural line only.
         if(flag(descriptor["sourceSingleLineField"])){
-            if(!(options.plainTextDocument||options.richTextDocument)||flag(descriptor["wrapped"])||bounds.width<=6||!descriptor["font"]["ascender"].isNull())invalid("Single-line field needs natural plain metrics and explicit no-wrap");
+            if(!(options.plainTextDocument||options.richTextDocument)||flag(descriptor["wrapped"])||bounds.width<=modules::design::singleLineInset*2||!descriptor["font"]["ascender"].isNull())invalid("Single-line field needs natural plain metrics and explicit no-wrap");
             const auto natural=lineMetrics(family,textWeight(descriptor,descriptor["font"],family.standard),italic?DWRITE_FONT_STYLE_ITALIC:DWRITE_FONT_STYLE_NORMAL);
-            const double lineHeight=(natural[0]+natural[1]+natural[2])*size;result.textContentInset={3,std::max(0.,(bounds.height-lineHeight)*.5)};
+            const double lineHeight=(natural[0]+natural[1]+natural[2])*size;result.textContentInset={modules::design::singleLineInset,std::max(0.,(bounds.height-lineHeight)*.5)};
             DWRITE_TEXT_METRICS extent{};checked(layout->GetMetrics(&extent),"Measure same unwrapped field layout");if(!std::isfinite(extent.widthIncludingTrailingWhitespace)||extent.widthIncludingTrailingWhitespace<0)invalid("Invalid field text width");
-            result.textDocumentWidth=std::max(bounds.width,std::ceil(double(extent.widthIncludingTrailingWhitespace))+11);
-            checked(layout->SetMaxWidth(static_cast<float>(result.textDocumentWidth-6)),"Apply source finite field container width");
+            result.textDocumentWidth=std::max(bounds.width,modules::design::singleLineWidth(double(extent.widthIncludingTrailingWhitespace)));
+            checked(layout->SetMaxWidth(static_cast<float>(result.textDocumentWidth-modules::design::singleLineInset*2)),"Apply source finite field container width");
             UINT32 lineCount{};const auto measureLines=layout->GetLineMetrics(nullptr,0,&lineCount);
             if((FAILED(measureLines)&&measureLines!=HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER))||!lineCount||lineCount>value.size()+1)invalid("Invalid field line metrics");
             std::vector<DWRITE_LINE_METRICS> lines(lineCount);checked(layout->GetLineMetrics(lines.data(),lineCount,&lineCount),"Read same field first line");

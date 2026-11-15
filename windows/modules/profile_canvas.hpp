@@ -99,6 +99,11 @@ public:
     static constexpr design::Rect moreFrame{22, 143, 28, 28}, introFrame{376, 196, 182, 112};
     static constexpr std::array<double, 2> levelYs{180, 220};
     static constexpr double countersY = 268, regionY = 336;
+    // The label boxes in a level bar and in a counter (GitHub #29): a custom
+    // label must fit its box in the label's own style.
+    static constexpr design::Rect levelLabelFrame{44, 10, 180, 14};
+    // The padding of an editable around its text (the UID and the labels).
+    static constexpr double editableInset = 4;
     static constexpr std::array<design::Rect, 2> readoutFrames{{{22, 352, 300, 28}, {22, 384, 300, 28}}};
     static constexpr design::Size quoteBox{13.5, 10};
     static constexpr double quoteScale = 1.4;
@@ -154,9 +159,10 @@ public:
     const design::Layer* artWrapper() const noexcept { return refs_.wrapper; }
     std::string hoursText() const;
     std::string bestText() const;
-    // PersonalProfileCanvas.isValid (:794-813): what an inline edit may save
-    // (input trimmed; dates through the store's calendar, none without one).
-    static bool isValid(ProfileField, std::string_view raw, const ProfileTextRules&, const ProfileDateRules*);
+    // PersonalProfileCanvas.isValid (:861-890): what an inline edit may save
+    // (input trimmed; dates through the store's calendar, none without one; a
+    // label must fit its box in its style, measured by `text`, never without).
+    static bool isValid(ProfileField, std::string_view raw, const ProfileTextRules&, const ProfileDateRules*, const design::TextServices* text = nullptr);
     // UIA / tests: what the controls do.
     bool perform(std::string_view id, double now);
 
@@ -227,6 +233,8 @@ private:
     Readout plateReadout(design::Page&, std::string_view id, std::string label, std::optional<std::string> unit, design::Rect frame);
     void setReadout(Readout&, const std::string&);
     ProfileEditable& editable(design::Page&, ProfileField, design::Layer& main, std::vector<design::Control*>&);
+    design::Layer* labelEditable(design::Page&, ProfileField, design::Point origin, design::Layer& main, std::vector<design::Control*>&);
+    std::string shownTitle(ProfileField) const;
     void applyAccent();
     void layoutGeometry(bool animated);
     void layoutArt(bool animated);
@@ -237,7 +245,7 @@ private:
     void toggleDateKind();
     void beginEdit(ProfileField);
     void finishEdit(ProfileField, std::optional<std::string>);
-    bool isValid(ProfileField field, std::string_view raw) const { return isValid(field, raw, text_, &dates_); }
+    bool isValid(ProfileField field, std::string_view raw) const { return isValid(field, raw, text_, &dates_, &env().text); }
     void commit(ProfileField, const std::string&);
     void playValueChange(design::Layer&);
     void openMoreMenu(const design::Control& anchor);

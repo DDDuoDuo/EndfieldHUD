@@ -48,7 +48,10 @@ private func profileRow(_ p: UserProfile) -> [String: Any] {
      "backgroundWidth": p.backgroundWidth, "backgroundZoom": p.backgroundZoom, "backgroundOffsetX": p.backgroundOffsetX,
      "backgroundOffsetY": p.backgroundOffsetY, "thumbnailZoom": p.thumbnailZoom, "thumbnailOffsetX": p.thumbnailOffsetX,
      "thumbnailOffsetY": p.thumbnailOffsetY, "accumulatedWorkSeconds": p.accumulatedWorkSeconds,
-     "autoName": p.autoName, "autoAvatar": p.autoAvatar]
+     "autoName": p.autoName, "autoAvatar": p.autoAvatar,
+     "permissionLevelLabel": p.permissionLevelLabel as Any? ?? NSNull(), "explorationLevelLabel": p.explorationLevelLabel as Any? ?? NSNull(),
+     "operatorsLabel": p.operatorsLabel as Any? ?? NSNull(), "weaponsLabel": p.weaponsLabel as Any? ?? NSNull(),
+     "archivesLabel": p.archivesLabel as Any? ?? NSNull()]
 }
 /// The account a scenario's store reads (the Windows suite feeds the same one).
 private struct OracleAccount { let name: String; let uid: String; let picture: Data? }
@@ -213,6 +216,12 @@ private struct OracleAccount { let name: String; let uid: String; let picture: D
             try record(canvas, context, store, state: "themePopoverColor")
             canvas.closePopover()
             try store.update { $0.themeColorHex = nil }
+            // Renamed labels (GitHub #29): a level and a counter, the others default.
+            try store.update { $0.permissionLevelLabel = "Clearance"; $0.operatorsLabel = "Crew" }
+            try record(canvas, context, store, state: "customLabels")
+            hover(canvas, "profile:operatorsLabel"); try record(canvas, context, store, state: "hoverLabel")
+            hover(canvas, nil)
+            try store.update { $0.permissionLevelLabel = nil; $0.operatorsLabel = nil }
             best = 0; work = 0
             canvas.setActive(false); canvas.setActive(true)
             try record(canvas, context, store, state: "noBest")

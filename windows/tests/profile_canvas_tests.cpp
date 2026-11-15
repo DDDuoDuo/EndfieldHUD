@@ -207,6 +207,8 @@ struct Oracle {
             out.*field = p[key].number();
         if (p["autoName"].isBool()) out.autoName = p["autoName"].boolean();
         if (p["autoAvatar"].isBool()) out.autoAvatar = p["autoAvatar"].boolean();
+        for (const auto& [key, label] : ehud::data::profileLabelKeys)
+            if (p[std::string(key)].isString()) out.*label = p[std::string(key)].string();
         return out;
     }
     // Issue #17: the synthetic account the Mac store read (its picture under the first store key, "system-1").
@@ -291,6 +293,7 @@ void oracleScenes(Oracle& o) {
         else if (s == "hoverMore") hover("profile:menu");
         else if (s == "hoverEye") hover("profile:visibility");
         else if (s == "hoverTheme") hover("profile:backgroundMenu");
+        else if (s == "hoverLabel") hover("profile:operatorsLabel");
         else if (s.ends_with("MenuWindows")) canvas.perform("profile:menu", w.now);
         else if (s.starts_with("themePopover")) canvas.perform("profile:backgroundMenu", w.now);
         else if (s == "portraitPopover") { canvas.perform("profile:menu", w.now); canvas.perform("profile.more:portrait", w.now); }
@@ -514,6 +517,51 @@ void partsKept() {
           "The reopen rasterizes only the editor (" + std::to_string(rasterized(closed, reopened)) + " vs " + std::to_string(count) + "; "
           + std::to_string(rasterized(after, reopened)) + " differ from the first open)");
     oneCard(reopened, "while editing again");
+}
+
+// GitHub #29: each of the five labels renames in place. The editor opens in the
+// label's own style over its box; a name saves when it fits the box (any
+// script), typing the default name or clearing it stores none, and the store
+// keeps it clean.
+void renameLabels() {
+    FakeMeasurer measurer; World w(measurer); w.appearance(Language::english);
+    FieldHost host; w.context.setEditorHost(&host);
+    Owner o; auto store = o.store(sample());
+    m::ProfileCanvas canvas(w.context, o.text, o.dates, o.services());
+    canvas.setStore(store.get()); w.show(canvas);
+    const auto enter = [&](std::string_view id, std::string typed) {
+        canvas.perform(id, w.now);
+        check(host.request && host.request->field && host.request->field->editing(), "The " + std::string(id) + " editor opens");
+        host.value = std::move(typed);
+        d::KeyInput k; k.virtualKey = d::key::enter; check(host.request->field->handleEditingKey(k), "Enter commits");
+    };
+    canvas.perform("profile:operatorsLabel", w.now);
+    check(canvas.editingField() == m::ProfileField::operatorsLabel && host.request, "The Operators label opens its editor");
+    // The counter label box (17, 41.35, 70, 11) in the first counter at (22, 268), padded by 4:
+    // the editor puts its text where the label's is, as wide as the box needs.
+    const auto f = host.request->field->layer().frame();
+    check(near(f.x, 22 + 17 - 8 - d::singleLineInset) && near(f.width, d::singleLineWidth(70) + 16) && near(f.height, 19), "The label editor covers the label's box");
+    d::KeyInput esc; esc.virtualKey = d::key::escape; check(host.request->field->handleEditingKey(esc), "Esc closes it");
+    enter("profile:operatorsLabel", "Crew");
+    check(store->profile().operatorsLabel == std::optional<std::string>("Crew") && !store->profile().weaponsLabel, "A renamed label is stored on its own");
+    check(control(canvas, "profile:operatorsCount")->label == "Crew: 23" && control(canvas, "profile:operatorsLabel")->label == "Rename label, Crew", "The value is named by its custom label");
+    enter("profile:operatorsLabel", "ABCDEFGHIJKL");
+    check(store->profile().operatorsLabel == std::optional<std::string>("Crew"), "A name wider than the box is not saved");
+    check(!m::ProfileCanvas::isValid(m::ProfileField::operatorsLabel, std::string(40000, 'A'), o.text, &o.dates, &w.context.env().text), "A paste past the text bound is invalid, not an error");
+    enter("profile:operatorsLabel", std::string(40000, 'A'));
+    check(store->profile().operatorsLabel == std::optional<std::string>("Crew"), "A paste past the text bound is not saved");
+    enter("profile:operatorsLabel", "ABCDEFGHIJK");
+    check(store->profile().operatorsLabel == std::optional<std::string>("ABCDEFGHIJK"), "A name that fits the box is saved");
+    enter("profile:operatorsLabel", "Operators");
+    check(!store->profile().operatorsLabel, "Typing the default name keeps the label following the app language");
+    enter("profile:permissionLevelLabel", " Clearance ");
+    check(store->profile().permissionLevelLabel == std::optional<std::string>("Clearance"), "A level label is trimmed");
+    enter("profile:permissionLevelLabel", "");
+    check(!store->profile().permissionLevelLabel, "Clearing a label brings back the default name");
+    store->update([](m::PersonalProfile& v) { v.weaponsLabel = "\u200EArms\t "; });
+    check(store->profile().weaponsLabel == std::optional<std::string>("Arms"), "The store keeps labels without control or format characters");
+    store->update([](m::PersonalProfile& v) { v.weaponsLabel = " \n "; });
+    check(!store->profile().weaponsLabel, "A label with nothing visible is none");
 }
 
 // Reopening an inline editor (the Windows 11 report: after editing the name
@@ -824,7 +872,7 @@ int main(int argc, char** argv) {
         if (argc > 1) data = loadOracle(argv[1], {"states"}, {"text", "layerDefaults", "valid", "limits", "sliders"});
         rules(data ? &*data : nullptr);
         behaviour(); hiddenScaleChange(); decodeBeforeFirstShow();
-        partsKept(); reopenEditors(); reopenKeepsPage(); systemAccountName(); systemAccountMenu();
+        partsKept(); reopenEditors(); renameLabels(); reopenKeepsPage(); systemAccountName(); systemAccountMenu();
         if (data) {
             Oracle oracle(*data);
             oracleScenes(oracle);

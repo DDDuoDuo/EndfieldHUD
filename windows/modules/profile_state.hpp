@@ -24,9 +24,11 @@
 // Mac's). No IO, clock or timer here.
 namespace endfield::modules {
 using PersonalProfile=ehud::data::Profile;
-// PersonalProfileField (PersonalProfileCanvas.swift:6-67), raw values as ids.
+// PersonalProfileField (PersonalProfileCanvas.swift:6-94), raw values as ids.
+// The last five are the labels the user renames in place (GitHub #29).
 enum class ProfileField {name,tag,playerID,introduction,awakeningDate,birthday,permissionLevel,explorationLevel,operatorsCount,weaponsCount,archivesCount,
-    backgroundWidth,backgroundZoom,backgroundOffsetX,backgroundOffsetY,thumbnailZoom,thumbnailOffsetX,thumbnailOffsetY,avatarZoom,avatarOffsetX,avatarOffsetY};
+    backgroundWidth,backgroundZoom,backgroundOffsetX,backgroundOffsetY,thumbnailZoom,thumbnailOffsetX,thumbnailOffsetY,avatarZoom,avatarOffsetX,avatarOffsetY,
+    permissionLevelLabel,explorationLevelLabel,operatorsLabel,weaponsLabel,archivesLabel};
 enum class ProfileImageKind {avatar,background};
 // UserProfileStoreError plus the storage messages (the v1.2.0 date-format
 // errors are gone with the Mac's inline error line: an invalid date is now
@@ -63,7 +65,14 @@ struct ProfileDateRules {
 };
 std::string_view profileFieldID(ProfileField)noexcept;
 std::optional<ProfileField>profileField(std::string_view)noexcept;
-std::string profileFieldTitle(ProfileField,core::Language);          // PersonalProfileField.title
+std::string profileFieldTitle(ProfileField,core::Language);          // PersonalProfileField.title (a label's: its value's default name)
+// PersonalProfileField.label: the label naming a level or counter value.
+std::optional<ProfileField>profileValueLabel(ProfileField)noexcept;
+// PersonalProfileField.labelKey: where a label keeps its custom name.
+std::optional<std::string> PersonalProfile::*profileLabelMember(ProfileField)noexcept;
+// UserProfile.cleanLabel: one line without control characters, trimmed at
+// both ends (whitespace); nothing left is none (the default name).
+std::optional<std::string>profileCleanLabel(std::string_view,const ProfileTextRules&);
 bool profileGeometryField(ProfileField)noexcept;                    // isGeometry
 bool profileNumericField(ProfileField)noexcept;                     // isNumeric (levels and counters)
 // PersonalProfileField.textLimit (Mac 1.3.1): name UserProfile.nameLimit
@@ -95,8 +104,9 @@ void validatePersonalProfile(const PersonalProfile&,const ProfileTextRules&); //
 // PersonalProfileCanvas.parseAwakeningDate / parseBirthday ("-" reads as "/").
 std::optional<double>profileParseAwakeningDate(std::string_view,const ProfileDateRules&);
 std::optional<std::pair<int,int>>profileParseBirthday(std::string_view);
-// PersonalProfileCanvas.value(_:in:) (geometry fields "%.2f").
-std::string profileValue(ProfileField,const PersonalProfile&,const ProfileDateRules&);
+// PersonalProfileCanvas.value(_:in:) (geometry fields "%.2f"; a label: its
+// custom name, else its default name in `language`).
+std::string profileValue(ProfileField,const PersonalProfile&,const ProfileDateRules&,core::Language);
 // PersonalProfileCanvas.geometryValue / applyGeometry (offsets x 100 as slider values).
 double profileGeometryValue(ProfileField,const PersonalProfile&)noexcept;
 void profileApplyGeometry(ProfileField,double,PersonalProfile&)noexcept;

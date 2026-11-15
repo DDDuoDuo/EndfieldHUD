@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 // The redesign's text field, portable half: the port of
 // Sources/HUDDesignTextField.swift (HUDDesignTextField, its options, idle
 // label, begin/commit/cancel rules) and of the projected editor rules of
@@ -52,6 +53,12 @@ public:
 // Ctrl+Shift+Z; LIB-89). The native host decides how the menu is shown.
 enum class EditCommand : std::uint8_t { cut, copy, paste, selectAll, undo, redo };
 
+// HUDProjectedTextEditor.singleLineInset / singleLineCaretRoom: a single
+// line's text inset on each side and the caret's room past the text, and the
+// logical width a single line needs to show `textWidth` without scrolling
+// (the native raster's single-line document, native/layer_raster.cpp).
+inline constexpr double singleLineInset = 3, singleLineCaretRoom = 5;
+inline double singleLineWidth(double textWidth) noexcept { return std::ceil(textWidth) + singleLineInset * 2 + singleLineCaretRoom; }
 struct TextFieldOptions {
     bool light{}, multiline{}, returnCommits{true}, secure{};
     std::optional<std::size_t> maximumLength;  // characters
@@ -100,6 +107,8 @@ public:
     bool setAccent(std::optional<Color>);
     void setInvalid(bool, bool shake = false);     // shake: additive x 0,-6,6,-6,6,0 over .32 (not reduced)
     bool editing() const noexcept { return editing_; }
+    // An input method is composing (marked text not yet committed).
+    bool isComposing() const { return editing_ && host_ && host_->hasMarkedText(*this); }
     void beginEditing(std::optional<std::pair<std::uint32_t, std::uint32_t>> selection = {});
     void endEditing(bool commit);                  // commit keeps the text; cancel restores the original
     // refreshProjection (:237): the editing field moved (a re-render placed it

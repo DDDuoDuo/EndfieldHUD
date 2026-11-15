@@ -110,7 +110,7 @@ void dates(const Json&fixture){
                     f.state.update([&](m::PersonalProfile&p){p.awakeningDate=*parsed;p.hasManualAwakeningDate=true;});
                     std::ostringstream detail;detail.precision(17);detail<<f.state.profile().awakeningDate<<" vs "<<row["seconds"].number();
                     check(f.state.profile().awakeningDate==row["seconds"].number(),zoneName+" "+input+": local noon "+detail.str());
-                    check(m::profileValue(m::ProfileField::awakeningDate,f.state.profile(),f.dates)==row["formatted"].string(),zoneName+" "+input+": yyyy/MM/dd");
+                    check(m::profileValue(m::ProfileField::awakeningDate,f.state.profile(),f.dates,Language::english)==row["formatted"].string(),zoneName+" "+input+": yyyy/MM/dd");
                 }
             }else check(f.dates.format(row["seconds"].number())==row["formattedOnly"].string(),zoneName+": format "+show(row["seconds"])+" = "+f.dates.format(row["seconds"].number()));
         }
@@ -180,9 +180,9 @@ void native(){
     // in the new zone and later input parses as that zone's local noon.
     auto zoned=p;zoned.awakeningDate=(1767225600.-978307200.)-3600; // 2025-12-31 23:00 UTC
     m::ProfileState zone(zoned,text,n::nativeProfileDateRules(u"UTC"),io);const auto revision=zone.revision();
-    check(m::profileValue(m::ProfileField::awakeningDate,zone.profile(),zone.dates())=="2025/12/31","Awakening day in UTC");
+    check(m::profileValue(m::ProfileField::awakeningDate,zone.profile(),zone.dates(),Language::english)=="2025/12/31","Awakening day in UTC");
     zone.setDateRules(n::nativeProfileDateRules(u"Asia/Tokyo"));
-    check(m::profileValue(m::ProfileField::awakeningDate,zone.profile(),zone.dates())=="2026/01/01"&&zone.revision()>revision&&zone.profile().awakeningDate==zoned.awakeningDate,"Zone change re-renders the stored instant without rewriting it");
+    check(m::profileValue(m::ProfileField::awakeningDate,zone.profile(),zone.dates(),Language::english)=="2026/01/01"&&zone.revision()>revision&&zone.profile().awakeningDate==zoned.awakeningDate,"Zone change re-renders the stored instant without rewriting it");
     check(m::profileParseAwakeningDate("2026/01/02",zone.dates())==(1767312000.-978307200.)+3*3600,"Input parses as local noon in the new zone");
     bool rejected2{};try{zone.setDateRules({});}catch(const std::invalid_argument&){rejected2=true;}check(rejected2,"Date rules are required");
 }
@@ -213,7 +213,7 @@ void systemAccount(){
     answer({" Ada Lovelace ","1001","system-1"});
     check(notices==1&&commits==0&&store.profile().displayedName()=="Ada Lovelace"&&store.profile().displayedUID()=="1001"&&store.profile().avatarKey()==std::optional<std::string>("system-1"),
           "The account's name, UID and picture show; nothing is saved");
-    check(m::profileValue(m::ProfileField::name,store.profile(),dates)=="Ada Lovelace","Personal ID's name value is the shown name");
+    check(m::profileValue(m::ProfileField::name,store.profile(),dates,Language::english)=="Ada Lovelace","Personal ID's name value is the shown name");
     // The Mac re-reads the name and UID at the open at 101 although its picture
     // read is pending: here that open reads once the first read answers.
     check(reads==2&&pending.size()==1,"An open during a read reads again after it answers");
