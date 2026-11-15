@@ -1,8 +1,8 @@
 // Generated from the authoritative macOS LocalizationCatalog.swift + LocalizationCatalogRedesign.swift (merged as
 // the Mac merges them) and the Windows-kept v1.2.0 pairs of tools/localization_windows_kept.json; do not edit
-// translations here. Rows: 1303 Mac + 0 Windows-kept.
-// Commit: 79bc6651959977d3c6aa89c8faeedb155a15f20d (Windows-kept rows: ca04f142185c7de40acd8523bdb563195d90a1d1)
-// SHA256: d64b9da94f04d61d1e7253bb5d75d7c9e5b216762425d7398d03cf522c045b79 e9c05273a33b54d7e4f89a0201e619ffbb74ac844e0f83ecab2a26c406253631
+// translations here. Rows: 1305 Mac + 0 Windows-kept.
+// Commit: 6579014b4ba243e339f06d9ab0aa3704bb5ebe8d (Windows-kept rows: ca04f142185c7de40acd8523bdb563195d90a1d1)
+// SHA256: 58886467146d83521a5371b52f83c45fdcf41c629977530563005b59101ee90e f2985e91f83f6fdf171e736c787282929300b518d50658c4628bda1f0a1cf511
     {" (disconnected)","（未连接）","（未連接）","（未接続）"," (연결 해제됨)"},
     {" Return to 100% to retry cleanup"," 回到 100% 可重试清理"," 回到 100% 可重試清理"," 100%に戻すと後処理を再試行します"," 100%로 되돌려 정리를 다시 시도하세요"},
     {" used"," 已用"," 已用"," 使用中"," 사용 중"},
@@ -920,6 +920,7 @@
     {"Removes the piece you pick","移除选中的山团团","移除選中的山團團","選んだバブルを取り除きます","선택한 버블을 제거합니다"},
     {"Renaissance","文艺","文藝","文芸","문예"},
     {"Rename category","重命名分类","重新命名分類","カテゴリ名を変更","카테고리 이름 변경"},
+    {"Rename label","重命名标签","重新命名標籤","ラベル名を変更","라벨 이름 변경"},
     {"Rename: ","重命名：","重命名：","名前を変更：","이름 변경: "},
     {"Replace the original file?","覆盖原文件？","覆寫原始檔案？","元のファイルを上書きしますか？","원본 파일을 덮어쓸까요?"},
     {"Requested volume; waiting for audio processing to start","目标音量；正在等待音频处理启动","目標音量；正在等待音訊處理啟動","指定音量：音声処理の開始を待機中","요청한 음량입니다. 오디오 처리 시작을 기다리는 중입니다"},
@@ -1024,6 +1025,7 @@
     {"Sign in again to continue syncing","请重新登录以继续同步","請重新登入以繼續同步","同期を続けるには、もう一度ログインしてください","동기화를 계속하려면 다시 로그인하세요"},
     {"Sign in to the official website in a private session. EndfieldHUD will save only this community session in this Mac’s Keychain to read your game profile. Your password and passport token are not collected. This is an unofficial integration","在独立会话中登录官方网站。EndfieldHUD 仅将此次社区会话保存在本机钥匙串，用于读取游戏资料，不收集密码或通行证令牌。这是非官方关联功能","在獨立工作階段中登入官方網站。EndfieldHUD 僅將此次社群工作階段保存在本機鑰匙圈，用於讀取遊戲資料，不收集密碼或通行證權杖。這是非官方連結功能","独立したセッションで公式サイトにログインします。EndfieldHUDはゲームのプロフィールを読み取るため、このコミュニティのセッションだけをMacのキーチェーンに保存します。パスワードやパスポートのトークンは収集しません。この連携は非公式です","별도 세션에서 공식 웹사이트에 로그인합니다. EndfieldHUD는 게임 프로필을 읽기 위해 이 커뮤니티 세션만 Mac 키체인에 저장합니다. 비밀번호나 패스포트 토큰은 수집하지 않습니다. 비공식 연동 기능입니다"},
     {"Sign-in could not finish. Please try again","登录未完成，请重试","登入未完成，請重試","ログインできませんでした。もう一度お試しください","로그인을 완료하지 못했습니다. 다시 시도하세요"},
+    {"Signed in, but EndfieldHUD could not read the sign-in. Please report this on GitHub","已登录，但 EndfieldHUD 未能读取登录信息，请在 GitHub 上反馈","已登入，但 EndfieldHUD 未能讀取登入資訊，請在 GitHub 上回報","ログインしましたが、EndfieldHUD がログイン情報を読み取れませんでした。GitHub で報告してください","로그인했지만 EndfieldHUD가 로그인 정보를 읽지 못했습니다. GitHub에 알려 주세요"},
     {"Signed update unavailable. Retry or view the GitHub release","签名更新暂不可用。请重试或查看 GitHub 版本","簽名更新暫不可用。請重試或查看 GitHub 版本","署名付きアップデートを利用できません。再試行するかGitHubのリリースを確認してください","서명된 업데이트를 사용할 수 없습니다. 다시 시도하거나 GitHub 릴리스를 확인하세요"},
     {"Size","大小","大小","サイズ","크기"},
     {"Skill","技能","技能","スキル","스킬"},

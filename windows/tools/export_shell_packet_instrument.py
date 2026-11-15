@@ -8,7 +8,9 @@ import sys
 # Mac 1.3.0 (origin/main 4fda15a). Reviewed against v1.2.0 (ca04f14, b6cb9fdf...): the only change is the
 # development-only `PreviewCapture` switch in `copyDrawableImage` (default `.blackMatte`, as before). The raw
 # readback the export hook reads (`drawableReadbackBGRA`) is stored before that switch, and no anchor moved.
-EXPECTED_RENDERER_SHA256 = 'ddda052f5ac6878ae75e862da2f091ac96b445ea42d2f507dcdcfc5111a94056'
+# Mac 1.3.2 quick fixes (6579014): the NVK guard reads pipeline buffer sizes through bufferArguments
+# (reflectedBufferSizes) instead of vertexArguments/fragmentArguments; no anchor moved.
+EXPECTED_RENDERER_SHA256 = '9b2643830f2160615c2f4a581b68f9664a9f95490da40e3031de938eed812771'
 
 
 def instrument(source: str, hooks: str) -> str:

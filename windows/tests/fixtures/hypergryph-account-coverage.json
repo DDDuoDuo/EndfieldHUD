@@ -221,8 +221,8 @@
  "provenance": {
   "generator": "windows/tools/hypergryph_account_coverage_fixture.py",
   "source": "windows/tests/fixtures/hypergryph-account-source.json",
-  "sourceAuthority": "79bc6651959977d3c6aa89c8faeedb155a15f20d",
-  "sourceSHA256": "1908956c7df32a3ba6481c442efa2fc9bd07499c10317c25c1f15c50c03e13e1"
+  "sourceAuthority": "6579014b4ba243e339f06d9ab0aa3704bb5ebe8d",
+  "sourceSHA256": "a7fe5fc10a79a398a31138f6d861f2454d424ce8b6a765a4ec2a7710302753b2"
  },
  "responses": {
   "/api/v1/game/endfield/card/detail": {
