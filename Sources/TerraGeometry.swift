@@ -240,10 +240,10 @@ enum TerraProjection {
     }
 
     /// The emblem's square in the country view, in world units (the demo's
-    /// `drawDeco`; no emblem is drawn until D1): `Decoration.emblemShare` of
-    /// the enlarged box's height within `Decoration.emblemSize` demo px at the
-    /// country's box-only zoom, moved in by `emblemOffset` of its side from
-    /// the box's upper right. The decoration places its hexagons, mosaic and
+    /// `drawDeco`): `Decoration.emblemShare` of the enlarged box's height
+    /// within `Decoration.emblemSize` demo px at the country's box-only zoom,
+    /// moved in by `emblemOffset` of its side from the box's upper right. The
+    /// decoration draws the emblem there and places its hexagons, mosaic and
     /// puff around it, and the coordinate tag stays out of it.
     static func emblemSpot(_ sector: TerraSector) -> CGRect {
         typealias D = MapOperationMetric.Decoration
@@ -472,12 +472,15 @@ final class TerraSurfaceData {
     let hover: TerraHoverGrid
     /// The clouds' prepared noise on the fog grid.
     let fog: TerraFogNoise
+    /// The sectors' and cities' emblems.
+    let emblems: TerraEmblems
     /// The land and Aegir with the edge margin: the camera's limit.
     let bounds: CGRect
 
-    init(map: TerraMap, fog: TerraFogNoise) {
+    init(map: TerraMap, fog: TerraFogNoise, emblems: TerraEmblems) {
         self.map = map
         self.fog = fog
+        self.emblems = emblems
         sectors = TerraSectorGeometry.build(map)
         hover = TerraHoverGrid(map: map)
         var land = map.cells.reduce(CGRect.null) { $0.union(CGRect(origin: $1.position, size: .zero)) }
@@ -490,6 +493,6 @@ final class TerraSurfaceData {
     /// Reads and builds everything; call off the main thread.
     static func load() throws -> TerraSurfaceData {
         let map = try TerraMap.load()
-        return TerraSurfaceData(map: map, fog: try TerraFogNoise.load(map: map))
+        return TerraSurfaceData(map: map, fog: try TerraFogNoise.load(map: map), emblems: try TerraEmblems.load(map: map))
     }
 }

@@ -1,0 +1,161 @@
+{
+  "retrieved": "2026-11-11",
+  "index": "https://arknights.wiki.gg/",
+  "copyright": "Arknights game graphics, including these Terra nation emblems, are copyright Hypergryph Network Technology Co., Ltd. and respective rights holders. They are not covered by this project's MIT license",
+  "note": "Each sha256 is the bytes served at originalURL (the wiki's served copy; the format=original download differs only in the colour under fully transparent pixels). The shipped emblems keep only the alpha",
+  "shipped": {
+    "file": "TerraEmblems.bin",
+    "bytes": 311459,
+    "sha256": "3eec843bc497e5abde8ebe948366d0b7fda2e7f83be83f10f26b4ac668204d2e",
+    "side": 510
+  },
+  "assets": [
+    {
+      "file": "aegir",
+      "source": "aegir.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Aegir.png",
+      "originalURL": "https://arknights.wiki.gg/images/Aegir.png?a76d49",
+      "sha256": "a01777b79cc5d3a1e3d04175be867adc07ea0da4355819e4ab7d21a97eebdfe6"
+    },
+    {
+      "file": "bolivar",
+      "source": "bolivar.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Bol%C3%ADvar.png",
+      "originalURL": "https://arknights.wiki.gg/images/Bol%C3%ADvar.png?1924bb",
+      "sha256": "21d96060cdc42b67e35f01a7e60b1eb6074a5b82815530e1a5841b1eda2753fd"
+    },
+    {
+      "file": "columbia",
+      "source": "columbia.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Columbia.png",
+      "originalURL": "https://arknights.wiki.gg/images/Columbia.png?4e63ba",
+      "sha256": "56bea1fd31ea4ff65b4608bcfdc1b72ceed0ab0677f1bc5c5d8936f6fb5da035"
+    },
+    {
+      "file": "higashi",
+      "source": "higashi.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Higashi.png",
+      "originalURL": "https://arknights.wiki.gg/images/Higashi.png?d617be",
+      "sha256": "4562431b783bcf0792793de9570b6acbd79bf89efa8b269655768c73020a85f9"
+    },
+    {
+      "file": "iberia",
+      "source": "iberia.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Iberia.png",
+      "originalURL": "https://arknights.wiki.gg/images/Iberia.png?908f8a",
+      "sha256": "550d6f564efaa652e739e1bdd2c12db520b2332b7bc46e47726c2e905e288d1e"
+    },
+    {
+      "file": "kazdel",
+      "source": "kazdel.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Kazdel.png",
+      "originalURL": "https://arknights.wiki.gg/images/Kazdel.png?69d562",
+      "sha256": "f039902d9eb42266df87fbef5b1ee1dcc7a5953e30657c2b25e7ea93c34fd8b7"
+    },
+    {
+      "file": "kazimierz",
+      "source": "kazimierz.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Kazimierz.png",
+      "originalURL": "https://arknights.wiki.gg/images/Kazimierz.png?65fcff",
+      "sha256": "4d52abb936fb5df9de0e0284f0d431d59d4f97bde0a4b45a5cc505d0fa4eda45"
+    },
+    {
+      "file": "kjerag",
+      "source": "kjerag.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Kjerag.png",
+      "originalURL": "https://arknights.wiki.gg/images/Kjerag.png?1917c8",
+      "sha256": "0dc251425552ac6b52699aa59828b50afeb4ffb65ece12a56f27a5c6d2979c27"
+    },
+    {
+      "file": "laterano",
+      "source": "laterano.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Laterano.png",
+      "originalURL": "https://arknights.wiki.gg/images/Laterano.png?522c49",
+      "sha256": "00f0fda7019abe68bdfde2a8e18a93bf175bd634b994eb1a28376ba31ef4f670"
+    },
+    {
+      "file": "leithanien",
+      "source": "leithanien.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Leithanien.png",
+      "originalURL": "https://arknights.wiki.gg/images/Leithanien.png?6f579e",
+      "sha256": "4de730a8b3f53e559766e7906008ab36e6aaf38c3eec43024bb4db00f0a8e19e"
+    },
+    {
+      "file": "lungmen",
+      "source": "lungmen.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Lungmen.png",
+      "originalURL": "https://arknights.wiki.gg/images/Lungmen.png?cf39c8",
+      "sha256": "c1bb35e63e2fad619550f7cd729f76fa7de96a9748a76e69a0b144b0014a94ed"
+    },
+    {
+      "file": "minos",
+      "source": "minos.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Minos.png",
+      "originalURL": "https://arknights.wiki.gg/images/Minos.png?ba2618",
+      "sha256": "d2b6378341e5d5365814b9cff38c3aa1871b5f361b30f215365fbca25b8a1c0c"
+    },
+    {
+      "file": "rim",
+      "source": "rim.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Rim_Billiton.png",
+      "originalURL": "https://arknights.wiki.gg/images/Rim_Billiton.png?3672e0",
+      "sha256": "1cca02bebe8c69e97683a5cf967ec92c9221951a5eab4e5949f470574edb2e4a"
+    },
+    {
+      "file": "sami",
+      "source": "sami.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Sami.png",
+      "originalURL": "https://arknights.wiki.gg/images/Sami.png?31c641",
+      "sha256": "9660888d67e636ff29d413919b78b5dad7a4fceadb2faa1345091052468fd64e"
+    },
+    {
+      "file": "sargon",
+      "source": "sargon.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Sargon.png",
+      "originalURL": "https://arknights.wiki.gg/images/Sargon.png?8fe5fc",
+      "sha256": "9b8081a76df6f657c53f524a9eb3ecde2b9c81199c43ee57e16a76f7853378f3"
+    },
+    {
+      "file": "siesta",
+      "source": "siesta.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Siesta.png",
+      "originalURL": "https://arknights.wiki.gg/images/Siesta.png?6932f2",
+      "sha256": "097c4a792dbc8ee83d3c3fe7739b6de9e4a9a7b23468d9271eaf3f78aef32c1f"
+    },
+    {
+      "file": "siracusa",
+      "source": "siracusa.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Siracusa.png",
+      "originalURL": "https://arknights.wiki.gg/images/Siracusa.png?7fb91d",
+      "sha256": "81978ca6bdd84ee20593f8d437ad970dcfe28dd70a36e7e00b3eca1ed9d22177"
+    },
+    {
+      "file": "tara",
+      "source": "tara.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Tara.png",
+      "originalURL": "https://arknights.wiki.gg/images/Tara.png?b6d80b",
+      "sha256": "3c08bc623dc69a66c35a99f406f0bc5ce4dd5a4f169ac9d63d06852b3efa5ade"
+    },
+    {
+      "file": "ursus",
+      "source": "ursus.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Ursus.png",
+      "originalURL": "https://arknights.wiki.gg/images/Ursus.png?ffff81",
+      "sha256": "8eaa1c1cf5b11599df588c9e6b53425ac5dded1c9fec9bb2b2563d7e0fa55125"
+    },
+    {
+      "file": "victoria",
+      "source": "victoria.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Victoria.png",
+      "originalURL": "https://arknights.wiki.gg/images/Victoria.png?3b4285",
+      "sha256": "dbf7523d8185423b3232b484e7b44b0e1693e58e094c9236a451c102114f4774"
+    },
+    {
+      "file": "yan",
+      "source": "yan.png",
+      "sourcePage": "https://arknights.wiki.gg/wiki/File:Yan.png",
+      "originalURL": "https://arknights.wiki.gg/images/Yan.png?e2ebc1",
+      "sha256": "62df7967e6585a7bfb1fe818f5bfd62c3118c1319417ffa200e167930f5caef2"
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 
 /// Little-endian reads of the prepared map resources (Terrain.bin, Countries.bin,
@@ -79,5 +80,23 @@ extension WorldMapBinaryReader {
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard bytes.contains(size) else { throw WorldMapResourceError.invalidData }
         return try Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
+    /// One compressed stream (raw DEFLATE `COMPRESSION_ZLIB`, or an xz stream
+    /// `COMPRESSION_LZMA`) straight into a buffer of the known size `count`
+    /// (one byte more, so a longer stream shows as a wrong length): nil unless
+    /// it decodes to exactly `count` bytes. A damaged stream never grows past the buffer.
+    static func decompress(_ packed: Data, count: Int, algorithm: compression_algorithm) -> [UInt8]? {
+        guard count > 0, !packed.isEmpty else { return nil }
+        var out = [UInt8](repeating: 0, count: count + 1)
+        let decoded = packed.withUnsafeBytes { input in
+            out.withUnsafeMutableBufferPointer { buffer in
+                compression_decode_buffer(buffer.baseAddress!, buffer.count, input.bindMemory(to: UInt8.self).baseAddress!, input.count, nil,
+                                          algorithm)
+            }
+        }
+        guard decoded == count else { return nil }
+        out.removeLast()
+        return out
     }
 }

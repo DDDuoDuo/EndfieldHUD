@@ -177,6 +177,19 @@ extension MapOperationMetric {
         static let badgeHeight: CGFloat = 12
         static let cityBadgeHeight: CGFloat = 10
         static let badgeGap: CGFloat = 5
+        /// The emblem over the name: its box on held and pickable sectors, on
+        /// locked ones (at `lockedEmblemOpacity`) and on cities, and the gap
+        /// to the name line (the demo's `margin-top`).
+        static let emblemSize: CGFloat = 54
+        static let lockedEmblemSize: CGFloat = 38
+        static let cityEmblemSize: CGFloat = 32
+        static let lockedEmblemOpacity: Float = 0.78
+        static let emblemNameGap: CGFloat = -2
+        /// Inside the emblem's box (shares of its side, the demo's baked 225 px
+        /// canvas): the white emblem's frame, and the origin of its black
+        /// silhouette of the same size, the hard shadow down-left.
+        static let emblemArt = CGRect(x: 24.0 / 225, y: 12.0 / 225, width: 192.0 / 225, height: 192.0 / 225)
+        static let emblemShadow = CGPoint(x: 6.0 / 225, y: 30.0 / 225)
         /// A label is drawn again, sharp, when its on-screen scale changed by more than this.
         static let rerenderChange: CGFloat = 0.03
         static let geographySize: CGFloat = 24
@@ -414,7 +427,7 @@ extension MapOperationMetric {
         static let trailing: CGFloat = 8
         static let textSize: CGFloat = 11
         static let shadow = CGSize(width: -2, height: 2)
-        /// Plates and operation tags' pictures land at most this many bytes
+        /// Plates, operation tags' and label emblems' pictures land at most this many bytes
         /// per run-loop turn: a window's commit prepares new images at about
         /// 0.8 MB per ms on the main thread (measured), so a turn stays near 1 ms.
         static let landingBytes = 768 * 1024
@@ -613,11 +626,16 @@ extension MapOperationMetric {
         static let keyLine: CGFloat = 11
         static let keySpot: CGFloat = 0.55
         static let keyDigits = 8
-        /// The emblem's spot (no emblem is drawn until D1): `emblemShare` of
-        /// the box's height within `emblemSize`, moved in by `emblemOffset` of its size from the box's upper right.
+        /// The emblem's spot: `emblemShare` of the box's height within
+        /// `emblemSize`, moved in by `emblemOffset` of its size from the box's upper right.
         static let emblemSize: ClosedRange<CGFloat> = 150...260
         static let emblemShare: CGFloat = 0.9
         static let emblemOffset = CGPoint(x: 0.42, y: 0.22)
+        /// The emblem fades out from `emblemFadeCentre` (shares of its size)
+        /// over `emblemFadeRadius` of its size, through these stops.
+        static let emblemFadeCentre = CGPoint(x: 0.32, y: 0.3)
+        static let emblemFadeRadius: CGFloat = 0.92
+        static let emblemFadeStops: [(location: CGFloat, alpha: CGFloat)] = [(0, 0.9), (0.55, 0.6), (1, 0)]
         /// Striped hexagons, never overlapping (`hexGap` apart): near the
         /// emblem (`emblemHexes`, its lower part) and around the country
         /// (`aroundHexes`, `hexReach` plus up to `hexReachRandom` beyond the box's half size, squashed by `hexSquash`).
@@ -771,7 +789,7 @@ enum MapOperationPalette {
 
     /// The decoration's neutral greys and whites (the demo's `drawDeco`):
     /// its ink at the alphas it uses, the dot grid, the nodes' fill, the
-    /// hexagons, the barcode, the key, the mosaics' alpha and the puff.
+    /// hexagons, the barcode, the key, the mosaics' alpha, the puff and the emblem.
     enum Decoration {
         static func ink(_ alpha: CGFloat) -> CGColor { HUDColor.rgb(0x5C5E62, alpha) }
         static let faint: CGFloat = 0.26
@@ -791,6 +809,7 @@ enum MapOperationPalette {
         static let mosaicLifts: (green: CGFloat, blue: CGFloat) = (2, 5)
         static let mosaicAlpha: CGFloat = 0.82
         static let puff = HUDColor.rgb(0xECEDEF)
+        static let emblem = HUDColor.rgb(0x2C2E32)
     }
 
     /// The country view's marks: an assignment pin's label plate and its hard

@@ -80,7 +80,8 @@ struct TerraFogNoise {
         let covered = CGRect(x: origin.x, y: origin.y, width: CGFloat(width) * step, height: CGFloat(height) * step)
         guard covered.contains(CGRect(origin: .zero, size: map.worldSize)) else { throw invalid }
         let count = width * height, start = data.startIndex + reader.offset
-        guard let planes = Self.inflate(data[start..<(start + packedLength)], count: count * Self.planeCount) else { throw invalid }
+        guard let planes = WorldMapBinaryReader.decompress(data[start..<(start + packedLength)], count: count * Self.planeCount,
+                                                           algorithm: COMPRESSION_ZLIB) else { throw invalid }
         func plane(_ index: Int) -> [UInt8] { Array(planes[(index * count)..<((index + 1) * count)]) }
         func signed(_ index: Int) -> [Int8] {
             planes.withUnsafeBufferPointer { all in
@@ -91,24 +92,6 @@ struct TerraFogNoise {
         noise = plane(0); light = plane(1); delay = plane(2)
         warpX = signed(3); warpY = signed(4)
         fine = plane(5)
-    }
-
-    /// Raw DEFLATE (`NSData`'s `.zlib`) straight into a buffer of the known
-    /// size `count` (one byte more, so a longer stream shows as a wrong
-    /// length): nil unless it inflates to exactly `count` bytes. A damaged
-    /// stream never grows past the buffer.
-    static func inflate(_ packed: Data, count: Int) -> [UInt8]? {
-        guard count > 0, !packed.isEmpty else { return nil }
-        var out = [UInt8](repeating: 0, count: count + 1)
-        let decoded = packed.withUnsafeBytes { input in
-            out.withUnsafeMutableBufferPointer { buffer in
-                compression_decode_buffer(buffer.baseAddress!, buffer.count, input.bindMemory(to: UInt8.self).baseAddress!, input.count, nil,
-                                          COMPRESSION_ZLIB)
-            }
-        }
-        guard decoded == count else { return nil }
-        out.removeLast()
-        return out
     }
 }
 
@@ -581,7 +564,8 @@ struct TerraFogCache {
               let stored = try? Key(reader: &reader), stored == key,
               let checksum = try? reader.uint32(),
               let length = try? reader.uint32(), length > 0, Int(length) == data.count - reader.offset,
-              let field = TerraFogNoise.inflate(data.suffix(Int(length)), count: Int(key.width) * Int(key.height)),
+              let field = WorldMapBinaryReader.decompress(data.suffix(Int(length)), count: Int(key.width) * Int(key.height),
+                                                          algorithm: COMPRESSION_ZLIB),
               Self.checksum(field) == checksum else { return nil }
         return field
     }

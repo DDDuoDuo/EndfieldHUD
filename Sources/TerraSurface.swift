@@ -251,6 +251,10 @@ final class TerraSurface {
     /// scale keyframes and cover fades of the fly-out are added on the next
     /// run-loop turn, on the flight's clock, so the leaving event stays light.
     private var labelFlightWaits = false
+    /// While those wait (set from the leaving event to the next turn): a
+    /// cover change meanwhile is timed there, once, instead of at once too;
+    /// true when names were built meanwhile (`coverFlight`'s `fresh`).
+    private var waitingCoverFlight: Bool?
     private var dataRequested = false
     /// The relief shown (the quarter-size one until the full one is decoded),
     /// kept while the layers let go of their images behind the other map.
@@ -285,14 +289,16 @@ final class TerraSurface {
         var token: Int
     }
 
-    /// The cached data, confined to `WorldMapSurface.loaderQueue`: the
-    /// sector geometry, the full relief, and the quarter-size relief shown
-    /// until the full one is decoded (then dropped).
+    /// The cached data, confined to `WorldMapSurface.loaderQueue`: the Terra
+    /// data (sector geometry, fog noise and emblem masks), the full relief,
+    /// and the quarter-size relief shown until the full one is decoded (then
+    /// dropped).
     private static var cachedData: Result<TerraSurfaceData, Error>?
     private static var cachedRelief: CGImage?
     private static var cachedPreview: Result<CGImage, Error>?
 
-    /// Drops the decoded reliefs and the sector geometry. Only on
+    /// Drops the decoded reliefs and the Terra data (sector geometry, fog
+    /// noise and emblem masks). Only on
     /// `WorldMapSurface.loaderQueue` (`WorldMapSurface.releaseSharedData`).
     static func releaseCachedData() {
         dispatchPrecondition(condition: .onQueue(WorldMapSurface.loaderQueue))
@@ -342,7 +348,7 @@ final class TerraSurface {
                 plane.name = name; plane.anchorPoint = .zero; plane.position = .zero
                 tilted.addSublayer(plane)
             }
-            for (host, tilted) in zip(hosts, [ground, labelTilt, pinTilt]) { host.addSublayer(tilted) }
+            for (host, tilted) in zip(hosts, tiltedLayers) { host.addSublayer(tilted) }
             scrim.contentsGravity = .resize; scrim.isHidden = true
             cover.frame = layer.bounds; cover.isHidden = true
             (hosts + [scrim, cover]).forEach(layer.addSublayer)
@@ -485,10 +491,12 @@ final class TerraSurface {
 
     /// The map is hidden behind the other one (the TERRA / EARTH wipe ended):
     /// the layers let go of the relief, the clouds, the outline raster, the
-    /// raised blocks and the text's glyph buffers. The relief and the clouds
+    /// raised blocks, the text's glyph buffers, the pins' plates, the labels'
+    /// emblem pictures and the country view's art. The relief and the clouds
     /// come back from the images the surface keeps (the loader's cache holds
     /// the relief until the HUD closes), the text is drawn again when the map
-    /// is shown, and the rest is painted again when it is shown and active.
+    /// is shown, and the rest is painted again on the paint worker when it is
+    /// shown and active.
     func releaseImages() {
         endHeldIntro()
         guard !isActive, !imagesReleased else { return }
@@ -506,8 +514,9 @@ final class TerraSurface {
             HUDMotion.perform { dot.plate.contents = nil }
             dot.painted = nil; dot.plateRect = .zero
         }
-        // Drawn again at the camera's scale when shown (`renderLabels`).
-        for label in labels { label.magnification = 0 }
+        // Drawn again at the camera's scale when shown (`renderLabels`), the emblems painted again.
+        HUDMotion.perform { labels.forEach { $0.emblem.contents = nil } }
+        for label in labels { label.magnification = 0; label.paintedEmblem = nil }
         for index in geographyLabels.indices { geographyLabels[index].magnification = 0 }
         blocks = [:]
         outlineFrame = nil; outlineRevision = -1
@@ -871,11 +880,21 @@ final class TerraSurface {
             if labelFlightWaits {
                 animateMarkScales(from: start, marks: pinPlaneMarks)
                 let token = flightToken
+                waitingCoverFlight = false
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.flightToken == token, self.isFlying else { return }
+                    guard let self else { return }
+                    let fresh = self.waitingCoverFlight ?? false
+                    self.waitingCoverFlight = nil
+                    // A newer camera timed the cover itself, for names built meanwhile too.
+                    guard self.flightToken == token else {
+                        if fresh { HUDMotion.perform { self.updateCover(animated: false) } }
+                        return
+                    }
                     HUDMotion.perform {
+                        // A stall as long as the flight: the cover is set for its landing.
+                        guard self.isFlying else { return self.updateCover(animated: false) }
                         self.animateMarkScales(from: start, marks: self.labels.map(\.mark))
-                        self.coverFlight(at: self.flightProgress)
+                        self.coverFlight(at: self.flightProgress, fresh: fresh)
                     }
                 }
             } else {
@@ -1125,7 +1144,9 @@ final class TerraSurface {
     /// Fades out the names the header or a pick banner covers: a label whose
     /// name line, or a ground name whose projected text, reaches above a
     /// cover's bottom within its x range, so no name is cut by a cover's
-    /// edge. The assignment dots simply draw over the names, as in the demo.
+    /// edge. A label's emblem, above its name, passes under a cover until
+    /// its name reaches it, as the demo's header lies over its labels.
+    /// The assignment dots simply draw over the names, as in the demo.
     /// Runs on every camera event of a drag, a wheel or pinch and the arrow
     /// keys and on each change (the labels' look, the names, the covers); a
     /// name lying well below every cover is clear without its own test
@@ -1142,7 +1163,10 @@ final class TerraSurface {
     private func updateCover(animated: Bool = true, flipsOnly: Bool = false) {
         // The country view hides the labels' host and the ground's names.
         guard model.country == nil else { return }
-        if isFlying { return coverFlight(at: flightProgress, fresh: !animated) }
+        if isFlying {
+            if let waiting = waitingCoverFlight { waitingCoverFlight = waiting || !animated; return }
+            return coverFlight(at: flightProgress, fresh: !animated)
+        }
         // With no covers every name already shows (the covers' change set it), so a camera event checks none.
         if flipsOnly && covers.isEmpty { return }
         let reach = coverReach()
@@ -1287,9 +1311,14 @@ final class TerraSurface {
 
     /// A label's name line on the surface, at the label's on-screen scale.
     private func nameLine(_ label: Label, _ shown: (box: CGRect, scale: CGFloat)) -> CGRect {
-        let line = label.text.lineFrame
-        return CGRect(x: shown.box.minX + line.minX * shown.scale, y: shown.box.minY + line.minY * shown.scale,
-                      width: line.width * shown.scale, height: line.height * shown.scale)
+        surfaceRect(label.text.lineFrame, shown)
+    }
+
+    /// A rect in a label (box px at its zoom-1 size) on the surface, where
+    /// the label is `shown`.
+    private func surfaceRect(_ part: CGRect, _ shown: (box: CGRect, scale: CGFloat)) -> CGRect {
+        CGRect(x: shown.box.minX + part.minX * shown.scale, y: shown.box.minY + part.minY * shown.scale,
+               width: part.width * shown.scale, height: part.height * shown.scale)
     }
 
     /// A ground name on the surface at `camera`: it lies on the tilted
@@ -1379,11 +1408,18 @@ final class TerraSurface {
     /// A label's rect on the surface (upright, so its anchor's depth scale applies).
     func labelBox(_ label: Label) -> CGRect { labelPlacement(label, camera: camera).box }
 
-    /// The scale a label's name is drawn at for the camera (`renderLabels`):
-    /// its on-screen scale while it reaches the disc, zoom 1 off it.
-    func magnification(of label: Label) -> CGFloat {
+    /// The scale a label's name and chips are drawn at for the camera
+    /// (`renderLabels`): their on-screen scale while they reach the disc,
+    /// zoom 1 off it.
+    func magnification(of label: Label) -> CGFloat { magnifications(of: label).text }
+
+    /// The same for the name and chips and for the emblem, each by its own
+    /// rect, so a label whose emblem alone reaches the disc draws only the
+    /// emblem at its on-screen scale.
+    func magnifications(of label: Label) -> (text: CGFloat, emblem: CGFloat) {
         let shown = labelPlacement(label, camera: camera)
-        return TerraProjection.reachesDisc(shown.box) ? shown.scale : 1
+        func scale(_ part: CGRect) -> CGFloat { TerraProjection.reachesDisc(surfaceRect(part, shown)) ? shown.scale : 1 }
+        return (scale(label.textBox), scale(label.emblemBox))
     }
 
     /// A label's rect on the surface and its on-screen scale at `camera` (the
@@ -1808,12 +1844,14 @@ final class TerraSurface {
 
     // MARK: Labels
 
-    /// A nation or city label: name over its tag and status chips, standing on its point.
+    /// A nation or city label: its emblem over its name over its tag and
+    /// status chips, standing on its point.
     final class Label {
         /// What the label was last drawn for: compared directly, so a model
         /// update costs no text formatting per label.
         struct State: Equatable {
             let large: Bool
+            let dimmed: Bool
             let status: String?
             let variant: HUDChip.Variant?
             let paletteGeneration: Int
@@ -1824,7 +1862,18 @@ final class TerraSurface {
         let isCity: Bool
         let point: CGPoint
         let name: String
+        /// The sector's or city's ID, which names its emblem.
+        let emblemID: String
         let mark = HUDLayer.plain(Label.markName)
+        /// The emblem with its hard shadow, a picture painted on the paint
+        /// worker (`TerraLabelEmblem`) covering `emblemShare` of the emblem's box.
+        let emblem = HUDLayer.plain("terra.label.emblem")
+        /// The emblem's box in the label, and the name and chips' rect (box
+        /// px at its zoom-1 size), each drawn at its own scale (`magnifications`).
+        var emblemBox: CGRect = .zero
+        var textBox: CGRect = .zero
+        /// The shown picture's rect in shares of the emblem's box.
+        var emblemShare: CGRect = .zero
         /// The name, with its hard shadow in the same buffer.
         let text: HUDTextLayer
         let badge = HUDLayer.plain("terra.label.badge")
@@ -1839,16 +1888,26 @@ final class TerraSurface {
         var magnification: CGFloat = 0
         /// The header or a pick banner covers it: faded out and not hit-tested (`updateCover`).
         var isCovered = false
+        /// The emblem picture the label wants for its size and scale, and the one shown.
+        var wantedEmblem: TerraLabelEmblem.Look?
+        var paintedEmblem: TerraLabelEmblem.Look?
 
-        init(sector: Int, isCity: Bool, point: CGPoint, name: String, tag: String, sea: Bool, env: HUDDesignEnvironment) {
-            self.sector = sector; self.isCity = isCity; self.point = point; self.name = name
+        init(sector: Int, isCity: Bool, point: CGPoint, name: String, emblemID: String, tag: String, sea: Bool, env: HUDDesignEnvironment) {
+            self.sector = sector; self.isCity = isCity; self.point = point; self.name = name; self.emblemID = emblemID
             // The look is set by `updateLabels` for the model.
             text = HUDTextLayer(name, style: HUDTextStyle(size: MapOperationMetric.Label.nameSize, weight: .black, color: HUDColor.white(1)))
             code = HUDChip(tag, variant: sea ? .custom(fill: MapOperationPalette.seaBadge, text: MapOperationPalette.seaBadgeText) : .dark, env: env)
             mark.anchorPoint = CGPoint(x: 0.5, y: 1)
             mark.position = point
-            [text, badge].forEach(mark.addSublayer)
+            [emblem, text, badge].forEach(mark.addSublayer)
             badge.addSublayer(code.layer)
+        }
+
+        /// Places the shown picture in the emblem's box.
+        func placeEmblem() {
+            let box = emblemBox, share = emblemShare
+            emblem.frame = CGRect(x: box.minX + share.minX * box.width, y: box.minY + share.minY * box.height,
+                                  width: share.width * box.width, height: share.height * box.height)
         }
     }
 
@@ -1868,11 +1927,11 @@ final class TerraSurface {
         labels.forEach { $0.mark.removeFromSuperlayer() }
         // Every ID the bundled data holds is named (TerraNames; the core suite checks it).
         labels = data.map.sectors.enumerated().map { index, sector in
-            Label(sector: index, isCity: false, point: sector.label, name: TerraNames.sector(sector.id)!,
+            Label(sector: index, isCity: false, point: sector.label, name: TerraNames.sector(sector.id)!, emblemID: sector.id,
                   tag: TerraNames.tag(sector), sea: sector.kind == .sea, env: env)
         } + data.map.cities.map { city in
             let parent = data.map.sectors[city.sector]
-            return Label(sector: city.sector, isCity: true, point: city.position, name: TerraNames.city(city.id)!,
+            return Label(sector: city.sector, isCity: true, point: city.position, name: TerraNames.city(city.id)!, emblemID: city.id,
                          tag: TerraNames.cityTag(parent), sea: false, env: env)
         }
         for label in labels { labelPlane.addSublayer(label.mark) }
@@ -1883,7 +1942,8 @@ final class TerraSurface {
 
     /// Each label's look for the model: held (large, its survey), pickable
     /// during a pick (its cost), locked (small and dimmed) or a city (shown
-    /// during a pick too; a click on it picks its nation).
+    /// during a pick too, dimmed while its nation is locked, as in the demo;
+    /// a click on it picks its nation).
     private func updateLabels() {
         guard let data else { return }
         typealias L = MapOperationMetric.Label
@@ -1895,7 +1955,7 @@ final class TerraSurface {
             let sector = data.map.sectors[label.sector]
             let held = model.isHeld(label.sector), pickable = model.isPickable(label.sector)
             let surveyed = model.surveyed.indices.contains(label.sector) ? model.surveyed[label.sector] : 0
-            let large = !label.isCity && (held || pickable)
+            let large = !label.isCity && (held || pickable), dimmed = !held && !pickable
             var status: (String, HUDChip.Variant)?
             if !label.isCity {
                 if pickable {
@@ -1907,14 +1967,15 @@ final class TerraSurface {
                     status = (L10n.text("LOCKED", "未解锁"), .custom(fill: HUDTheme.dark.ringField, text: HUDTheme.dark.description))
                 }
             }
-            let state = Label.State(large: large, status: status?.0, variant: status?.1, paletteGeneration: HUDColor.paletteGeneration)
+            let state = Label.State(large: large, dimmed: dimmed, status: status?.0, variant: status?.1, paletteGeneration: HUDColor.paletteGeneration)
             guard state != label.state else { continue }
             label.state = state; label.magnification = 0; changed = true
             let size = (label.isCity ? L.cityNameSize : large ? L.nameSize : L.lockedNameSize) * ds
             let style = HUDTextStyle(size: size, weight: large || label.isCity ? .black : .bold, color: HUDColor.white(1),
                                      tracking: L.nameTracking, uppercase: true)
             label.text.textStyle = style
-            label.text.opacity = large || label.isCity ? 1 : L.lockedOpacity
+            label.text.opacity = dimmed ? L.lockedOpacity : 1
+            label.emblem.opacity = dimmed ? L.lockedEmblemOpacity : 1
             if let status {
                 if let chip = label.status { chip.layer.removeFromSuperlayer() }
                 let chip = HUDChip(status.0, variant: status.1, env: env)
@@ -1938,19 +1999,24 @@ final class TerraSurface {
             chip.layer.frame = CGRect(origin: CGPoint(x: x, y: 0), size: chip.layer.bounds.size); x += chip.layer.bounds.width
         }
         let badgeSize = CGSize(width: x * chipScale, height: label.code.layer.bounds.height * chipScale)
-        let width = max(nameWidth + abs(shadowOffset.width) * ds, badgeSize.width)
-        let height = nameSize + L.badgeGap * ds + badgeSize.height
+        let emblem = (label.isCity ? L.cityEmblemSize : large ? L.emblemSize : L.lockedEmblemSize) * ds
+        let nameTop = emblem + L.emblemNameGap * ds
+        let width = max(emblem, nameWidth + abs(shadowOffset.width) * ds, badgeSize.width)
+        let height = nameTop + nameSize + L.badgeGap * ds + badgeSize.height
         label.size = CGSize(width: width, height: height)
         label.mark.bounds = CGRect(origin: .zero, size: label.size)
-        let nameFrame = CGRect(x: (width - nameWidth) / 2, y: 0, width: nameWidth + 1, height: nameSize)
+        label.emblemBox = CGRect(x: (width - emblem) / 2, y: 0, width: emblem, height: emblem)
+        label.placeEmblem()
+        let nameFrame = CGRect(x: (width - nameWidth) / 2, y: nameTop, width: nameWidth + 1, height: nameSize)
         label.text.hardShadow = HUDTextLayer.HardShadow(offset: CGSize(width: shadowOffset.width * ds, height: shadowOffset.height * ds),
                                                         color: HUDColor.black(1))
         label.text.lineFrame = nameFrame
         label.badge.anchorPoint = .zero
         label.badge.bounds = CGRect(x: 0, y: 0, width: x, height: label.code.layer.bounds.height)
-        label.badge.position = CGPoint(x: (width - badgeSize.width) / 2, y: nameSize + L.badgeGap * ds)
+        label.badge.position = CGPoint(x: (width - badgeSize.width) / 2, y: nameTop + nameSize + L.badgeGap * ds)
         label.badge.setAffineTransform(CGAffineTransform(scaleX: chipScale, y: chipScale))
         label.chipScale = chipScale
+        label.textBox = nameFrame.union(label.badge.frame)
     }
 
     /// Draws the labels and the ground's names again once the camera settles.
@@ -1967,18 +2033,30 @@ final class TerraSurface {
     /// mid-gesture would put glyph drawing in a camera event (MAC-PLAN Phase 2).
     /// A layer is drawn again only when its scale changed by more than
     /// `rerenderChange` (or when forced), so a pan that moves a label nearer
-    /// draws it again once the camera settles.
+    /// draws it again once the camera settles. A label's emblem picture is
+    /// asked for the same way at the emblem's own scale and painted on the
+    /// paint worker, only while no country is open: the country view hides
+    /// the labels, and leaving it settles them at the landing.
     private func renderLabels(force: Bool = false) {
         func due(_ drawn: CGFloat, _ next: CGFloat) -> Bool {
             force || drawn == 0 || abs(next / drawn - 1) > Metric.Label.rerenderChange
         }
+        var emblemsWanted = false
         for label in labels {
-            let next = magnification(of: label)
-            guard due(label.magnification, next) else { continue }
-            label.magnification = next
-            env.applyScale(to: label.text, magnification: next)
-            env.applyScale(to: label.badge, magnification: next * label.chipScale)
+            let next = magnifications(of: label)
+            if due(label.magnification, next.text) {
+                label.magnification = next.text
+                env.applyScale(to: label.text, magnification: next.text)
+                env.applyScale(to: label.badge, magnification: next.text * label.chipScale)
+            }
+            guard model.country == nil else { continue }
+            let scale = env.scale(for: label.emblem, magnification: next.emblem)
+            if label.wantedEmblem?.side != label.emblemBox.width || due(label.wantedEmblem?.scale ?? 0, scale) {
+                label.wantedEmblem = TerraLabelEmblem.Look(id: label.emblemID, side: label.emblemBox.width, scale: scale)
+            }
+            if label.wantedEmblem != label.paintedEmblem { emblemsWanted = true }
         }
+        if emblemsWanted { requestMarkPictures() }
         let visible = TerraProjection.visibleWorld(camera)
         let ground = Self.labelScale(TerraProjection.scale(camera.zoom))
         for index in geographyLabels.indices {
@@ -2157,12 +2235,18 @@ final class TerraSurface {
         requestMarkPictures()
     }
 
-    /// Paints the shown pins' plates and the tags whose picture is not the
-    /// one their look wants, in one job on the paint worker; while one runs,
-    /// the next waits for it. A running job whose pins are no longer shown
-    /// (the hover moved on) stops at its next plate, so it does not hold the
-    /// paint worker for a sector already left. Results land only for marks
-    /// that still want them.
+    /// What a mark job painted: the pins' plates, the tags' pictures and the
+    /// labels' emblems (each label by its identity, so the job holds no label).
+    private typealias MarkPictures = (plates: [(UUID, TerraPinPlate.Look, TerraMarkPicture?)],
+                                      tags: [(UUID, TerraOperationTag.Look, TerraOperationTag.Painted?)],
+                                      emblems: [(ObjectIdentifier, TerraLabelEmblem.Look, TerraMarkPicture?)])
+
+    /// Paints the shown pins' plates, the tags and the labels' emblems whose
+    /// picture is not the one their look wants, in one job on the paint
+    /// worker; while one runs, the next waits for it. A running job whose
+    /// pins are no longer shown (the hover moved on) stops at its next
+    /// picture, so it does not hold the paint worker for a sector already
+    /// left. Results land only for marks that still want them.
     private func requestMarkPictures() {
         if let markJob {
             if !markJobPlates.isSubset(of: shownDots) { markJob.cancel() }
@@ -2171,14 +2255,18 @@ final class TerraSurface {
         guard isActive else { return }
         let plates = shownDots.compactMap { id in dots[id].flatMap { dot in dot.wanted.flatMap { $0 != dot.painted ? (id, $0) : nil } } }
         let tagLooks = tags.compactMap { id, tag in tag.look.flatMap { $0 != tag.paintedLook ? (id, $0) : nil } }
-        guard !plates.isEmpty || !tagLooks.isEmpty else { return }
+        // Labels exist only with the data, whose loader checked that every sector and city has an emblem.
+        let emblems = labels.compactMap { label in
+            label.wantedEmblem.flatMap { $0 != label.paintedEmblem ? (ObjectIdentifier(label), $0, data!.emblems.emblem($0.id)!) : nil }
+        }
+        guard !plates.isEmpty || !tagLooks.isEmpty || !emblems.isEmpty else { return }
         let cancellation = WorldMapPaintScheduler<TerraOutlineFrame>.Cancellation()
         markJob = cancellation; markJobPlates = Set(plates.map(\.0))
         painter.queue.async { [weak self] in
-            let painted = autoreleasepool { () -> (plates: [(UUID, TerraPinPlate.Look, TerraMarkPicture?)],
-                                                   tags: [(UUID, TerraOperationTag.Look, TerraOperationTag.Painted?)]) in
+            let painted = autoreleasepool { () -> MarkPictures in
                 (plates.map { ($0.0, $0.1, cancellation.isCancelled ? nil : TerraPinPlate.picture($0.1)) },
-                 tagLooks.map { ($0.0, $0.1, cancellation.isCancelled ? nil : TerraOperationTag.picture($0.1)) })
+                 tagLooks.map { ($0.0, $0.1, cancellation.isCancelled ? nil : TerraOperationTag.picture($0.1)) },
+                 emblems.map { ($0.0, $0.1, cancellation.isCancelled ? nil : TerraLabelEmblem.picture($0.1, emblem: $0.2)) })
             }
             DispatchQueue.main.async { [weak self] in self?.showMarkPictures(painted, cancellation: cancellation) }
         }
@@ -2188,15 +2276,14 @@ final class TerraSurface {
     /// `PinPlate.landingBytes` per run-loop turn (a window's commit prepares
     /// each new image on the main thread), the job held until the last turn.
     /// A job a hover stopped asks again for what is shown now.
-    private func showMarkPictures(_ painted: (plates: [(UUID, TerraPinPlate.Look, TerraMarkPicture?)],
-                                              tags: [(UUID, TerraOperationTag.Look, TerraOperationTag.Painted?)]),
-                                  cancellation: WorldMapPaintScheduler<TerraOutlineFrame>.Cancellation) {
+    private func showMarkPictures(_ painted: MarkPictures, cancellation: WorldMapPaintScheduler<TerraOutlineFrame>.Cancellation) {
         guard markJob === cancellation else { return }
         guard !cancellation.isCancelled else {
             markJob = nil; markJobPlates = []
             return requestMarkPictures()
         }
-        var plates = painted.plates[...], pictures = painted.tags[...], budget = MapOperationMetric.PinPlate.landingBytes
+        var plates = painted.plates[...], pictures = painted.tags[...], emblems = painted.emblems[...]
+        var budget = MapOperationMetric.PinPlate.landingBytes
         HUDMotion.perform {
             // Each turn lands at least one picture, so a large one still lands.
             while budget > 0, let item = plates.popFirst() {
@@ -2213,10 +2300,21 @@ final class TerraSurface {
                 tag.show(painted, for: look)
                 budget -= painted.picture.byteCount + TerraWorldImage.bytes(of: painted.pill)
             }
+            while budget > 0, let item = emblems.popFirst() {
+                let (id, look, picture) = item
+                // A language change rebuilds the labels while a job runs.
+                guard let picture, let label = labels.first(where: { ObjectIdentifier($0) == id }), label.wantedEmblem == look else { continue }
+                label.emblemShare = CGRect(x: picture.rect.minX / look.side, y: picture.rect.minY / look.side,
+                                           width: picture.rect.width / look.side, height: picture.rect.height / look.side)
+                label.placeEmblem()
+                label.emblem.contentsScale = look.scale; label.emblem.contents = picture.image
+                label.paintedEmblem = look
+                budget -= picture.byteCount
+            }
         }
-        guard plates.isEmpty, pictures.isEmpty else {
+        guard plates.isEmpty, pictures.isEmpty, emblems.isEmpty else {
             DispatchQueue.main.async { [weak self] in
-                self?.showMarkPictures((Array(plates), Array(pictures)), cancellation: cancellation)
+                self?.showMarkPictures((Array(plates), Array(pictures), Array(emblems)), cancellation: cancellation)
             }
             return
         }
@@ -2337,6 +2435,9 @@ final class TerraSurface {
             + bytes(slab.contents) + bytes(decoration.contents) + bytes(mist.contents)
             + dots.values.reduce(0) { $0 + bytes($1.plate.contents) } + tags.values.reduce(0) { $0 + $1.pictureBytes }
     }
+
+    /// Bytes of the labels' emblem pictures (their own rows in the harness).
+    var emblemPictureBytes: Int { labels.reduce(0) { $0 + TerraWorldImage.bytes(of: $1.emblem.contents) } }
 
     /// The same without the pins' plates (the harness reports the plates apart).
     var retainedImageBytesWithoutPlates: Int {
