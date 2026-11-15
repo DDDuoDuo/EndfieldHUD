@@ -83,6 +83,30 @@ const std::array<std::uint16_t,256>& opaqueSRGB16Bytes(){
         for(std::size_t i=0;i<result.size();++i)result[i]=static_cast<std::uint16_t>(std::lround(linear[i]*65535));return result;}();
     return values;
 }
+// The mip levels below level 0 of an 8-bit texture: each halves (floor, at
+// least 1) with a 2x2 box over premultiplied texels. sRGB storage averages in
+// linear light (the sampler decodes it before filtering); alpha, A8 and
+// encoded storage average their bytes. The last row or column of an odd size
+// joins the box next to it
+std::vector<std::vector<std::uint8_t>> mipChain(std::span<const std::uint8_t> level0,std::uint32_t width,std::uint32_t height,unsigned bytesPerTexel,bool sRGBStorage){
+    std::vector<std::vector<std::uint8_t>> levels;const auto&decode=opaqueSRGB16Bytes();const auto&encode=encodedSRGBFrom16();
+    auto source=level0;auto w=width,h=height;
+    while(w>1||h>1){
+        const auto nw=std::max(1u,w/2),nh=std::max(1u,h/2);std::vector<std::uint8_t> next(std::size_t(nw)*nh*bytesPerTexel);
+        for(std::uint32_t y=0;y<nh;++y){const auto y0=std::min(2*y,h-1),y1=std::min(2*y+1,h-1);
+            for(std::uint32_t x=0;x<nw;++x){const auto x0=std::min(2*x,w-1),x1=std::min(2*x+1,w-1);
+                const std::size_t taps[4]{(std::size_t(y0)*w+x0)*bytesPerTexel,(std::size_t(y0)*w+x1)*bytesPerTexel,(std::size_t(y1)*w+x0)*bytesPerTexel,(std::size_t(y1)*w+x1)*bytesPerTexel};
+                auto*out=next.data()+(std::size_t(y)*nw+x)*bytesPerTexel;
+                for(unsigned c=0;c<bytesPerTexel;++c){
+                    if(sRGBStorage&&c<3){std::uint32_t sum{};for(const auto t:taps)sum+=decode[source[t+c]];out[c]=encode[(sum+2)/4];}
+                    else{unsigned sum{};for(const auto t:taps)sum+=source[t+c];out[c]=static_cast<std::uint8_t>((sum+2)/4);}
+                }
+            }
+        }
+        levels.push_back(std::move(next));source=levels.back();w=nw;h=nh;
+    }
+    return levels;
+}
 std::array<float, 16> matrix(const core::Matrix4 &value) {
     std::array<float, 16> result{};
     for (std::size_t i = 0; i < result.size(); ++i) {
@@ -733,6 +757,14 @@ struct Renderer::Impl {
     static bool alphaStorage(const TextureData& input) noexcept {
         return !input.opaque && detail::alphaOnlyTexels(input.straightRGBA, input.updatable);
     }
+    // A retained texture's bytes, every mip level of a trilinear one included
+    static std::size_t textureBytes(const TextureData& input, bool alphaOnly) noexcept {
+        const std::size_t texel = alphaOnly ? 1 : 4; std::size_t total{};
+        for (auto w = input.width, h = input.height;; w = std::max(1u, w / 2), h = std::max(1u, h / 2)) {
+            total += std::size_t(w) * h * texel;
+            if (input.filter != TextureFilter::trilinear || (w == 1 && h == 1)) return total;
+        }
+    }
     Texture texture(TextureData input, std::uint64_t revision, bool alphaOnly) {
         auto created = createRetainedTexture(device.Get(), input, alphaOnly);
         Texture result;
@@ -770,18 +802,28 @@ struct Renderer::Impl {
         else if (alphaOnly) detail::prepareTextureAlpha8(input.straightRGBA, premultiplied);
         else format = detail::prepareTexture8(input.straightRGBA, input.colorSpace, premultiplied);
         const std::span<const std::uint8_t> texels = asIs ? input.straightRGBA : std::span<const std::uint8_t>(premultiplied);
+        // A trilinear texture's levels are built here, so it stays one
+        // immutable shader resource: parking, restoring, device suspension
+        // and worker creation copy it as they copy any other
+        require(input.filter != TextureFilter::trilinear || !input.updatable, "A mipmapped texture is immutable");
+        const unsigned texel = alphaOnly ? 1 : 4;
+        const auto below = input.filter == TextureFilter::trilinear
+            ? mipChain(texels, input.width, input.height, texel, format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) : std::vector<std::vector<std::uint8_t>>{};
         D3D11_TEXTURE2D_DESC description{};
         description.Width = input.width; description.Height = input.height;
-        description.MipLevels = description.ArraySize = description.SampleDesc.Count = 1;
+        description.MipLevels = static_cast<UINT>(1 + below.size()); description.ArraySize = description.SampleDesc.Count = 1;
         description.Format = format;
         description.Usage = input.updatable ? D3D11_USAGE_DEFAULT : D3D11_USAGE_IMMUTABLE;
         description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA pixels{};
-        pixels.pSysMem = texels.data(); pixels.SysMemPitch = input.width * (alphaOnly ? 1 : 4);
+        std::vector<D3D11_SUBRESOURCE_DATA> pixels(description.MipLevels);
+        pixels[0].pSysMem = texels.data(); pixels[0].SysMemPitch = input.width * texel;
+        for (std::size_t level = 0, w = input.width; level < below.size(); ++level) {
+            w = std::max<std::size_t>(1, w / 2); pixels[level + 1].pSysMem = below[level].data(); pixels[level + 1].SysMemPitch = static_cast<UINT>(w * texel);
+        }
         CreatedTexture result;
-        checked(device->CreateTexture2D(&description, &pixels, &result.resource), "Upload retained texture");
+        checked(device->CreateTexture2D(&description, pixels.data(), &result.resource), "Upload retained texture");
         checked(device->CreateShaderResourceView(result.resource.Get(), nullptr, &result.view), "Create retained texture view");
-        result.bytes = texels.size();
+        result.bytes = textureBytes(input, alphaOnly);
         return result;
     }
     // An updatable alpha-only texture painted with a region that is not
@@ -1266,10 +1308,10 @@ bool Renderer::setTexture(std::string sourceID, std::uint64_t revision, TextureD
     require(input.width > 0 && input.height > 0 && input.width <= 8192 && input.height <= 8192 &&
             std::uint64_t(input.width) * input.height * 4 == input.straightRGBA.size(), "Invalid straight RGBA8 texture dimensions");
     require((input.colorSpace == TextureColorSpace::sRGB || input.colorSpace == TextureColorSpace::linear || input.colorSpace == TextureColorSpace::encodedSRGB) &&
-            (input.filter == TextureFilter::nearest || input.filter == TextureFilter::linear), "Invalid texture sampling policy");
+            (input.filter == TextureFilter::nearest || input.filter == TextureFilter::linear || input.filter == TextureFilter::trilinear), "Invalid texture sampling policy");
     const auto previousBytes = existing == r.textures.end() ? 0 : existing->second.bytes;
     const bool alphaOnly = Impl::alphaStorage(input);
-    const auto nativeBytes = std::size_t(input.width) * input.height * (alphaOnly ? 1 : 4);
+    const auto nativeBytes = Impl::textureBytes(input, alphaOnly);
     r.budget(previousBytes, nativeBytes);
     const auto begin = qpcNow();
     auto texture = r.texture(input, revision, alphaOnly);

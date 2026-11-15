@@ -67,6 +67,10 @@ struct LayerRasterOptions {
     // stay in points, so only the pixel count grows. Other callers' exported
     // source JSON carries contentsScale on every layer: off by default.
     bool textContentsScale{};
+    // Drawn shrunk on the slanted centre plane (the design scenes): the
+    // surfaces upload with a mip chain (TextureFilter::trilinear), so text
+    // rasterised above screen resolution does not alias
+    bool mipmapped{};
     // HUDRenderScale's magnification: a transform above the rastered layer
     // enlarges it on screen (a Display > HUD elements size; non-finite or not
     // above 0 reads as 1). Its text leaves then carry textContentsScale(s, m)

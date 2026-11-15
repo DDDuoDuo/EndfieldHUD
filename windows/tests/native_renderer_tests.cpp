@@ -254,8 +254,8 @@ void suspendedStorage(Renderer& renderer,DrawObject& object){
     const std::array<std::uint8_t,16> texels{255,255,255,255, 40,180,90,128, 0,0,0,0, 200,30,60,255};
     const std::array<std::uint8_t,16> mask{255,255,255,200, 255,255,255,90, 255,255,255,0, 255,255,255,255};
     renderer.setTexture("suspend.srgb",1,{2,2,texels});renderer.setTexture("suspend.linear",1,{2,2,texels,TextureColorSpace::linear});renderer.setTexture("suspend.encoded",1,{2,2,texels,TextureColorSpace::encodedSRGB});
-    renderer.setTexture("suspend.alpha",1,{2,2,mask});
-    std::array<DrawObject,5> list{object,object,object,object,object};
+    renderer.setTexture("suspend.alpha",1,{2,2,mask});renderer.setTexture("suspend.mips",1,{2,2,texels,TextureColorSpace::sRGB,TextureFilter::trilinear});
+    std::array<DrawObject,6> list{object,object,object,object,object,object};
     list[0].sourceID="suspend.a";list[0].textureID="suspend.srgb";list[0].world=Matrix4::translation(-.5,.5)*Matrix4::scale(.5,.5,1);
     list[1].sourceID="suspend.b";list[1].textureID="suspend.linear";list[1].world=Matrix4::translation(.5,.5)*Matrix4::scale(.5,.5,1);
     list[2].sourceID="suspend.c";list[2].textureID="suspend.encoded";list[2].world=Matrix4::translation(-.5,-.5)*Matrix4::scale(.5,.5,1);
@@ -263,13 +263,14 @@ void suspendedStorage(Renderer& renderer,DrawObject& object){
     renderer.configureNativeGroup("suspend.group",{{-1,-1,2,2},8,NativeGroupColorSpace::encodedSRGB},child);
     list[3]=renderer.nativeGroupOutput("suspend.group");list[3].world=Matrix4::translation(.5,-.5)*Matrix4::scale(.5,.5,1);
     list[4].sourceID="suspend.d";list[4].textureID="suspend.alpha";list[4].world=Matrix4::scale(.3,.3,1);list[1].alphaMask=PlaneAlphaMask{{},{-1,-1,2,2},"suspend.alpha"};
+    list[5].sourceID="suspend.e";list[5].textureID="suspend.mips";list[5].world=Matrix4::translation(.75,0)*Matrix4::scale(.1,.1,1);
     renderer.setDrawList(list);renderer.draw(false);const auto before=renderer.readback().pixels;
     check(renderer.suspendDevice()&&renderer.deviceSuspended(),"The closed renderer releases its device");
     check(renderer.textureRevision("suspend.encoded")==std::optional<std::uint64_t>(1)&&renderer.deviceSuspended(),"A texture kept in system memory still reports its revision, without a device");
     (void)renderer.restorePresentation(); // a composition renderer reopens before its next frame
     renderer.draw(false);
-    check(!renderer.deviceSuspended()&&renderer.readback().pixels==before,"Every texture format and the 8-bit group come back with identical pixels");
-    renderer.clearDrawList();check(renderer.removeNativeGroup("suspend.group")&&renderer.removeTexture("suspend.srgb")&&renderer.removeTexture("suspend.linear")&&renderer.removeTexture("suspend.encoded")&&renderer.removeTexture("suspend.alpha"),"Suspension fixtures retire");
+    check(!renderer.deviceSuspended()&&renderer.readback().pixels==before,"Every texture format, a mipmapped one too, and the 8-bit group come back with identical pixels");
+    renderer.clearDrawList();check(renderer.removeNativeGroup("suspend.group")&&renderer.removeTexture("suspend.srgb")&&renderer.removeTexture("suspend.linear")&&renderer.removeTexture("suspend.encoded")&&renderer.removeTexture("suspend.alpha")&&renderer.removeTexture("suspend.mips"),"Suspension fixtures retire");
 }
 // A module switched away inside the open HUD (Renderer::parkTexture): its
 // textures leave the GPU with their texels in a system-memory staging copy
@@ -282,9 +283,9 @@ void parkedStorage(Renderer& renderer,DrawObject& object){
     const std::array<std::uint8_t,16> mask{255,255,255,200, 255,255,255,90, 255,255,255,0, 255,255,255,255};
     const std::array<std::uint8_t,4> green{0,255,0,255};
     struct Case{const char*id;TextureData data;};
-    const std::array<Case,5> cases{{{"park.srgb",{2,2,texels,TextureColorSpace::sRGB,TextureFilter::nearest}},{"park.linear",{2,2,texels,TextureColorSpace::linear,TextureFilter::nearest}},
+    const std::array<Case,6> cases{{{"park.srgb",{2,2,texels,TextureColorSpace::sRGB,TextureFilter::nearest}},{"park.linear",{2,2,texels,TextureColorSpace::linear,TextureFilter::nearest}},
         {"park.encoded",{2,2,texels,TextureColorSpace::encodedSRGB,TextureFilter::nearest}},{"park.alpha",{2,2,mask,TextureColorSpace::sRGB,TextureFilter::nearest}},
-        {"park.paint",{2,2,texels,TextureColorSpace::sRGB,TextureFilter::nearest,true}}}};
+        {"park.paint",{2,2,texels,TextureColorSpace::sRGB,TextureFilter::nearest,true}},{"park.mips",{2,2,texels,TextureColorSpace::sRGB,TextureFilter::trilinear}}}};
     for(const auto&c:cases){
         check(renderer.setTexture(c.id,7,c.data),"A texture to park installs");
         object.textureID=c.id;renderer.setDrawList(std::span(&object,1));renderer.draw(false);const auto shown=renderer.readback().pixels;const auto before=renderer.stats();
@@ -571,6 +572,36 @@ void subsectionCoverage(Renderer& renderer,DrawObject& object){
     rejects([&]{renderer.setDrawList(std::span(&object,1));},"Concave hexagon rejects before upload");
     check(renderer.stats().objectUploads==uploads,"Invalid subsection retains prior GPU constants");renderer.draw(false);check(renderer.readback().pixels==preserved,"Invalid subsection preserves prior target pixels");
     object.shutter.reset();object.masks.clear();renderer.setDrawList(std::span(&object,1));
+}
+// TextureFilter::trilinear (the centre page's text): a texture drawn 2.6x
+// smaller and turned a little, as the slanted page draws its text, comes out
+// as an even grey from 1-texel stripes, where a texture without mips samples
+// a beat of whole stripes. Its bytes count every level; the RGBA and the
+// alpha-only (white text) storage both get the chain
+void mipCoverage(HWND window,const std::filesystem::path&shader,bool hardware){
+    using endfield::core::Matrix4;
+    Renderer renderer;renderer.initialize(window,64,64,{hardware?Driver::hardware:Driver::warpForTests,shader,RenderTarget::offscreenForTests});
+    renderer.setMesh("mip.quad",1,{quad,triangles});
+    std::vector<std::uint8_t> stripes(64*64*4),whiteStripes(64*64*4);
+    for(std::size_t texel=0;texel<64*64;++texel){const bool on=texel%2==0;for(unsigned c=0;c<3;++c)stripes[texel*4+c]=on?255:0;stripes[texel*4+3]=255;
+        for(unsigned c=0;c<3;++c)whiteStripes[texel*4+c]=255;whiteStripes[texel*4+3]=on?255:0;}
+    DrawObject d;d.sourceID="mip.object";d.meshID="mip.quad";d.linearTint={1,1,1,1};d.world=Matrix4::rotation(0,0,.0524)*Matrix4::scale(1/2.6,1/2.6,1);
+    const auto spread=[&](const char*id,unsigned channel){d.textureID=id;renderer.setDrawList(std::span(&d,1));renderer.draw(false);const auto image=renderer.readback();
+        int low=255,high=0;for(unsigned y=27;y<=37;++y)for(unsigned x=27;x<=37;++x){const int v=image.pixels[std::size_t(y)*image.rowBytes+std::size_t(x)*4+channel];low=std::min(low,v);high=std::max(high,v);}return high-low;};
+    for(const bool alpha:{false,true}){
+        const auto&texels=alpha?whiteStripes:stripes;const auto channel=alpha?3u:1u;const std::size_t texel=alpha?1:4;
+        const auto before=renderer.stats().resourceBytes;
+        check(renderer.setTexture("mip.trilinear",1,{64,64,texels,TextureColorSpace::sRGB,TextureFilter::trilinear}),"A trilinear texture installs");
+        check(renderer.stats().resourceBytes==before+texel*(4096+1024+256+64+16+4+1),alpha?"An alpha-only trilinear texture counts one byte per texel on every level":"A trilinear texture counts four bytes per texel on every level");
+        renderer.setTexture("mip.linear",1,{64,64,texels,TextureColorSpace::sRGB,TextureFilter::linear});
+        const auto mipped=spread("mip.trilinear",channel),plain=spread("mip.linear",channel);
+        std::cout<<(alpha?"Alpha-only":"RGBA")<<" stripes shrunk 2.6x: spread trilinear="<<mipped<<" linear="<<plain<<'\n';
+        check(plain>=60,"Without mips the shrunk stripes beat (the check can see aliasing)");
+        check(mipped<=16,alpha?"With mips shrunk white-text stripes cover evenly":"With mips shrunk stripes come out an even grey");
+        renderer.clearDrawList();check(renderer.removeTexture("mip.trilinear")&&renderer.removeTexture("mip.linear")&&renderer.stats().resourceBytes==before,"Trilinear fixtures retire with all their bytes");
+    }
+    rejects([&]{renderer.setTexture("mip.paint",1,{64,64,stripes,TextureColorSpace::sRGB,TextureFilter::trilinear,true});},"A painted-in-place texture cannot keep mips");
+    renderer.reset();
 }
 // Renderer::setContentFilter (Sources/HUDDesignOverlay.swift confirm dim):
 // pixel checks against a CPU reference of the same truncated, normalized
@@ -940,6 +971,7 @@ int wmain(int argc, wchar_t **argv) {
         OwnedWindow window;
         run(window.get(), std::filesystem::path(argv[1]), composition, hardware);
         contentFilterCoverage(window.get(), std::filesystem::path(argv[1]), hardware);
+        mipCoverage(window.get(), std::filesystem::path(argv[1]), hardware);
         std::cout << "Passed " << checks << " synthetic native renderer checks; no screen capture or live HUD parity claim\n";
     } catch (const std::exception &error) {
         std::cerr << "Native renderer check failed: " << error.what() << '\n'; result = 1;

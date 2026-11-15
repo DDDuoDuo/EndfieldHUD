@@ -33,7 +33,10 @@ enum class Driver { hardware, warpForTests };
 enum class TextureColorSpace { sRGB, linear, encodedSRGB };
 enum class NativeGroupColorSpace { linear, encodedSRGB };
 enum class NativeBlend { sourceOver, screen };
-enum class TextureFilter { nearest, linear };
+// trilinear: linear with a full mip chain (CALayer's .trilinear), for a
+// texture drawn shrunk, such as the centre page's text, which rasterises at
+// 1.3 to 2.6 texels per screen pixel. Immutable textures only
+enum class TextureFilter { nearest, linear, trilinear };
 enum class RenderTarget { composition, offscreenForTests };
 struct RendererOptions {
     Driver driver{Driver::hardware};
