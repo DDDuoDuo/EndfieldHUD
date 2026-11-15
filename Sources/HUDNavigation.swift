@@ -918,7 +918,7 @@ final class HUDNavigationEntry {
         guard isArtworkPrepared else { return }
         withoutActions {
             icon.path = AppShortcutArtwork.path(for: presentation.iconPreset, in: icon.bounds)
-            icon.lineWidth = 32 / 17; icon.lineCap = .round; icon.lineJoin = .round
+            icon.lineWidth = HUDSourceDesktopIconLayout.strokeWidth; icon.lineCap = .round; icon.lineJoin = .round
             if imageChanged || appIcon.contents == nil, let image = presentation.icon {
                 var proposed = CGRect(x: 0, y: 0, width: 64, height: 64)
                 appIcon.contents = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil)
@@ -1316,21 +1316,32 @@ final class HUDNavigationEntry {
         }
     }
 
+    /// The game artwork for `module` tinted `ink`, trimmed to its visible
+    /// bounds once (cached): the desktop column and Display > Modules share it.
+    static func trimmedGameIcon(for module: HUDModule, ink: NSColor) -> CGImage? {
+        gameIcon(for: module).flatMap { icon in
+            HUDSourceDesktopIconLayout.trimmed("module." + module.rawValue, tint: ink.cgColor) { icon.cgImage(size: 96, tint: ink) }
+        }
+    }
+
     /// The right-hand list's glyph for `module` as one `side`-px layer, the
     /// game artwork where the list uses it, else the vector (Display > Modules).
+    /// Both keep their desktop size, scaled from the 32-point icon box to `side`.
     static func glyphLayer(for module: HUDModule, side: CGFloat, ink: NSColor, scale: CGFloat) -> CALayer {
         let frame = CGRect(x: 0, y: 0, width: side, height: side)
-        if let image = gameIcon(for: module)?.cgImage(size: 96, tint: ink) {
+        let unit = side / HUDSourceDesktopIconLayout.box
+        if let image = trimmedGameIcon(for: module, ink: ink) {
+            let glyph = HUDSourceDesktopIconLayout.glyphFrame(image)
             let layer = HUDLayer.plain("module.glyph")
-            layer.frame = frame; layer.contentsGravity = .resizeAspect; layer.contentsScale = scale
-            layer.contents = HUDSourceDesktopIconLayout.image(image)
+            layer.frame = CGRect(x: glyph.minX * unit, y: glyph.minY * unit, width: glyph.width * unit, height: glyph.height * unit)
+            layer.contentsGravity = .resizeAspect; layer.contentsScale = scale
+            layer.contents = image
             return layer
         }
         let shape = HUDLayer.shape("module.glyph")
         shape.frame = frame; shape.fillColor = ink.cgColor; shape.fillRule = .evenOdd; shape.contentsScale = scale
-        // The desktop layout fits every vector into the same 26 px of a 32 px box.
-        var transform = CGAffineTransform(scaleX: side / 32, y: side / 32)
-        shape.path = HUDSourceDesktopIconLayout.path(iconPath(for: module)).copy(using: &transform)
+        var transform = CGAffineTransform(scaleX: unit, y: unit)
+        shape.path = HUDSourceDesktopIconLayout.path("module." + module.rawValue) { iconPath(for: module) }.copy(using: &transform)
         return shape
     }
 
