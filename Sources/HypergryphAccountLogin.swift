@@ -53,6 +53,17 @@ enum HypergryphAccountLoginPolicy {
     static let deviceIDKey = "SK_SHUMEI_DEVICE_ID_KEY"
     static let messageName = "endfieldCommunityCredential"
     static let stateMessageName = "endfieldCommunityState"
+    static let pageLoadTimeout: TimeInterval = 25
+    static let sessionExpiry: TimeInterval = 900
+    /// The page writes its signing token a moment after the cred. Past this
+    /// wait the window says it could not read the sign-in, and keeps waiting
+    static let sessionReadGrace: TimeInterval = 30
+
+    /// Skland stores the cred, the signing token and its Shumei device object.
+    /// SKPORT's site skips the Shumei step, sends no dId and signs with an
+    /// empty one, so it stores only the first two. Every session check below
+    /// follows this one rule
+    static func requiresDeviceID(_ region: HypergryphAccountRegion) -> Bool { region == .mainland }
 
     static func siteURL(_ region: HypergryphAccountRegion) -> URL {
         URL(string: region == .mainland ? "https://www.skland.com/" : "https://www.skport.com/")!
@@ -107,40 +118,55 @@ enum HypergryphAccountLoginPolicy {
         return value
     }
 
-    /// Production requires the community signing token and the official device
-    /// context alongside the credential. A cred alone cannot bootstrap the
-    /// signed refresh endpoint. The two-field decoder above remains a legacy
-    /// fixture helper; production never completes from a partial payload.
+    /// Production requires the community signing token alongside the
+    /// credential, plus the official device context where the region's site
+    /// issues one. A cred alone cannot bootstrap the signed refresh endpoint.
+    /// The two-field decoder above remains a legacy fixture helper; production
+    /// never completes from a partial payload
     static func decodeSession(_ body: Any, expectedNonce: String, region: HypergryphAccountRegion,
                               mainFrame: Bool, frameOrigin: URL?, pageURL: URL?) -> HypergryphAccountLoginResult? {
+        let device = requiresDeviceID(region)
         guard !expectedNonce.isEmpty, mainFrame, acceptsCredentialOrigin(frameOrigin, region: region),
               acceptsCredentialOrigin(pageURL, region: region), let payload = body as? [String: Any],
-              Set(payload.keys) == ["nonce", "cred", "signingToken", "deviceID"],
+              Set(payload.keys) == (device ? ["nonce", "cred", "signingToken", "deviceID"] : ["nonce", "cred", "signingToken"]),
               payload["nonce"] as? String == expectedNonce,
               let cred = payload["cred"] as? String, acceptsCredential(cred),
-              let token = payload["signingToken"] as? String, acceptsCredential(token),
-              let device = payload["deviceID"] as? String, acceptsCredential(device) else { return nil }
-        return HypergryphAccountLoginResult(region: region, cred: cred, signingToken: token, deviceID: device)
+              let token = payload["signingToken"] as? String, acceptsCredential(token) else { return nil }
+        guard device else { return HypergryphAccountLoginResult(region: region, cred: cred, signingToken: token) }
+        guard let deviceID = payload["deviceID"] as? String, acceptsCredential(deviceID) else { return nil }
+        return HypergryphAccountLoginResult(region: region, cred: cred, signingToken: token, deviceID: deviceID)
     }
 
-    /// Only three known community keys are read. Device storage is a bounded
-    /// {id,timestamp} object; only id leaves the owned page. Never read passport
-    /// tokens, cookies, forms, unrelated storage or browser sessions.
-    private static var sessionReaderScript: String {
-        """
-        const valid = value => typeof value === 'string' && /^[\\x21-\\x7e]{1,4096}$/.test(value);
-        const readSession = () => {
-          try {
-            const cred = window.localStorage.getItem('\(credentialKey)');
-            const signingToken = window.localStorage.getItem('\(signingTokenKey)');
+    private static func sessionKeys(_ region: HypergryphAccountRegion) -> [String] {
+        requiresDeviceID(region) ? [credentialKey, signingTokenKey, deviceIDKey] : [credentialKey, signingTokenKey]
+    }
+
+    /// Only the region's known community keys are read. Device storage is a
+    /// bounded {id,timestamp} object; only id leaves the owned page. Never read
+    /// passport tokens, cookies, forms, unrelated storage or browser sessions.
+    /// complete() and session() give the bridge and the lifecycle read one
+    /// shared schema
+    private static func sessionReaderScript(region: HypergryphAccountRegion, nonce: String) -> String {
+        let device = requiresDeviceID(region)
+        let deviceRead = """
             const raw = window.localStorage.getItem('\(deviceIDKey)');
             let deviceID = null;
             if (typeof raw === 'string' && raw.length <= 16384) {
               try { const value = JSON.parse(raw); if (value && !Array.isArray(value) && typeof value === 'object') deviceID = value.id; } catch (_) {}
             }
-            return {cred, signingToken, deviceID};
+            """
+        return """
+        const valid = value => typeof value === 'string' && /^[\\x21-\\x7e]{1,4096}$/.test(value);
+        const readSession = () => {
+          try {
+            const cred = window.localStorage.getItem('\(credentialKey)');
+            const signingToken = window.localStorage.getItem('\(signingTokenKey)');
+            \(device ? deviceRead : "")
+            return {cred, signingToken\(device ? ", deviceID" : "")};
           } catch (_) { return {}; }
         };
+        const complete = value => valid(value.cred) && valid(value.signingToken)\(device ? " && valid(value.deviceID)" : "");
+        const session = value => ({nonce:'\(nonce)',cred:value.cred,signingToken:value.signingToken\(device ? ",deviceID:value.deviceID" : "")});
         """
     }
 
@@ -148,23 +174,23 @@ enum HypergryphAccountLoginPolicy {
         """
         (() => {
           if (window.top !== window || location.origin !== '\(siteURL(region).absoluteString.dropLast())') return;
-          \(sessionReaderScript)
-          const keys = ['\(credentialKey)', '\(signingTokenKey)', '\(deviceIDKey)'];
+          \(sessionReaderScript(region: region, nonce: nonce))
+          const keys = [\(sessionKeys(region).map { "'\($0)'" }.joined(separator: ", "))];
           let last = null, missingReported = false;
           const read = () => {
             const value = readSession();
             if (!valid(value.cred)) return;
-            if (!valid(value.signingToken) || !valid(value.deviceID)) {
+            if (!complete(value)) {
               if (!missingReported) {
                 missingReported = true;
                 window.webkit.messageHandlers.\(stateMessageName).postMessage({nonce:'\(nonce)',event:'context-missing'});
               }
               return;
             }
-            const signature = JSON.stringify([value.cred, value.signingToken, value.deviceID]);
+            const message = session(value), signature = JSON.stringify(message);
             if (last === signature) return;
             last = signature;
-            window.webkit.messageHandlers.\(messageName).postMessage({nonce:'\(nonce)',cred:value.cred,signingToken:value.signingToken,deviceID:value.deviceID});
+            window.webkit.messageHandlers.\(messageName).postMessage(message);
           };
           const original = Storage.prototype.setItem;
           Storage.prototype.setItem = function(name, value) {
@@ -188,10 +214,9 @@ enum HypergryphAccountLoginPolicy {
         """
         (() => {
           if (window.top !== window || location.origin !== '\(siteURL(region).absoluteString.dropLast())') return;
-          \(sessionReaderScript)
+          \(sessionReaderScript(region: region, nonce: nonce))
           const value = readSession();
-          if (valid(value.cred) && valid(value.signingToken) && valid(value.deviceID))
-            window.webkit.messageHandlers.\(messageName).postMessage({nonce:'\(nonce)',cred:value.cred,signingToken:value.signingToken,deviceID:value.deviceID});
+          if (complete(value)) window.webkit.messageHandlers.\(messageName).postMessage(session(value));
         })();
         """
     }
@@ -263,6 +288,8 @@ final class HypergryphAccountLogin: NSObject, NSWindowDelegate, WKNavigationDele
     private var popups: [ObjectIdentifier: Popup] = [:]
     private var retryButton: NSButton?
     private var loadDeadline: DispatchWorkItem?
+    private var sessionReadGrace: DispatchWorkItem?
+    private var sessionUnreadable = false
 
     func present(region: HypergryphAccountRegion, relativeTo parent: NSWindow? = nil,
                  completion: @escaping (Result<HypergryphAccountLoginResult, HypergryphAccountLoginError>) -> Void) {
@@ -355,7 +382,8 @@ final class HypergryphAccountLogin: NSObject, NSWindowDelegate, WKNavigationDele
         fitCommunityPage(webView)
         loadOfficialPage()
         let expiry = DispatchWorkItem { [weak self] in self?.finish(.failure(.expired)) }
-        self.expiry = expiry; DispatchQueue.main.asyncAfter(deadline: .now() + 900, execute: expiry)
+        self.expiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + HypergryphAccountLoginPolicy.sessionExpiry, execute: expiry)
     }
 
     private func owns(_ view: WKWebView?) -> Bool {
@@ -385,7 +413,7 @@ final class HypergryphAccountLogin: NSObject, NSWindowDelegate, WKNavigationDele
     private func loadOfficialPage() {
         guard isPresenting, hasConsented, let webView else { return }
         webView.load(URLRequest(url: HypergryphAccountLoginPolicy.siteURL(region),
-            cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25))
+            cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: HypergryphAccountLoginPolicy.pageLoadTimeout))
     }
     @objc private func retryPage() {
         guard isPresenting, hasConsented else { return }
@@ -408,7 +436,7 @@ final class HypergryphAccountLogin: NSObject, NSWindowDelegate, WKNavigationDele
             switch event {
             case "form-requested": onDiagnostic?(.loginFormRequested)
             case "form-unavailable": onDiagnostic?(.loginFormUnavailable)
-            case "context-missing": onDiagnostic?(.credentialContextMissing)
+            case "context-missing": onDiagnostic?(.credentialContextMissing); startSessionReadGrace()
             default: break
             }
             return
@@ -417,7 +445,7 @@ final class HypergryphAccountLogin: NSObject, NSWindowDelegate, WKNavigationDele
         guard let session = HypergryphAccountLoginPolicy.decodeSession(message.body, expectedNonce: nonce,
             region: region, mainFrame: message.frameInfo.isMainFrame,
             frameOrigin: origin, pageURL: owner.url) else {
-            onDiagnostic?(.credentialRejected); return
+            onDiagnostic?(.credentialRejected); startSessionReadGrace(); return
         }
         onDiagnostic?(.credentialAccepted)
         finish(.success(session))
@@ -472,6 +500,24 @@ final class HypergryphAccountLogin: NSObject, NSWindowDelegate, WKNavigationDele
         return child
     }
 
+    /// The page holds a cred but no session EndfieldHUD can read. The token
+    /// usually follows at once, so the window keeps waiting quietly at first,
+    /// then says so. It stays open: a late session still finishes, or the user
+    /// cancels instead of waiting out the expiry
+    private func startSessionReadGrace() {
+        guard sessionReadGrace == nil, !sessionUnreadable else { return }
+        let grace = DispatchWorkItem { [weak self] in
+            guard let self, self.isPresenting else { return }
+            self.sessionReadGrace = nil; self.sessionUnreadable = true
+            self.showUnreadableSession()
+        }
+        sessionReadGrace = grace
+        DispatchQueue.main.asyncAfter(deadline: .now() + HypergryphAccountLoginPolicy.sessionReadGrace, execute: grace)
+    }
+    private func showUnreadableSession() {
+        statusLabel?.stringValue = L10n.text("Signed in, but EndfieldHUD could not read the sign-in. Please report this on GitHub",
+                                             "已登录，但 EndfieldHUD 未能读取登录信息，请在 GitHub 上反馈")
+    }
     private func showUnsupportedNavigation() {
         onDiagnostic?(.navigationBlocked)
         statusLabel?.stringValue = L10n.text("This sign-in route is not supported here. Use the official page’s email or phone sign-in, or cancel", "此登录方式暂不支持，请使用官方页面的邮箱或手机号登录，或取消")
@@ -486,7 +532,8 @@ final class HypergryphAccountLogin: NSObject, NSWindowDelegate, WKNavigationDele
             self.onDiagnostic?(.pageTimeout)
             self.showPageFailure()
         }
-        loadDeadline = deadline; DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: deadline)
+        loadDeadline = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + HypergryphAccountLoginPolicy.pageLoadTimeout, execute: deadline)
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard owns(webView) else { return }
@@ -494,7 +541,8 @@ final class HypergryphAccountLogin: NSObject, NSWindowDelegate, WKNavigationDele
         fitCommunityPage(webView)
         if webView === self.webView {
             loadDeadline?.cancel(); loadDeadline = nil
-            statusLabel?.stringValue = webView.url?.host ?? HypergryphAccountLoginPolicy.siteURL(region).host ?? ""
+            if sessionUnreadable { showUnreadableSession() }
+            else { statusLabel?.stringValue = webView.url?.host ?? HypergryphAccountLoginPolicy.siteURL(region).host ?? "" }
         }
         readCredential(in: webView)
     }
@@ -544,6 +592,7 @@ final class HypergryphAccountLogin: NSObject, NSWindowDelegate, WKNavigationDele
         }
         isPresenting = false; hasConsented = false; nonce = ""
         expiry?.cancel(); expiry = nil; loadDeadline?.cancel(); loadDeadline = nil
+        sessionReadGrace?.cancel(); sessionReadGrace = nil; sessionUnreadable = false
         closePopups()
         userContent?.removeScriptMessageHandler(forName: HypergryphAccountLoginPolicy.messageName)
         userContent?.removeScriptMessageHandler(forName: HypergryphAccountLoginPolicy.stateMessageName)
@@ -555,7 +604,7 @@ final class HypergryphAccountLogin: NSObject, NSWindowDelegate, WKNavigationDele
     }
 
     deinit {
-        expiry?.cancel(); loadDeadline?.cancel()
+        expiry?.cancel(); loadDeadline?.cancel(); sessionReadGrace?.cancel()
         for popup in popups.values {
             popup.panel.delegate = nil; popup.view.navigationDelegate = nil; popup.view.uiDelegate = nil
             popup.view.stopLoading(); popup.panel.close()

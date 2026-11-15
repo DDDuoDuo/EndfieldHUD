@@ -310,18 +310,21 @@ final class HypergryphAccountController {
                 self.commitLoginCredentials(credentials, region: region, token: token, mutation: mutation)
             }
         }
-        if let signingToken, let deviceID {
+        if let signingToken {
+            // Mainland's page issues a device context with the pair; SKPORT's
+            // never does. A session must match its region's shape exactly.
+            let deviceValid = HypergryphAccountLoginPolicy.requiresDeviceID(region)
+                ? deviceID.map(HypergryphAccountLoginPolicy.acceptsCredential) == true : deviceID == nil
             guard HypergryphAccountLoginPolicy.acceptsCredential(cred),
-                  HypergryphAccountLoginPolicy.acceptsCredential(signingToken),
-                  HypergryphAccountLoginPolicy.acceptsCredential(deviceID) else { fail(.invalidCredentials); return }
+                  HypergryphAccountLoginPolicy.acceptsCredential(signingToken), deviceValid else { fail(.invalidCredentials); return }
             // Official login has already issued this complete signing pair.
             // Preserve it through the existing commit and first reads; rotating
             // it immediately adds a request before it has ever been used.
             commitLoginCredentials(HypergryphCredentials(cred: cred, signingToken: signingToken, deviceID: deviceID),
                                    region: region, token: token, mutation: mutation)
-        } else if signingToken == nil && deviceID == nil {
+        } else if deviceID == nil {
             // Existing fixture callers and legacy integrations remain source
-            // compatible. The official login bridge requires the full context.
+            // compatible. The official login bridge always sends a signing token.
             request = api.refreshCredentials(cred: cred, region: region, completion: completion)
         } else { fail(.invalidCredentials) }
     }
