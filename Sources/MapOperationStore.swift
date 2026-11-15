@@ -90,10 +90,13 @@ final class MapOperationController {
 
     var state: MapOperationState { progress?.state ?? baseState }
     var hasUnsavedChanges: Bool { revision != savedRevision }
+    /// The folder the store's file lives in, where the Terra map keeps its
+    /// built clouds too (`TerraFogCache`); nil keeps nothing beside it.
+    let directory: URL?
 
     convenience init() {
         let directory = WorldMapStore.applicationDirectory()
-        self.init(loadStore: { try MapOperationStore(directory: directory) })
+        self.init(loadStore: { try MapOperationStore(directory: directory) }, directory: directory)
     }
 
     /// A controller over an empty temporary folder, for hosts built without
@@ -101,7 +104,7 @@ final class MapOperationController {
     /// The store creates the folder when it opens; it is removed once the controller is released.
     static func fixture() -> MapOperationController {
         let folder = FixtureFolder()
-        return MapOperationController(loadStore: { try MapOperationStore(directory: folder.url) })
+        return MapOperationController(loadStore: { try MapOperationStore(directory: folder.url) }, directory: folder.url)
     }
 
     /// The fixture's folder, held by its `loadStore`, so it lives as long as the controller.
@@ -111,9 +114,10 @@ final class MapOperationController {
     }
 
     /// Injected executors keep tests deterministic; a supplied worker must keep FIFO order.
-    init(loadStore: @escaping () throws -> MapOperationStore, work: Executor? = nil, deliver: Executor? = nil,
+    init(loadStore: @escaping () throws -> MapOperationStore, directory: URL? = nil, work: Executor? = nil, deliver: Executor? = nil,
          schedule: Scheduler? = nil) {
         self.loadStore = loadStore
+        self.directory = directory
         let queue = DispatchQueue(label: "EndfieldHUD.MapOperation", qos: .utility)
         self.work = work ?? { queue.async(execute: $0) }
         self.deliver = deliver ?? HUDMainRunLoop.perform

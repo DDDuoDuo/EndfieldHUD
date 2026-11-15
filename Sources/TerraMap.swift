@@ -294,6 +294,17 @@ struct TerraMap {
 
     func cellIndex(id: UInt32) -> Int? { indexByCellID[id] }
 
+    /// Whether the clouds have left a cell for the held sectors: a held
+    /// sector's cell, or wild ground whose region or local rule is fully held.
+    /// The Unknown Area never clears.
+    func isCleared(cell index: Int, held: UInt32) -> Bool {
+        let cell = cells[index]
+        if let sector = cell.kind.sectorIndex { return held & (1 << UInt32(sector)) != 0 }
+        if let rule = cell.regionRule, wildRules[rule] & held == wildRules[rule] { return true }
+        if let rule = cell.localRule, wildRules[rule] & held == wildRules[rule] { return true }
+        return false
+    }
+
     /// A saved normalised point in world units.
     func worldPoint(_ point: MapOperationPoint) -> CGPoint {
         CGPoint(x: point.x * worldSize.width, y: point.y * worldSize.height)
@@ -304,6 +315,11 @@ struct TerraMap {
         MapOperationPoint(x: Double(point.x / worldSize.width), y: Double(point.y / worldSize.height)).clamped
     }
     func sectorIndex(id: String) -> Int? { indexBySectorID[id] }
+
+    /// The held mask of saved sector IDs (bit `n` for sector `n`); an ID the map does not know holds nothing.
+    func heldMask(of ids: [String]) -> UInt32 {
+        ids.reduce(0) { mask, id in sectorIndex(id: id).map { mask | 1 << UInt32($0) } ?? mask }
+    }
     func sector(id: String) -> TerraSector? { indexBySectorID[id].map { sectors[$0] } }
 
     /// Calls `body` with every cell index strictly within `radius` of `point`,

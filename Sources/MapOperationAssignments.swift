@@ -154,17 +154,25 @@ enum MapOperationAssignments {
         return Double(operation.checklist.reduce(0) { $0 + ($1.done ? 1 : 0) }) / Double(operation.checklist.count)
     }
 
-    /// `progress` at 1, without counting: the map's model reads it for every
-    /// assignment on each edit.
+    /// `progress` at 1, without counting or copying an item: the map's model
+    /// reads it for every assignment on each edit.
     static func isCleared(_ operation: MapOperation) -> Bool {
-        operation.checklist.isEmpty ? operation.markedCleared : operation.checklist.allSatisfy(\.done)
+        operation.checklist.isEmpty ? operation.markedCleared : operation.checklist.indices.allSatisfy { operation.checklist[$0].done }
     }
 
+    /// Read through the arrays in place (no operation or item is copied):
+    /// the map's model reads it for every assignment on each edit.
     static func progress(_ assignment: MapAssignment) -> Double {
         var done = 0, all = 0
-        for operation in assignment.operations {
-            if operation.checklist.isEmpty { all += 1; done += operation.markedCleared ? 1 : 0 }
-            else { all += operation.checklist.count; done += operation.checklist.filter(\.done).count }
+        let operations = assignment.operations
+        for index in operations.indices {
+            let count = operations[index].checklist.count
+            if count == 0 {
+                all += 1; done += operations[index].markedCleared ? 1 : 0
+            } else {
+                all += count
+                for item in 0..<count where operations[index].checklist[item].done { done += 1 }
+            }
         }
         return all == 0 ? 0 : Double(done) / Double(all)
     }
@@ -187,7 +195,8 @@ enum MapOperationAssignments {
     }
 
     static func status(_ assignment: MapAssignment, today: HUDCalendarDay) -> Status {
-        if assignment.operations.allSatisfy(isCleared) { return .cleared }
+        // In place, as `progress`.
+        if assignment.operations.indices.allSatisfy({ isCleared(assignment.operations[$0]) }) { return .cleared }
         return today > assignment.deadline ? .overdue : .active
     }
 

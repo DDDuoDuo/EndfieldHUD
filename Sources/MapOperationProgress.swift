@@ -43,7 +43,7 @@ struct MapOperationProgress {
     }
 
     private mutating func recount() {
-        heldMask = state.progress.unlocked.reduce(0) { mask, id in map.sectorIndex(id: id).map { mask | 1 << UInt32($0) } ?? mask }
+        heldMask = map.heldMask(of: state.progress.unlocked)
         surveyedCounts = [Int](repeating: 0, count: map.sectors.count)
         for id in state.progress.revealed {
             if let index = map.cellIndex(id: id), let sector = map.cells[index].kind.sectorIndex { surveyedCounts[sector] += 1 }
@@ -100,14 +100,8 @@ struct MapOperationProgress {
     }
 
     /// Held sector cells, and wild ground whose region or local rule is fully
-    /// held. The Unknown Area never clears.
-    func isCleared(cell index: Int) -> Bool {
-        let cell = map.cells[index]
-        if let sector = cell.kind.sectorIndex { return isHeld(index: sector) }
-        if let rule = cell.regionRule, map.wildRules[rule] & heldMask == map.wildRules[rule] { return true }
-        if let rule = cell.localRule, map.wildRules[rule] & heldMask == map.wildRules[rule] { return true }
-        return false
-    }
+    /// held (`TerraMap.isCleared`, which the clouds use too).
+    func isCleared(cell index: Int) -> Bool { map.isCleared(cell: index, held: heldMask) }
 
     /// Marks the held sector cells within `radius` (world units) of `point` as
     /// surveyed and returns how many were new.

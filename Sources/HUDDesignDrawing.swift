@@ -203,11 +203,13 @@ enum HUDArtwork {
         return image
     }
 
-    /// One line of `text`, vertically centred in `rect` on the style's baseline (top-down space).
-    static func draw(_ text: String, style: HUDTextStyle, in rect: CGRect, ctx: CGContext) {
-        let string = HUDText.attributed([HUDText.Run(text, style)], language: HUDTextLanguage.simplifiedChinese)
+    /// One line of `text`, vertically centred in `rect` on the style's baseline (top-down space),
+    /// in `language`'s glyph forms (a caller off the main thread resolves the UI's language first).
+    static func draw(_ text: String, style: HUDTextStyle, in rect: CGRect, ctx: CGContext,
+                     language: String = HUDTextLanguage.simplifiedChinese) {
+        let string = HUDText.attributed([HUDText.Run(text, style)], language: language)
         let line = CTLineCreateWithAttributedString(string)
-        let metrics = HUDText.metrics(style, language: HUDTextLanguage.simplifiedChinese)
+        let metrics = HUDText.metrics(style, language: language)
         ctx.saveGState()
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
         ctx.textPosition = CGPoint(x: rect.minX, y: rect.minY + (rect.height - metrics.height) / 2 + metrics.baseline)
