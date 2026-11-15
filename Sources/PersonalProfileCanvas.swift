@@ -7,6 +7,9 @@ enum PersonalProfileField: String, CaseIterable {
     case name, tag, playerID, introduction, awakeningDate, birthday, permissionLevel, explorationLevel, operatorsCount, weaponsCount, archivesCount
     case backgroundWidth, backgroundZoom, backgroundOffsetX, backgroundOffsetY, thumbnailZoom, thumbnailOffsetX, thumbnailOffsetY
     case avatarZoom, avatarOffsetX, avatarOffsetY
+    /// The five labels the user renames in place (GitHub #29).
+    case permissionLevelLabel, explorationLevelLabel, operatorsLabel, weaponsLabel, archivesLabel
+    /// A label's title is its default name in the app language.
     var title: String {
         switch self {
         case .name: return L10n.text("Name", "名称")
@@ -15,11 +18,11 @@ enum PersonalProfileField: String, CaseIterable {
         case .introduction: return L10n.text("Introduction", "个人介绍")
         case .awakeningDate: return L10n.text("Awakening day", "苏醒日")
         case .birthday: return L10n.text("Birthday", "生日")
-        case .permissionLevel: return L10n.text("Authority level", "权限等级")
-        case .explorationLevel: return L10n.text("Exploration level", "探索等级")
-        case .operatorsCount: return L10n.text("Operators", "干员")
-        case .weaponsCount: return L10n.text("Weapons", "武器")
-        case .archivesCount: return L10n.text("Archives", "档案")
+        case .permissionLevel, .permissionLevelLabel: return L10n.text("Authority level", "权限等级")
+        case .explorationLevel, .explorationLevelLabel: return L10n.text("Exploration level", "探索等级")
+        case .operatorsCount, .operatorsLabel: return L10n.text("Operators", "干员")
+        case .weaponsCount, .weaponsLabel: return L10n.text("Weapons", "武器")
+        case .archivesCount, .archivesLabel: return L10n.text("Archives", "档案")
         case .backgroundWidth: return L10n.text("Background width", "背景宽度")
         case .backgroundZoom: return L10n.text("Background zoom", "背景缩放")
         case .backgroundOffsetX: return L10n.text("Background X", "背景 X")
@@ -62,8 +65,32 @@ enum PersonalProfileField: String, CaseIterable {
     static let geometryFields: [Self] = [.backgroundWidth, .backgroundZoom, .backgroundOffsetX, .backgroundOffsetY, .thumbnailZoom, .thumbnailOffsetX, .thumbnailOffsetY]
     static let portraitFields: [Self] = [.avatarZoom, .avatarOffsetX, .avatarOffsetY]
     static let counters: [Self] = [.operatorsCount, .weaponsCount, .archivesCount]
+    static let labels: [Self] = [.permissionLevelLabel, .explorationLevelLabel, .operatorsLabel, .weaponsLabel, .archivesLabel]
     /// Values drawn on the card (a change re-renders it and plays vChg).
-    static let shown: [Self] = [.name, .tag, .playerID, .introduction, .awakeningDate, .birthday, .permissionLevel, .explorationLevel] + counters
+    static let shown: [Self] = [.name, .tag, .playerID, .introduction, .awakeningDate, .birthday, .permissionLevel, .explorationLevel]
+        + counters + labels
+    /// Where a label keeps its custom name.
+    var labelKey: WritableKeyPath<UserProfile, String?>? {
+        switch self {
+        case .permissionLevelLabel: return \.permissionLevelLabel
+        case .explorationLevelLabel: return \.explorationLevelLabel
+        case .operatorsLabel: return \.operatorsLabel
+        case .weaponsLabel: return \.weaponsLabel
+        case .archivesLabel: return \.archivesLabel
+        default: return nil
+        }
+    }
+    /// The label naming a level or counter value.
+    var label: Self? {
+        switch self {
+        case .permissionLevel: return .permissionLevelLabel
+        case .explorationLevel: return .explorationLevelLabel
+        case .operatorsCount: return .operatorsLabel
+        case .weaponsCount: return .weaponsLabel
+        case .archivesCount: return .archivesLabel
+        default: return nil
+        }
+    }
 }
 
 /// Personal ID (spec §3.20): the in-game 个人名片 card. The chosen background
@@ -127,6 +154,14 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
     static let levelYs: [CGFloat] = [180, 220], countersY: CGFloat = 268, regionY: CGFloat = 336
     static let readoutFrames = [CGRect(x: 22, y: 352, width: 300, height: 28), CGRect(x: 22, y: 384, width: 300, height: 28)]
     static let introFrame = CGRect(x: 376, y: 196, width: 182, height: 112)
+    /// The label boxes, in a level bar and in a counter. A custom label
+    /// (GitHub #29) must fit its box in the label's own style.
+    static let levelLabelFrame = CGRect(x: 44, y: 10, width: 180, height: 14)
+    /// A counter's value line, with its label 3 below it.
+    static let counterValueFrame = CGRect(x: 9, y: 6, width: 78, height: Style.counterValue.size * Style.counterValue.lineHeight)
+    static let counterLabelFrame = CGRect(x: 17, y: counterValueFrame.maxY + 3, width: 70, height: 11)
+    /// The padding of an editable around its text (the UID and the labels).
+    static let editableInset: CGFloat = 4
 
     private var resolvedAccent: NSColor { displayed.resolvedAccent(fallback: hudAccent) }
     private var accent: CGColor { resolvedAccent.usingColorSpace(.sRGB)?.cgColor ?? HUDColor.yellow }
@@ -478,10 +513,11 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
         }
         let uid = editable(.playerID, in: main, controls: &controls)
         let value = HUDTextLayer(displayed.displayedUID, style: Style.uid)
-        let width = ceil(value.preferredWidth)
+        let width = ceil(value.preferredWidth), inset = Self.editableInset
         HUDMotion.perform {
-            value.lineFrame = CGRect(x: 4, y: 4, width: width + 1, height: 13)
-            uid.setFrame(CGRect(x: 138 + prefixWidth - 4, y: 122, width: width + 8, height: 21), content: [value])
+            value.lineFrame = CGRect(x: inset, y: inset, width: width + 1, height: prefix.lineFrame.height)
+            uid.setFrame(CGRect(x: prefix.lineFrame.minX + prefixWidth, y: prefix.lineFrame.minY, width: width, height: prefix.lineFrame.height)
+                .insetBy(dx: -inset, dy: -inset), content: [value])
         }
         refs.uid = uid.layer
     }
@@ -500,15 +536,13 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
         for (field, y, kind) in [(PersonalProfileField.permissionLevel, Self.levelYs[0], HUDProfileLevelArtwork.Kind.authority),
                                  (.explorationLevel, Self.levelYs[1], .exploration)] {
             let bar = HUDLayer.plain("profile.level")
-            let label = HUDTextLayer(field.title, style: Style.levelLabel)
             HUDMotion.perform {
                 bar.frame = CGRect(x: 22, y: y, width: 300, height: 34); bar.backgroundColor = HUDColor.black(0.56)
                 bar.addSublayer(HUDProfileLevelArtwork.makeLayer(kind, frame: CGRect(x: 8, y: 5, width: 26, height: 24),
                                                                  color: .white, contentsScale: env.renderScale))
-                label.lineFrame = CGRect(x: 44, y: 10, width: 180, height: 14)
-                bar.addSublayer(label)
                 main.addSublayer(bar)
             }
+            if let label = field.label { labelEditable(label, at: bar.frame.origin, in: main, controls: &controls) }
             let value = editable(field, in: main, controls: &controls)
             let text = HUDTextLayer(Self.value(field, in: p), style: Style.levelValue, alignment: .right)
             let width = ceil(text.preferredWidth) + 8
@@ -520,15 +554,15 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
         for (index, field) in PersonalProfileField.counters.enumerated() {
             let counter = editable(field, in: main, controls: &controls)
             let value = HUDTextLayer(Self.value(field, in: p), style: Style.counterValue)
-            let label = HUDTextLayer(field.title, style: Style.counterLabel)
             let bullet = HUDLayer.plain("profile.counter.bullet")
             HUDMotion.perform {
-                value.lineFrame = CGRect(x: 9, y: 6, width: 78, height: 27 * 1.05)
-                bullet.frame = CGRect(x: 9, y: 6 + 27 * 1.05 + 3 + 4, width: 3, height: 3)
-                label.lineFrame = CGRect(x: 17, y: 6 + 27 * 1.05 + 3, width: 70, height: 11)
-                counter.setFrame(CGRect(x: 22 + CGFloat(index) * 102, y: Self.countersY, width: 96, height: 58), content: [value, bullet, label])
+                value.lineFrame = Self.counterValueFrame
+                bullet.frame = CGRect(x: 9, y: Self.counterLabelFrame.minY + 4, width: 3, height: 3)
+                counter.setFrame(CGRect(x: 22 + CGFloat(index) * 102, y: Self.countersY, width: 96, height: 58), content: [value, bullet])
                 counter.layer.backgroundColor = HUDColor.rgb(0x030303, 0.32)
             }
+            // The label edits on its own, over the counter.
+            let label = field.label.flatMap { labelEditable($0, at: counter.layer.frame.origin, in: main, controls: &controls) }
             accentBinders.append { [weak value, weak label, weak bullet] color in
                 value?.color = color; label?.color = color.copy(alpha: 0.9) ?? color; bullet?.backgroundColor = color.copy(alpha: 0.9)
             }
@@ -543,6 +577,25 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
         HUDMotion.perform { [region, hours.layer, best.layer].forEach(main.addSublayer) }
         hours.set(formattedHours); best.set(formattedBest)
         refs.hours = hours; refs.best = best
+    }
+
+    /// A renameable label (GitHub #29): its text in its box (placed in the
+    /// level bar or counter at `origin`), inside an editable that opens the
+    /// same inline editor as the values.
+    @discardableResult
+    private func labelEditable(_ field: PersonalProfileField, at origin: CGPoint, in main: CALayer,
+                               controls: inout [HUDControl]) -> HUDTextLayer? {
+        guard let box = Self.labelBox(field) else { return nil }
+        let control = editable(field, in: main, controls: &controls)
+        let shown = Self.value(field, in: displayed)
+        let text = HUDTextLayer(shown, style: box.style)
+        let inset = Self.editableInset
+        HUDMotion.perform {
+            text.lineFrame = CGRect(x: inset, y: inset, width: box.frame.width, height: box.frame.height)
+            control.setFrame(box.frame.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -inset, dy: -inset), content: [text])
+        }
+        control.label = L10n.text("Rename label", "重命名标签") + ", " + shown
+        return text
     }
 
     private func buildIntroduction(in main: CALayer, controls: inout [HUDControl]) {
@@ -624,7 +677,7 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
     }
 
     private func editable(_ field: PersonalProfileField, in main: CALayer, controls: inout [HUDControl]) -> ProfileEditable {
-        let control = ProfileEditable(id: "profile:" + field.rawValue, label: field.title + ": " + Self.value(field, in: displayed), env: env)
+        let control = ProfileEditable(id: "profile:" + field.rawValue, label: shownTitle(field) + ": " + Self.value(field, in: displayed), env: env)
         control.isEnabled = canEdit(field) && !isTextHidden
         control.onActivate = { [weak self] in self?.beginEdit(field) }
         HUDMotion.perform { main.addSublayer(control.layer) }
@@ -748,28 +801,41 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
         endEditing(commit: true); closePopups()
         let rect = anchor.layer.frame
         let wide = field == .name || field == .tag, intro = field == .introduction
-        let size = CGSize(width: max(rect.width, wide ? 220 : 60), height: rect.height)
+        var size = CGSize(width: max(rect.width, wide ? 220 : 60), height: rect.height), origin = rect.origin
         var options = HUDDesignTextField.Options()
         options.multiline = intro
         options.maximumLength = field.textLimit
         options.selectsAllOnBegin = true
+        let ink = HUDColor.rgb(0xF5F5F5)
         options.style = HUDTextStyle(size: intro ? 13 : min(22, max(12, rect.height * 0.55)), weight: .bold,
-                                     color: HUDColor.rgb(0xF5F5F5), lineHeight: intro ? 1.5 : 1)
+                                     color: ink, lineHeight: intro ? 1.5 : 1)
         options.inset = CGSize(width: 8, height: intro ? 6 : 0)
+        if let box = Self.labelBox(field) {
+            // A label edits in its own style over its whole box, with its text
+            // where the label's is, so text fits the editor exactly when
+            // isValid accepts it.
+            options.style = box.style.colored(ink)
+            size.width = HUDProjectedTextEditor.singleLineWidth(fitting: box.frame.width) + options.inset.width * 2
+            origin.x = rect.minX + Self.editableInset - options.inset.width - HUDProjectedTextEditor.singleLineInset
+        }
         options.accent = accent; options.background = HUDColor.rgb(0x212121)
         options.alignment = field.isNumeric ? .right : .left
         let initial = field == .tag ? displayed.tag : Self.value(field, in: displayed)
-        let editor = HUDDesignTextField(id: "edit:" + field.rawValue, label: field.title, text: initial, size: size,
+        let editor = HUDDesignTextField(id: "edit:" + field.rawValue, label: shownTitle(field), text: initial, size: size,
                                         options: options, env: env)
         HUDMotion.perform {
-            editor.layer.frame = CGRect(origin: rect.origin, size: size)
+            editor.layer.frame = CGRect(origin: origin, size: size)
             editor.layer.zPosition = HUDLayerOrder.menu
             editor.layer.opacity = 0
             card.addSublayer(editor.layer)
         }
         env.applyScale(to: editor.layer)
         HUDMotion.animate(editor.layer, "opacity", to: Float(1), duration: 0.14, timing: HUDEasing.easeOut, env: env)
-        editor.onChange = { [weak editor] text in editor?.setInvalid(!Self.isValid(field, text)) }
+        // Raw IME composition is wider than its converted text: check once it is committed.
+        editor.onChange = { [weak editor] text in
+            guard let editor, !editor.isComposing else { return }
+            editor.setInvalid(!Self.isValid(field, text))
+        }
         editor.onCommit = { [weak self] text in self?.finishEdit(field, text) }
         editor.onCancel = { [weak self] in self?.finishEdit(field, nil) }
         editing = (field, editor)
@@ -809,7 +875,27 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
         case .permissionLevel: return number(1...60)
         case .explorationLevel: return number(1...7)
         case .operatorsCount, .weaponsCount, .archivesCount: return number(0...99_999)
+        case .permissionLevelLabel, .explorationLevelLabel, .operatorsLabel, .weaponsLabel, .archivesLabel:
+            // Empty brings back the default name. Otherwise the text must fit
+            // the label's box in its own style, so the limit is the same for
+            // Latin, Chinese, Japanese and Korean text.
+            guard let box = labelBox(field) else { return false }
+            return value.rangeOfCharacter(from: .controlCharacters) == nil && HUDText.width(value, box.style) <= box.frame.width
         default: return false
+        }
+    }
+
+    /// A value's name as the card shows it: its custom label, if renamed.
+    private func shownTitle(_ field: PersonalProfileField) -> String {
+        field.label.map { Self.value($0, in: displayed) } ?? field.title
+    }
+
+    /// A label's box (in its level bar or counter) and its own text style.
+    private static func labelBox(_ field: PersonalProfileField) -> (frame: CGRect, style: HUDTextStyle)? {
+        switch field {
+        case .permissionLevelLabel, .explorationLevelLabel: return (levelLabelFrame, Style.levelLabel)
+        case .operatorsLabel, .weaponsLabel, .archivesLabel: return (counterLabelFrame, Style.counterLabel)
+        default: return nil
         }
     }
 
@@ -834,7 +920,9 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
                 case .operatorsCount: profile.operatorsCount = Int(input) ?? profile.operatorsCount
                 case .weaponsCount: profile.weaponsCount = Int(input) ?? profile.weaponsCount
                 case .archivesCount: profile.archivesCount = Int(input) ?? profile.archivesCount
-                default: break
+                default:
+                    // Typing the default name keeps the label following the app language.
+                    if let key = field.labelKey { profile[keyPath: key] = input == field.title ? nil : input }
                 }
             }
         } catch { showError(error.localizedDescription) }
@@ -873,6 +961,8 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
         case .operatorsCount: return String(value.operatorsCount)
         case .weaponsCount: return String(value.weaponsCount)
         case .archivesCount: return String(value.archivesCount)
+        case .permissionLevelLabel, .explorationLevelLabel, .operatorsLabel, .weaponsLabel, .archivesLabel:
+            return field.labelKey.flatMap { value[keyPath: $0] } ?? field.title
         default: return String(format: "%.2f", geometryValue(field, in: value))
         }
     }
