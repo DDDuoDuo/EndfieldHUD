@@ -26,10 +26,19 @@ namespace {
 namespace gpu=native;namespace mod=modules;namespace data=ehud::data;
 using Matrix=core::Matrix4;using Json=data::Json;
 void need(bool value,const char*why){if(!value)throw std::runtime_error(why);}
+// The thread's one activated TSF manager. While no editor holds TSF focus,
+// the HUD window's focus is an empty document, so no input method takes the
+// HUD's keys: Q/E and the other module keys arrive as themselves (not
+// VK_PROCESSKEY) and no composition starts, as on the Mac, where SystemHUDView
+// is not a text input client. Editors SetFocus their own document while they
+// edit, return to the previous focus on blur and focus it again when the
+// window is activated (NativeDesignTextFields/NativeArchiveBodyEditor
+// setFocused, NotesPreview::focus)
 struct TextManager {
-    Microsoft::WRL::ComPtr<ITfThreadMgr> manager;TfClientId client{TF_CLIENTID_NULL};bool active{};
-    void start(){need(SUCCEEDED(CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&manager))),"Create shared preview text manager");need(SUCCEEDED(manager->Activate(&client)),"Activate shared preview text manager");active=true;}
-    ~TextManager(){if(active)manager->Deactivate();}
+    Microsoft::WRL::ComPtr<ITfThreadMgr> manager;Microsoft::WRL::ComPtr<ITfDocumentMgr> idle,previous;TfClientId client{TF_CLIENTID_NULL};HWND window{};bool active{},associated{};
+    void start(HWND hwnd){need(SUCCEEDED(CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&manager))),"Create shared preview text manager");need(SUCCEEDED(manager->Activate(&client)),"Activate shared preview text manager");active=true;
+        need(SUCCEEDED(manager->CreateDocumentMgr(&idle)),"Create the HUD window's idle text document");need(SUCCEEDED(manager->AssociateFocus(hwnd,idle.Get(),&previous)),"Keep input methods off the HUD window's keys");window=hwnd;associated=true;}
+    ~TextManager(){if(associated){Microsoft::WRL::ComPtr<ITfDocumentMgr>ours;(void)manager->AssociateFocus(window,previous.Get(),&ours);}if(active)manager->Deactivate();}
 };
 // Owner status texts. Source pairs render through the shared catalog in all
 // five languages; Windows-only conditions (no source text) carry their own.
@@ -158,7 +167,7 @@ struct NotesPreview::Impl {
             ledger([root=dataRoot,note=std::string(id)]{(void)mod::notesMediaRemoved(root,note);});
             if(image&&std::none_of(store->notes().begin(),store->notes().end(),[&](const data::Note&n){return n.imageName==image;}))gpu::removeNotesManagedImage(dataRoot,*image);}});
         state->setWorkspaceBounds({0,0,1280,800},{core::Point{540,280}});
-        if(tsf)manager.start();gpu::NativeNotesWorkspaceOptions wo;wo.raster.pixelsPerPoint=2;wo.raster.paddingPoints=1;
+        if(tsf)manager.start(hwnd);gpu::NativeNotesWorkspaceOptions wo;wo.raster.pixelsPerPoint=2;wo.raster.paddingPoints=1;
         wo.legacyImagePath=[root](std::string_view name){return managedImagePath(root,name);};
         // NotesCanvas.onAction: the Event Log, and the centre's creation toasts.
         wo.noteAction=[this](std::string_view action){if(actionSink)actionSink(action);if(centre){centreClock(currentTime);centre->workspaceDidAct(action);}};wo.activatedTextManager=manager.manager.Get();wo.textClient=manager.client;wo.mediaBroker=sharedMedia.broker;wo.mediaClient=sharedMedia.client;
