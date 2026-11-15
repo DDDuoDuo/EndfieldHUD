@@ -23,12 +23,13 @@ std::string toWebView2(std::string text) {
     for(auto at=text.find(prefix);at!=std::string::npos;at=text.find(prefix,at)) {
         const auto nameStart=at+prefix.size();const auto call=text.find(".postMessage(",nameStart);
         const auto name=text.substr(nameStart,call-nameStart);const auto open=call+13;
-        int depth=0;std::size_t close=open;
-        for(;close<text.size();++close) {if(text[close]=='{') ++depth;else if(text[close]=='}') {if(--depth==0) break;}}
-        const auto payload=text.substr(open,close-open+1);
-        check(text[close+1]==')',"Mac post call closes after its object payload");
+        // The payload is an object literal or an expression (message, session(value)): up to the call's own ')'.
+        int depth=1;std::size_t close=open;
+        for(;close<text.size();++close) {const char c=text[close];if(c=='('||c=='{'||c=='[') ++depth;else if((c==')'||c=='}'||c==']')&&--depth==0) break;}
+        check(close<text.size()&&text[close]==')',"Mac post call closes after its payload");
+        const auto payload=text.substr(open,close-open);
         const auto replacement="window.chrome.webview.postMessage({channel:'"+name+"',body:"+payload+"})";
-        text.replace(at,close+2-at,replacement);at+=replacement.size();
+        text.replace(at,close+1-at,replacement);at+=replacement.size();
     }
     return text;
 }
@@ -52,7 +53,7 @@ void policy(const Json& d) {
         const auto s=p::decodeSession(body,row["nonce"].string(),region(row["region"]),row["mainFrame"].boolean(),h::parseURL(row["frame"].string()),h::parseURL(row["page"].string()));
         const auto& e=row["session"];const auto label="Session message validation matches Mac: "+row["body"].string()+" "+row["frame"].string()+" "+row["page"].string();
         check(s.has_value()==!e.isNull(),label);
-        if(s) check(s->cred==e["cred"].string()&&s->signingToken==std::optional<std::string>(e["signingToken"].string())&&s->deviceID==std::optional<std::string>(e["deviceID"].string())&&h::regionName(s->region)==e["region"].string(),label);
+        if(s) check(s->cred==e["cred"].string()&&s->signingToken==std::optional<std::string>(e["signingToken"].string())&&s->deviceID==(e["deviceID"].isNull()?std::nullopt:std::optional<std::string>(e["deviceID"].string()))&&h::regionName(s->region)==e["region"].string(),label);
         const auto legacy=p::decodeCredential(body,row["nonce"].string(),region(row["region"]),row["mainFrame"].boolean(),h::parseURL(row["frame"].string()),h::parseURL(row["page"].string()));
         check(legacy==(row["legacy"].isNull()?std::nullopt:std::optional<std::string>(row["legacy"].string())),"Legacy credential decoder matches Mac");
     }
@@ -83,7 +84,7 @@ void session() {
     check(rejected,"A session requires a nonce");
     h::LoginSession s(h::Region::mainland,nonce);
     check(s.presenting()&&!s.consented()&&!s.nextDeadline(),"Consent screen first: no browser, deadline or timer before explicit consent");
-    check(!s.allowNavigation("https://www.skland.com/",true,false)&&!s.credentialMessage(Json::Object{},true,"https://www.skland.com","https://www.skland.com/"),"Nothing is accepted before consent");
+    check(!s.allowNavigation("https://www.skland.com/",true,false)&&!s.credentialMessage(Json::Object{},true,"https://www.skland.com","https://www.skland.com/",140),"Nothing is accepted before consent");
     check(s.consent(100)&&!s.consent(101)&&s.nextDeadline()==100+h::LoginSession::sessionExpiry,"Consent arms only the 900 s session expiry");
     s.pageStarted(100);check(s.nextDeadline()==125&&s.statusText(endfield::core::Language::english)=="Loading…","Loading arms the 25 s page deadline");
     check(!s.deadline(124.9)&&s.status()=="loading","Early deadline wake changes nothing");
@@ -96,17 +97,30 @@ void session() {
     check(s.allowPopup("about:blank","https://www.skland.com/")&&s.allowPopup("https://user.hypergryph.com/x","https://user.hypergryph.com/")&&!s.allowPopup("about:blank","https://www.skland.com/")&&s.popupCount()==2,"At most two official popups");
     s.popupClosed();check(s.popupCount()==1&&!s.allowPopup("about:blank","https://evil.example/"),"Popups require a trusted official source");
     const Json good=Json::Object{{"nonce",nonce},{"cred","SYNTHETIC-CRED"},{"signingToken","synthetic-token"},{"deviceID","synthetic-device"}};
-    check(!s.credentialMessage(good,true,"https://user.hypergryph.com","https://www.skland.com/"),"Credentials only from the community origin");
-    check(!s.credentialMessage(good,false,"https://www.skland.com","https://www.skland.com/"),"Credentials only from the main frame");
-    s.stateMessage(Json::Object{{"nonce",nonce},{"event","form-requested"}},true,"https://www.skland.com","https://www.skland.com/");
-    s.stateMessage(Json::Object{{"nonce","other"},{"event","context-missing"}},true,"https://www.skland.com","https://www.skland.com/");
-    const auto result=s.credentialMessage(good,true,"https://www.skland.com","https://www.skland.com/user");
+    check(!s.credentialMessage(good,true,"https://user.hypergryph.com","https://www.skland.com/",140),"Credentials only from the community origin");
+    check(!s.credentialMessage(good,false,"https://www.skland.com","https://www.skland.com/",140),"Credentials only from the main frame");
+    s.stateMessage(Json::Object{{"nonce",nonce},{"event","form-requested"}},true,"https://www.skland.com","https://www.skland.com/",140);
+    s.stateMessage(Json::Object{{"nonce","other"},{"event","context-missing"}},true,"https://www.skland.com","https://www.skland.com/",140);
+    const auto result=s.credentialMessage(good,true,"https://www.skland.com","https://www.skland.com/user",140);
     check(result&&result->cred=="SYNTHETIC-CRED"&&result->signingToken==std::optional<std::string>("synthetic-token")&&result->region==h::Region::mainland,"Valid nonce-bound session message completes");
     const auto& tags=s.diagnostics();
     check(std::find(tags.begin(),tags.end(),"login-form-requested")!=tags.end()&&std::find(tags.begin(),tags.end(),"credential-context-missing")==tags.end(),"State messages need the nonce");
     s.finish(h::LoginSession::Outcome::completed);s.finish(h::LoginSession::Outcome::cancelled);
-    check(!s.presenting()&&s.nonce().empty()&&!s.nextDeadline()&&!s.credentialMessage(good,true,"https://www.skland.com","https://www.skland.com/"),"Finished session accepts nothing and keeps no deadline");
+    check(!s.presenting()&&s.nonce().empty()&&!s.nextDeadline()&&!s.credentialMessage(good,true,"https://www.skland.com","https://www.skland.com/",140),"Finished session accepts nothing and keeps no deadline");
     check(s.diagnostics().back()=="completed"&&std::count(s.diagnostics().begin(),s.diagnostics().end(),"cancelled")==0,"The Mac outcome tag is recorded once");
+    // Mac sessionReadGrace: 30 s after context-missing (or a rejected session) the
+    // status says the sign-in could not be read, also after a page load, until the end.
+    h::LoginSession waiting(h::Region::global,nonce);waiting.consent(0);
+    waiting.stateMessage(Json::Object{{"nonce",nonce},{"event","context-missing"}},true,"https://www.skport.com","https://www.skport.com/",10);
+    waiting.stateMessage(Json::Object{{"nonce",nonce},{"event","context-missing"}},true,"https://www.skport.com","https://www.skport.com/",20);
+    check(waiting.nextDeadline()==40&&!waiting.deadline(39.9)&&waiting.status()!="unreadable","The first context-missing arms one 30 s grace");
+    check(!waiting.deadline(40)&&waiting.statusText(endfield::core::Language::english)=="Signed in, but EndfieldHUD could not read the sign-in. Please report this on GitHub"&&waiting.nextDeadline()==900,"Past the grace the window says it could not read the sign-in and keeps waiting");
+    waiting.pageFinished(true,"www.skport.com");check(waiting.status()=="unreadable","A page load keeps the message");
+    const Json globalSession=Json::Object{{"nonce",nonce},{"cred","SYNTHETIC-CRED"},{"signingToken","synthetic-token"}};
+    const auto late=waiting.credentialMessage(globalSession,true,"https://www.skport.com","https://www.skport.com/",50);
+    check(late&&!late->deviceID,"A late SKPORT session (no device ID) still finishes");
+    h::LoginSession refused(h::Region::global,nonce);refused.consent(0);
+    check(!refused.credentialMessage(good,true,"https://www.skport.com","https://www.skport.com/",5)&&refused.nextDeadline()==35,"A rejected session arms the grace too (SKPORT never sends a device ID)");
     h::LoginSession expiring(h::Region::global,nonce);expiring.consent(0);
     check(expiring.deadline(899.9)==std::nullopt&&expiring.deadline(900)==h::LoginFailure::expired,"Session expires after 900 s");
     expiring.finish(h::LoginSession::Outcome::expired);check(expiring.diagnostics().back()=="expired","Expiry records the expired tag");

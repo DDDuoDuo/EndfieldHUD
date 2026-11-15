@@ -700,7 +700,7 @@ private:
         session->pageFinished(true, "www.skland.com");
         std::optional<h::LoginResult> accepted;
         for (const auto& m : w.fixture.messages) {
-            auto result = session->credentialMessage(Json::parse(m.body), m.mainFrame, m.frame, m.page);
+            auto result = session->credentialMessage(Json::parse(m.body), m.mainFrame, m.frame, m.page, d.t);
             d.step.check(result.has_value() == m.session.has_value(), "Bridge messages are accepted exactly as on the Mac");
             if (result) {
                 d.step.check(result->cred == m.session->cred && result->signingToken == m.session->signingToken &&

@@ -213,7 +213,10 @@ extension HypergryphAccountReference {
             ["op": "vault", "failSave": true],
             ["op": "accept", "region": "global", "cred": "SYNTHETIC-CRED-H", "token": "synthetic-token-h", "device": "synthetic-device-h"],
             ["op": "vault", "failSave": false],
+            // Mac 1.3.2: SKPORT issues no device ID, so a global cred and token
+            // complete the login and read the bindings (refused here).
             ["op": "accept", "region": "global", "cred": "SYNTHETIC-CRED-I", "token": "synthetic-token-i"],
+            ["op": "resolve", "result": ["error": "invalidCredentials"]],
             ["op": "accept", "region": "global", "cred": "SYNTHETIC-CRED-J", "token": "synthetic-token-j", "device": "bad device"],
             ["op": "accept", "region": "global", "cred": "SYNTHETIC-CRED-K"],
             ["op": "resolve", "result": ["ok": ["cred": "SYNTHETIC-CRED-K", "signingToken": "synthetic-token-k", "deviceID": "synthetic-device-k"]]],

@@ -21,6 +21,11 @@ inline constexpr std::string_view deviceIDKey="SK_SHUMEI_DEVICE_ID_KEY";
 inline constexpr std::string_view messageName="endfieldCommunityCredential";
 inline constexpr std::string_view stateMessageName="endfieldCommunityState";
 std::string siteURL(Region);
+// HypergryphAccountLoginPolicy.requiresDeviceID: Skland stores the cred, the
+// signing token and its Shumei device object. SKPORT's site skips the Shumei
+// step, sends no dId and signs with an empty one, so it stores only the first
+// two. Every session check (scripts, decodeSession, acceptLogin) follows it
+bool requiresDeviceID(Region);
 bool acceptsCredentialOrigin(const std::optional<ParsedURL>&,Region);
 bool permitsNavigation(const std::optional<ParsedURL>&,Region,bool mainFrame);
 bool permitsPopup(const std::optional<ParsedURL>& url,const std::optional<ParsedURL>& source,Region);
@@ -46,12 +51,18 @@ enum class LoginDiagnostic {consented,pageStarted,pageLoaded,pageRetried,pageTim
 std::string loginDiagnosticTag(LoginDiagnostic,int code=0);
 
 // Browser-independent session: nonce, consent, page/popup policy, message
-// validation, retry, 25 s load deadline and 900 s expiry (as deadlines, no timer).
+// validation, retry, 25 s load deadline, 900 s expiry and the 30 s session read
+// grace (as deadlines, no timer).
 class LoginSession final {
 public:
     struct Strings {std::string title,consentTitle,consentDetail,site,continueLabel,cancelLabel,retryLabel;};
     static Strings strings(Region,core::Language,AccountWording=AccountWording::windows);
     static constexpr double loadTimeout=25,sessionExpiry=900;
+    // The page writes its signing token a moment after the cred. Past this
+    // wait after context-missing or a rejected session, the status line says
+    // the sign-in could not be read until the window closes; a late session
+    // still finishes (Mac sessionReadGrace)
+    static constexpr double sessionReadGrace=30;
     static constexpr int maximumPopups=2;
     LoginSession(Region,std::string nonce);
     Region region() const noexcept;
@@ -73,9 +84,10 @@ public:
     int popupCount() const noexcept;
     // Script messages. Returns the session result when a valid credential
     // message arrives (the caller then finishes with success).
-    std::optional<LoginResult> credentialMessage(const Json& body,bool mainFrame,const std::string& frameURI,const std::string& pageURI);
-    void stateMessage(const Json& body,bool mainFrame,const std::string& frameURI,const std::string& pageURI);
-    // Deadlines: load timeout shows the failure text; expiry finishes the session.
+    std::optional<LoginResult> credentialMessage(const Json& body,bool mainFrame,const std::string& frameURI,const std::string& pageURI,double now);
+    void stateMessage(const Json& body,bool mainFrame,const std::string& frameURI,const std::string& pageURI,double now);
+    // Deadlines: load timeout shows the failure text; the read grace shows the
+    // unreadable-session text; expiry finishes the session.
     std::optional<double> nextDeadline() const;
     std::optional<LoginFailure> deadline(double now);
     // Success/cancel/expiry teardown: records the Mac outcome tag (completed,
@@ -87,8 +99,9 @@ public:
     const std::vector<std::string>& diagnostics() const noexcept;
 private:
     Region region_;std::string nonce_;bool presenting_{true},consented_{},loading_{};
-    int popups_{};std::optional<double> loadDeadline_,expiry_;std::string status_,host_;
+    int popups_{};std::optional<double> loadDeadline_,expiry_,readGrace_;bool unreadable_{};std::string status_,host_;
     std::vector<std::string> diagnostics_;
     void diagnostic(LoginDiagnostic,int code=0);
+    void startReadGrace(double now);
 };
 }

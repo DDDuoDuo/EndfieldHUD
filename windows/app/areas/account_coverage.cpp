@@ -40,7 +40,7 @@ AccountCoverageFixture loadAccountCoverageFixture(const std::filesystem::path& p
         AccountCoverageFixture::Message m{row["body"].string(), row["frame"].string(), row["page"].string(), row["mainFrame"].boolean(), std::nullopt};
         if (row["session"].isObject()) {
             const auto& s = row["session"];
-            m.session = h::LoginResult{*h::regionNamed(s["region"].string()), s["cred"].string(), s["signingToken"].string(), s["deviceID"].string()};
+            m.session = h::LoginResult{*h::regionNamed(s["region"].string()), s["cred"].string(), s["signingToken"].string(), s["deviceID"].isNull() ? std::nullopt : std::optional<std::string>(s["deviceID"].string())};
         }
         f.messages.push_back(std::move(m));
     }

@@ -626,9 +626,9 @@ struct WebViewLoginPresenter::Impl:std::enable_shared_from_this<Impl> {
                 const auto channel=envelope["channel"].string();
                 // CoreWebView2.WebMessageReceived is raised for top-level documents only.
                 if(channel==p::messageName) {
-                    if(auto result=self->session->credentialMessage(envelope["body"],true,frame,pageURI)) {self->diag();self->requestFinish(std::move(*result),h::LoginFailure::cancelled);}
-                    else self->diag();
-                } else if(channel==p::stateMessageName) {self->session->stateMessage(envelope["body"],true,frame,pageURI);self->diag();}
+                    if(auto result=self->session->credentialMessage(envelope["body"],true,frame,pageURI,self->now())) {self->diag();self->requestFinish(std::move(*result),h::LoginFailure::cancelled);}
+                    else {self->diag();self->setStatus();}
+                } else if(channel==p::stateMessageName) {self->session->stateMessage(envelope["body"],true,frame,pageURI,self->now());self->diag();self->setStatus();}
             } catch(const std::exception&) {}
             return S_OK;}).Get(),&unused);
         webview->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>([weak,token](ICoreWebView2* sender,ICoreWebView2NewWindowRequestedEventArgs* args)->HRESULT {

@@ -15,21 +15,36 @@ std::string poster(std::string_view name,std::string_view payload,login_policy::
     if(host==login_policy::ScriptHost::macOS) return "window.webkit.messageHandlers."+std::string(name)+".postMessage("+std::string(payload)+")";
     return "window.chrome.webview.postMessage({channel:'"+std::string(name)+"',body:"+std::string(payload)+"})";
 }
-std::string sessionReader() {
+// HypergryphAccountLoginPolicy.sessionReaderScript: only the region's known
+// community keys are read (requiresDeviceID). complete() and session() give
+// the bridge and the lifecycle read one shared schema. The device read is
+// interpolated into the Mac literal unindented after its first line; the text
+// matches it byte for byte.
+std::string sessionReader(Region r,std::string_view nonce) {
     using namespace login_policy;
+    const bool device=requiresDeviceID(r);
+    const std::string deviceRead="const raw = window.localStorage.getItem('"+std::string(deviceIDKey)+"');\n"
+        "let deviceID = null;\n"
+        "if (typeof raw === 'string' && raw.length <= 16384) {\n"
+        "  try { const value = JSON.parse(raw); if (value && !Array.isArray(value) && typeof value === 'object') deviceID = value.id; } catch (_) {}\n"
+        "}";
     return "const valid = value => typeof value === 'string' && /^[\\x21-\\x7e]{1,4096}$/.test(value);\n"
         "const readSession = () => {\n"
         "  try {\n"
         "    const cred = window.localStorage.getItem('"+std::string(credentialKey)+"');\n"
         "    const signingToken = window.localStorage.getItem('"+std::string(signingTokenKey)+"');\n"
-        "    const raw = window.localStorage.getItem('"+std::string(deviceIDKey)+"');\n"
-        "    let deviceID = null;\n"
-        "    if (typeof raw === 'string' && raw.length <= 16384) {\n"
-        "      try { const value = JSON.parse(raw); if (value && !Array.isArray(value) && typeof value === 'object') deviceID = value.id; } catch (_) {}\n"
-        "    }\n"
-        "    return {cred, signingToken, deviceID};\n"
+        "    "+(device?deviceRead:std::string())+"\n"
+        "    return {cred, signingToken"+(device?", deviceID":"")+"};\n"
         "  } catch (_) { return {}; }\n"
-        "};";
+        "};\n"
+        "const complete = value => valid(value.cred) && valid(value.signingToken)"+(device?" && valid(value.deviceID)":"")+";\n"
+        "const session = value => ({nonce:'"+std::string(nonce)+"',cred:value.cred,signingToken:value.signingToken"+(device?",deviceID:value.deviceID":"")+"});";
+}
+std::string sessionKeys(Region r) {
+    using namespace login_policy;
+    std::string keys="'"+std::string(credentialKey)+"', '"+std::string(signingTokenKey)+"'";
+    if(requiresDeviceID(r)) keys+=", '"+std::string(deviceIDKey)+"'";
+    return keys;
 }
 bool validNonce(std::string_view nonce) {
     return !nonce.empty()&&nonce.size()<=64&&std::all_of(nonce.begin(),nonce.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='-';});
@@ -71,6 +86,7 @@ std::optional<ParsedURL> parseURL(std::string_view text) {
 
 namespace login_policy {
 std::string siteURL(Region r) {return origin(r)+"/";}
+bool requiresDeviceID(Region r) {return r==Region::mainland;}
 bool acceptsCredentialOrigin(const std::optional<ParsedURL>& url,Region r) {
     return url&&isHTTPS(*url)&&url->host&&lower(*url->host)==siteHost(r);
 }
@@ -104,33 +120,35 @@ std::optional<std::string> decodeCredential(const Json& body,std::string_view no
 }
 std::optional<LoginResult> decodeSession(const Json& body,std::string_view nonce,Region r,bool mainFrame,const std::optional<ParsedURL>& frame,const std::optional<ParsedURL>& page) {
     if(nonce.empty()||!mainFrame||!acceptsCredentialOrigin(frame,r)||!acceptsCredentialOrigin(page,r)||!body.isObject()) return std::nullopt;
-    const auto& o=body.object();
-    if(o.size()!=4||!body.contains("nonce")||!body.contains("cred")||!body.contains("signingToken")||!body.contains("deviceID")) return std::nullopt;
+    const bool device=requiresDeviceID(r);
+    if(body.object().size()!=(device?4u:3u)||!body.contains("nonce")||!body.contains("cred")||!body.contains("signingToken")||(device&&!body.contains("deviceID"))) return std::nullopt;
     if(!body["nonce"].isString()||body["nonce"].string()!=nonce) return std::nullopt;
-    for(const char* key:{"cred","signingToken","deviceID"}) if(!body[key].isString()||!acceptsCredential(body[key].string())) return std::nullopt;
+    for(const char* key:{"cred","signingToken"}) if(!body[key].isString()||!acceptsCredential(body[key].string())) return std::nullopt;
+    if(!device) return LoginResult{r,body["cred"].string(),body["signingToken"].string(),std::nullopt};
+    if(!body["deviceID"].isString()||!acceptsCredential(body["deviceID"].string())) return std::nullopt;
     return LoginResult{r,body["cred"].string(),body["signingToken"].string(),body["deviceID"].string()};
 }
 std::string bridgeScript(Region r,std::string_view nonce,ScriptHost host) {
     const std::string n(nonce);
     return "(() => {\n"
         "  if (window.top !== window || location.origin !== '"+origin(r)+"') return;\n"
-        "  "+sessionReader()+"\n"
-        "  const keys = ['"+std::string(credentialKey)+"', '"+std::string(signingTokenKey)+"', '"+std::string(deviceIDKey)+"'];\n"
+        "  "+sessionReader(r,nonce)+"\n"
+        "  const keys = ["+sessionKeys(r)+"];\n"
         "  let last = null, missingReported = false;\n"
         "  const read = () => {\n"
         "    const value = readSession();\n"
         "    if (!valid(value.cred)) return;\n"
-        "    if (!valid(value.signingToken) || !valid(value.deviceID)) {\n"
+        "    if (!complete(value)) {\n"
         "      if (!missingReported) {\n"
         "        missingReported = true;\n"
         "        "+poster(stateMessageName,"{nonce:'"+n+"',event:'context-missing'}",host)+";\n"
         "      }\n"
         "      return;\n"
         "    }\n"
-        "    const signature = JSON.stringify([value.cred, value.signingToken, value.deviceID]);\n"
+        "    const message = session(value), signature = JSON.stringify(message);\n"
         "    if (last === signature) return;\n"
         "    last = signature;\n"
-        "    "+poster(messageName,"{nonce:'"+n+"',cred:value.cred,signingToken:value.signingToken,deviceID:value.deviceID}",host)+";\n"
+        "    "+poster(messageName,"message",host)+";\n"
         "  };\n"
         "  const original = Storage.prototype.setItem;\n"
         "  Storage.prototype.setItem = function(name, value) {\n"
@@ -149,13 +167,11 @@ std::string bridgeScript(Region r,std::string_view nonce,ScriptHost host) {
         "})();";
 }
 std::string credentialReadScript(Region r,std::string_view nonce,ScriptHost host) {
-    const std::string n(nonce);
     return "(() => {\n"
         "  if (window.top !== window || location.origin !== '"+origin(r)+"') return;\n"
-        "  "+sessionReader()+"\n"
+        "  "+sessionReader(r,nonce)+"\n"
         "  const value = readSession();\n"
-        "  if (valid(value.cred) && valid(value.signingToken) && valid(value.deviceID))\n"
-        "    "+poster(messageName,"{nonce:'"+n+"',cred:value.cred,signingToken:value.signingToken,deviceID:value.deviceID}",host)+";\n"
+        "  if (complete(value)) "+poster(messageName,"session(value)",host)+";\n"
         "})();";
 }
 std::string directLoginScript(Region r,std::string_view nonce,ScriptHost host) {
@@ -244,7 +260,7 @@ void LoginSession::pageStarted(double now) {
 void LoginSession::pageFinished(bool mainView,const std::string& host) {
     if(!presenting_||!consented_) return;
     diagnostic(LoginDiagnostic::pageLoaded);
-    if(mainView) {loading_=false;loadDeadline_.reset();status_="host";host_=host.empty()?siteHost(region_):host;}
+    if(mainView) {loading_=false;loadDeadline_.reset();status_=unreadable_?"unreadable":"host";host_=host.empty()?siteHost(region_):host;}
 }
 void LoginSession::pageFailed(int code,bool cancelled) {
     if(!presenting_||!consented_||cancelled) return;
@@ -274,25 +290,30 @@ bool LoginSession::allowPopup(const std::string& uri,const std::string& source) 
 }
 void LoginSession::popupClosed() {if(popups_>0) {--popups_;diagnostic(LoginDiagnostic::popupClosed);}}
 int LoginSession::popupCount() const noexcept {return popups_;}
-std::optional<LoginResult> LoginSession::credentialMessage(const Json& body,bool mainFrame,const std::string& frame,const std::string& page) {
+void LoginSession::startReadGrace(double now) {
+    if(readGrace_||unreadable_) return;
+    readGrace_=now+sessionReadGrace;
+}
+std::optional<LoginResult> LoginSession::credentialMessage(const Json& body,bool mainFrame,const std::string& frame,const std::string& page,double now) {
     if(!presenting_||!consented_) return std::nullopt;
     auto session=login_policy::decodeSession(body,nonce_,region_,mainFrame,parseURL(frame),parseURL(page));
-    if(!session) {diagnostic(LoginDiagnostic::credentialRejected);return std::nullopt;}
+    if(!session) {diagnostic(LoginDiagnostic::credentialRejected);startReadGrace(now);return std::nullopt;}
     diagnostic(LoginDiagnostic::credentialAccepted);return session;
 }
-void LoginSession::stateMessage(const Json& body,bool mainFrame,const std::string& frame,const std::string& page) {
+void LoginSession::stateMessage(const Json& body,bool mainFrame,const std::string& frame,const std::string& page,double now) {
     if(!presenting_||!consented_||!mainFrame||!login_policy::acceptsCredentialOrigin(parseURL(frame),region_)||
        !login_policy::acceptsCredentialOrigin(parseURL(page),region_)||!body.isObject()||body.object().size()!=2||
        !body["nonce"].isString()||body["nonce"].string()!=nonce_||!body["event"].isString()) return;
     const auto event=body["event"].string();
     if(event=="form-requested") diagnostic(LoginDiagnostic::loginFormRequested);
     else if(event=="form-unavailable") diagnostic(LoginDiagnostic::loginFormUnavailable);
-    else if(event=="context-missing") diagnostic(LoginDiagnostic::credentialContextMissing);
+    else if(event=="context-missing") {diagnostic(LoginDiagnostic::credentialContextMissing);startReadGrace(now);}
 }
 std::optional<double> LoginSession::nextDeadline() const {
     if(!presenting_) return std::nullopt;
     std::optional<double> next=expiry_;
     if(loadDeadline_&&loading_) next=next?std::min(*next,*loadDeadline_):*loadDeadline_;
+    if(readGrace_) next=next?std::min(*next,*readGrace_):*readGrace_;
     return next;
 }
 std::optional<LoginFailure> LoginSession::deadline(double now) {
@@ -302,12 +323,13 @@ std::optional<LoginFailure> LoginSession::deadline(double now) {
         loadDeadline_.reset();
         if(loading_) {diagnostic(LoginDiagnostic::pageTimeout);loading_=false;status_="failed";}
     }
+    if(readGrace_&&now>=*readGrace_) {readGrace_.reset();unreadable_=true;status_="unreadable";}
     return std::nullopt;
 }
 void LoginSession::finish(Outcome outcome) {
     if(!presenting_) return;
     diagnostic(outcome==Outcome::completed?LoginDiagnostic::completed:outcome==Outcome::expired?LoginDiagnostic::expired:LoginDiagnostic::cancelled);
-    presenting_=false;consented_=false;nonce_.clear();loadDeadline_.reset();expiry_.reset();popups_=0;
+    presenting_=false;consented_=false;nonce_.clear();loadDeadline_.reset();expiry_.reset();readGrace_.reset();unreadable_=false;popups_=0;
 }
 const std::string& LoginSession::status() const noexcept {return status_;}
 std::string LoginSession::statusText(core::Language l) const {
@@ -317,6 +339,7 @@ std::string LoginSession::statusText(core::Language l) const {
     if(status_=="host") return host_;
     if(status_=="failed") return t("The sign-in page could not load. Retry to continue","登录页面未能载入，请重试");
     if(status_=="blocked") return t("This sign-in route is not supported here. Use the official page’s email or phone sign-in, or cancel","此登录方式暂不支持，请使用官方页面的邮箱或手机号登录，或取消");
+    if(status_=="unreadable") return t("Signed in, but EndfieldHUD could not read the sign-in. Please report this on GitHub","已登录，但 EndfieldHUD 未能读取登录信息，请在 GitHub 上反馈");
     return {};
 }
 const std::vector<std::string>& LoginSession::diagnostics() const noexcept {return diagnostics_;}

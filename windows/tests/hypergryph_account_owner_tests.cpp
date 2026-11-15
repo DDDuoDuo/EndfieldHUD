@@ -483,7 +483,7 @@ void reconnectAfterImport(const std::filesystem::path& resources,const std::file
         check(session&&session->consent(clock)&&session->allowNavigation(f.site,true,false),"Consent opens the official site");
         session->pageStarted(clock);session->pageFinished(true,"www.skland.com");
         const auto& accepted=f.messages.back();
-        auto result=session->credentialMessage(Json::parse(accepted.body),accepted.mainFrame,accepted.frame,accepted.page);
+        auto result=session->credentialMessage(Json::parse(accepted.body),accepted.mainFrame,accepted.frame,accepted.page,0);
         check(result.has_value()&&login.finish(std::move(result),h::LoginFailure::cancelled),"The page's session completes the login");
         settle();
         const auto saved=vault.load(h::Region::mainland);

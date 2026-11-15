@@ -269,7 +269,10 @@ void lifecycle() {
     }
     withLogin.perform(connect);presenter.presenting=false;done=std::move(presenter.done);
     done(h::LoginResult{h::Region::global,"SYNTHETIC-G","synthetic-gt","synthetic-gd"},h::LoginFailure::cancelled);queue.pump();
-    check(withLogin.record().linked&&vault.values.count(h::Region::global),"Successful login commits the scoped credential to the vault and links the region");
+    check(!withLogin.record().linked&&!vault.values.count(h::Region::global),"A global session with a device ID is refused (SKPORT never issues one)");
+    withLogin.perform(connect);presenter.presenting=false;done=std::move(presenter.done);
+    done(h::LoginResult{h::Region::global,"SYNTHETIC-G","synthetic-gt",std::nullopt},h::LoginFailure::cancelled);queue.pump();
+    check(withLogin.record().linked&&vault.values.count(h::Region::global)&&!vault.values.at(h::Region::global).deviceID,"Successful SKPORT login (cred and token) commits the scoped credential to the vault and links the region");
     withLogin.perform(connect);check(!presenter.presenting,"Connect is ignored while the first sync is busy (Mac guard)");
     check(!api.pending.empty()&&api.pending.back().kind=="bindings","Login starts the first binding read");
     auto first=std::move(api.pending.back());api.pending.pop_back();first.resolve(Json::Object{{"ok",Json::Array{}}});queue.pump();

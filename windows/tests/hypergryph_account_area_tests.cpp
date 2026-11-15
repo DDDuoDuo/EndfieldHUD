@@ -94,7 +94,7 @@ void loginHost(const std::filesystem::path& coverage) {
     auto* session = login.session();
     check(session->consent(1) && session->allowNavigation(f.site, true, false), "Consent opens the official site");
     const auto& accepted = f.messages.back();
-    auto result = session->credentialMessage(Json::parse(accepted.body), accepted.mainFrame, accepted.frame, accepted.page);
+    auto result = session->credentialMessage(Json::parse(accepted.body), accepted.mainFrame, accepted.frame, accepted.page, 0);
     check(result && login.finish(std::move(result), h::LoginFailure::cancelled) && !login.isPresenting() && results.size() == 1,
           "Finishing disposes the session; the completion waits for the owner drain");
     queue.drain();
