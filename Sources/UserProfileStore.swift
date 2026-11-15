@@ -101,6 +101,24 @@ struct UserProfile: Codable, Equatable {
     var thumbnailOffsetX: Double = 0
     var thumbnailOffsetY: Double = 0
     var accumulatedWorkSeconds: TimeInterval = 0
+    /// Custom names of the card's five labels (GitHub #29). nil shows the
+    /// default name, which follows the app language; a custom name stays as typed.
+    var permissionLevelLabel: String?
+    var explorationLevelLabel: String?
+    var operatorsLabel: String?
+    var weaponsLabel: String?
+    var archivesLabel: String?
+    static let labelKeys: [WritableKeyPath<UserProfile, String?>] = [\.permissionLevelLabel, \.explorationLevelLabel,
+                                                                     \.operatorsLabel, \.weaponsLabel, \.archivesLabel]
+    /// A custom label as it is kept: one line without control characters,
+    /// trimmed at both ends; nothing left means the default name.
+    static func cleanLabel(_ raw: String) -> String? {
+        let visible = String(String.UnicodeScalarView(raw.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+        }))
+        let clean = visible.trimmingCharacters(in: .whitespaces)
+        return clean.isEmpty ? nil : clean
+    }
 
     init(awakeningDate: Date = Date(), uid: String = String(UInt64.random(in: 1_000_000_000...9_999_999_999))) {
         self.awakeningDate = awakeningDate
@@ -119,6 +137,7 @@ struct UserProfile: Codable, Equatable {
         case accumulatedWorkSeconds
         case gamePlayerID, playerIDOverride, hasManualAwakeningDate
         case autoName, autoAvatar
+        case permissionLevelLabel, explorationLevelLabel, operatorsLabel, weaponsLabel, archivesLabel
     }
 
     init(from decoder: Decoder) throws {
@@ -160,6 +179,12 @@ struct UserProfile: Codable, Equatable {
         // they still carry the default name; nothing is rewritten here.
         autoName = try values.decodeIfPresent(Bool.self, forKey: .autoName) ?? (name == Self.defaultName)
         autoAvatar = try values.decodeIfPresent(Bool.self, forKey: .autoAvatar) ?? true
+        // Cards saved before GitHub #29 have no custom labels: every label shows its default name.
+        permissionLevelLabel = try values.decodeIfPresent(String.self, forKey: .permissionLevelLabel)
+        explorationLevelLabel = try values.decodeIfPresent(String.self, forKey: .explorationLevelLabel)
+        operatorsLabel = try values.decodeIfPresent(String.self, forKey: .operatorsLabel)
+        weaponsLabel = try values.decodeIfPresent(String.self, forKey: .weaponsLabel)
+        archivesLabel = try values.decodeIfPresent(String.self, forKey: .archivesLabel)
     }
 
     fileprivate func normalizedEditableValues() -> UserProfile {
@@ -186,6 +211,7 @@ struct UserProfile: Codable, Equatable {
         value.thumbnailZoom = thumbnailZoom.isFinite ? min(20, max(1, thumbnailZoom)) : 1
         value.thumbnailOffsetX = thumbnailOffsetX.isFinite ? min(1, max(-1, thumbnailOffsetX)) : 0
         value.thumbnailOffsetY = thumbnailOffsetY.isFinite ? min(1, max(-1, thumbnailOffsetY)) : 0
+        for key in Self.labelKeys { value[keyPath: key] = self[keyPath: key].flatMap(Self.cleanLabel) }
         return value
     }
 
@@ -589,6 +615,9 @@ final class UserProfileStore {
               (-1...1).contains(profile.thumbnailOffsetX), (-1...1).contains(profile.thumbnailOffsetY),
               profile.operatorsCount >= 0, profile.weaponsCount >= 0, profile.archivesCount >= 0,
               profile.accumulatedWorkSeconds.isFinite, profile.accumulatedWorkSeconds >= 0 else { throw UserProfileStoreError.invalidValue }
+        guard UserProfile.labelKeys.allSatisfy({ key in profile[keyPath: key].map { UserProfile.cleanLabel($0) == $0 } ?? true }) else {
+            throw UserProfileStoreError.invalidValue
+        }
         guard profile.uid.count == 10, profile.uid.allSatisfy({ $0.isASCII && $0.isNumber }),
               profile.awakeningDate.timeIntervalSinceReferenceDate.isFinite,
               [profile.avatarFilename, profile.backgroundFilename].compactMap({ $0 }).allSatisfy(validImageName) else {
