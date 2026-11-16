@@ -155,6 +155,16 @@ extension CALayer {
         }
         return false
     }
+
+    /// `root` or one of its sublayers, however deep (hidden or not).
+    func isAttached(under root: CALayer) -> Bool {
+        var layer: CALayer? = self
+        while let current = layer {
+            if current === root { return true }
+            layer = current.superlayer
+        }
+        return false
+    }
 }
 
 /// Invisible AppKit stand-ins that give each drawn control a real accessibility

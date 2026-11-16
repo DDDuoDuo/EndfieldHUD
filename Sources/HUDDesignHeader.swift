@@ -74,33 +74,15 @@ final class HUDModuleHeader {
     func configure(crumbs path: [String], code: String, title moduleTitle: HUDModuleTitle, counter value: String,
                    showsBack: Bool, actions controls: [HUDControl] = []) {
         HUDMotion.perform {
-            crumbLayers.forEach { $0.removeFromSuperlayer() }
-            crumbLayers = []
-            var x: CGFloat = 0
-            let parts = ["// HUD"] + path.flatMap { ["/", $0] }
-            for (index, part) in parts.enumerated() {
-                let current = index == parts.count - 1 && index > 0
-                let text = HUDTextLayer(part, style: current ? HUDType.breadcrumb.colored(HUDColor.crumbCurrent) : HUDType.breadcrumb)
-                let width = text.preferredWidth
-                text.lineFrame = CGRect(x: x, y: 1.75, width: width + 1, height: 10.5)
-                crumbs.addSublayer(text); crumbLayers.append(text)
-                x += width + 6
-            }
-            crumbs.frame = CGRect(x: 0, y: 0, width: Self.width, height: 14)
+            layOutPath(path, showsBack: showsBack)
             codeText.text = code
             let codeWidth = codeText.preferredWidth
             codeText.lineFrame = CGRect(x: Self.width - 34 - 6 - codeWidth - 1, y: 1.75, width: codeWidth + 1, height: 10.5)
 
-            if showsBack, back == nil {
-                let button = HUDIconButton(id: "back", label: L10n.text("Back", "返回"), icon: .back, style: .back, env: env)
-                back = button; layer.addSublayer(button.layer)
-            } else if !showsBack, let button = back { button.layer.removeFromSuperlayer(); back = nil }
-            back?.layer.frame = CGRect(x: 0, y: 20, width: 30, height: 30)
-
             let lines = moduleTitle.lines()
             title.text = lines.title; title.language = lines.titleLanguage
             subtitle.text = lines.subtitle; subtitle.language = lines.subtitleLanguage
-            let titleX: CGFloat = showsBack ? 40 : 0
+            let titleX = Self.titleX(showsBack: showsBack)
             let titleWidth = title.preferredWidth, subtitleWidth = subtitle.preferredWidth
             // Baselines align: both line boxes share the title row's baseline.
             let titleMetrics = HUDText.metrics(HUDType.moduleTitle, language: lines.titleLanguage ?? HUDTextLanguage.tag())
@@ -117,7 +99,7 @@ final class HUDModuleHeader {
             for control in controls.reversed() {
                 let size = control.layer.bounds.size
                 right -= size.width
-                control.layer.frame = CGRect(x: right, y: 35 - size.height / 2, width: size.width, height: size.height)
+                control.layer.frame = CGRect(x: right, y: Self.actionMidY - size.height / 2, width: size.width, height: size.height)
                 actions.addSublayer(control.layer)
                 right -= 8
             }
@@ -125,6 +107,60 @@ final class HUDModuleHeader {
         }
         setCounter(value)
         env.applyScale(to: layer)
+    }
+
+    /// The actions stand centred on the title row.
+    private static let actionMidY: CGFloat = 35
+
+    /// The breadcrumb path and Back in place, for a level that changes
+    /// without a new page (the Map module's countries and assignments): the
+    /// title moves aside for Back; the code, the counter and the actions stay.
+    func setPath(_ path: [String], showsBack: Bool) {
+        HUDMotion.perform {
+            layOutPath(path, showsBack: showsBack)
+            titleGroup.frame.origin.x = Self.titleX(showsBack: showsBack)
+        }
+        env.applyScale(to: crumbs)
+        if let back { env.applyScale(to: back.layer) }
+    }
+
+    private static func titleX(showsBack: Bool) -> CGFloat { showsBack ? 40 : 0 }
+
+    /// The breadcrumb texts and the back button (inside a `HUDMotion.perform`).
+    /// The crumb layers are kept: each takes its part's text and style in
+    /// place (redrawn only when they changed), and only the tail grows or
+    /// shrinks, so a level change redraws just the crumbs that changed.
+    private func layOutPath(_ path: [String], showsBack: Bool) {
+        var x: CGFloat = 0
+        let parts = ["// HUD"] + path.flatMap { ["/", $0] }, language = HUDTextLanguage.tag()
+        for (index, part) in parts.enumerated() {
+            let current = index == parts.count - 1 && index > 0
+            let style = current ? HUDType.breadcrumb.colored(HUDColor.crumbCurrent) : HUDType.breadcrumb
+            let text: HUDTextLayer, width: CGFloat
+            if index < crumbLayers.count {
+                text = crumbLayers[index]
+                // A crumb whose text, style and language are unchanged keeps its measured width.
+                let unchanged = text.text == part && text.textStyle == style && text.renderedLanguage == language
+                text.text = part; text.textStyle = style
+                // A kept crumb drawn in another language (the same text, another script's fonts) is drawn again.
+                if !text.renderedLanguage.isEmpty, text.renderedLanguage != language { text.setNeedsDisplay() }
+                width = unchanged ? text.lineFrame.width - 1 : text.preferredWidth
+            } else {
+                text = HUDTextLayer(part, style: style)
+                crumbs.addSublayer(text); crumbLayers.append(text)
+                width = text.preferredWidth
+            }
+            text.lineFrame = CGRect(x: x, y: 1.75, width: width + 1, height: 10.5)
+            x += width + 6
+        }
+        crumbLayers[parts.count...].forEach { $0.removeFromSuperlayer() }
+        crumbLayers.removeSubrange(parts.count...)
+        crumbs.frame = CGRect(x: 0, y: 0, width: Self.width, height: 14)
+        if showsBack, back == nil {
+            let button = HUDIconButton(id: "back", label: L10n.text("Back", "返回"), icon: .back, style: .back, env: env)
+            back = button; layer.addSublayer(button.layer)
+        } else if !showsBack, let button = back { button.layer.removeFromSuperlayer(); back = nil }
+        back?.layer.frame = CGRect(x: 0, y: 20, width: 30, height: 30)
     }
 
     /// Recolours the header after a theme colour or Theme change (the

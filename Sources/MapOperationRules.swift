@@ -15,6 +15,9 @@ enum MapOperationRules {
     /// Text limits count Unicode scalars, so the largest legal file stays bounded.
     static let maximumTitleLength = 60
     static let maximumItemLength = 80
+    /// An operation's stars (`MapOperationAssignments.stars`): a third of its
+    /// checklist, two thirds, cleared, and cleared by the deadline.
+    static let starCount = 4
     /// Survey points for the first full clear of an assignment.
     static let onTimeAward = 2
     static let lateAward = 1
@@ -48,6 +51,8 @@ enum MapOperationRules {
     static let focusPresets: [TimeInterval] = [15 * 60, 25 * 60, 50 * 60]
     /// The focus length of a new operation: the middle preset.
     static let defaultFocus: TimeInterval = focusPresets[1]
+    /// A new assignment's deadline: this many days after today (the demo's `newAssignment`).
+    static let defaultDeadlineDays = 7
     /// Edits within this window are saved together.
     static let saveMergeWindow: TimeInterval = 0.3
 
@@ -69,12 +74,11 @@ enum MapOperationRules {
 
 /// Map & Operation sizes, defined once. Content-box points unless stated.
 enum MapOperationMetric {
-    /// The country view fits a sector into this share of the centre backdrop
-    /// (`HUDCentreBackdrop`; the demo's 430 x 380 of its 850 disc).
-    static let countryViewFitShare = CGSize(width: 430.0 / 850, height: 380.0 / 850)
+    /// The country view fits a sector into `CountryView.fitArea` of the
+    /// centre backdrop (`HUDCentreBackdrop`), in box px.
     static var countryViewFit: CGSize {
-        CGSize(width: countryViewFitShare.width * HUDCentreBackdrop.frame.width,
-               height: countryViewFitShare.height * HUDCentreBackdrop.frame.height)
+        let area = CountryView.fitArea
+        return CGSize(width: area.width * demoScale, height: area.height * demoScale)
     }
     /// World units added around the sector before it is fitted.
     static let countryViewMargin: CGFloat = 24
@@ -185,6 +189,16 @@ extension MapOperationMetric {
         static let cityEmblemSize: CGFloat = 32
         static let lockedEmblemOpacity: Float = 0.78
         static let emblemNameGap: CGFloat = -2
+        /// On the wider map the names (with their shadows) and the emblems
+        /// above are drawn larger than the demo's sizes above (the owner's
+        /// decision, 2026-11-14): up to `growth` times in `growthStep`s as far
+        /// as the neighbouring labels leave room `growthClearance` apart (demo
+        /// px; labels closer than that at the demo's size may grow until they
+        /// touch); crowded labels grow less, and those that overlap at the
+        /// demo's size keep it. The tag and status chips keep their heights.
+        static let growth: CGFloat = 1.4
+        static let growthStep: CGFloat = 0.05
+        static let growthClearance: CGFloat = 2
         /// Inside the emblem's box (shares of its side, the demo's baked 225 px
         /// canvas): the white emblem's frame, and the origin of its black
         /// silhouette of the same size, the hard shadow down-left.
@@ -376,8 +390,18 @@ extension MapOperationMetric {
         static let leaveZoom: CGFloat = 0.8
         /// Each operation spot of the country's assignments joins the framed box with this margin.
         static let spotMargin: CGFloat = 10
-        /// The framed box's centre moves this many demo px down at the landing zoom.
-        static let framingDrop: CGFloat = 10
+        /// The framed box is fitted into this part of the disc (demo px): the
+        /// demo's `enterNation` box, `fitWidth` wide from `fitLeft` (right of
+        /// centre beside the assignment list) and from `fitTop`, but ending
+        /// `fitGap` above the LOCATION block's top, so the sector, its pins
+        /// and their plates stay clear of the block.
+        static let fitLeft: CGFloat = 305
+        static let fitWidth: CGFloat = 430
+        static let fitTop: CGFloat = 225
+        static let fitGap: CGFloat = 12
+        static var fitArea: CGRect {
+            CGRect(x: fitLeft, y: fitTop, width: fitWidth, height: Location.top - fitGap - fitTop)
+        }
         /// The mist's clearing: computed over the enlarged sector's box with
         /// `mistBoxMargin` and `mistClearing` enlarged cell radii around it; each
         /// cell clears a hexagon of `mistClearing` cell radii, enlarged with the
@@ -417,6 +441,232 @@ extension MapOperationMetric {
         static let pinHoverScale: CGFloat = 1.28
         static let pinLabelNudge: CGFloat = 5
         static let pinHoverDepth: CGFloat = 1
+        /// A panel opened in the assignment level frames the route left of it
+        /// (the demo's `frameAsg`): the operations fitted into `panelFit` demo
+        /// px within `panelZoom`, the centre moved `panelShift` demo px.
+        static let panelFit = CGSize(width: 200, height: 300)
+        static let panelZoom: ClosedRange<CGFloat> = 1.2...4.5
+        static let panelShift = CGPoint(x: 225, y: -40)
+    }
+
+    /// The assignment list on the left of the disc (demo px; the demo's
+    /// `#left` and `#cards`). The column stands at `columnX` of the disc,
+    /// `columnWidth` wide, from the header's bottom plus `HUDMetric.rowGap`
+    /// (the demo's header is taller than the app's, so the top follows the
+    /// app's header). Under its header row (the fold button, the title and
+    /// the count) and the ACTIVE / CLEARED tabs, the card window is
+    /// `windowHeight` tall: three cards and, scrolled, a fading fourth, which
+    /// ends near box y 370, clear of the Storage plate's hole (from 598)
+    /// and inside the rim. Its content is padded `windowTop` above and
+    /// `windowBottom` below; its mask fades `fadeTop` at the top and
+    /// `fadeBottom` at the bottom. Cards stand `cardInset` in from the
+    /// column's left and `cardTrailing` short of its right, `cardGap` apart,
+    /// `HUDListCard.height` tall (the app's card). The window builds its
+    /// cards as they come near: the shown ones and `buildAhead` windows
+    /// above and below; a wheel lets go of cards scrolled one window further
+    /// than that, so a long list holds about as many cards as a short one.
+    enum List {
+        static let columnX: CGFloat = 96
+        static let columnWidth: CGFloat = 236
+        static let headerHeight: CGFloat = 18
+        static let headerGap: CGFloat = 8
+        static let titleGap: CGFloat = 6
+        static let titleSize: CGFloat = 9
+        static let titleTracking: CGFloat = 0.16
+        static let countSize: CGFloat = 8.5
+        static let foldIcon: CGFloat = 9
+        static let windowHeight: CGFloat = 214
+        static let windowTop: CGFloat = 12
+        static let windowBottom: CGFloat = 18
+        static let fadeTop: CGFloat = 12
+        static let fadeBottom: CGFloat = 26
+        static let cardInset: CGFloat = 2
+        static let cardTrailing: CGFloat = 6
+        static let cardGap: CGFloat = 7
+        static let buildAhead: CGFloat = 1
+        /// One cell per operation, at most this wide (the demo's `.sg i`).
+        static let segmentCell: CGFloat = 11
+        /// A card's status strip counts at most this many days (`99+D`).
+        static let stripDayCap = 99
+        /// The selected assignment's corner marks (the demo's `.ac.sel`): this
+        /// long and wide, standing out by `selectionOutset`.
+        static let selectionMark: CGFloat = 9
+        static let selectionWidth: CGFloat = 2
+        static let selectionOutset: CGFloat = 4
+        /// The marks stand over the card's own layers.
+        static let selectionDepth: CGFloat = 1
+        /// Folding slides the cards `cardOutShift` left as they fade; they
+        /// come back in from `cardInShift` (the demo's `acOut` and `.st`).
+        static let cardOutShift: CGFloat = 26
+        static let cardInShift: CGFloat = 12
+        /// The empty list's line (`NO ASSIGNMENTS`), `emptyTop` into the window.
+        static let emptySize: CGFloat = 8.5
+        static let emptyTracking: CGFloat = 0.2
+        static let emptyTop: CGFloat = 16
+        /// While a panel is open the column fades out sliding this far left (the demo's `body.pnl #left`).
+        static let hideShift: CGFloat = 16
+    }
+
+    /// The LOCATION block at the bottom right of the disc (demo px; the
+    /// demo's `#loc`): right-aligned, its right edge `rightInset` in from the
+    /// disc's right and its top `top` down the disc: LOCATION, the emblem and
+    /// the name `lineGap` below, the stat chips and QUICK SWITCH `rowGap`
+    /// below each other. It ends near box y 476, clear of the Activity
+    /// plate's hole (from 578) and inside the rim.
+    enum Location {
+        static let rightInset: CGFloat = 92
+        static let top: CGFloat = 500
+        static let keySize: CGFloat = 8
+        static let keyTracking: CGFloat = 0.14
+        static let nameSize: CGFloat = 30
+        static let nameTracking: CGFloat = 0.04
+        static let nameShadow = CGSize(width: 0, height: 2)
+        static let nameShadowAlpha: CGFloat = 0.6
+        static let emblemSide: CGFloat = 30
+        static let emblemGap: CGFloat = 6
+        static let lineGap: CGFloat = 4
+        static let rowGap: CGFloat = 5
+        static let chipGap: CGFloat = 4
+        /// While a panel is open the block fades out sliding this far right (the demo's `body.pnl #loc`).
+        static let hideShift: CGFloat = 24
+    }
+
+    /// The side panel on the right of the disc (demo px unless noted; the
+    /// demo's `#panel`): `left` and `width` on the disc, from the header's
+    /// bottom plus `HUDMetric.rowGap`, `height` box px tall, which keeps its
+    /// bottom right corner 428 box px from the disc centre (the rim is 430)
+    /// and its bottom above the Activity plate's hole (578 at x 561). Its
+    /// background fades in over `fade` (the content's inset too) to
+    /// `backgroundAlpha`; the content keeps `inset` from the top and right.
+    enum Panel {
+        static let left: CGFloat = 438
+        static let width: CGFloat = 320
+        static let fade: CGFloat = 30
+        static let inset = CGSize(width: 8, height: 4)
+        static let height: CGFloat = 481
+        static let backgroundAlpha: (lead: CGFloat, end: CGFloat) = (0.88, 0.95)
+        /// The round close button left of the content, its glyph.
+        static let close: CGFloat = 20
+        static let closeOffset = CGPoint(x: -26, y: 2)
+        static let closeIcon: CGFloat = 8
+        /// The panel slides in from, and out to, this share of its width to the right.
+        static let slideShare: CGFloat = 1.1
+        /// The title block: ASSIGNMENT or OPERATION and the code, the title
+        /// `titleGap` below (its line `titleLineHeight` times its size), the
+        /// emblem or the stars on the right `headerGap` away.
+        static let keySize: CGFloat = 8.5
+        static let keyTracking: CGFloat = 0.12
+        static let keyGap: CGFloat = 6
+        static let codeSize: CGFloat = 20
+        static let codeTracking: CGFloat = 0.02
+        static let titleSize: CGFloat = 15
+        static let titleLineHeight: CGFloat = 1.2
+        static let titleGap: CGFloat = 5
+        static let headerEmblem: CGFloat = 34
+        static let headerGap: CGFloat = 8
+        /// The four stars (the demo's `starBadge`), each `star` in its `starBox`.
+        static let star = CGSize(width: 24, height: 28)
+        static let starGap: CGFloat = 2
+        static let starBox = CGSize(width: 52, height: 60)
+        static let starOutline = [CGPoint(x: 26, y: 2), CGPoint(x: 50, y: 16), CGPoint(x: 50, y: 44), CGPoint(x: 26, y: 58),
+                                  CGPoint(x: 2, y: 44), CGPoint(x: 2, y: 16)]
+        static let starInner = [CGPoint(x: 26, y: 12), CGPoint(x: 41, y: 21), CGPoint(x: 41, y: 39), CGPoint(x: 26, y: 48),
+                                CGPoint(x: 11, y: 39), CGPoint(x: 11, y: 21)]
+        static let starSpokes = [(CGPoint(x: 26, y: 12), CGPoint(x: 26, y: 48)), (CGPoint(x: 11, y: 21), CGPoint(x: 41, y: 39)),
+                                 (CGPoint(x: 41, y: 21), CGPoint(x: 11, y: 39))]
+        static let starRing: CGFloat = 2
+        /// The deadline bar: its label block padded `deadlineLabelPadding`, its ring.
+        static let deadlineHeight: CGFloat = 18
+        static let deadlineGap: CGFloat = 8
+        static let deadlineRing: CGFloat = 1.5
+        static let deadlineLabelPadding: CGFloat = 7
+        static let deadlineLabelSize: CGFloat = 8.5
+        static let deadlineLabelTracking: CGFloat = 0.08
+        static let deadlineValueSize: CGFloat = 9
+        /// A section line (PROGRESS, OPERATIONS, CHECKLIST, FOCUS BLOCK) and its rule.
+        static let sectionTop: CGFloat = 10
+        static let sectionGap: CGFloat = 5
+        static let sectionSize: CGFloat = 8.5
+        static let sectionTracking: CGFloat = 0.16
+        static let sectionRuleAlpha: CGFloat = 0.16
+        /// The progress percentage on the PROGRESS line and its bar below.
+        static let progressSize: CGFloat = 20
+        static let progressBar: CGFloat = 4
+        static let progressBarGap: CGFloat = 4
+        /// The operation rows (`HUDRowPlate` dense): `rowGap` apart, branch rows
+        /// `branchIndent` in with the corner line (`cornerLine`: its left and
+        /// top from the row, its width), the code at least `codeWidth` wide
+        /// and the title `codeGap` after a longer code (a branch's QL-3-1).
+        static let rowGap: CGFloat = 3
+        static let branchIndent: CGFloat = 12
+        static let cornerLine = CGRect(x: -8, y: -4, width: 7, height: 0)
+        /// The corner lines' stroke (box px), the drag's corner line too.
+        static let cornerLineWidth: CGFloat = 1
+        static let codeWidth: CGFloat = 34
+        static let codeGap: CGFloat = 7
+        static let percentSize: CGFloat = 11
+        /// The add rows (+ ADD OPERATION, the checklist's) and the lock line.
+        static let addRowHeight: CGFloat = 24
+        static let lockHeight: CGFloat = 22
+        /// The action bar's DELETE and EDIT (or CANCEL) widths; NEXT, DEPLOY or
+        /// the form's submit takes the rest.
+        static let deleteWidth: CGFloat = 74
+        static let editWidth: CGFloat = 84
+        /// The forms: a field is `fieldHeight` box px tall (the small
+        /// `HUDDropdown`'s, so fields and dropdowns line up), `fieldGap` apart,
+        /// under its label; side by side `pairGap` apart; the note under the operations.
+        static var fieldHeight: CGFloat { HUDDropdown.Size.small.height }
+        static let fieldGap: CGFloat = 7
+        static let fieldLabelSize: CGFloat = 7.5
+        static let fieldLabelTracking: CGFloat = 0.14
+        static let fieldLabelGap: CGFloat = 4
+        static let operationFieldGap: CGFloat = 3
+        static let pairGap: CGFloat = 6
+        static let noteSize: CGFloat = 8
+        static let noteLineHeight: CGFloat = 1.3
+        static let noteTracking: CGFloat = 0.04
+        static let noteLines = 3
+        /// The checklist's `HUDTaskCard` side block at the panel's width (box
+        /// px): room for its state pill and the × beside it.
+        static let checklistSide: CGFloat = 140
+        /// The rows' entrance shift (demo px; the demo's `.st-r`).
+        static let rowShift: CGFloat = 12
+    }
+
+    /// An operation row dragged in the assignment panel (demo px; the demo's
+    /// `opRowDrag` and `.orow.dragging`): it follows the pointer across
+    /// within `horizontal`, lifted with the `lifted` shadow (its offset down,
+    /// blur and alpha) at `liftedOpacity`; a row counts as under the pointer
+    /// within `rowHitSlack` of its edges. The drop target shows a `markLine`
+    /// line above or below it, or a `ringWidth` ring when it takes a branch.
+    enum Drag {
+        static let horizontal: ClosedRange<CGFloat> = -24...36
+        static let lifted = (drop: CGFloat(6), blur: CGFloat(16), alpha: Float(0.55))
+        static let liftedOpacity: Float = 0.94
+        static let rowHitSlack: CGFloat = 1.5
+        static let markLine: CGFloat = 2
+        static let ringWidth: CGFloat = 1
+        /// The drop marks stand over the rows, the lifted row over them (twice this).
+        static let markDepth: CGFloat = 5
+    }
+
+    /// The open assignment's route in the assignment level (world units; the
+    /// demo's `drawRoute`): a line from each operation to the one before it,
+    /// `clearedWidth` once that one is cleared, else `width` and dashed
+    /// `dash` in the ink at `openAlpha`; a `square` at each tag.
+    enum Route {
+        static let width: CGFloat = 1
+        static let clearedWidth: CGFloat = 1.3
+        static let dash: [NSNumber] = [2.4, 1.8]
+        static let openAlpha: CGFloat = 0.5
+        static let square: CGFloat = 3.2
+    }
+
+    /// The small emblem set the list, the LOCATION block and the panels use
+    /// (demo px): each sector's label emblem painted once at this side and
+    /// the backing scale, white and dark (`TerraLabelEmblem.Look.dark`).
+    enum Emblem {
+        static let smallSide: CGFloat = 34
     }
 
     /// An assignment pin's label plate (demo px; the demo's `.dot .lb`): it
@@ -490,6 +740,12 @@ extension MapOperationMetric {
         static let badgeFineRing: CGFloat = 1.5
         static let badgeInnerRing: CGFloat = 1
         static let badgeMarkSize: CGFloat = 20
+        /// The selected tag's corner marks (the demo's `.nd.sel`): this long
+        /// and wide, standing out from the tag at rest by `selectionOutset`:
+        /// its width on the left, its height on the other sides.
+        static let selectionMark: CGFloat = 8
+        static let selectionWidth: CGFloat = 2
+        static let selectionOutset = CGSize(width: 12, height: 4)
     }
 
     /// The mist around the open country (the demo's `mistPx`), on the fog
@@ -692,6 +948,9 @@ extension MapOperationMetric {
 /// Map & Operation's timings, defined once. Each is zero under Reduce Motion,
 /// as `HUDDuration`'s are (`resolved`).
 enum MapOperationDuration {
+    /// Pictures hidden on the main thread are let go of on a worker this
+    /// long after (well after the commit that dropped them).
+    static let pictureRelease: TimeInterval = 0.5
     static let flyTo: TimeInterval = 0.9
     static let sectorFly: TimeInterval = 1.3
     /// The player's ground rings.
@@ -722,6 +981,29 @@ enum MapOperationDuration {
     static let countryOutlineFade: TimeInterval = 0.5
     /// An operation tag's cap pill hops on hover in the country levels.
     static let pillHop: TimeInterval = 0.5
+    /// The assignment list's fold: the cards slide out over `cardOut`, each
+    /// `cardOutStep` after the one above, and back in over `cardIn`,
+    /// `cardInStep` apart (the demo's `acOut` and `.st`).
+    static let cardOut: TimeInterval = 0.32
+    static let cardOutStep: TimeInterval = 0.045
+    static let cardIn: TimeInterval = 0.4
+    static let cardInStep: TimeInterval = 0.06
+    /// Wheel, pinch and key steps send no end event: a gesture ends once
+    /// input pauses this long (the map's camera is then committed, and a
+    /// wheel gesture that began over the card window stops scrolling it).
+    static let gesturePause: TimeInterval = 0.18
+    /// The list column and the LOCATION block fade over `listFade` and slide
+    /// over `listSlide` as a panel opens or closes (the demo's `#left` transition).
+    static let listFade: TimeInterval = 0.3
+    static let listSlide: TimeInterval = 0.4
+    /// The side panel slides in from the right over `panelSlide` and fades
+    /// over `panelFade` (the demo's `#panel.on`); its rows come in one after
+    /// another, `rowStep` apart, from `MapOperationMetric.Panel` `rowShift`
+    /// (`.st-r`); the route framing flies over `panelFrame`.
+    static let panelSlide: TimeInterval = 0.5
+    static let panelFade: TimeInterval = 0.3
+    static let panelFrame: TimeInterval = 0.7
+    static let rowStep: TimeInterval = 0.04
 
     static func resolved(_ value: TimeInterval, reduceMotion: Bool) -> TimeInterval { reduceMotion ? 0 : value }
 }

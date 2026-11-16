@@ -29,6 +29,10 @@ enum HUDColor {
     static var yellowDeep: CGColor { palette.yellowDeep }
     /// The primary button gradient, top to bottom (high, yellow, low).
     static var primaryButton: [CGColor] { palette.primaryButton }
+    /// The danger button gradient, top to bottom: the red mixed toward black
+    /// by `dangerButtonShade` at the top and the bottom (the demo's `.a-del`).
+    static var dangerButton: [CGColor] { dangerButtonShade.map { HUDTheme.mixed(red, black(1), $0) } }
+    static let dangerButtonShade: [CGFloat] = [0.29, 0.54]
     /// The accent as text or a thin line on a theme surface: `yellow` in
     /// dark, a deep variant that stays legible on light surfaces in light.
     /// Fills behind dark text (buttons, chips, active tabs) keep `yellow`.
@@ -311,6 +315,9 @@ enum HUDType {
     static var confirmDescription: HUDTextStyle { HUDTextStyle(size: 12, weight: .regular, color: HUDColor.description, lineHeight: 1.5) }
     static var confirmCountdown: HUDTextStyle { HUDTextStyle(size: 22, weight: .bold, color: HUDColor.accentInk, tabular: true) }
     static let microTag = HUDTextStyle(size: 5.5, weight: .bold, color: HUDColor.microTagText, lineHeight: 7 / 5.5, tracking: 0.08, uppercase: true)
+    /// The dense row's label (`HUDRowPlate.Variant.dense`) and its bold code.
+    static let denseRowLabel = HUDTextStyle(size: 10, weight: .medium, color: HUDColor.ink, lineHeight: 1.2)
+    static let denseRowCode = HUDTextStyle(size: 9, weight: .bold, color: HUDColor.ink, tabular: true)
 }
 
 /// Shared geometry (spec §1.4, §2.1, §2.3). Component-specific dimensions stay
@@ -323,10 +330,20 @@ enum HUDMetric {
     static var bodyHeight: CGFloat { box.height - headerHeight }
     static let rowHeight: CGFloat = 50
     static let compactRowHeight: CGFloat = 44
+    /// The dense row (`HUDRowPlate.Variant.dense`, Map & Operation's eight
+    /// operation rows): its height and chamfer, its label's inset from the
+    /// left, and its 2 px notch, inset from the top and bottom (half that while hovered).
+    static let denseRowHeight: CGFloat = 30
+    static let denseRowChamfer: CGFloat = 7
+    static let denseRowInset: CGFloat = 10
+    static let denseRowNotch = CGSize(width: 2, height: 6)
     static let rowGap: CGFloat = 6
     static let rowChamfer: CGFloat = 11
     static let buttonChamfer: CGFloat = 9
     static let sliderLabelColumn: CGFloat = 170
+    /// A disabled control's opacity (buttons, toggles, sliders, menu items,
+    /// segments, a task card whose toggle is off).
+    static let disabledOpacity: Float = 0.35
 }
 
 /// Stacking inside the tilted plane (spec §1.5).

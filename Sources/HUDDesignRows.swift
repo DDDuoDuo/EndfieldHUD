@@ -5,10 +5,16 @@ import QuartzCore
 /// notch, label (and a value-only sublabel) and a right-hand control cluster.
 /// Hover slides it 3 px, brightens it, grows the notch to yellow and sends one
 /// sheen across. Nav rows are clickable as a whole and end in a chevron.
+/// Dense rows (Map & Operation's operation list) are 30 px tall with a small
+/// label, a 2 px notch and no micro tag.
 final class HUDRowPlate: HUDControl {
     enum Variant: Equatable {
-        case standard, compact, slider, nav(chevron: String)
-        var height: CGFloat { self == .standard || isNav ? HUDMetric.rowHeight : HUDMetric.compactRowHeight }
+        case standard, compact, slider, nav(chevron: String), dense
+        var height: CGFloat {
+            if self == .dense { return HUDMetric.denseRowHeight }
+            return self == .standard || isNav ? HUDMetric.rowHeight : HUDMetric.compactRowHeight
+        }
+        var chamfer: CGFloat { self == .dense ? HUDMetric.denseRowChamfer : HUDMetric.rowChamfer }
         var isNav: Bool { if case .nav = self { return true }; return false }
     }
 
@@ -24,6 +30,10 @@ final class HUDRowPlate: HUDControl {
     /// Right-hand controls; the row lays them out right to left.
     let cluster = HUDLayer.plain("row.cluster")
     private var clusterItems: [CALayer] = []
+    /// The notch's resting colour (a status: Map & Operation's operation
+    /// rows); nil keeps the standard notch.
+    var notchTone: CGColor? { didSet { if notchTone != oldValue { hoverChanged() } } }
+    private var restingNotch: CGColor { notchTone ?? HUDColor.notch }
 
     /// - height: overrides the variant's height (App Shortcuts rows are 56).
     init(id: String, title text: String, sublabel detail: String? = nil, variant: Variant = .standard,
@@ -32,27 +42,48 @@ final class HUDRowPlate: HUDControl {
         super.init(id: id, label: text, env: env)
         let height = customHeight ?? variant.height
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let dense = variant == .dense
         HUDMotion.perform {
-            layer.bounds = bounds
             [plate, brighten, sheen.layer, notch, tag, title, sublabel, cluster, chevron].forEach(layer.addSublayer)
-            plate.frame = bounds
-            plate.showArtwork(HUDArtwork.plate(HUDColor.rowPlate, locations: [0, 0.55, 1], size: bounds.size,
-                                               cut: HUDMetric.rowChamfer, highlight: true, scale: env.renderScale), scale: env.renderScale)
-            let shape = HUDShape.chamfer(bounds, cut: HUDMetric.rowChamfer)
-            brighten.frame = bounds; brighten.path = shape; brighten.fillColor = HUDColor.white(0.07); brighten.opacity = 0
-            sheen.setShape(shape, bounds: bounds)
+            applyBounds(bounds)
+            brighten.fillColor = HUDColor.white(0.07); brighten.opacity = 0
             notch.backgroundColor = HUDColor.notch
-            notch.frame = CGRect(x: 0, y: 9, width: 3, height: height - 18)
+            let notchSize = dense ? HUDMetric.denseRowNotch : CGSize(width: 3, height: 9)
+            notch.frame = CGRect(x: 0, y: notchSize.height, width: notchSize.width, height: height - 2 * notchSize.height)
             tag.frame = CGRect(origin: CGPoint(x: 18, y: 4), size: HUDArtwork.microTagSize)
             tag.showArtwork(HUDArtwork.microTag(scale: env.renderScale), scale: env.renderScale)
-            cluster.frame = bounds
+            tag.isHidden = dense
+            if dense { title.textStyle = HUDType.denseRowLabel }
             if case .nav(let mark) = variant { chevron.text = mark } else { chevron.isHidden = true }
         }
         self.title.text = text
         sublabel.text = detail ?? ""
         sublabel.isHidden = detail == nil
-        setTarget(bounds, path: HUDShape.chamfer(bounds, cut: HUDMetric.rowChamfer), container: !variant.isNav)
         layoutContents()
+    }
+
+    /// Another width in place (Map & Operation's rows going into or out of a
+    /// branch line): the plate, its hover and sheen shapes, the hit area and
+    /// the label follow. The layer keeps its position, so the owner places it again.
+    func setWidth(_ width: CGFloat) {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: layer.bounds.height)
+        guard bounds != layer.bounds else { return }
+        HUDMotion.perform { applyBounds(bounds) }
+        layoutContents()
+    }
+
+    /// The row's size: the plate's artwork, the brighten and sheen shapes, the cluster and the hit area.
+    private func applyBounds(_ bounds: CGRect) {
+        let cut = variant.chamfer
+        layer.bounds = bounds
+        plate.frame = bounds
+        plate.showArtwork(HUDArtwork.plate(HUDColor.rowPlate, locations: [0, 0.55, 1], size: bounds.size,
+                                           cut: cut, highlight: true, scale: env.renderScale), scale: env.renderScale)
+        let shape = HUDShape.chamfer(bounds, cut: cut)
+        brighten.frame = bounds; brighten.path = shape
+        sheen.setShape(shape, bounds: bounds)
+        cluster.frame = bounds
+        setTarget(bounds, path: shape, container: !variant.isNav)
     }
 
     func setTitle(_ text: String) { label = text; title.text = text; layoutContents() }
@@ -81,6 +112,7 @@ final class HUDRowPlate: HUDControl {
     }
 
     private func layoutContents() {
+        if variant == .dense { layoutDense(); return }
         let bounds = layer.bounds
         let contentTop: CGFloat = 10, contentHeight = bounds.height - 18
         HUDMotion.perform {
@@ -106,6 +138,30 @@ final class HUDRowPlate: HUDControl {
         env.applyScale(to: title); env.applyScale(to: sublabel); env.applyScale(to: chevron)
     }
 
+    /// The dense row: the label centred on the full height, `denseRowInset`
+    /// in from the left (plus `titleInset`), the cluster as far in from the right.
+    private func layoutDense() {
+        let bounds = layer.bounds, inset = HUDMetric.denseRowInset
+        HUDMotion.perform {
+            let labelHeight = HUDType.denseRowLabel.size * HUDType.denseRowLabel.lineHeight
+            let left = inset + titleInset, right = clusterLeft(in: bounds, trailing: inset) - inset
+            title.lineFrame = CGRect(x: left, y: (bounds.height - labelHeight) / 2, width: max(10, right - left), height: labelHeight)
+            var x = bounds.width - inset
+            for item in clusterItems.reversed() {
+                let size = item.bounds.size
+                x -= size.width
+                item.position = CGPoint(x: x + size.width * item.anchorPoint.x, y: (bounds.height - size.height) / 2 + size.height * item.anchorPoint.y)
+                x -= inset
+            }
+        }
+        env.applyScale(to: title)
+    }
+
+    private func clusterLeft(in bounds: CGRect, trailing: CGFloat) -> CGFloat {
+        let widths = clusterItems.map(\.bounds.width)
+        return bounds.width - trailing - widths.reduce(0, +) - CGFloat(max(0, widths.count - 1)) * trailing
+    }
+
     private func clusterLeft(in bounds: CGRect) -> CGFloat {
         let widths = clusterItems.map(\.bounds.width)
         let total = widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * 8
@@ -116,9 +172,11 @@ final class HUDRowPlate: HUDControl {
         let on = isHovered && isEnabled
         HUDMotion.animate(layer, "transform.translation.x", to: on ? 3 : 0, duration: HUDDuration.hover, env: env)
         HUDMotion.animate(brighten, "opacity", to: Float(on ? 1 : 0), duration: HUDDuration.hover, timing: HUDEasing.ease, env: env)
-        HUDMotion.animate(notch, "backgroundColor", to: on ? HUDColor.yellowLow : HUDColor.notch,
+        HUDMotion.animate(notch, "backgroundColor", to: on ? HUDColor.yellowLow : restingNotch,
                           duration: HUDDuration.hover, timing: HUDEasing.ease, env: env)
-        let grown = (layer.bounds.height - 10) / max(1, layer.bounds.height - 18)
+        // A dense row's notch grows to half its inset at the top and the bottom.
+        let height = layer.bounds.height, inset = HUDMetric.denseRowNotch.height
+        let grown = variant == .dense ? (height - inset) / max(1, height - 2 * inset) : (height - 10) / max(1, height - 18)
         HUDMotion.animate(notch, "transform.scale.y", to: on ? grown : 1, duration: HUDDuration.hover, env: env)
         sheen.play(on, env: env)
     }
@@ -197,7 +255,7 @@ final class HUDToggle: HUDControl {
         onChange?(isOn)
         onActivate?()
     }
-    override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : 0.35 } }
+    override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
     override var accessibilityRole: HUDAccessibilityItem.Role? { .toggle(isOn) }
 }
 
@@ -219,6 +277,7 @@ final class HUDSegmentedControl: HUDControl {
             }
         }
         override func hoverChanged() { owner?.renderSegments(animated: true) }
+        override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
         override func activate() {
             guard isEnabled, let owner else { return }
             if owner.selectedIndex == index { owner.onReselect?(index) } else { owner.select(index, notify: true) }
@@ -227,6 +286,8 @@ final class HUDSegmentedControl: HUDControl {
     }
 
     let segments: [Segment]
+    /// The control's height (each segment's too).
+    static let height: CGFloat = 30
     private(set) var selectedIndex: Int
     let yellow: Bool
     var onChange: ((Int) -> Void)?
@@ -241,13 +302,13 @@ final class HUDSegmentedControl: HUDControl {
         let gap: CGFloat = 4, count = CGFloat(max(1, options.count))
         let segmentWidth = (width - gap * (count - 1)) / count
         HUDMotion.perform {
-            layer.bounds = CGRect(x: 0, y: 0, width: width, height: 30)
+            layer.bounds = CGRect(x: 0, y: 0, width: width, height: Self.height)
             for segment in segments {
                 segment.owner = self
-                let frame = CGRect(x: CGFloat(segment.index) * (segmentWidth + gap), y: 0, width: segmentWidth, height: 30)
+                let frame = CGRect(x: CGFloat(segment.index) * (segmentWidth + gap), y: 0, width: segmentWidth, height: Self.height)
                 segment.layer.frame = frame
                 segment.text.lineFrame = CGRect(x: 6, y: 8.75, width: segmentWidth - 12, height: 12.5)
-                segment.bar.frame = CGRect(x: 0, y: 0, width: 3, height: 30)
+                segment.bar.frame = CGRect(x: 0, y: 0, width: 3, height: Self.height)
                 layer.addSublayer(segment.layer)
                 segment.setTarget(CGRect(origin: .zero, size: frame.size))
             }

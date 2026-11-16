@@ -14,6 +14,10 @@ final class HUDDesignTextField: HUDControl {
         var returnCommits = true
         var secure = false
         var maximumLength: Int? = nil
+        /// Rewrites committed text before `maximumLength` (Map & Operation's
+        /// codename: script-aware limits, letters and digits only); text still
+        /// marked by an input method is left alone until it is committed.
+        var filter: ((String) -> String)? = nil
         var selectsAllOnBegin = false
         var style = HUDType.field
         var placeholderColor = HUDColor.muted
@@ -243,6 +247,7 @@ final class HUDDesignTextField: HUDControl {
 
     private func bounded(_ value: String) -> String {
         var result = options.multiline ? value : value.components(separatedBy: .newlines).joined(separator: " ")
+        if let filter = options.filter { result = filter(result) }
         if let limit = options.maximumLength, result.count > limit { result = String(result.prefix(limit)) }
         return result
     }

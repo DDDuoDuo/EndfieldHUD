@@ -149,7 +149,7 @@ final class HUDSlider: HUDControl {
     }
 
     override func hoverChanged() { renderThumbGrowth() }
-    override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : 0.35 } }
+    override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
 
     private func renderThumbGrowth() {
         let grown = (isHovered || isDragging) && isEnabled

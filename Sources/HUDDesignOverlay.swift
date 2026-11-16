@@ -18,6 +18,9 @@ struct HUDConfirmRequest: Equatable {
     /// The upper pill confirms too and looks like Confirm (two identical
     /// answers); Esc or a press outside the bar still cancels.
     var cancelPillConfirms = false
+    /// A picture right of the marker (Map & Operation's sector emblem); the
+    /// title and the description move right of it.
+    var image: CGImage? = nil
 
     enum Style: Equatable { case standard, alert }
 
@@ -130,6 +133,10 @@ final class HUDConfirmBar {
     private let marker = HUDConfirmBand.marker()
     private let title = HUDTextLayer(style: HUDType.confirmTitle)
     private let message = HUDTextLayer(style: HUDType.confirmDescription)
+    private let image = HUDLayer.plain("confirm.image")
+    /// The request's picture: this square, this far from the text right of it.
+    static let imageSide: CGFloat = 34
+    static let imageGap: CGFloat = 10
     private(set) var pills: [HUDPill] = []
     var onDecision: ((HUDConfirmState.Decision) -> Void)?
 
@@ -140,7 +147,8 @@ final class HUDConfirmBar {
             layer.bounds = bounds; layer.zPosition = HUDLayerOrder.confirmBar
             marker.frame.origin = CGPoint(x: 0, y: 1.5)
             column.frame = CGRect(x: 46, y: 18, width: 320, height: 80)
-            [marker, title, message].forEach(column.addSublayer)
+            image.contentsGravity = .resizeAspect
+            [marker, image, title, message].forEach(column.addSublayer)
             layer.addSublayer(band.layer); layer.addSublayer(column)
             layer.isHidden = true
         }
@@ -169,6 +177,13 @@ final class HUDConfirmBar {
             title.textStyle = alert ? HUDType.confirmTitle.colored(HUDColor.white(1)) : HUDType.confirmTitle
             let columnWidth = Self.size.width - 46 - 34 - 16 - max(cancel.layer.bounds.width, confirm.layer.bounds.width)
             column.frame.size.width = columnWidth
+            // The picture stands right of the marker; the text moves right of it.
+            let lead = request.image == nil ? 0 : Self.imageSide + Self.imageGap
+            // The lines under the title (countdown or description) start at the column's edge, or under the title beside a picture.
+            let belowLeft = lead == 0 ? 0 : 22 + lead
+            image.contents = request.image
+            image.isHidden = request.image == nil
+            image.frame = CGRect(x: 22, y: 0, width: Self.imageSide, height: Self.imageSide)
             title.text = request.title
             // Without a description the title may wrap, up to three lines; one
             // too long for three (wide twin pills) steps down to 14 px and four.
@@ -178,16 +193,16 @@ final class HUDConfirmBar {
                 titleLines = 4
             }
             title.maximumLines = titleLines
-            title.lineFrame = CGRect(x: 22, y: 0, width: columnWidth - 22, height: title.textStyle.size * 1.25 * CGFloat(titleLines))
+            title.lineFrame = CGRect(x: 22 + lead, y: 0, width: columnWidth - 22 - lead, height: title.textStyle.size * 1.25 * CGFloat(titleLines))
             if let countdown = request.countdown {
                 message.runs = [HUDText.Run("\(countdown)", HUDType.confirmCountdown)]
-                message.lineFrame = CGRect(x: 0, y: 21.25 + 8, width: columnWidth, height: 22)
+                message.lineFrame = CGRect(x: belowLeft, y: 21.25 + 8, width: columnWidth - belowLeft, height: 22)
                 message.maximumLines = 1
             } else {
                 message.text = request.message
                 message.textStyle = alert ? HUDType.confirmDescription.colored(HUDColor.white(0.9)) : HUDType.confirmDescription
                 message.maximumLines = 2
-                message.lineFrame = CGRect(x: 0, y: 21.25 + 8, width: columnWidth, height: 36)
+                message.lineFrame = CGRect(x: belowLeft, y: 21.25 + 8, width: columnWidth - belowLeft, height: 36)
             }
             var y: CGFloat = 18
             for pill in pills {
@@ -237,6 +252,7 @@ final class HUDConfirmBar {
 
     var titleTextForTesting: String { title.text }
     var messageTextForTesting: String { message.text }
+    var imageForTesting: CGImage? { image.isHidden ? nil : image.contents.map { $0 as! CGImage } }
 }
 
 /// One result popup (spec §2.19, Appendix C).
@@ -245,6 +261,8 @@ struct HUDToastRequest: Equatable {
     var title: String
     var caption: String
     var captionLanguage: String? = nil
+    /// A picture in the box instead of the icon (Map & Operation's hex badge).
+    var image: CGImage? = nil
 }
 
 /// Toast lifetime as pure state: a new toast replaces the current one, and a
@@ -270,6 +288,9 @@ final class HUDToast {
     private let line = HUDLayer.gradient("toast.line")
     private let box = HUDLayer.plain("toast.box")
     private let glyph = HUDIconLayer()
+    private let picture = HUDLayer.plain("toast.picture")
+    /// A request's picture fills this square in the box.
+    static let pictureSide: CGFloat = 40
     private let title = HUDTextLayer(style: HUDType.toastTitle, alignment: .center)
     private let caption = HUDTextLayer(style: HUDType.toastCaption, alignment: .center)
     private let underline = HUDLayer.plain("toast.underline")
@@ -293,7 +314,9 @@ final class HUDToast {
             corner.frame = CGRect(x: 48, y: 0, width: 12, height: 12)
             let path = CGMutablePath(); path.addLines(between: [.zero, CGPoint(x: 12, y: 0), CGPoint(x: 12, y: 12)]); path.closeSubpath()
             corner.path = path
-            box.addSublayer(glyph); box.addSublayer(corner)
+            picture.frame = CGRect(x: 30 - Self.pictureSide / 2, y: 30 - Self.pictureSide / 2, width: Self.pictureSide, height: Self.pictureSide)
+            picture.contentsGravity = .resizeAspect
+            box.addSublayer(glyph); box.addSublayer(picture); box.addSublayer(corner)
             title.lineFrame = CGRect(x: 0, y: 88, width: width, height: 14)
             caption.lineFrame = CGRect(x: 0, y: 110, width: width, height: 11.5)
             underline.frame = CGRect(x: width / 2 - 11, y: 130, width: 22, height: 2)
@@ -318,6 +341,8 @@ final class HUDToast {
         layer.removeAllAnimations()
         HUDMotion.perform {
             glyph.set(toast.icon, size: 26); glyph.position = CGPoint(x: 30, y: 30)
+            glyph.isHidden = toast.image != nil
+            picture.contents = toast.image; picture.isHidden = toast.image == nil
             title.text = toast.title
             caption.text = toast.caption; caption.language = toast.captionLanguage
             layer.isHidden = false; layer.opacity = 1
@@ -347,6 +372,7 @@ final class HUDToast {
     }
 
     var textsForTesting: (String, String) { (title.text, caption.text) }
+    var pictureForTesting: CGImage? { picture.isHidden ? nil : picture.contents.map { $0 as! CGImage } }
 }
 
 /// The confirm bar, toast and the centre dim on the tilted plane, above the

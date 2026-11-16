@@ -6,6 +6,9 @@ enum HUDFormat {
 
     /// Zero-padded to two digits: 6 → "06", 10 → "10".
     static func pad2(_ value: Int) -> String { value < 10 && value >= 0 ? "0\(value)" : "\(value)" }
+    /// A share (0 to 1) in whole percent: 40 for 0.4, written `40%`.
+    static func percentValue(_ share: Double) -> Int { Int((share * 100).rounded()) }
+    static func percent(_ share: Double) -> String { "\(percentValue(share))%" }
 
     /// mm:ss with padded minutes that may exceed 59 (60:00).
     static func clock(seconds: Int) -> String {

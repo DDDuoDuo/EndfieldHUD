@@ -518,6 +518,14 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
         context.onInputStateChange?()
     }
 
+    /// The open pop-over's controls changed (a part built on first use, the
+    /// day picker's month grid): the router takes the new set.
+    func setPopoverControls(_ controls: [HUDControl], of popover: HUDPopover) {
+        guard let state = popoverState, state.popover === popover else { return }
+        popoverState = (state.popover, state.anchor, controls)
+        refreshRouter()
+    }
+
     func closePopover() {
         guard let state = popoverState else { return }
         popoverState = nil
@@ -560,6 +568,12 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
     func register(_ field: HUDDesignTextField) {
         if !textFields.contains(where: { $0 === field }) { textFields.append(field) }
         field.canvas = self
+    }
+
+    /// A field its owner dropped outside a page build (which lets go of the
+    /// fields itself) leaves the canvas.
+    func unregister(_ field: HUDDesignTextField) {
+        textFields.removeAll { $0 === field }
     }
 
     func endEditing(commit: Bool) { textFields.forEach { $0.endEditing(commit: commit) } }

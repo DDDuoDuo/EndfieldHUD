@@ -26,6 +26,17 @@ struct HUDCalendarDay: Codable, Equatable, Hashable, Comparable {
         return Self(value, zone: zone)
     }
     var string: String { String(format: "%04d-%02d-%02d", year, month, day) }
+    /// The day's number from 1970-01-01 in the Gregorian calendar, worked
+    /// out without a `Calendar` (Howard Hinnant's `days_from_civil`): two
+    /// days are their ordinals' difference apart.
+    var ordinal: Int {
+        let shifted = month <= 2 ? year - 1 : year
+        let era = (shifted >= 0 ? shifted : shifted - 399) / 400
+        let yearOfEra = shifted - era * 400
+        let dayOfYear = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        return era * 146_097 + dayOfEra - 719_468
+    }
     static func parse(_ text: String) -> Self? {
         let pieces = text.split(separator: "-", omittingEmptySubsequences: false)
         guard pieces.count == 3, let y = Int(pieces[0]), let m = Int(pieces[1]), let d = Int(pieces[2]) else { return nil }

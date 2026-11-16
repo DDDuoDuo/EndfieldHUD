@@ -402,12 +402,9 @@ final class WorkModeCanvas: HUDDesignCanvas {
             page.stagger(field.layer)
             return
         }
-        let options = Self.presets.map { Self.durationTitle($0) } + [L10n.text("Custom", "自定")]
-        let selected = Self.presets.firstIndex(of: value.duration) ?? Self.presets.count
-        let presets = HUDSegmentedControl(id: "workMode.preset", label: L10n.text("Duration", "时长"), options: options,
-                                          selectedIndex: selected, width: 300, yellow: true, env: env)
-        presets.onChange = { [weak self] index in self?.pickPreset(index) }
-        presets.onReselect = { [weak self] index in if index == Self.presets.count { self?.openCustom() } }
+        let presets = HUDDurationPicker.segments(id: "workMode.preset", label: L10n.text("Duration", "时长"), presets: Self.presets,
+                                                 selected: value.duration, width: 300, env: env,
+                                                 onPreset: { [weak self] in self?.pickPreset($0) }, onCustom: { [weak self] in self?.openCustom() })
         HUDMotion.perform { presets.layer.frame.origin = CGPoint(x: 145, y: 331); page.layer.addSublayer(presets.layer) }
         // The page keeps the group alive: its segments only hold it weakly.
         page.add(presets); page.add(presets.segments); page.stagger(presets.layer)
@@ -473,9 +470,8 @@ final class WorkModeCanvas: HUDDesignCanvas {
         navigate(dx: direction)
     }
 
-    /// 5 / 30 / 60 set the total and stop; Custom opens the minutes field.
+    /// 5 / 30 / 60 set the total and stop (Custom opens the minutes field).
     private func pickPreset(_ index: Int) {
-        guard Self.presets.indices.contains(index) else { openCustom(); return }
         apply { _ = controller.chooseCountdown(seconds: Self.presets[index]) }
         refresh(animated: true)
     }
@@ -511,14 +507,9 @@ final class WorkModeCanvas: HUDDesignCanvas {
     }
 
     private func makeCustomField() -> HUDDesignTextField {
-        var options = HUDDesignTextField.Options()
-        options.maximumLength = 7; options.selectsAllOnBegin = true
-        let field = HUDDesignTextField(id: "workMode.custom", label: L10n.text("Custom countdown: minutes and seconds", "自定义倒计时：分和秒"),
-                                       text: "", placeholder: L10n.text("Minutes", "分钟"), size: CGSize(width: 300, height: 30),
-                                       options: options, env: env)
-        field.onCommit = { [weak self] in self?.commitCustom($0) }
-        field.onCancel = { [weak self] in self?.closeCustom() }
-        return field
+        HUDDurationPicker.customField(id: "workMode.custom", label: L10n.text("Custom countdown: minutes and seconds", "自定义倒计时：分和秒"),
+                                      width: 300, env: env, onCommit: { [weak self] in self?.commitCustom($0) },
+                                      onCancel: { [weak self] in self?.closeCustom() })
     }
 
     /// Start (a finished countdown restarts from its total), Pause, Resume.

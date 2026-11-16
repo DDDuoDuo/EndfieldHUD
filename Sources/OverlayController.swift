@@ -85,11 +85,12 @@ final class OverlayController: NSObject {
         if let archiveDocuments { archiveDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
         if let readerDocuments { readerDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
         if let calendarDocuments { calendarDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
-        // Until MAC-PLAN D12 is decided, a Map & Operation module made
-        // read-only by a failed write never cancels the quit: it has no retry
-        // yet, so its unsaved edits are lost after its one notice.
+        // MAC-PLAN D12: edits a failed write kept are retried once and cancel
+        // the quit while they stay unsaved, as a write still running does; a
+        // module read-only for good (a newer or unreadable file, a file
+        // changed on disk) does not.
         if let mapOperationDocuments {
-            mapOperationDocuments.drainPendingWrites { finished($0 || mapOperationDocuments.isReadOnly) }
+            mapOperationDocuments.drainPendingWrites { finished(mapOperationDocuments.allowsQuit(drained: $0)) }
         } else { finished(true) }
     }
     private var systemView: SystemHUDView?

@@ -8,10 +8,12 @@ import QuartzCore
 final class HUDTaskCard: HUDControl {
     final class Action: HUDControl {
         fileprivate let plate = HUDLayer.plain("task.action")
-        fileprivate let text = HUDTextLayer(style: HUDTextStyle(size: 11.5, weight: .medium, color: HUDColor.rgb(0x222222)))
+        fileprivate let text = HUDTextLayer(style: HUDTaskCard.actionStyle)
         fileprivate let glyph = HUDIconLayer(.check, size: 12, color: HUDColor.yellow)
         fileprivate weak var card: HUDTaskCard?
         override func hoverChanged() { card?.renderAction() }
+        /// A card whose toggle is off (a locked operation, a store that takes no edits) shows the disabled look.
+        override func enabledChanged() { HUDMotion.perform { card?.layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
     }
 
     /// The bare × glyph (#555, #333 when done); it fades in with the card's hover.
@@ -21,6 +23,12 @@ final class HUDTaskCard: HUDControl {
 
     static let height: CGFloat = 60, sideWidth: CGFloat = 168
     static let titleStyle = HUDTextStyle(size: 14.5, weight: .medium, color: HUDColor.nearBlack, lineHeight: 1.15)
+    fileprivate static let actionStyle = HUDTextStyle(size: 11.5, weight: .medium, color: HUDColor.rgb(0x222222))
+    private static let countStyle = HUDTextStyle(size: 10.5, weight: .bold, color: HUDColor.steel2, tabular: true)
+    private static let watermarkStyle = HUDTextStyle(size: 33, weight: .black, color: HUDColor.black(0.08), tracking: -0.02)
+    /// The progress bar: at most `barWidth` (Notes' width), ending at least
+    /// `barSideGap` before the side block; the count `barCountGap` after it.
+    private static let barWidth: CGFloat = 150, barSideGap: CGFloat = 68, barCountGap: CGFloat = 10
     private(set) var isDone: Bool
     private(set) var needsAttention: Bool
     var onToggle: ((Bool) -> Void)?
@@ -32,38 +40,44 @@ final class HUDTaskCard: HUDControl {
     private let tagLight = HUDLayer.plain(), tagDone = HUDLayer.plain()
     private let title = HUDTextLayer(style: HUDTaskCard.titleStyle)
     private let barTrack = HUDLayer.plain(), barFill = HUDLayer.plain()
-    private let count = HUDTextLayer(style: HUDTextStyle(size: 10.5, weight: .bold, color: HUDColor.steel2, tabular: true))
-    private let watermark = HUDTextLayer("COMPLETED", style: HUDTextStyle(size: 33, weight: .black, color: HUDColor.black(0.08), tracking: -0.02))
+    private let count = HUDTextLayer(style: HUDTaskCard.countStyle)
+    private let watermark = HUDTextLayer("COMPLETED", style: HUDTaskCard.watermarkStyle)
     private let ring = HUDLayer.plain("task.ring")
     let action: Action
     let delete: Delete
     private let attention = HUDBadge.diamond(size: 8)
+    /// The side block's width (narrower in Map & Operation's panel).
+    private let sideBlockWidth: CGFloat
+    private let deletable: Bool
 
     /// - attention: the orange diamond at the top-right while the task is open.
     /// - redacted: Recording mode; the title becomes a bar (and VoiceOver hears no title).
+    /// - sideWidth: the side block; the body, its progress bar and the count take the rest.
+    /// - deletable: false leaves the × out (Map & Operation's implicit "Mark as cleared").
     init(id: String, title text: String, done: Bool, attention showsAttention: Bool = false, redacted: Bool = false, width: CGFloat,
-         env: HUDDesignEnvironment) {
+         sideWidth: CGFloat = HUDTaskCard.sideWidth, deletable: Bool = true, env: HUDDesignEnvironment) {
         isDone = done; needsAttention = showsAttention
+        sideBlockWidth = sideWidth; self.deletable = deletable
         titleText = redacted ? L10n.text("Redacted", "已隐藏") : text
         action = Action(id: id + ":toggle", label: "", env: env)
         delete = Delete(id: id + ":delete", label: L10n.text("Delete", "删除") + " " + titleText, env: env)
         super.init(id: id, label: titleText, env: env)
         let bounds = CGRect(x: 0, y: 0, width: width, height: Self.height)
-        let bodyWidth = width - Self.sideWidth
+        let bodyWidth = width - sideWidth
+        let barWidth = min(Self.barWidth, bodyWidth - Self.barSideGap)
         action.card = self
+        let art = Self.artwork(width: width, sideWidth: sideWidth, accent: Self.accentStops, scale: env.renderScale)
         HUDMotion.perform {
             layer.bounds = bounds
-            for (plate, colors) in [(bodyLight, [HUDColor.rgb(0xE0E1DC), HUDColor.rgb(0xD0D1CC)]), (bodyDone, [HUDColor.rgb(0x5E5E5E), HUDColor.rgb(0x525252)])] {
+            for (plate, image) in [(bodyLight, art.body.light), (bodyDone, art.body.done)] {
                 plate.frame = CGRect(x: 0, y: 0, width: bodyWidth, height: Self.height)
-                plate.showArtwork(HUDArtwork.plate(colors, size: plate.bounds.size, cut: 0, scale: env.renderScale), scale: env.renderScale)
+                plate.showArtwork(image, scale: env.renderScale)
                 layer.addSublayer(plate)
             }
-            side.frame = CGRect(x: bodyWidth, y: 0, width: Self.sideWidth, height: Self.height); side.masksToBounds = true
-            let sides: [(CALayer, [CGColor], [CGFloat])] = [(sideLight, [HUDColor.rgb(0xBEBFBA), HUDColor.rgb(0xAFB0AB)], [0, 1]),
-                                                            (sideDone, [HUDColor.yellowHigh, HUDColor.yellow, HUDColor.yellowDeep], [0, 0.5, 1])]
-            for (plate, colors, stops) in sides {
+            side.frame = CGRect(x: bodyWidth, y: 0, width: sideWidth, height: Self.height); side.masksToBounds = true
+            for (plate, image) in [(sideLight, art.side.light), (sideDone, art.side.done)] {
                 plate.frame = side.bounds
-                plate.showArtwork(HUDArtwork.plate(colors, locations: stops, size: side.bounds.size, cut: 10, scale: env.renderScale), scale: env.renderScale)
+                plate.showArtwork(image, scale: env.renderScale)
                 side.addSublayer(plate)
             }
             watermark.lineFrame = CGRect(x: -6, y: Self.height + 9 - 33, width: 220, height: 33)
@@ -78,10 +92,10 @@ final class HUDTaskCard: HUDControl {
             }
             title.text = text
             title.lineFrame = CGRect(x: 18, y: 14, width: bodyWidth - 34, height: 14.5 * 1.15)
-            barTrack.frame = CGRect(x: 18, y: 14 + 16.7 + 8 + 4, width: 150, height: 3)
+            barTrack.frame = CGRect(x: 18, y: 14 + 16.7 + 8 + 4, width: barWidth, height: 3)
             barFill.frame = barTrack.bounds; barFill.anchorPoint = CGPoint(x: 0, y: 0.5); barFill.position = CGPoint(x: 0, y: 1.5)
             barTrack.addSublayer(barFill)
-            count.lineFrame = CGRect(x: 178, y: 14 + 16.7 + 8 - 0.5, width: 40, height: 10.5)
+            count.lineFrame = CGRect(x: 18 + barWidth + Self.barCountGap, y: 14 + 16.7 + 8 - 0.5, width: 40, height: 10.5)
             if redacted {
                 layer.addSublayer(HUDRedaction.bar(replacing: title.lineFrame, style: Self.titleStyle, width: HUDRedaction.width(for: text), env: env))
             } else { layer.addSublayer(title) }
@@ -89,6 +103,7 @@ final class HUDTaskCard: HUDControl {
             action.plate.cornerRadius = 13
             [action.plate, action.glyph, action.text].forEach(action.layer.addSublayer)
             delete.layer.bounds = CGRect(x: 0, y: 0, width: 22, height: 22); delete.layer.opacity = 0
+            delete.layer.isHidden = !deletable
             delete.glyph.position = CGPoint(x: 11, y: 11); delete.layer.addSublayer(delete.glyph)
             side.addSublayer(delete.layer); side.addSublayer(action.layer)
             attention.position = CGPoint(x: width + 1, y: 1); attention.zPosition = 2
@@ -102,7 +117,30 @@ final class HUDTaskCard: HUDControl {
         env.applyScale(to: layer)
     }
 
-    var controls: [HUDControl] { [self, action, delete] }
+    var controls: [HUDControl] { deletable ? [self, action, delete] : [self, action] }
+
+    /// The done side plate's accent stops, read on the main thread (the theme colour changes there).
+    static var accentStops: [CGColor] { [HUDColor.yellowHigh, HUDColor.yellow, HUDColor.yellowDeep] }
+
+    /// The body's and the side's plates, light and done, at a card's size (cached by `HUDArtwork`).
+    private static func artwork(width: CGFloat, sideWidth: CGFloat, accent: [CGColor], scale: CGFloat)
+        -> (body: (light: CGImage?, done: CGImage?), side: (light: CGImage?, done: CGImage?)) {
+        let body = CGSize(width: width - sideWidth, height: height), side = CGSize(width: sideWidth, height: height)
+        return ((HUDArtwork.plate([HUDColor.rgb(0xE0E1DC), HUDColor.rgb(0xD0D1CC)], size: body, cut: 0, scale: scale),
+                 HUDArtwork.plate([HUDColor.rgb(0x5E5E5E), HUDColor.rgb(0x525252)], size: body, cut: 0, scale: scale)),
+                (HUDArtwork.plate([HUDColor.rgb(0xBEBFBA), HUDColor.rgb(0xAFB0AB)], locations: [0, 1], size: side, cut: 10, scale: scale),
+                 HUDArtwork.plate(accent, locations: [0, 0.5, 1], size: side, cut: 10, scale: scale)))
+    }
+
+    /// Paints a card size's plates and loads its fonts ahead of its first
+    /// card (any thread: both caches lock; `accent` is `accentStops` read on
+    /// the main thread), so the first card built in a session costs what
+    /// later ones do (Map & Operation's checklist).
+    static func prepare(width: CGFloat, sideWidth: CGFloat, accent: [CGColor], scale: CGFloat, sample: String, language: String) {
+        _ = artwork(width: width, sideWidth: sideWidth, accent: accent, scale: scale)
+        _ = HUDArtwork.microTag(inverted: false, scale: scale); _ = HUDArtwork.microTag(inverted: true, scale: scale)
+        for style in [titleStyle, actionStyle, countStyle, watermarkStyle] { _ = HUDText.width(sample, style, language: language) }
+    }
 
     func toggle() { setDone(!isDone, animated: true); onToggle?(isDone) }
 
@@ -127,7 +165,7 @@ final class HUDTaskCard: HUDControl {
             action.glyph.isHidden = !isDone
             let icon: CGFloat = isDone ? 12 + 6 : 0
             let width = 13 + icon + ceil(action.text.preferredWidth) + 13
-            action.layer.frame = CGRect(x: Self.sideWidth - 12 - width, y: 17, width: width, height: 26)
+            action.layer.frame = CGRect(x: sideBlockWidth - 12 - width, y: 17, width: width, height: 26)
             action.plate.frame = action.layer.bounds
             action.plate.backgroundColor = isDone ? HUDColor.counterBackground
                 : (action.isHovered ? HUDColor.white(1) : HUDColor.rgb(0xDCDCDA))
@@ -168,7 +206,7 @@ final class HUDTaskCard: HUDControl {
     override var accessibilityRole: HUDAccessibilityItem.Role? { nil }
     /// The × is transparent until the card is hovered; VoiceOver reaches it anyway.
     override func accessibilityItems(in root: CALayer) -> [HUDAccessibilityItem] {
-        guard delete.layer.opacity < 0.5 else { return [] }
+        guard deletable, delete.layer.opacity < 0.5 else { return [] }
         return [HUDAccessibilityItem(id: delete.id, label: delete.label, role: .button, rect: delete.rect(in: root))]
     }
 }
@@ -183,6 +221,15 @@ final class HUDListCard: HUDControl {
     static let titleStyle = HUDTextStyle(size: 13.5, weight: .medium, color: HUDColor.nearBlack, lineHeight: 1.25)
     static let metaStyle = HUDTextStyle(size: 10.5, weight: .regular, color: HUDColor.steel2, lineHeight: 1.2)
     private static let metaColumn = HUDTextStyle(size: 10, weight: .bold, color: HUDColor.rgb(0x55564F))
+    /// The title line's top; with a segment bar the lines start at
+    /// `segmentedLinesTop` and the bar's cells stand `segmentGap` apart,
+    /// `segmentTop` under the meta line.
+    private static let linesTop: CGFloat = 13, segmentedLinesTop: CGFloat = 7, segmentTop: CGFloat = 5, segmentGap: CGFloat = 3
+    /// The type block (its side) and the strip's label: a label wider than
+    /// the block less `stripInset` on each side is drawn smaller to fit (a
+    /// `typeLabel` in a wider language).
+    private static let blockSide: CGFloat = 44, stripTop: CGFloat = 35, stripHeight: CGFloat = 10, stripInset: CGFloat = 2
+    private static let stripStyle = HUDTextStyle(size: 6.5, weight: .black, color: HUDColor.nearBlack, lineHeight: 10 / 6.5, tracking: 0.1)
     private let plate = HUDLayer.plain("card.plate")
     private let brighten = HUDLayer.shape()
     private let flash = HUDLayer.shape()
@@ -194,17 +241,31 @@ final class HUDListCard: HUDControl {
     /// column; they fade in with the hover or focus state.
     let actions: [HUDControl]
     private let actionStrip = HUDLayer.plain("card.actions")
+    private let thumbnailImage = HUDLayer.plain("card.thumbnail")
     /// Keyboard focus shows the hover state.
     var isFocused = false { didSet { if isFocused != oldValue { renderHighlight() } } }
+    /// The pointer came onto the card or left it (Map & Operation raises the card's sector).
+    var onHoverChange: ((Bool) -> Void)?
 
+    /// - typeLabel: the strip's text and fill in place of the kind's (Map &
+    ///   Operation's `DUE 3D`); the block then shows the thumbnail whole
+    ///   (an emblem, which may land later through `setThumbnail`) or nothing.
+    /// - ageAtBottom: the age column moves to the bottom right (a percentage)
+    ///   and the title and meta lines take its width.
+    /// - segments: a segment bar under the meta line (one cell per part,
+    ///   `filled` lit in `tone`), the lines moved up to make room.
     init(id: String, kind: Kind, title: String, meta: String, age: String, pinned: Bool, width: CGFloat,
-         thumbnail: CGImage? = nil, copyTitle: String = "COPY", redacted: Bool = false, actions: [HUDControl] = [], env: HUDDesignEnvironment) {
+         thumbnail: CGImage? = nil, copyTitle: String = "COPY", redacted: Bool = false, actions: [HUDControl] = [],
+         typeLabel: (text: String, fill: CGColor)? = nil, ageAtBottom: Bool = false,
+         segments: (count: Int, filled: Int, cellWidth: CGFloat, tone: (high: CGColor, low: CGColor)?)? = nil, env: HUDDesignEnvironment) {
         self.actions = actions
         super.init(id: id, label: title, env: env)
         let bounds = CGRect(x: 0, y: 0, width: width, height: Self.height)
         let shape = HUDShape.chamfer(bounds, cut: 10)
         let stripWidth = actions.reduce(CGFloat(0)) { $0 + $1.layer.bounds.width } + CGFloat(max(0, actions.count - 1)) * 6
-        let textWidth = width - 64 - 80 - (actions.isEmpty ? 0 : stripWidth + 8)
+        let textWidth = width - 64 - (ageAtBottom ? 10 : 80) - (actions.isEmpty ? 0 : stripWidth + 8)
+        // A segment bar under the lines moves them up.
+        let top = segments == nil ? Self.linesTop : Self.segmentedLinesTop
         HUDMotion.perform {
             layer.bounds = bounds
             plate.frame = bounds
@@ -216,23 +277,38 @@ final class HUDListCard: HUDControl {
             leftBar.frame = CGRect(x: 0, y: 0, width: 3, height: Self.height); leftBar.backgroundColor = HUDColor.clear
             let block = HUDLayer.plain()
             block.frame = CGRect(x: 8, y: 7, width: 44, height: 44); block.backgroundColor = HUDColor.rgb(0x1B1B1B)
-            if let thumbnail {
-                let image = HUDLayer.plain("card.thumbnail")
-                image.frame = CGRect(x: 0, y: 0, width: 44, height: 35); image.masksToBounds = true
-                image.contents = thumbnail; image.contentsGravity = .resizeAspectFill
-                block.addSublayer(image)
+            if thumbnail != nil || typeLabel != nil {
+                thumbnailImage.frame = CGRect(x: 0, y: 0, width: 44, height: 35); thumbnailImage.masksToBounds = true
+                thumbnailImage.contents = thumbnail; thumbnailImage.contentsGravity = typeLabel == nil ? .resizeAspectFill : .resizeAspect
+                block.addSublayer(thumbnailImage)
             } else {
                 let icon: HUDIcon = kind == .text ? .text : kind == .link ? .link : kind == .image ? .image : .file
                 let glyph = HUDIconLayer(icon, size: 18, color: HUDColor.rgb(0xF2F2F2)); glyph.position = CGPoint(x: 22, y: 20)
                 block.addSublayer(glyph)
             }
-            let strip = HUDLayer.plain(); strip.frame = CGRect(x: 0, y: 35, width: 44, height: 10); strip.backgroundColor = HUDColor.yellow
-            let type = HUDTextLayer(kind.rawValue, style: HUDTextStyle(size: 6.5, weight: .black, color: HUDColor.nearBlack, lineHeight: 10 / 6.5, tracking: 0.1), alignment: .center)
-            type.lineFrame = CGRect(x: 0, y: 0, width: 44, height: 10)
+            let side = Self.blockSide, stripHeight = Self.stripHeight
+            let strip = HUDLayer.plain(); strip.frame = CGRect(x: 0, y: Self.stripTop, width: side, height: stripHeight)
+            strip.backgroundColor = typeLabel?.fill ?? HUDColor.yellow
+            let type = HUDTextLayer(typeLabel?.text ?? kind.rawValue, style: Self.stripStyle, alignment: .center)
+            let room = side - 2 * Self.stripInset, natural = type.preferredWidth
+            if natural > room {
+                let size = Self.stripStyle.size * room / natural
+                var fitted = Self.stripStyle.sized(size)
+                fitted.lineHeight = stripHeight / size
+                type.textStyle = fitted
+            }
+            type.lineFrame = CGRect(x: 0, y: 0, width: side, height: stripHeight)
             strip.addSublayer(type); block.addSublayer(strip)
             [plate, brighten, flash, sheen.layer, leftBar, block].forEach(layer.addSublayer)
-            let titleLine = CGRect(x: 64, y: 13, width: textWidth, height: 16.9)
-            let metaLine = CGRect(x: 64, y: 13 + 16.9 + 3, width: textWidth, height: 12.6)
+            let titleLine = CGRect(x: 64, y: top, width: textWidth, height: 16.9)
+            let metaLine = CGRect(x: 64, y: top + 16.9 + 3, width: textWidth, height: 12.6)
+            if let segments {
+                let count = max(1, segments.count)
+                let cells = HUDCells(count: count, width: CGFloat(count) * (segments.cellWidth + Self.segmentGap) - Self.segmentGap, capacity: false, env: env)
+                cells.layer.frame.origin = CGPoint(x: 64, y: metaLine.maxY + Self.segmentTop)
+                cells.set(filled: segments.filled, tone: segments.tone, animated: false)
+                layer.addSublayer(cells.layer)
+            }
             if redacted {
                 layer.addSublayer(HUDRedaction.bar(replacing: titleLine, style: Self.titleStyle, width: HUDRedaction.width(for: title), env: env))
                 layer.addSublayer(HUDRedaction.bar(replacing: metaLine, style: Self.metaStyle, width: 96, env: env))
@@ -243,7 +319,7 @@ final class HUDListCard: HUDControl {
             }
             // `.mt`: two 16 px lines (age, then the COPY reveal), right-aligned and centred.
             ageText.text = age
-            ageText.lineFrame = CGRect(x: width - 10 - 70, y: 13, width: 70, height: 16)
+            ageText.lineFrame = CGRect(x: width - 10 - 70, y: ageAtBottom ? Self.height - 13 - 16 : 13, width: 70, height: 16)
             let copyText = HUDTextLayer(copyTitle, style: Self.metaColumn)
             let textWidth = ceil(copyText.preferredWidth), copyWidth = 14 + 4 + textWidth
             copy.frame = CGRect(x: width - 10 - copyWidth, y: 29, width: copyWidth, height: 16); copy.opacity = 0
@@ -252,7 +328,9 @@ final class HUDListCard: HUDControl {
             copyIcon.frame = CGRect(x: 0, y: 2, width: 14, height: 14)
             copyText.lineFrame = CGRect(x: 18, y: 0, width: textWidth + 1, height: 16)
             copy.addSublayer(copyIcon); copy.addSublayer(copyText)
-            layer.addSublayer(ageText); layer.addSublayer(copy)
+            layer.addSublayer(ageText)
+            // Without a COPY title there is no reveal.
+            if !copyTitle.isEmpty { layer.addSublayer(copy) }
             if !actions.isEmpty {
                 actionStrip.frame = CGRect(x: width - 80 - stripWidth, y: 0, width: stripWidth, height: Self.height); actionStrip.opacity = 0
                 var x: CGFloat = 0
@@ -289,9 +367,16 @@ final class HUDListCard: HUDControl {
     /// The age label changes in place (no rebuild on a clock tick).
     func setAge(_ text: String) { if ageText.text != text { HUDMotion.perform { ageText.text = text } } }
 
+    /// The block's thumbnail changes in place (an emblem landing after the card was built).
+    func setThumbnail(_ image: CGImage?) {
+        guard thumbnailImage.superlayer != nil else { return }
+        HUDMotion.perform { thumbnailImage.contents = image }
+    }
+
     override func hoverChanged() {
         renderHighlight()
         sheen.play(isHovered && isEnabled, env: env)
+        onHoverChange?(isHovered)
     }
 
     private func renderHighlight() {

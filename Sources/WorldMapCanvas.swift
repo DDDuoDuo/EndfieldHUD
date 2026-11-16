@@ -63,7 +63,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private let earthHost = HUDLayer.plain("map.earth"), terraHost = HUDLayer.plain("map.terra")
     /// What the Terra page shows of the progress (the pick, the points
     /// button, the counter): an edit that leaves it alone rebuilds no page.
-    private var builtTerraPage: String?
+    private var builtTerraPage: TerraPageState?
+    /// Counts `showLevel` calls (a level change shown once, by the edit that came with it or by its caller).
+    private var levelsShown = 0
     /// The pointer shows the pointing hand over the hovered Terra sector.
     private var pointsAtSector = false
     /// Terra's levels below the map (DESIGN §2): the open country (its
@@ -78,6 +80,51 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// The level open at the first press of a click sequence (its country
     /// and assignment): a double-click goes up only from a level open before it began.
     private var levelAtFirstClick: (country: Int?, assignment: UUID?)?
+    /// Terra's assignment list and LOCATION block (page content, DESIGN §2
+    /// item 1), while a sector is held and no pick is open. The tab and the
+    /// fold live here, so they survive a page's rebuild and the HUD's close
+    /// (they are not saved); `listTabFrom` is the tab a switch left.
+    private var column: MapOperationListColumn?
+    private var location: MapOperationLocation?
+    private var listTab = MapOperationListColumn.Tab.active
+    private var listTabFrom: MapOperationListColumn.Tab?
+    private var listFolded = false
+    /// The assignments the shown cards were made from: an edit that left
+    /// them alone (a new home) skips the cards (the array's shared storage
+    /// makes the comparison immediate).
+    private var listSource: [MapAssignment] = []
+    /// A wheel gesture that began over the card window scrolls it until
+    /// this uptime (renewed by each of its events).
+    private var listWheelDeadline: TimeInterval = 0
+    /// A hover asked the LOCATION block to follow it on the next run-loop
+    /// turn (`queueLocationRefresh`); a second hover in the same turn adds nothing.
+    private var locationRefreshQueued = false
+    /// Each held assignment's dot and overdue flag as `refreshTerraModel`
+    /// last worked them out, kept while the assignment, its sector, the day
+    /// and Recording mode stay the same: an edit works out only the
+    /// assignments it changed (a check, one of 64).
+    private var dotCache: [UUID: DotEntry] = [:]
+    private var dotCacheBasis: (day: HUDCalendarDay, redacted: Bool)?
+    /// One `dotCache` entry, shared rather than copied on each look-up.
+    private final class DotEntry {
+        let assignment: MapAssignment, sector: Int, dot: TerraSurface.Dot?, overdue: Bool
+        init(assignment: MapAssignment, sector: Int, dot: TerraSurface.Dot?, overdue: Bool) {
+            self.assignment = assignment; self.sector = sector; self.dot = dot; self.overdue = overdue
+        }
+    }
+    /// The side panel (DESIGN §4): what it shows and the open form's draft
+    /// live here, so a page's rebuild builds it again in its state; the
+    /// panel itself is page content. `panelGeneration` counts its changes,
+    /// so a build deferred to the next run-loop turn (`panelDeferred`, after
+    /// a level change) does nothing once the panel changed, closed or left.
+    private var panelContent: MapOperationPanel.Content?
+    private var panelDraft: MapOperationPanel.Draft?
+    private var panel: MapOperationPanel?
+    private var panelGeneration = 0
+    private var panelDeferred = false
+    private var newButton: HUDButton?
+    /// The deadline's day picker while it may be open (`setPopoverControls` checks it still is).
+    private weak var dayPicker: HUDPopover?
 
     /// The camera centre in content-box px: the backdrop disc's centre.
     static let mapCenter = HUDCentreBackdrop.centre
@@ -127,6 +174,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         terra.onError = { [weak self] text in self?.toast(icon: .warn, "Notice", "提示", detail: text) }
         terra.onData = { [weak self] data in self?.terraDataArrived(data) }
         terra.onHover = { [weak self] sector in self?.terraHoverChanged(sector) }
+        terra.onCameraSettled = { [weak self] in self?.terraCameraSettled() }
+        terra.onSmallEmblems = { [weak self] in self?.smallEmblemsArrived() }
         operations.onChange = { [weak self] in self?.operationsChanged() }
         operations.onError = { [weak self] in self?.showOperationsNotice() }
         HUDMotion.perform {
@@ -155,6 +204,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
     /// Both maps' idle pulse loops.
     var pulseAnimationCount: Int { surface.pulseAnimationCount + terra.pulseAnimationCount }
+    var listForVerification: MapOperationListColumn? { column }
+    var locationForVerification: MapOperationLocation? { location }
+    var panelForVerification: MapOperationPanel? { panel }
+    var panelContentForVerification: MapOperationPanel.Content? { panelContent }
+    var newButtonForVerification: HUDButton? { newButton }
+    var pointsButtonForVerification: HUDButton? { pointsButton }
     /// Starts the shown map's data (and Earth's bounded painter) while the shell deploys, before input is enabled.
     func prepareForPresentation() {
         if shownMode == .earth { surface.prepareForPresentation() } else { terra.prepareForPresentation() }
@@ -179,9 +234,14 @@ final class WorldMapCanvas: HUDDesignCanvas {
         WorldMapSurface.contains(CGPoint(x: point.x - mapFrame.minX, y: point.y - mapFrame.minY))
     }
 
-    /// On the input circle and not on a control or plate drawn over it.
+    /// On the input circle and not on a control or plate drawn over it
+    /// (the list's controls and shown cards, QUICK SWITCH, the open panel's
+    /// background): empty layout space and the LOCATION block's text pass
+    /// through to the map.
     private func onTerrain(_ point: CGPoint) -> Bool {
         Self.onMap(point) && !chrome.contains { !$0.isHidden && $0.frame.contains(point) }
+            && column?.covers(point) != true && location?.covers(point) != true
+            && !(panel != nil && MapOperationPanel.covers(point))
     }
 
     // MARK: Lifecycle
@@ -199,6 +259,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         leftLevelClose?.cancel(); leftLevelClose = nil
         if builtMode == .terra, terraPageState != builtTerraPage { rerender() }
         prepareForPresentation()
+        // D12: edits a failed write kept are written again.
+        operations.retryPendingSaves()
         if shownMode == .earth {
             surface.activate()
             cameraChanged(animated: false)
@@ -220,7 +282,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         terra.deactivate()
         // A module that is left, and the closing HUD, come back at the top
         // level; the leaving picture keeps the level until it has gone.
-        if openCountry != nil || openAssignment != nil, leftLevelClose == nil {
+        if openCountry != nil || openAssignment != nil || panelContent != nil, leftLevelClose == nil {
             let close = DispatchWorkItem { [weak self] in self?.closeLeftLevel() }
             leftLevelClose = close
             DispatchQueue.main.asyncAfter(deadline: .now() + HUDModuleContent.transitionDuration, execute: close)
@@ -237,6 +299,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     override func suspendInput() {
         // Each one is ended, so the results are read without short-circuiting.
         let ended = [releaseGesture(commit: false), surface.cancelDrag(), terra.cancelDrag()]
+        listWheelDeadline = 0
         if ended.contains(true) { cameraUnsettled = true }
         super.suspendInput()
     }
@@ -262,8 +325,17 @@ final class WorldMapCanvas: HUDDesignCanvas {
         super.keepsEntranceAnimation(key) || TerraIntro.owns(key)
     }
 
-    /// Nothing on the map is private content (spec §3.26).
-    override func recordingModeChanged() {}
+    /// Assignment titles are user text (D25): the cards are redacted with the
+    /// page's rebuild, and the pins' plates drop their titles. An EDIT form
+    /// shows the saved title, so it goes back to its panel (EDIT is off there).
+    override func recordingModeChanged() {
+        if context.recordingMode, let content = panelContent, content.isForm, content != .newAssignment {
+            panelContent = content.parent; panelDraft = nil
+            panelGeneration += 1
+        }
+        refreshTerraModel()
+        super.recordingModeChanged()
+    }
 
     /// A sub-page swap: its entrance is not a module entrance (no intro).
     override func navigate(dx: CGFloat, dy: CGFloat = 0) {
@@ -370,7 +442,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         zoomIn = controls[0]; zoomOut = controls[1]; placePin = controls[3]
         placePin?.isEnabled = canPlacePin
         chrome = controls.map(\.layer) + [plate, coordinatePlate]
-        pointsButton = nil
+        pointsButton = nil; newButton = nil
+        self.column = nil; location = nil
         page.stagger(well)
         updateCoordinates()
         cameraChanged(animated: false)
@@ -383,18 +456,19 @@ final class WorldMapCanvas: HUDDesignCanvas {
         var actions: [HUDControl] = []
         // The unlock pick keeps the points it spends in view (not ready).
         if let points = makePointsButton() { actions.append(points) }
-        actions.append(modeSwitch)
-        // The levels below the map: MAP / TERRA / YAN, then the assignment's code.
-        var crumbs = ["MAP", L10n.text("TERRA", "泰拉")]
-        if let progress = operations.progress, let country = openCountry, progress.map.sectors.indices.contains(country) {
-            // Every sector of the bundled data is named (TerraNames).
-            crumbs.append(TerraNames.sector(progress.map.sectors[country].id)!)
-            if let assignment = openAssignment.flatMap({ id in progress.state.assignments.first { $0.id == id } }) { crumbs.append(assignment.code) }
+        newButton = nil
+        if pick == nil, let progress = operations.progress, progress.heldMask != 0 {
+            let button = HUDButton(id: "map.new", title: L10n.text("NEW", "新建"), icon: .plus, kind: .primary, size: .small, env: env)
+            button.onActivate = { [weak self] in self?.newAssignment(in: nil) }
+            button.isEnabled = canCreateAssignment
+            button.place(at: .zero)
+            newButton = button
+            actions.append(button)
         }
-        let goesUp = pick == .unlock || openCountry != nil
-        header.configure(crumbs: crumbs, code: "MOD-13", title: HUDModuleTitle("Map", "地图"),
-                         counter: counterText, showsBack: goesUp, actions: actions)
-        if goesUp { wireBack(page) { [weak self] in self?.goUp() } }
+        actions.append(modeSwitch)
+        header.configure(crumbs: terraCrumbs, code: "MOD-13", title: HUDModuleTitle("Map", "地图"),
+                         counter: counterText, showsBack: terraGoesUp, actions: actions)
+        if terraGoesUp { wireBack(page) { [weak self] in self?.goUp() } }
         let well = HUDLayer.plain("map.well")
         HUDMotion.perform {
             well.frame = CGRect(origin: .zero, size: HUDMetric.box)
@@ -408,6 +482,13 @@ final class WorldMapCanvas: HUDDesignCanvas {
         chrome = []
         let banner = pick.map { buildPickBanner($0, page: page, well: well) }
         if let banner { chrome.append(banner) }
+        column = nil; location = nil; panel = nil
+        if pick == nil, let progress = operations.progress, progress.heldMask != 0 { buildList(page, well: well, progress: progress) }
+        // A panel open (or coming next turn) hides the list and the block.
+        if panelContent != nil {
+            column?.setConcealed(true, animated: false); location?.setConcealed(true, animated: false)
+            if !panelDeferred { installPanel(on: page, animated: false) }
+        }
         // Terra's relief is bright: its veil follows the demo's horizon, longer and denser than Earth's.
         let metric = MapOperationMetric.self
         let headerBottom = HUDMetric.headerHeight - Self.mapFrame.minY
@@ -421,7 +502,116 @@ final class WorldMapCanvas: HUDDesignCanvas {
         }
         builtTerraPage = terraPageState
         refreshTerraModel()
+        refreshLocation(animated: false)
+        preparePanels()
+        prepareResultBadges()
     }
+
+    /// The backing scale the panels' artwork and fonts were made ready for.
+    private var panelsPrepared: CGFloat?
+
+    /// The panels' checklist plates, fonts and glyphs are made on a worker
+    /// once the Terra page is built, so the first panel of a session costs
+    /// what later ones do (`MapOperationPanel.prepare`).
+    private func preparePanels() {
+        let scale = env.renderScale
+        guard panelsPrepared != scale else { return }
+        panelsPrepared = scale
+        let styles = MapOperationPanel.preparedStyles, width = MapOperationPanel.contentWidth, language = HUDTextLanguage.tag()
+        let accent = HUDTaskCard.accentStops, locale = HUDCalendarGrid.locale
+        DispatchQueue.global(qos: .utility).async {
+            MapOperationPanel.prepare(styles: styles, accent: accent, locale: locale, width: width, language: language, scale: scale)
+        }
+    }
+
+    /// The levels below the map in the header: MAP / TERRA / YAN, then the assignment's code.
+    private var terraCrumbs: [String] {
+        var crumbs = ["MAP", L10n.text("TERRA", "泰拉")]
+        if let progress = operations.progress, let country = openCountry, progress.map.sectors.indices.contains(country) {
+            // Every sector of the bundled data is named (TerraNames).
+            crumbs.append(TerraNames.sector(progress.map.sectors[country].id)!)
+            if let assignment = openAssignment.flatMap({ id in progress.state.assignments.first { $0.id == id } }) { crumbs.append(assignment.code) }
+        }
+        return crumbs
+    }
+
+    /// The header shows Back: in the unlock pick, a level below the map, or with a panel open.
+    private var terraGoesUp: Bool { currentPick == .unlock || openCountry != nil || panelContent != nil }
+
+    /// A level change on the built Terra page (a country entered or left, an
+    /// assignment opened or closed, a panel opened or closed on the wider
+    /// map): the header's path and Back, the list's cards and the LOCATION
+    /// block change in place, so the page is not built again (the 2 ms
+    /// budget of entering or leaving a country). When anything else the page
+    /// shows changed with it (the pick, the points button's kind, the
+    /// counter, the tab, the day), the page is built again instead.
+    private func showLevel() {
+        guard !isTransitioning, builtMode == .terra else { return }
+        levelsShown += 1
+        guard let built = builtTerraPage, built.base == terraPageState.base, let progress = operations.progress else { rerender(); return }
+        header.setPath(terraCrumbs, showsBack: terraGoesUp)
+        if terraGoesUp { wireBack(page) { [weak self] in self?.goUp() } } else { page.back = nil }
+        // The panel of the level left goes with it; one coming with the new level is built next turn.
+        if panel != nil, panelContent == nil || panelDeferred { removeShownPanel() }
+        // A panel coming with the level hides the list and the block first:
+        // they build nothing hidden and catch up when it closes (`closeShownPanel`).
+        let concealed = panelContent != nil
+        column?.setConcealed(concealed, animated: false)
+        location?.setConcealed(concealed, animated: false)
+        if concealed { column?.showLater(selected: openAssignment) } else { showList(progress) }
+        location?.setCountryView(openCountry != nil)
+        builtTerraPage = terraPageState
+        refreshLocation(animated: false)
+        refreshRouter()
+    }
+
+    /// The shown level's cards, in place; the window below them is built on
+    /// the next run-loop turn (not during a swap, nor once the page or the
+    /// list changed).
+    private func showList(_ progress: MapOperationProgress) {
+        guard let column else { return }
+        column.show(listCards(progress, today: HUDCalendarDay(Date())), selected: openAssignment)
+        DispatchQueue.main.async { [weak self, weak column] in
+            guard let self, let column, column === self.column, !self.isTransitioning, self.isActive, !column.isConcealed else { return }
+            column.buildAhead()
+        }
+    }
+
+    /// The LOCATION block for the shown level (dark on the country view's light well).
+    private func makeLocation(on page: HUDDesignPage, _ progress: MapOperationProgress) -> MapOperationLocation {
+        let block = MapOperationLocation(page: page, env: env, countryView: openCountry != nil, showsSwitch: progress.heldMask.nonzeroBitCount >= 2)
+        block.onSwitch = { [weak self] in self?.quickSwitch(1) }
+        return block
+    }
+
+    /// The assignment list (the open country's assignments in a country
+    /// view) and the LOCATION block (DESIGN §2 item 1).
+    private func buildList(_ page: HUDDesignPage, well: CALayer, progress: MapOperationProgress) {
+        // One window per tab: a level change keeps it and starts it at the top (`showLevel`).
+        let made = MapOperationListColumn(page: page, env: env, cards: listCards(progress, today: HUDCalendarDay(Date())), tab: listTab, tabFrom: listTabFrom, folded: listFolded,
+                                          scrollID: "map.list:\(listTab.rawValue)", selected: openAssignment,
+                                          redacted: context.recordingMode, emblem: { [weak self] in self?.terra.smallEmblem($0, dark: false) })
+        listTabFrom = nil
+        made.onOpen = { [weak self] id in self?.openAssignmentFromList(id) }
+        made.onHover = { [weak self] sector in self?.listHoverChanged(sector) }
+        made.onFold = { [weak self] in self?.toggleList() }
+        made.onTab = { [weak self] tab in self?.switchListTab(to: tab) }
+        made.onControlsChanged = { [weak self] in self?.refreshRouter() }
+        let block = makeLocation(on: page, progress)
+        HUDMotion.perform { well.addSublayer(made.layer); well.addSublayer(block.layer) }
+        column = made; location = block
+    }
+
+    /// The listed assignments' cards: the tab's, of the open country in a
+    /// country view; cards of unchanged assignments come from `cardCache`.
+    private func listCards(_ progress: MapOperationProgress, today: HUDCalendarDay) -> [MapOperationListColumn.Card] {
+        listSource = progress.state.assignments
+        if cardCache.today != today { cardCache = MapOperationListColumn.CardCache(today: today) }
+        return MapOperationListColumn.cards(progress: progress, tab: listTab, country: openCountry.map { progress.map.sectors[$0].id }, cache: &cardCache)
+    }
+
+    /// The cards worked out so far (`listCards`).
+    private var cardCache = MapOperationListColumn.CardCache(today: HUDCalendarDay(Date()))
 
     /// The bar under the header while a sector is picked (the demo's `#pick`):
     /// the hatched lead, what to pick, and CANCEL for an unlock.
@@ -494,11 +684,20 @@ final class WorldMapCanvas: HUDDesignCanvas {
         return (title, ready)
     }
 
-    /// Everything of the progress the Terra page draws, and the level shown.
-    private var terraPageState: String {
-        let pick = currentPick.map { "\($0)" } ?? "", points = pointsButtonState.map { "\($0.title)|\($0.ready)" } ?? ""
+    /// Everything of the progress the Terra page draws, the level shown,
+    /// the list's tab and today (the cards' DUE texts count days to it);
+    /// the points button's title and NEW's state change in place.
+    private var terraPageState: TerraPageState {
+        // The points button changes in place, its title and its kind (`updatePointsButton`); only whether it shows rebuilds the header.
+        let pick = currentPick.map { "\($0)" } ?? "", points = pointsButtonState == nil ? "" : "points"
         let level = (openCountry.map(String.init) ?? "") + "/" + (openAssignment?.uuidString ?? "")
-        return pick + "|" + points + "|" + counterText + "|" + level
+        return TerraPageState(base: pick + "|" + points + "|" + counterText + "|\(listTab.rawValue)|" + HUDCalendarDay(Date()).string, level: level)
+    }
+
+    /// What the Terra page was built for: `base` needs a new page, the level changes in place (`showLevel`).
+    private struct TerraPageState: Equatable {
+        let base: String
+        let level: String
     }
 
     /// v1.2.0's title and readout sat centred at the top of the circle; the
@@ -531,8 +730,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
         let releasesEntrance = shownMode == .terra && terra.introHoldsEntrance
         if shownMode == .earth { surface.deactivate() } else { terra.deactivate() }
         if releasesEntrance { super.playEntrance(from: .zero, delay: 0) }
-        // The country view closes at once (the map it was on is leaving).
+        // The country view and the panel close at once (the map they were on is leaving).
         if clearLevels() { refreshTerraModel() }
+        removeShownPanel()
         shownMode = mode
         operations.setMode(mode)
         prepareForPresentation()
@@ -607,12 +807,50 @@ final class WorldMapCanvas: HUDDesignCanvas {
         // one whose assignment is gone goes up to its country.
         if let country = openCountry, operations.progress?.isHeld(index: country) != true { clearLevels() }
         if let id = openAssignment, !operations.state.assignments.contains(where: { $0.id == id }) { openAssignment = nil }
+        // A panel whose assignment or operation is gone closes (the demo's `renderPanel`).
+        if let content = panelContent, !panelTargetExists(content) { forgetPanel() }
         refreshTerraModel()
         placeTerraCamera()
         guard shownMode == .terra, !isTransitioning else { return }
-        // The pick, the points button and the counter are page content; an
-        // edit that changes none of them (a new home) only moves the map.
-        if builtMode == .terra, terraPageState != builtTerraPage { rerender() }
+        // The pick, the points button's kind and the counter are page
+        // content; an edit that changes none of them (a new home, a checked
+        // item) only moves the map, and the list, the LOCATION block, the
+        // header's buttons and the open panel change in place.
+        if builtMode == .terra, let built = builtTerraPage {
+            let state = terraPageState
+            if state.base != built.base { rerender(); return }
+            // A level that changed with the edit (a new home entered, a level closed) shows in place.
+            if state != built { showLevel() }
+        }
+        let today = HUDCalendarDay(Date())
+        updatePointsButton()
+        newButton?.isEnabled = canCreateAssignment
+        // A list or block a panel hides catches up when it closes (`closeShownPanel`).
+        if let column, !column.isConcealed, let progress = operations.progress, progress.state.assignments != listSource {
+            column.update(listCards(progress, today: today))
+        }
+        refreshLocation(animated: false, today: today)
+        if panel != nil, panelContent == nil { closeShownPanel() }
+        else if let panel, let progress = operations.progress, !panel.update(panelContext(progress)) { closePanel() }
+    }
+
+    /// The points button's title and kind in place (a clear that earned
+    /// points, SURVEY to NEW SECTOR AVAILABLE and back); its right edge stays
+    /// where the header put it.
+    private func updatePointsButton() {
+        guard let button = pointsButton, let state = pointsButtonState else { return }
+        let kind: HUDButton.Kind = state.ready ? .primary : .secondary
+        guard button.title != state.title || button.kind != kind else { return }
+        let frame = button.layer.frame
+        button.restyle(kind: kind, title: state.title)
+        if button.isEnabled != state.ready { button.isEnabled = state.ready }
+        HUDMotion.perform { button.layer.frame.origin = CGPoint(x: frame.maxX - button.layer.bounds.width, y: frame.minY) }
+    }
+
+    /// NEW: below the cap, a sector held, the store taking edits.
+    private var canCreateAssignment: Bool {
+        guard let progress = operations.progress else { return false }
+        return progress.canAddAssignment && progress.heldMask != 0 && !operations.isReadOnly && !operations.isArchiving
     }
 
     /// The file read after the canvas was made names the other map: it is
@@ -622,6 +860,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         skipIntro()
         if isActive { if shownMode == .earth { surface.deactivate() } else { terra.deactivate() } }
         if clearLevels() { refreshTerraModel() }
+        removeShownPanel()
         shownMode = mode
         HUDMotion.perform { host(of: mode).isHidden = false }
         // Terra hidden this way lets go of its images too.
@@ -650,20 +889,46 @@ final class WorldMapCanvas: HUDDesignCanvas {
         model.assignment = openAssignment
         model.cycle = progress.state.progress.cycle
         model.editable = !operations.isReadOnly && !operations.isArchiving
+        model.selectedTag = selectedTag
         if let country = openCountry {
-            let id = map.sectors[country].id
-            model.countrySpots = progress.state.assignments.filter { $0.sector == id }
-                .flatMap { $0.operations.compactMap { $0.position.map(map.worldPoint) } }
+            // In place, as the dots below: no assignment is copied.
+            let id = map.sectors[country].id, assignments = progress.state.assignments
+            for a in assignments.indices where assignments[a].sector == id {
+                for o in assignments[a].operations.indices {
+                    if let spot = assignments[a].operations[o].position { model.countrySpots.append(map.worldPoint(spot)) }
+                }
+            }
         }
-        let today = HUDCalendarDay(Date())
-        for assignment in progress.state.assignments {
-            guard let sector = map.sectorIndex(id: assignment.sector), progress.isHeld(index: sector) else { continue }
-            let status = MapOperationAssignments.status(assignment, today: today)
-            if status == .overdue { model.overdue |= 1 << UInt32(sector) }
-            guard let spot = assignment.pin ?? assignment.operations.first?.position else { continue }
-            model.dots.append(TerraSurface.Dot(id: assignment.id, sector: sector, point: map.worldPoint(spot), cleared: status == .cleared,
-                                               created: assignment.created, code: assignment.code, title: assignment.title,
-                                               progress: MapOperationAssignments.progress(assignment)))
+        let today = HUDCalendarDay(Date()), redacted = context.recordingMode
+        if dotCacheBasis?.day != today || dotCacheBasis?.redacted != redacted { dotCache = [:]; dotCacheBasis = (today, redacted) }
+        let assignments = progress.state.assignments
+        var listed = 0
+        for index in assignments.indices {
+            guard let sector = map.sectorIndex(id: assignments[index].sector), progress.isHeld(index: sector) else { continue }
+            listed += 1
+            let id = assignments[index].id
+            let entry: DotEntry
+            if let kept = dotCache[id], kept.sector == sector, kept.assignment == assignments[index] {
+                entry = kept
+            } else {
+                let assignment = assignments[index]
+                let status = MapOperationAssignments.status(assignment, today: today)
+                // Recording mode: the pin's plate leaves the title out (D25).
+                let dot = (assignment.pin ?? assignment.operations.first?.position).map { spot in
+                    TerraSurface.Dot(id: id, sector: sector, point: map.worldPoint(spot), cleared: status == .cleared,
+                                     created: assignment.created, code: assignment.code, title: redacted ? "" : assignment.title,
+                                     progress: MapOperationAssignments.progress(assignment))
+                }
+                entry = DotEntry(assignment: assignment, sector: sector, dot: dot, overdue: status == .overdue)
+                dotCache[id] = entry
+            }
+            if entry.overdue { model.overdue |= 1 << UInt32(sector) }
+            if let dot = entry.dot { model.dots.append(dot) }
+        }
+        // Deleted assignments and those in sectors no longer held leave the cache.
+        if dotCache.count > listed {
+            let kept = Set(assignments.lazy.filter { map.sectorIndex(id: $0.sector).map(progress.isHeld(index:)) ?? false }.map(\.id))
+            dotCache = dotCache.filter { kept.contains($0.key) }
         }
         if let id = openAssignment, let assignment = progress.state.assignments.first(where: { $0.id == id }) {
             model.tags = Self.tags(of: assignment, map: map, today: today)
@@ -690,7 +955,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
                 badge = share > 0 ? .progress(share) : .none
             }
             return TerraSurface.Tag(id: operation.id, point: map.worldPoint(spot), label: labels[operation.id] ?? assignment.code,
-                                    status: status, badge: badge)
+                                    status: status, badge: badge,
+                                    previous: MapOperationAssignments.predecessor(of: operation, in: assignment.operations)?.id)
         }
     }
 
@@ -710,15 +976,20 @@ final class WorldMapCanvas: HUDDesignCanvas {
         rerender()
     }
 
-    /// Back, Esc and a double-click on the map go up one level: from the
-    /// assignment to its country, from the country to the wider map, or out
-    /// of the unlock pick.
+    /// Back, Esc, the panel's × and a double-click on the map go up one
+    /// level (the demo's `goUp`): a form to its panel, an operation's panel
+    /// to its assignment's, a panel closes; then from the assignment to its
+    /// country, from the country to the wider map, or out of the unlock pick.
     private func goUp() {
         guard !isTransitioning else { return }
-        if openAssignment != nil {
+        // Esc while a row is lifted puts it back and goes nowhere.
+        if panel?.cancelRowDrag() == true { return }
+        if let content = panelContent {
+            if let parent = content.parent { showPanel(parent) } else { closePanel() }
+        } else if openAssignment != nil {
             openAssignment = nil
             refreshTerraModel()
-            rerender()
+            showLevel()
         } else if openCountry != nil {
             closeCountry()
         } else {
@@ -729,21 +1000,477 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// Opens a held sector's country view (the demo's `enterNation`): it
     /// becomes home (the country opened last; a read-only store still
     /// opens it), and the surface flies in.
-    private func openCountryView(_ sector: Int) {
-        guard shownMode == .terra, !isTransitioning, let id = operations.progress?.map.sectors[sector].id else { return }
-        operations.edit { $0.setHome(id) }
-        openCountry = sector; openAssignment = nil
-        refreshTerraModel()
-        rerender()
+    private func openCountryView(_ sector: Int) { openLevel(country: sector, assignment: nil) }
+
+    /// Opens an assignment's level and its panel from its pin in the country
+    /// view (the demo's `openAssign`): its operation tags come in, and the
+    /// crumbs add its code.
+    private func openAssignmentLevel(_ id: UUID) {
+        guard let country = openCountry, operations.state.assignments.contains(where: { $0.id == id }) else { return }
+        openLevel(country: country, assignment: id, panel: .assignment(id))
     }
 
-    /// Opens an assignment's level from its pin in the country view: its
-    /// operation tags come in, and the crumbs add its code.
-    private func openAssignmentLevel(_ id: UUID) {
-        guard shownMode == .terra, !isTransitioning, openCountry != nil,
-              operations.state.assignments.contains(where: { $0.id == id }) else { return }
-        openAssignment = id
-        refreshTerraModel()
+    /// A press on a card opens its assignment (the demo's `openAssign`): the
+    /// country view of its sector, country to country if another is open,
+    /// the assignment's level (in place, `showLevel`), and its panel next turn.
+    private func openAssignmentFromList(_ id: UUID) {
+        guard let progress = operations.progress, let assignment = progress.state.assignments.first(where: { $0.id == id }),
+              let sector = progress.map.sectorIndex(id: assignment.sector), progress.isHeld(index: sector) else { return }
+        openLevel(country: sector, assignment: id, panel: .assignment(id))
+    }
+
+    /// A country entered becomes home (the country opened last; a read-only
+    /// store still opens it). The page shows the level in place
+    /// (`showLevel`); a panel that comes with it is built on the next
+    /// run-loop turn with its slide.
+    private func openLevel(country sector: Int, assignment: UUID?, panel content: MapOperationPanel.Content? = nil) {
+        guard shownMode == .terra, !isTransitioning, let id = operations.progress?.map.sectors[sector].id else { return }
+        let entering = openCountry != sector
+        openCountry = sector; openAssignment = assignment
+        forgetPanel()
+        if let content { panelContent = content; panelDeferred = true }
+        // The new home's change shows the level (`operationsChanged`); a home
+        // already set, or a store that takes no edits, changes nothing, so the level shows here.
+        let shown = levelsShown
+        if entering { operations.edit { $0.setHome(id) } }
+        if levelsShown == shown {
+            refreshTerraModel()
+            showLevel()
+        }
+        if content != nil { schedulePanelBuild() }
+    }
+
+    // MARK: Panels
+
+    /// The open operation panel's operation, also while its EDIT form is
+    /// open (the demo keeps the selection): its tag shows the corner marks.
+    private var selectedTag: UUID? { panelContent?.operation }
+
+    private func panelTargetExists(_ content: MapOperationPanel.Content) -> Bool {
+        guard let id = content.assignment else { return true }
+        guard let assignment = operations.state.assignments.first(where: { $0.id == id }) else { return false }
+        return content.operation.map { operation in assignment.operations.contains { $0.id == operation } } ?? true
+    }
+
+    /// What the panel reads from the model now. The panel and the questions
+    /// follow Theme, so their emblem is the dark one on the light Theme.
+    private func panelContext(_ progress: MapOperationProgress) -> MapOperationPanel.Context {
+        MapOperationPanel.Context(progress: progress, today: HUDCalendarDay(Date()), zone: .current,
+                                  editable: !operations.isReadOnly && !operations.isArchiving, redacted: context.recordingMode,
+                                  emblem: { [weak self] in self?.terra.smallEmblem($0, dark: HUDColor.isLight) }, codes: terra.data?.codes)
+    }
+
+    /// The panel content and draft are dropped (the page's next build has no panel).
+    private func forgetPanel() {
+        guard panelContent != nil || panelDeferred else { return }
+        panelContent = nil; panelDraft = nil; panelDeferred = false
+        panelGeneration += 1
+    }
+
+    /// The shown panel goes at once, its controls and text fields with it
+    /// (the level it showed was left, or the map it was on is leaving).
+    private func removeShownPanel() {
+        guard let shown = panel else { return }
+        panel = nil
+        shown.controls.forEach(page.remove)
+        shown.dismiss(animated: false)
+        terra.setSelectedTag(nil)
+    }
+
+    /// Builds the panel for `panelContent` on `page` in one pass; the list and
+    /// the LOCATION block hide and leave the router at once.
+    private func installPanel(on page: HUDDesignPage, animated: Bool) {
+        guard let content = panelContent, let progress = operations.progress else { return }
+        let made = MapOperationPanel(content: content, context: panelContext(progress), draft: panelDraft, env: env,
+                                     register: { [weak self] in self?.register($0) }, unregister: { [weak self] in self?.unregister($0) },
+                                     animated: animated)
+        made.onAction = { [weak self] in self?.panelAction($0) }
+        made.isCancelling = { [weak self] in self?.isCancellingGestures ?? true }
+        made.onControlsChanged = { [weak self, weak page] removed, added in
+            guard let self, let page, page === self.page else { return }
+            removed.forEach(page.remove)
+            page.add(added)
+            self.refreshRouter()
+        }
+        HUDMotion.perform { page.layer.addSublayer(made.layer) }
+        page.add(made.controls)
+        panel = made
+        column?.setConcealed(true, animated: animated)
+        location?.setConcealed(true, animated: animated)
+    }
+
+    /// The panel shows `content`: in place when one is open; built with its
+    /// slide when none is; on the wider map with nothing open the header
+    /// first needs Back (in place, `showLevel`), and the panel comes next turn.
+    private func showPanel(_ content: MapOperationPanel.Content, draft: MapOperationPanel.Draft? = nil) {
+        guard shownMode == .terra, !isTransitioning, let progress = operations.progress, panelTargetExists(content) else { return }
+        closePopups()
+        panelContent = content; panelDraft = draft
+        panelGeneration += 1
+        if let panel {
+            panel.show(content, context: panelContext(progress), draft: draft)
+        } else if openCountry == nil {
+            panelDeferred = true
+            showLevel()
+            schedulePanelBuild()
+            return
+        } else {
+            installPanel(on: page, animated: true)
+            refreshRouter()
+        }
+        terra.setSelectedTag(selectedTag)
+        frameRoute()
+    }
+
+    /// The panel deferred by a level change, on the next run-loop turn
+    /// (within its own budget); nothing once the panel changed, the page is
+    /// swapping or the module left (the page's next build has it then).
+    private func schedulePanelBuild() {
+        let generation = panelGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panelGeneration == generation, self.panelDeferred else { return }
+            self.panelDeferred = false
+            guard !self.isTransitioning, self.isActive, self.shownMode == .terra, self.panel == nil else { return }
+            self.installPanel(on: self.page, animated: true)
+            self.refreshRouter()
+            self.terra.setSelectedTag(self.selectedTag)
+            self.frameRoute()
+        }
+    }
+
+    /// Closes the panel (× from the assignment panel, Esc, a deleted
+    /// assignment): it slides out and the list and the block come back; on
+    /// the wider map the header drops Back in place (`showLevel`).
+    private func closePanel() {
+        guard panelContent != nil || panel != nil || panelDeferred else { return }
+        forgetPanel()
+        closeShownPanel()
+    }
+
+    /// The shown panel (or the one still due next turn) goes, sliding out as
+    /// the list and the block fade back in (the opening reversed); on the
+    /// wider map the header then drops Back in place (`showLevel`).
+    private func closeShownPanel() {
+        closePopups()
+        if let shown = panel {
+            shown.controls.forEach(page.remove)
+            shown.dismiss(animated: true)
+            panel = nil
+        }
+        column?.setConcealed(false, animated: true)
+        location?.setConcealed(false, animated: true)
+        terra.setSelectedTag(nil)
+        // The list and the block catch up with the edits and the level changes
+        // made while hidden: on the wider map `showLevel` does it with Back.
+        if openCountry == nil, !isTransitioning, builtMode == .terra { showLevel(); return }
+        if let progress = operations.progress { showList(progress) }
+        refreshLocation(animated: false)
+        refreshRouter()
+    }
+
+    /// A panel opened in the assignment level frames the route left of it
+    /// (the demo's `frameAsg`), flown over `panelFrame`.
+    private func frameRoute() {
+        guard let id = panelContent?.assignment, id == openAssignment, let country = openCountry, let data = terra.data,
+              let progress = operations.progress, let assignment = progress.state.assignments.first(where: { $0.id == id }) else { return }
+        let spots = assignment.operations.compactMap { $0.position.map(progress.map.worldPoint) }
+        guard let camera = TerraProjection.assignmentFraming(data.map.sectors[country], spots: spots) else { return }
+        terra.setCamera(camera, animated: true, duration: MapOperationDuration.panelFrame)
+    }
+
+    /// A new assignment's form (NEW, the sector menu): in `sector`, else the
+    /// open country, else home, else the first held sector; due in
+    /// `MapOperationRules.defaultDeadlineDays`.
+    private func newAssignment(in sector: String?) {
+        guard shownMode == .terra, !isTransitioning, canCreateAssignment, let progress = operations.progress else { return }
+        let held = progress.state.progress.unlocked.filter { progress.isHeld($0) }
+        let home = progress.state.progress.home.flatMap { held.contains($0) ? $0 : nil }
+        guard let target = sector ?? openCountry.map({ progress.map.sectors[$0].id }) ?? home ?? held.first,
+              let due = Calendar.current.date(byAdding: .day, value: MapOperationRules.defaultDeadlineDays, to: Date()) else { return }
+        showPanel(.newAssignment, draft: MapOperationPanel.Draft(sector: target, deadline: HUDCalendarDay(due)))
+    }
+
+    private func panelAction(_ action: MapOperationPanel.Action) {
+        guard shownMode == .terra, !isTransitioning, let content = panelContent else { return }
+        let zone = TimeZone.current
+        switch action {
+        case .back: goUp()
+        case .openOperation(let id), .next(let id):
+            if let assignment = content.assignment { showPanel(.operation(id, in: assignment)) }
+        case .edit: editShownPanel(content)
+        case .delete: askDelete(content)
+        case .addOperation(let title):
+            guard case .assignment(let id) = content else { return }
+            operations.edit { $0.addOperation(title: title, to: id) }
+        case .toggle(let item):
+            guard case .operation(let id, let owner) = content else { return }
+            showResults(operations.edit { $0.toggle(item: item, of: id, in: owner, now: Date(), zone: zone) } ?? [])
+        case .removeItem(let item):
+            guard case .operation(let id, let owner) = content else { return }
+            showResults(operations.edit { $0.removeChecklistItem(at: item, of: id, in: owner, now: Date(), zone: zone) } ?? [])
+        case .addItem(let text):
+            guard case .operation(let id, let owner) = content else { return }
+            operations.edit { $0.addChecklistItem(text, to: id, in: owner) }
+        case .focus(let seconds):
+            guard case .operation(let id, let owner) = content else { return }
+            operations.edit { $0.setFocus(seconds, of: id, in: owner) }
+        case .move(let id, let intent):
+            // A drop: the model's change relabels and lays out the rows, and the route follows.
+            guard case .assignment(let owner) = content, !isCancellingGestures else { return }
+            operations.edit { $0.moveOperation(id, relativeTo: intent.target, mode: intent.mode, in: owner) }
+        case .submit: submitForm(content)
+        case .pickSector(let anchor): pickSector(anchor)
+        case .pickDeadline(let anchor): pickDeadline(anchor)
+        case .draft(let draft):
+            let retitled = draft.title != panelDraft?.title
+            panelDraft = draft
+            if content == .newAssignment, retitled { requestCode(draft.title) }
+        }
+    }
+
+    /// A new assignment's code follows its title (DESIGN §4): worked out on
+    /// a worker (the tokenizer's first use reads its word data), landing only
+    /// while that form still shows that title.
+    private func requestCode(_ title: String) {
+        guard let codes = terra.data?.codes else { return }
+        let generation = panelGeneration
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let code = MapOperationForm.code(title, codes: codes)
+            DispatchQueue.main.async {
+                guard let self, !self.isTransitioning, self.panelGeneration == generation, self.panelContent == .newAssignment,
+                      self.panelDraft?.title == title else { return }
+                self.panel?.setCode(code, for: title)
+            }
+        }
+    }
+
+    /// EDIT: the assignment's form (title, codename, deadline) or the operation's (title, focus).
+    private func editShownPanel(_ content: MapOperationPanel.Content) {
+        guard !context.recordingMode, let id = content.assignment, let assignment = operations.state.assignments.first(where: { $0.id == id }) else { return }
+        var draft = MapOperationPanel.Draft(sector: assignment.sector, deadline: assignment.deadline)
+        switch content {
+        case .assignment:
+            draft.title = assignment.title; draft.codename = assignment.codename
+            showPanel(.editAssignment(id), draft: draft)
+        case .operation(let operationID, _):
+            guard let operation = assignment.operations.first(where: { $0.id == operationID }) else { return }
+            draft.title = operation.title; draft.focus = operation.focusSeconds
+            showPanel(.editOperation(operationID, in: id), draft: draft)
+        default: return
+        }
+    }
+
+    /// DELETE asks first (the assignment's question shows its emblem); a
+    /// confirm that lands after the target is gone does nothing.
+    private func askDelete(_ content: MapOperationPanel.Content) {
+        guard let id = content.assignment, let assignment = operations.state.assignments.first(where: { $0.id == id }) else { return }
+        let request: HUDConfirmRequest
+        if case .operation = content {
+            request = HUDConfirmRequest(id: "map.deleteOperation", title: L10n.text("Delete this operation?", "删除这个作战？"),
+                                        message: L10n.text("Operations that follow it move up to its place in the route", "其后的作战将接到它在路线中的位置"),
+                                        confirmTitle: L10n.text("Delete", "删除"), danger: true)
+        } else {
+            request = HUDConfirmRequest(id: "map.deleteAssignment", title: L10n.text("Delete this assignment?", "删除这个委托？"),
+                                        message: L10n.text("Its operations and checklist items are removed. Survey already earned stays",
+                                                           "其中的作战与检查项将被移除，已获得的勘测点保留"),
+                                        confirmTitle: L10n.text("Delete", "删除"), danger: true, image: terra.smallEmblem(assignment.sector, dark: HUDColor.isLight))
+        }
+        confirm(request) { [weak self] in self?.delete(content, code: assignment.code) }
+    }
+
+    private func delete(_ content: MapOperationPanel.Content, code: String) {
+        guard !isTransitioning, panelContent == content, let id = content.assignment else { return }
+        if case .operation(let operationID, _) = content {
+            // The assignment's panel shows first, so the edit relabels its rows in
+            // place (the demo's `deleteOp`); the last operation takes the assignment, and the panel, with it.
+            showPanel(.assignment(id))
+            guard let events = operations.edit({ $0.deleteOperation(operationID, in: id, zone: .current) }) else { return }
+            toast(HUDToastRequest(icon: .trash, title: L10n.text("DELETED", "已删除"), caption: code))
+            showResults(events)
+        } else {
+            guard operations.edit({ $0.deleteAssignment(id) }) != nil else { return }
+            toast(HUDToastRequest(icon: .trash, title: L10n.text("DELETED", "已删除"), caption: code))
+        }
+    }
+
+    /// The result popup for a clear (the demo's `clearOp`): the operation's,
+    /// replaced by the assignment's when it cleared too, with the hex badge.
+    private func showResults(_ events: [MapOperationEvent]) {
+        guard let event = events.last, let progress = operations.progress else { return }
+        func badge(_ onTime: Bool) -> CGImage? {
+            if let ready = resultBadges, ready.key == resultBadgeKey { return onTime ? ready.onTime : ready.late }
+            let made = Self.paintResultBadges(inks: .current, scale: env.renderScale, language: HUDTextLanguage.tag())
+            resultBadges = (resultBadgeKey, made.onTime, made.late)
+            return onTime ? made.onTime : made.late
+        }
+        switch event {
+        case .assignmentCleared(_, let onTime, let points):
+            let timing = onTime ? L10n.text("ON SCHEDULE", "按时完成") : L10n.text("LATE", "逾期")
+            let award = points > 0 ? L10n.text("+\(points) SURVEY", "+\(points)勘测点") : L10n.text("POINTS ARE AWARDED ONCE PER ASSIGNMENT", "每个委托仅首次完成时获得勘测点")
+            toast(HUDToastRequest(icon: .check, title: L10n.text("ASSIGNMENT CLEARED", "委托完成"), caption: MapOperationFormat.joined(timing, award), image: badge(onTime)))
+        case .operationCleared(let owner, let id, let surveyed, let onTime):
+            let label = progress.state.assignments.first { $0.id == owner }.flatMap { MapOperationAssignments.labels($0)[id] } ?? ""
+            let caption = surveyed > 0 ? MapOperationFormat.joined(label, L10n.text("+\(surveyed) SURVEYED", "+\(surveyed)已勘测")) : label
+            toast(HUDToastRequest(icon: .check, title: L10n.text("OPERATION CLEARED", "作战完成"), caption: caption, image: badge(onTime)))
+        }
+    }
+
+    /// The result popups' hex badges, on time and late, for the theme colour,
+    /// the backing scale and the language in `key` (`resultBadgeKey`):
+    /// painted on a worker once the Terra page is built (`prepareResultBadges`),
+    /// so a clear only shows them.
+    private var resultBadges: (key: String, onTime: CGImage?, late: CGImage?)?
+    private var resultBadgeKey: String { "\(HUDColor.paletteGeneration)|\(env.renderScale)|\(HUDTextLanguage.tag())" }
+
+    private static func paintResultBadges(inks: TerraOperationTag.Inks, scale: CGFloat, language: String) -> (onTime: CGImage?, late: CGImage?) {
+        let paint = { (badge: TerraSurface.Tag.Badge) in
+            TerraOperationTag.badgeImage(badge, inks: inks, side: HUDToast.pictureSide, scale: scale, language: language)
+        }
+        return (paint(.onTime), paint(.late))
+    }
+
+    private func prepareResultBadges() {
+        let key = resultBadgeKey
+        guard resultBadges?.key != key else { return }
+        let inks = TerraOperationTag.Inks.current, scale = env.renderScale, language = HUDTextLanguage.tag()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let made = Self.paintResultBadges(inks: inks, scale: scale, language: language)
+            DispatchQueue.main.async {
+                guard let self, self.resultBadgeKey == key else { return }
+                self.resultBadges = (key, made.onTime, made.late)
+            }
+        }
+    }
+
+    /// ESTABLISH or SAVE: a title is needed (an empty one shakes, the demo's `commitForm`).
+    private func submitForm(_ content: MapOperationPanel.Content) {
+        guard let draft = panelDraft, let progress = operations.progress else { return }
+        let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch content {
+        case .newAssignment:
+            guard !title.isEmpty, let codes = terra.data?.codes else { panel?.refuseTitle(); return }
+            let code = panel?.code(for: draft.title) ?? MapOperationCode.make(title: title, table: codes)
+            guard let made = operations.edit({ $0.addAssignment(title: title, code: code, codename: draft.codename, deadline: draft.deadline,
+                                                                sector: draft.sector, operationTitles: draft.operations, now: Date()) }),
+                  let id = made, let sector = progress.map.sectorIndex(id: draft.sector) else { return }
+            toast(HUDToastRequest(icon: .plus, title: L10n.text("ASSIGNMENT ESTABLISHED", "委托已建立"), caption: code))
+            openLevel(country: sector, assignment: id, panel: .assignment(id))
+        case .editAssignment(let id):
+            guard !title.isEmpty else { panel?.refuseTitle(); return }
+            guard operations.edit({ $0.updateAssignment(id, title: title, codename: draft.codename, deadline: draft.deadline) }) != nil else { return }
+            showPanel(.assignment(id))
+        case .editOperation(let id, let owner):
+            guard !title.isEmpty else { panel?.refuseTitle(); return }
+            guard operations.edit({ (progress: inout MapOperationProgress) -> Void in
+                progress.renameOperation(id, in: owner, title: title)
+                progress.setFocus(draft.focus, of: id, in: owner)
+            }) != nil else { return }
+            showPanel(.operation(id, in: owner))
+        case .assignment, .operation: return
+        }
+    }
+
+    /// SECTOR: a menu of the held sectors under the dropdown.
+    private func pickSector(_ anchor: HUDControl) {
+        guard let progress = operations.progress, let draft = panelDraft else { return }
+        let items = progress.state.progress.unlocked.filter { progress.isHeld($0) }.map { id in
+            HUDMenu.Item(id: id, title: TerraNames.sector(id) ?? id, selected: id == draft.sector)
+        }
+        openMenu(id: "map.form.sectors", items: items, anchor: anchor) { [weak self] item in
+            guard let self, !self.isTransitioning else { return }
+            self.panel?.setSector(item.id, name: item.title)
+        }
+    }
+
+    /// DEADLINE: the day picker; a picked day closes it and sets the field (D2).
+    private func pickDeadline(_ anchor: HUDControl) {
+        guard let draft = panelDraft else { return }
+        let (popover, controls) = HUDDayPicker.popover(selected: draft.deadline, today: HUDCalendarDay(Date()), zone: .current, onPick: { [weak self] day in
+            guard let self, !self.isTransitioning else { return }
+            self.closePopover()
+            self.panel?.setDeadline(day, zone: .current)
+        }, onControlsChanged: { [weak self] all in self?.shownPopoverControls(all) }, env: env)
+        openPopover(popover, anchor: anchor, controls: controls)
+        dayPicker = popover
+    }
+
+    /// The day picker built its month grid: the router takes its controls.
+    private func shownPopoverControls(_ controls: [HUDControl]) {
+        guard let dayPicker else { return }
+        setPopoverControls(controls, of: dayPicker)
+    }
+
+    /// QUICK SWITCH and Q / E in a country view (the demo's `quickSwitch`):
+    /// the held sector after (or before) the open country, else after the one
+    /// nearest the camera (never the hovered one), in the unlock order.
+    private func quickSwitch(_ direction: Int) {
+        guard shownMode == .terra, !isTransitioning, let progress = operations.progress else { return }
+        let current = openCountry ?? MapOperationLocation.nearest(to: terra.camera.center, held: heldSectors(progress), map: progress.map)
+        guard let next = MapOperationLocation.next(after: current.map { progress.map.sectors[$0].id }, direction: direction,
+                                                   held: progress.state.progress.unlocked),
+              let sector = progress.map.sectorIndex(id: next), progress.isHeld(index: sector) else { return }
+        openCountryView(sector)
+    }
+
+    private func heldSectors(_ progress: MapOperationProgress) -> [Int] { progress.map.sectors.indices.filter(progress.isHeld(index:)) }
+
+    /// The LOCATION block shows the open country, else the hovered sector,
+    /// else the held one nearest the camera.
+    private func refreshLocation(animated: Bool, today: HUDCalendarDay = HUDCalendarDay(Date())) {
+        guard let location, !location.isConcealed, let progress = operations.progress,
+              let sector = MapOperationLocation.sector(open: openCountry, hovered: terra.hovered, camera: terra.camera,
+                                                       held: heldSectors(progress), map: progress.map) else { return }
+        let look = MapOperationLocation.look(sector: sector, progress: progress, today: today)
+        location.update(look, emblem: terra.smallEmblem(look.sector, dark: openCountry != nil), animated: animated)
+    }
+
+    /// The block follows the hover on the next run-loop turn, outside the
+    /// hover event, once per turn: a quick sector, sea, sector move draws it
+    /// once, with the sector hovered when it runs.
+    private func queueLocationRefresh() {
+        guard !locationRefreshQueued, !isTransitioning else { return }
+        locationRefreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.locationRefreshQueued = false
+            guard self.isActive, !self.isTransitioning, self.shownMode == .terra else { return }
+            self.refreshLocation(animated: true)
+        }
+    }
+
+    /// The camera came to rest: the block's nearest sector may have changed.
+    private func terraCameraSettled() {
+        guard shownMode == .terra, !isTransitioning else { return }
+        refreshLocation(animated: true)
+    }
+
+    /// The small emblems landed: the cards, the block and the panel show them in place.
+    private func smallEmblemsArrived() {
+        guard !isTransitioning else { return }
+        column?.refreshEmblems()
+        if let look = location?.look { location?.setEmblem(terra.smallEmblem(look.sector, dark: openCountry != nil)) }
+        // The assignment panel's emblem fills in with its values.
+        if let panel, let progress = operations.progress { panel.update(panelContext(progress)) }
+    }
+
+    /// A hovered card raises its sector on the wider map (the demo's `#ui`
+    /// mouseover); in a country view it does nothing.
+    private func listHoverChanged(_ sector: String?) {
+        guard shownMode == .terra, !isTransitioning, openCountry == nil, let map = operations.progress?.map else { return }
+        terra.setHoveredSector(sector.flatMap(map.sectorIndex(id:)))
+    }
+
+    private func toggleList() {
+        guard !isTransitioning, let column else { return }
+        listFolded.toggle()
+        column.setFolded(listFolded)
+    }
+
+    /// ACTIVE / CLEARED: the page is built again with the other list, from its top.
+    private func switchListTab(to tab: MapOperationListColumn.Tab) {
+        guard !isTransitioning, tab != listTab else { return }
+        listTabFrom = listTab
+        listTab = tab
         rerender()
     }
 
@@ -770,25 +1497,29 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private func closeCountry() {
         guard clearLevels() else { return }
         refreshTerraModel()
-        if !isTransitioning, builtMode == .terra { rerender() }
+        showLevel()
     }
 
     /// Closes the level a module leave or the HUD's close kept for its
     /// leaving picture, while the map is not shown: the surface lands at the
-    /// top level at once and lets go of the country art; the page follows
-    /// when the map is next shown (`makeContent`, `didActivate`).
+    /// top level at once and lets go of the country art, and the page drops
+    /// the level and any panel in place (`showLevel`: Back goes, the list
+    /// and the LOCATION block come back). A panel or form on the wider map
+    /// changes no level, so the next show would not build the page again.
     private func closeLeftLevel() {
         guard let close = leftLevelClose else { return }
         close.cancel(); leftLevelClose = nil
         guard !isActive, clearLevels() else { return }
         refreshTerraModel()
         terra.releaseCountryArt(keepingShown: false)
+        if builtMode == .terra { showLevel() }
     }
 
-    /// Clears the levels; returns whether one was open.
+    /// Clears the levels and the panel; returns whether one was open.
     @discardableResult private func clearLevels() -> Bool {
-        guard openCountry != nil || openAssignment != nil else { return false }
+        guard openCountry != nil || openAssignment != nil || panelContent != nil else { return false }
         openCountry = nil; openAssignment = nil
+        forgetPanel()
         return true
     }
 
@@ -818,10 +1549,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
                 ? HUDConfirmRequest(id: "map.start", title: L10n.text("Start in \(name)?", "起始于\(name)？"),
                                     message: L10n.text("Your assignments begin here. This starting pick is free; every later sector costs survey points and must border one you hold",
                                                        "你的委托从这里开始。起始区域免费选择，之后的每个区域都需消耗勘测点解锁，且必须与已持有的区域相邻"),
-                                    confirmTitle: L10n.text("Confirm", "确认"))
+                                    confirmTitle: L10n.text("Confirm", "确认"), image: terra.smallEmblem(target.id, dark: HUDColor.isLight))
                 : HUDConfirmRequest(id: "map.unlock", title: L10n.text("Unlock \(name)?", "解锁\(name)？"),
                                     message: L10n.text("Spend \(target.cost) survey points", "消耗\(target.cost)点勘测点"),
-                                    confirmTitle: L10n.text("Confirm", "确认"))
+                                    confirmTitle: L10n.text("Confirm", "确认"), image: terra.smallEmblem(target.id, dark: HUDColor.isLight))
             confirm(request) { [weak self] in self?.takeSector(sector, start: pick == .start) }
             return
         }
@@ -959,10 +1690,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
             guard terra.isDragging else { return }
             switch terra.endDrag() {
             case .click(let press)?: terraClick(at: press)
-            // A press on a pin opens its assignment; on a tag, its panel comes with Phase 4.
+            // A press on a pin opens its assignment; on a tag, its operation's
+            // panel, and on the selected tag, the assignment's (the demo's `op` click).
             case .markClick(.pin(let id))?: openAssignmentLevel(id)
+            case .markClick(.tag(let id))?: tagPressed(id)
             case .markMoved(let mark, let point)?: saveMark(mark, at: point)
-            case .markClick(.tag)?, nil: break
+            case nil: break
             }
             context.onInputStateChange?()
             return
@@ -976,18 +1709,27 @@ final class WorldMapCanvas: HUDDesignCanvas {
         context.onInputStateChange?()
     }
 
+    private func tagPressed(_ id: UUID) {
+        guard let assignment = openAssignment else { return }
+        showPanel(selectedTag == id ? .assignment(assignment) : .operation(id, in: assignment))
+    }
+
     /// Hover raises the sector under the pointer (Terra); not while a
     /// wheel, pinch or key gesture holds the camera, nor during the intro
     /// (the demo's loader takes the pointer; input only skips it).
     override func handlePointerMoved(at point: CGPoint?) {
         guard shownMode == .terra, !isTransitioning, !gestureHeld else { return }
         if introTakesInput { terra.hover(at: nil); return }
+        // A card keeps the sector it raised (its hover came first, from the host's highlight pass).
+        if let point, column?.coversCard(point) == true { return }
         terra.hover(at: point.flatMap { onTerrain($0) ? local($0) : nil })
     }
 
     /// The host asks for the pointer again only when its kind changes (the
-    /// pointing hand over a sector that can be opened or picked).
+    /// pointing hand over a sector that can be opened or picked). The
+    /// LOCATION block follows the hover.
     private func terraHoverChanged(_ sector: Int?) {
+        queueLocationRefresh()
         let points = sector.map(terra.model.acts) ?? false
         guard points != pointsAtSector else { return }
         pointsAtSector = points
@@ -996,17 +1738,58 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     override func handleRightPointerDown(at point: CGPoint) -> Bool {
         guard onTerrain(point) else { return false }
-        // The Terra map's menu comes with the assignments; a right-click there does nothing yet.
-        guard shownMode == .earth else { skipIntro(); return true }
+        guard shownMode == .earth else { sectorMenu(at: point); return true }
         guard !surface.isDragging else { return true }
         let target = local(point)
         if let pin = surface.pin(at: target) { deletePin(pin.id) } else { addPin(at: target) }
         return true
     }
 
+    /// The sector menu (the demo's `contextmenu`): the sector's code and the
+    /// world point, then New assignment here and Open this sector, or LOCKED;
+    /// nothing during a pick or the intro (which the press only skips).
+    private func sectorMenu(at point: CGPoint) {
+        if introTakesInput { skipIntro(); return }
+        guard currentPick == nil, !isTransitioning, let progress = operations.progress,
+              let sector = openCountry ?? terra.sector(at: local(point)), progress.map.sectors.indices.contains(sector) else { return }
+        let target = progress.map.sectors[sector], world = terra.world(at: local(point)) ?? target.centroid
+        let x = Int(world.x.rounded()), y = Int(world.y.rounded())
+        var items = [HUDMenu.Item(id: "header", title: L10n.text("\(target.code)_SECTOR / \(x).\(y)", "\(target.code)_SECTOR / \(x).\(y)"), enabled: false)]
+        if progress.isHeld(index: sector) {
+            items.append(HUDMenu.Item(id: "new", title: L10n.text("New assignment here", "在此建立委托"), separatorBefore: true, enabled: canCreateAssignment))
+            items.append(HUDMenu.Item(id: "open", title: L10n.text("Open this sector", "进入该区域")))
+        } else {
+            items.append(HUDMenu.Item(id: "locked", title: L10n.text("LOCKED", "未解锁"), separatorBefore: true, enabled: false))
+        }
+        openMenu(id: "map.sector", items: items, anchorRect: CGRect(origin: point, size: .zero)) { [weak self] item in
+            guard let self, !self.isTransitioning else { return }
+            switch item.id {
+            case "new": self.newAssignment(in: target.id)
+            case "open": if self.openCountry != sector { self.openCountryView(sector) }
+            default: break
+            }
+        }
+    }
+
     /// ×1.12 per wheel notch (a trackpad's ten points count as one), at the pointer.
     override func handleScroll(at point: CGPoint, delta: CGPoint, event: NSEvent?) -> Bool {
-        guard shownMode == .earth ? Self.onMap(point) : onTerrain(point) else { return false }
+        // The new assignment form's operation fields scroll under the wheel.
+        if shownMode == .terra, let panel, panel.scroll(at: point, by: delta.y) { return true }
+        // The card window scrolls itself, never the map through a gap
+        // between cards; a wheel gesture stays with the list or the map that
+        // took its first event until it ends.
+        if shownMode == .terra, !gestureHeld, !introTakesInput, let column {
+            let now = ProcessInfo.processInfo.systemUptime
+            let ends = event.map { !$0.phase.isDisjoint(with: [.ended, .cancelled]) || !$0.momentumPhase.isDisjoint(with: [.ended, .cancelled]) } ?? false
+            // A list hidden behind a panel or folded mid-gesture lets the rest of the gesture go to the map.
+            if column.isConcealed || column.isFolded { listWheelDeadline = 0 }
+            if now < listWheelDeadline || column.windowTakes(point) {
+                column.scroll(by: delta.y)
+                listWheelDeadline = ends ? 0 : now + MapOperationDuration.gesturePause
+                return true
+            }
+        }
+        guard shownMode == .earth ? Self.onMap(point) : (gestureHeld ? Self.onMap(point) : onTerrain(point)) else { return false }
         if introTakesInput { skipIntro(); return true }
         let notches: Double
         if let event { notches = Double(event.scrollingDeltaY) / (event.hasPreciseScrollingDeltas ? 10 : 1) }
@@ -1040,6 +1823,15 @@ final class WorldMapCanvas: HUDDesignCanvas {
     override func handleKey(_ event: NSEvent) -> Bool {
         if introTakesInput { skipIntro(); return true }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        // Q / E: in a country view they switch countries (the list's tabs
+        // stay); on the wider map the page's tabs cycle them. During a
+        // sub-page swap they do nothing, so the leaving page's tabs never cycle.
+        if shownMode == .terra, let key = event.charactersIgnoringModifiers?.lowercased(), key == "q" || key == "e" {
+            // While a panel is open the hidden list's tabs and Quick Switch stay still.
+            if isTransitioning || panelContent != nil { return true }
+            if openCountry != nil { quickSwitch(key == "q" ? -1 : 1); return true }
+            return false
+        }
         let step = Self.keyPanStep
         let pan: CGPoint?
         switch event.keyCode {
@@ -1069,11 +1861,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     /// Wheel, pinch and key steps send no end event: the camera is committed
-    /// (one archive write, final detail) once input pauses for .18 s. One
+    /// (one archive write, final detail) once input pauses
+    /// (`MapOperationDuration.gesturePause`). One
     /// bounded task is re-armed instead of allocating one per event.
     private func holdGesture() {
         if !gestureHeld { gestureHeld = true; context.onLockParallax?() }
-        gestureDeadline = ProcessInfo.processInfo.systemUptime + 0.18
+        gestureDeadline = ProcessInfo.processInfo.systemUptime + MapOperationDuration.gesturePause
         scheduleGestureEnd()
     }
 
@@ -1105,6 +1898,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// HUD's own cursor. Box px; the host asks on cursor updates and presses.
     override func cursor(at point: CGPoint?) -> NSCursor? {
         if surface.isDragging || terra.isDragging { return .closedHand }
+        // The panel's operation rows: the closed hand while one is lifted, the open hand over a grip.
+        if let panel, isActive, let hand = HUDDragGrip.cursor(lifted: panel.isDraggingRow, grips: panel.dragGrips, at: point, in: root) { return hand }
         guard isActive, let point, onTerrain(point) else { return nil }
         if shownMode == .terra, !introTakesInput, let sector = terra.hovered, terra.model.acts(sector) {
             return .pointingHand
@@ -1129,10 +1924,16 @@ final class WorldMapCanvas: HUDDesignCanvas {
                 items.append(HUDAccessibilityItem(id: "terra.sector:\(label.sector)", label: label.name, role: .button,
                                                   rect: label.rect.offsetBy(dx: origin.x, dy: origin.y)))
             }
-            // In the country view each pin opens its assignment.
+            // In the country view each pin opens its assignment (a redacted title is named so).
             for pin in terra.pinTargets where WorldMapSurface.contains(CGPoint(x: pin.rect.midX, y: pin.rect.midY)) {
-                items.append(HUDAccessibilityItem(id: "terra.pin:" + pin.id.uuidString, label: pin.title, role: .button,
-                                                  rect: pin.rect.offsetBy(dx: origin.x, dy: origin.y)))
+                items.append(HUDAccessibilityItem(id: "terra.pin:" + pin.id.uuidString, label: pin.title.isEmpty ? L10n.text("Redacted", "已隐藏") : pin.title,
+                                                  role: .button, rect: pin.rect.offsetBy(dx: origin.x, dy: origin.y)))
+            }
+            // VoiceOver cannot drag: each operation row of the assignment panel offers its moves.
+            items += rowMoveItems
+            // The list's cards not built yet open their assignments too.
+            for card in column?.unbuiltCards ?? [] {
+                items.append(HUDAccessibilityItem(id: "map.card:" + card.id.uuidString, label: card.title, role: .button, rect: card.rect))
             }
             return items
         }
@@ -1152,10 +1953,35 @@ final class WorldMapCanvas: HUDDesignCanvas {
         return items
     }
 
+    /// The open assignment panel's row moves (`MapOperationPanel.rowMoves`), on each row's grip, while the store takes edits.
+    private var rowMoveItems: [HUDAccessibilityItem] {
+        guard case .assignment(let owner)? = panelContent, let panel, !operations.isReadOnly, !operations.isArchiving,
+              let assignment = operations.state.assignments.first(where: { $0.id == owner }) else { return [] }
+        let labels = MapOperationAssignments.labels(assignment)
+        return MapOperationPanel.rowMoves(assignment).compactMap { move in
+            guard let grip = panel.operationGrip(move.id), grip.layer.isVisible(in: root), let code = labels[move.id] else { return nil }
+            return HUDAccessibilityItem(id: "map.move:" + move.id.uuidString + ":" + move.move.rawValue,
+                                        label: MapOperationPanel.label(move.move, code: code), role: .button, rect: grip.rect(in: root))
+        }
+    }
+
+    /// A VoiceOver row move (`map.move:<operation>:<move>`): the same model move as the drop.
+    private func performRowMove(_ id: String) {
+        let parts = id.split(separator: ":")
+        guard !isTransitioning, parts.count == 3, let operation = UUID(uuidString: String(parts[1])),
+              let kind = MapOperationPanel.RowMove(rawValue: String(parts[2])), case .assignment(let owner)? = panelContent,
+              let assignment = operations.state.assignments.first(where: { $0.id == owner }),
+              let index = assignment.operations.firstIndex(where: { $0.id == operation }),
+              let intent = MapOperationPanel.rowMove(kind, at: index, in: assignment) else { return }
+        operations.edit { $0.moveOperation(operation, relativeTo: intent.target, mode: intent.mode, in: owner) }
+    }
+
     override func performAccessibilityAction(_ id: String) {
         if id.hasPrefix("map.pin:"), let uuid = UUID(uuidString: String(id.dropFirst(8))) { surface.activatePin(id: uuid); return }
         if id.hasPrefix("terra.sector:"), let sector = Int(id.dropFirst(13)) { activateSector(sector); return }
         if id.hasPrefix("terra.pin:"), let uuid = UUID(uuidString: String(id.dropFirst(10))) { openAssignmentLevel(uuid); return }
+        if id.hasPrefix("map.card:"), let uuid = UUID(uuidString: String(id.dropFirst(9))) { openAssignmentFromList(uuid); return }
+        if id.hasPrefix("map.move:") { performRowMove(id); return }
         switch id {
         case "map.removePin": if let selected = surface.selectedPinID { deletePin(selected) }
         default: super.performAccessibilityAction(id)

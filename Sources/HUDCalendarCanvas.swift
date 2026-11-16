@@ -104,38 +104,12 @@ final class HUDCalendarCanvas: HUDDesignCanvas {
     private var zone: TimeZone { controller.zone }
     private var calendar: Calendar { HUDCalendarDay.calendar(controller.zone) }
 
-    private static var locale: Locale {
-        switch L10n.resolvedLanguage {
-        case .simplifiedChinese: return Locale(identifier: "zh_CN")
-        case .traditionalChinese: return Locale(identifier: "zh_TW")
-        case .japanese: return Locale(identifier: "ja_JP")
-        case .korean: return Locale(identifier: "ko_KR")
-        case .english, .system: return Locale(identifier: "en_US")
-        }
-    }
+    private func formatter(_ template: String) -> DateFormatter { HUDCalendarGrid.formatter(template, zone: zone) }
 
-    private func formatter(_ template: String) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar; formatter.timeZone = zone; formatter.locale = Self.locale
-        formatter.setLocalizedDateFormatFromTemplate(template)
-        return formatter
-    }
-
-    private func daysInMonth(_ day: HUDCalendarDay) -> Int {
-        guard let date = day.date(in: zone) else { return 28 }
-        return calendar.range(of: .day, in: .month, for: date)?.count ?? 28
-    }
+    private func daysInMonth(_ day: HUDCalendarDay) -> Int { HUDCalendarGrid.daysInMonth(day, zone: zone) }
 
     /// The 42 cells: trailing days of the previous month, the month, then the next.
-    private func cells() -> [(day: HUDCalendarDay, outside: Bool)] {
-        guard let first = month.date(in: zone) else { return [] }
-        let padding = (calendar.component(.weekday, from: first) - calendar.firstWeekday + 7) % 7
-        return (0..<42).compactMap { index in
-            guard let date = calendar.date(byAdding: .day, value: index - padding, to: first) else { return nil }
-            let day = HUDCalendarDay(date, zone: zone)
-            return (day, day.month != month.month || day.year != month.year)
-        }
-    }
+    private func cells() -> [(day: HUDCalendarDay, outside: Bool)] { HUDCalendarGrid.cells(month: month, zone: zone) }
 
     // MARK: Page
 
@@ -163,14 +137,14 @@ final class HUDCalendarCanvas: HUDDesignCanvas {
         next.isEnabled = month.year < 9999 || month.month < 12
         previous.onActivate = { [weak self] in self?.changeMonth(-1) }
         next.onActivate = { [weak self] in self?.changeMonth(1) }
-        let title = CalendarMonthTitle(id: "calendar.monthPicker", text: month.date(in: zone).map(formatter("yMMMM").string) ?? month.string,
+        let title = HUDCalendarMonthTitle(id: "calendar.monthPicker", text: month.date(in: zone).map(formatter("yMMMM").string) ?? month.string,
                                        env: env)
         title.onActivate = { [weak self, weak title] in
             guard let self, let title else { return }
             if self.isPopoverOpen { self.closePopover() } else { self.openMonthPicker(title) }
         }
         let cellWidth: CGFloat = (322 - 6 * 4) / 7
-        let weekdayStyle = HUDTextStyle(size: 9.5, weight: .regular, color: HUDColor.steel, tracking: 0.1)
+        let weekdayStyle = HUDCalendarGrid.weekdayStyle
         let symbols = formatter("EEE").shortStandaloneWeekdaySymbols ?? []
         let occupied = Set(controller.events.map(\.day))
         let names = formatter("yMMMMd")
@@ -186,18 +160,18 @@ final class HUDCalendarCanvas: HUDDesignCanvas {
                 for index in 0..<7 {
                     let symbol = symbols[(index + calendar.firstWeekday - 1) % 7].uppercased(with: Locale(identifier: "en_US_POSIX"))
                     let label = HUDTextLayer(symbol, style: weekdayStyle, alignment: .center)
-                    label.lineFrame = CGRect(x: CGFloat(index) * (cellWidth + 4), y: 39.5, width: cellWidth, height: 9.5)
+                    label.lineFrame = CGRect(x: CGFloat(index) * (cellWidth + 4), y: HUDCalendarGrid.weekdayTop, width: cellWidth, height: HUDCalendarGrid.weekdaySize)
                     column.addSublayer(label)
                 }
             }
             for (index, cell) in cells().enumerated() {
-                let frame = CGRect(x: CGFloat(index % 7) * (cellWidth + 4), y: 54 + CGFloat(index / 7) * 44, width: cellWidth, height: 40)
+                let frame = CGRect(x: CGFloat(index % 7) * (cellWidth + 4), y: HUDCalendarGrid.gridTop + CGFloat(index / 7) * 44, width: cellWidth, height: 40)
                 let weekday = cell.day.date(in: zone).map { calendar.component(.weekday, from: $0) } ?? 2
-                let state = CalendarDayCell.State(outside: cell.outside, weekend: weekday == 1 || weekday == 7,
+                let state = HUDCalendarDayCell.State(outside: cell.outside, weekend: weekday == 1 || weekday == 7,
                                                   event: occupied.contains(cell.day), today: cell.day == controller.today,
                                                   selected: cell.day == selectedDay)
                 let label = cell.day.date(in: zone).map(names.string) ?? cell.day.string
-                let control = CalendarDayCell(id: "calendar.day:" + cell.day.string, label: label, text: String(cell.day.day), state: state,
+                let control = HUDCalendarDayCell(id: "calendar.day:" + cell.day.string, label: label, text: String(cell.day.day), state: state,
                                               size: frame.size, env: env)
                 control.layer.frame = frame
                 column.addSublayer(control.layer)
@@ -325,50 +299,9 @@ final class HUDCalendarCanvas: HUDDesignCanvas {
     /// month is the accent cell and the shown month carries the selection
     /// ring, as in the day grid; stepping the year updates the cells in place.
     private func openMonthPicker(_ anchor: HUDControl) {
-        let lines = HUDModuleTitle("SELECT MONTH", "选择月份").lines()
-        let width: CGFloat = 270, inner = width - 24, gap: CGFloat = 4, rowHeight: CGFloat = 32
-        let popover = HUDPopover(title: lines.title, subtitle: lines.subtitle.isEmpty ? nil : lines.subtitle, width: width,
-                                 contentHeight: 30 + 10 + 3 * rowHeight + 2 * gap, env: env)
-        var year = month.year
-        let previous = HUDIconButton(id: "calendar.previousYear", label: L10n.text("Previous year", "上一年"), icon: .left, env: env)
-        let next = HUDIconButton(id: "calendar.nextYear", label: L10n.text("Next year", "下一年"), icon: .right, env: env)
-        let yearText = HUDTextLayer(style: HUDTextStyle(size: 17, weight: .medium, color: HUDColor.textOnDark, tracking: 0.04, tabular: true),
-                                    alignment: .center)
-        let symbols = formatter("MMM").shortStandaloneMonthSymbols ?? []
-        let names = formatter("yMMMM")
-        let cellWidth = (inner - 3 * gap) / 4
-        let cells = (1...12).map { number -> CalendarDayCell in
-            let symbol = symbols.count == 12 ? symbols[number - 1].uppercased(with: Locale(identifier: "en_US_POSIX")) : String(number)
-            let cell = CalendarDayCell(id: "calendar.month:" + String(format: "%02d", number), label: symbol, text: symbol,
-                                       state: .init(), size: CGSize(width: cellWidth, height: rowHeight), fontSize: 13, env: env)
-            cell.onActivate = { [weak self] in self?.pick(HUDCalendarDay(year: year, month: number, day: 1)) }
-            return cell
-        }
-        let render = { [weak self, weak previous, weak next, weak yearText] in
-            guard let self else { return }
-            let today = self.controller.today
-            HUDMotion.perform { yearText?.text = String(year) }
-            previous?.isEnabled = year > 1900; next?.isEnabled = year < 9999
-            for (index, cell) in cells.enumerated() {
-                let number = index + 1, first = HUDCalendarDay(year: year, month: number, day: 1)
-                cell.state = .init(today: today.year == year && today.month == number,
-                                   selected: self.month.year == year && self.month.month == number)
-                cell.label = first.date(in: self.zone).map(names.string) ?? first.string
-            }
-        }
-        previous.onActivate = { year = max(1900, year - 1); render() }
-        next.onActivate = { year = min(9999, year + 1); render() }
-        HUDMotion.perform {
-            previous.layer.frame.origin = .zero
-            next.layer.frame.origin = CGPoint(x: inner - 30, y: 0)
-            yearText.lineFrame = CGRect(x: 30, y: 15 - 8.5, width: inner - 60, height: 17)
-            for (index, cell) in cells.enumerated() {
-                cell.layer.frame.origin = CGPoint(x: CGFloat(index % 4) * (cellWidth + gap), y: 40 + CGFloat(index / 4) * (rowHeight + gap))
-            }
-            ([previous.layer, yearText, next.layer] + cells.map(\.layer)).forEach(popover.content.addSublayer)
-        }
-        render()
-        openPopover(popover, anchor: anchor, controls: [previous, next] + cells)
+        let (popover, controls) = HUDMonthPicker.popover(selected: month, today: controller.today, zone: zone,
+                                                         onPick: { [weak self] in self?.pick($0) }, env: env)
+        openPopover(popover, anchor: anchor, controls: controls)
         // Centred under the title rather than right-aligned to it.
         let title = anchor.rect(in: root), size = popover.layer.bounds.size
         HUDMotion.perform {
@@ -488,91 +421,6 @@ final class HUDCalendarCanvas: HUDDesignCanvas {
 
     var titleFieldForTesting: HUDDesignTextField { titleField }
     var detailsFieldForTesting: HUDDesignTextField { detailsField }
-}
-
-/// One day of the 42-cell grid (spec §3.17), also a month of the picker:
-/// outside-month, weekend, event diamond, today (accent) and selected (inset
-/// ring) states, restyled in place; hover lifts 1 px.
-private final class CalendarDayCell: HUDControl {
-    struct State: Equatable { var outside = false, weekend = false, event = false, today = false, selected = false }
-    var state: State { didSet { if state != oldValue { applyState() } } }
-    private let brighten = HUDLayer.plain("calendar.day.brighten")
-    private let text: HUDTextLayer
-    private let fontSize: CGFloat
-    private var diamond: CALayer?
-
-    init(id: String, label: String, text value: String, state: State, size: CGSize, fontSize: CGFloat = 14, env: HUDDesignEnvironment) {
-        self.state = state; self.fontSize = fontSize
-        text = HUDTextLayer(value, style: HUDTextStyle(size: fontSize, weight: .regular, color: HUDColor.textOnDark, tabular: true),
-                            alignment: .center)
-        super.init(id: id, label: label, env: env)
-        let bounds = CGRect(origin: .zero, size: size)
-        HUDMotion.perform {
-            layer.bounds = bounds
-            brighten.frame = bounds; brighten.backgroundColor = HUDColor.foreground(0.06); brighten.opacity = 0
-            text.lineFrame = CGRect(x: 0, y: (size.height - fontSize) / 2, width: size.width, height: fontSize)
-            layer.addSublayer(brighten); layer.addSublayer(text)
-            if state.event && !state.outside {
-                let mark = HUDBadge.diamond(size: 5)
-                mark.position = CGPoint(x: size.width / 2, y: size.height - 5 - 2.5)
-                layer.addSublayer(mark); diamond = mark
-            }
-        }
-        applyState()
-        if !state.outside { setTarget(bounds) }
-    }
-
-    private func applyState() {
-        let today = state.today && !state.outside, selected = state.selected && !state.outside
-        let color = state.outside ? HUDColor.tone(0x555555) : today ? HUDColor.nearBlack : state.weekend ? HUDColor.tone(0x9A9A9A) : HUDColor.tone(0xDDDDDD)
-        HUDMotion.perform {
-            text.textStyle = HUDTextStyle(size: fontSize, weight: today ? .bold : .regular, color: color, tabular: true)
-            layer.backgroundColor = state.outside ? HUDColor.tone(0x181818) : today ? HUDColor.yellow : HUDColor.tone(0x1F1F1F)
-            layer.borderWidth = selected ? 2 : (today ? 0 : 1)
-            layer.borderColor = selected ? (today ? HUDColor.nearBlack : HUDColor.tone(0xEDEDED)) : HUDColor.separator
-        }
-    }
-
-    override func hoverChanged() {
-        guard !state.outside else { return }
-        let on = isHovered && isEnabled
-        HUDMotion.animate(layer, "transform.translation.y", to: on ? -1 : 0, duration: HUDDuration.hover, env: env)
-        HUDMotion.animate(brighten, "opacity", to: Float(on ? 1 : 0), duration: HUDDuration.hover, timing: HUDEasing.ease, env: env)
-    }
-    override var accessibilityRole: HUDAccessibilityItem.Role? { state.outside ? nil : .tab(selected: state.selected) }
-}
-
-/// The month title over the grid: it opens the month picker. Its text and a
-/// small caret centre on its position; hover lifts it 1 px under a faint plate.
-private final class CalendarMonthTitle: HUDControl {
-    private let brighten = HUDLayer.plain("calendar.title.brighten")
-    private let caret = HUDLayer.shape("calendar.title.caret")
-
-    init(id: String, text value: String, env: HUDDesignEnvironment) {
-        super.init(id: id, label: value, env: env)
-        let text = HUDTextLayer(value, style: HUDTextStyle(size: 17, weight: .medium, color: HUDColor.textOnDark, tracking: 0.04))
-        let textWidth = min(ceil(text.preferredWidth), 200)
-        let bounds = CGRect(x: 0, y: 0, width: 10 + textWidth + 8 + 8 + 10, height: 28)
-        HUDMotion.perform {
-            layer.bounds = bounds
-            brighten.frame = bounds; brighten.backgroundColor = HUDColor.foreground(0.06); brighten.opacity = 0
-            text.lineFrame = CGRect(x: 10, y: 14 - 8.5, width: textWidth + 1, height: 17)
-            let path = CGMutablePath()
-            path.addLines(between: [CGPoint(x: 0, y: 0), CGPoint(x: 8, y: 0), CGPoint(x: 4, y: 4.5)]); path.closeSubpath()
-            caret.frame = CGRect(x: 10 + textWidth + 8, y: 12, width: 8, height: 4.5)
-            caret.path = path; caret.fillColor = HUDColor.steel
-            [brighten, text, caret].forEach(layer.addSublayer)
-        }
-        setTarget(bounds)
-    }
-
-    override func hoverChanged() {
-        applyHoverMotion(lift: 1, pressScale: 0.97, brighten: brighten)
-        HUDMotion.animate(caret, "fillColor", to: isHovered && isEnabled ? HUDColor.textOnDark : HUDColor.steel,
-                          duration: HUDDuration.hover, timing: HUDEasing.ease, env: env)
-    }
-    override func pressChanged() { applyHoverMotion(lift: 1, pressScale: 0.97, brighten: brighten) }
-    override var accessibilityRole: HUDAccessibilityItem.Role? { .popUp(label) }
 }
 
 /// An event plate (spec §3.17): light chamfered plate with the orange bar,

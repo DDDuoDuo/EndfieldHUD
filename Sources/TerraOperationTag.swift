@@ -39,11 +39,11 @@ enum TerraPinPlate {
         let codeStyle = HUDTextStyle(size: size, weight: .bold, color: HUDColor.nearBlack)
         let titleStyle = HUDTextStyle(size: size, weight: .medium, color: dark.textOnDark)
         let percentStyle = HUDTextStyle(size: size, weight: .light, color: dark.segmentedText, tabular: true)
-        let percent = "\(look.percent)%"
-        let widths = [HUDText.width(look.code, codeStyle, language: look.language), HUDText.width(look.title, titleStyle, language: look.language),
-                      HUDText.width(percent, percentStyle, language: look.language)]
+        // Recording mode leaves the title out (D25): the code and the percent remain.
+        let parts = [(look.code, codeStyle), (look.title, titleStyle), ("\(look.percent)%", percentStyle)].filter { !$0.0.isEmpty }
+        let widths = parts.map { HUDText.width($0.0, $0.1, language: look.language) }
         let chip = CGRect(x: P.offset.x * ds, y: P.offset.y * ds, width: widths[0] + 2 * P.codePadding * ds, height: height)
-        let plate = CGRect(x: chip.minX, y: chip.minY, width: chip.width + gap + widths[1] + gap + widths[2] + P.trailing * ds, height: height)
+        let plate = CGRect(x: chip.minX, y: chip.minY, width: chip.width + widths.dropFirst().reduce(0) { $0 + gap + $1 } + P.trailing * ds, height: height)
         let shadow = plate.offsetBy(dx: P.shadow.width * ds, dy: P.shadow.height * ds)
         let rect = plate.union(shadow).integral
         guard let ctx = TerraOutlinePainter.context(for: rect, density: look.scale) else { return nil }
@@ -53,7 +53,7 @@ enum TerraPinPlate {
         ctx.setFillColor(MapOperationPalette.Marks.pinPlate); ctx.fill(plate)
         ctx.setFillColor((look.cleared ? WorldMapPinArtwork.green : WorldMapPinArtwork.yellow).cgColor); ctx.fill(chip)
         var x = chip.minX + P.codePadding * ds
-        for (index, (text, style)) in [(look.code, codeStyle), (look.title, titleStyle), (percent, percentStyle)].enumerated() {
+        for (index, (text, style)) in parts.enumerated() {
             HUDArtwork.draw(text, style: style, in: CGRect(x: x, y: plate.minY, width: widths[index], height: height), ctx: ctx, language: look.language)
             x += widths[index] + (index == 0 ? P.codePadding * ds + gap : gap)
         }
@@ -100,6 +100,11 @@ final class TerraOperationTag {
     private let pill = HUDLayer.plain("terra.tag.pill")
     private let lead = HUDLayer.shape("terra.tag.lead")
     private let tag = HUDLayer.plain("terra.tag.plate")
+    /// The selected tag's corner marks (the demo's `.nd.sel`): the open
+    /// operation panel's operation. Made while selected only (at most one
+    /// tag is), so the other tags carry no hidden layer for them.
+    private var corners: CAShapeLayer?
+    private(set) var isSelected = false
     /// The look asked for, and the look of the picture shown.
     private(set) var look: Look?
     private(set) var paintedLook: Look?
@@ -122,6 +127,41 @@ final class TerraOperationTag {
             tag.transform = CATransform3DMakeScale(T.restScale, T.restScale, 1)
             [lead, pill, tag].forEach(body.addSublayer)
             mark.addSublayer(body)
+        }
+    }
+
+    /// Shows or hides the corner marks in place (no repaint).
+    func setSelected(_ selected: Bool) {
+        guard selected != isSelected else { return }
+        isSelected = selected
+        layOutCorners()
+    }
+
+    /// The marks stand around the tag at rest, top left and bottom right
+    /// (`Tag.selection`), once its picture has landed.
+    private func layOutCorners() {
+        typealias T = MapOperationMetric.Tag
+        let ds = MapOperationMetric.demoScale
+        HUDMotion.perform {
+            guard isSelected, !hitBox.isEmpty else { corners?.removeFromSuperlayer(); corners = nil; return }
+            let corners = self.corners ?? {
+                let made = HUDLayer.shape("terra.tag.corners")
+                // The surface set the scale of the layers made with the tag.
+                made.contentsScale = lead.contentsScale
+                body.addSublayer(made)
+                self.corners = made
+                return made
+            }()
+            let box = CGRect(x: hitBox.minX - T.selectionOutset.width * ds, y: hitBox.minY - T.selectionOutset.height * ds,
+                             width: hitBox.width + (T.selectionOutset.width + T.selectionOutset.height) * ds,
+                             height: hitBox.height + 2 * T.selectionOutset.height * ds)
+            let path = CGMutablePath(), local = CGRect(origin: .zero, size: box.size)
+            for corner in [HUDShape.Corners.topLeft, .bottomRight] {
+                path.addPath(HUDShape.cornerMark(local, length: T.selectionMark * ds, width: T.selectionWidth * ds, corner: corner))
+            }
+            corners.frame = box
+            corners.path = path
+            corners.fillColor = HUDColor.yellow
         }
     }
 
@@ -153,6 +193,7 @@ final class TerraOperationTag {
         let width = rect.maxX - T.badgeLeft * ds
         hitBox = CGRect(x: T.origin.x * ds + T.badgeLeft * ds * T.restScale, y: T.origin.y * ds - painted.height * T.restScale,
                         width: width * T.restScale, height: painted.height * T.restScale)
+        layOutCorners()
     }
 
     var pictureBytes: Int { TerraWorldImage.bytes(of: tag.contents) }
@@ -288,6 +329,16 @@ final class TerraOperationTag {
         drawBadge(look.badge, inks: look.inks, in: badge, language: look.language, ctx: ctx)
         guard let image = ctx.makeImage() else { return nil }
         return Painted(picture: TerraMarkPicture(image: image, rect: rect), height: plate.maxY, pill: pillPicture(look.status, scale: look.scale))
+    }
+
+    /// The hex badge alone, `side` tall at `scale` (the result popup's picture,
+    /// HUDToast): drawn on the main thread at a clear, as small as the toast's box.
+    static func badgeImage(_ badge: TerraSurface.Tag.Badge, inks: Inks, side: CGFloat, scale: CGFloat, language: String) -> CGImage? {
+        typealias T = MapOperationMetric.Tag
+        let rect = CGRect(x: 0, y: 0, width: side * T.badgeBox.width / T.badgeBox.height, height: side)
+        guard let ctx = TerraOutlinePainter.context(for: rect, density: scale) else { return nil }
+        drawBadge(badge, inks: inks, in: rect, language: language, ctx: ctx)
+        return ctx.makeImage()
     }
 
     /// The hex badge (the demo's `hexBadge`) in `rect`, its box scaled to fit, centred.

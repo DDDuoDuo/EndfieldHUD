@@ -255,8 +255,9 @@ enum TerraProjection {
     /// The country view's camera, flat (the demo's `enterNation`): the
     /// enlarged sector with its assignments' operation spots (`spots`, stored
     /// world points; each with `CountryView.spotMargin` around it), fitted
-    /// into `countryViewFit`, the centre moved down `CountryView.framingDrop`
-    /// demo px. The demo also moves it left for the assignment list, which comes with Phase 4.
+    /// into `CountryView.fitArea` and centred on it, so the sector sits right
+    /// of centre beside the assignment list and above the LOCATION block. The
+    /// pan limit (`CountryView.panMargin`) holds the shifted centre.
     static func countryFraming(_ sector: TerraSector, spots: [CGPoint]) -> TerraCamera {
         let margin = MapOperationMetric.CountryView.spotMargin
         var box = enlarged(sector.bounds, in: sector)
@@ -265,7 +266,25 @@ enum TerraProjection {
             box = box.union(CGRect(x: point.x - margin, y: point.y - margin, width: 2 * margin, height: 2 * margin))
         }
         let zoom = MapOperationMetric.countryViewScale(fitting: box.size) / MapOperationMetric.demoScale
-        return TerraCamera(center: CGPoint(x: box.midX, y: box.midY + MapOperationMetric.CountryView.framingDrop / zoom), zoom: zoom, isFlat: true)
+        // The area's centre from the disc's, in demo px at the landing zoom.
+        let area = MapOperationMetric.CountryView.fitArea, middle = MapOperationMetric.demoDisc / 2
+        return TerraCamera(center: CGPoint(x: box.midX - (area.midX - middle) / zoom, y: box.midY - (area.midY - middle) / zoom),
+                           zoom: zoom, isFlat: true)
+    }
+
+    /// The assignment level's camera while a panel is open (the demo's
+    /// `frameAsg`): the operations' enlarged spots fitted into
+    /// `CountryView.panelFit` demo px within `panelZoom`, the centre moved by
+    /// `panelShift` demo px, so the route sits in the open part of the disc
+    /// left of the panel. Nil without a placed operation.
+    static func assignmentFraming(_ sector: TerraSector, spots: [CGPoint]) -> TerraCamera? {
+        guard !spots.isEmpty else { return nil }
+        typealias V = MapOperationMetric.CountryView
+        let box = spots.reduce(CGRect.null) { $0.union(CGRect(origin: enlarged($1, in: sector), size: .zero)) }
+        // The demo's +1 keeps a single spot's zoom finite.
+        let fit = min(V.panelFit.width / (box.width + 1), V.panelFit.height / (box.height + 1))
+        let zoom = min(V.panelZoom.upperBound, max(V.panelZoom.lowerBound, fit))
+        return TerraCamera(center: CGPoint(x: box.midX + V.panelShift.x / zoom, y: box.midY + V.panelShift.y / zoom), zoom: zoom, isFlat: true)
     }
 }
 
@@ -476,11 +495,14 @@ final class TerraSurfaceData {
     let emblems: TerraEmblems
     /// The land and Aegir with the edge margin: the camera's limit.
     let bounds: CGRect
+    /// The initial-letter tables a new assignment's code is made from (its form's live code).
+    let codes: MapOperationCodeTable
 
-    init(map: TerraMap, fog: TerraFogNoise, emblems: TerraEmblems) {
+    init(map: TerraMap, fog: TerraFogNoise, emblems: TerraEmblems, codes: MapOperationCodeTable) {
         self.map = map
         self.fog = fog
         self.emblems = emblems
+        self.codes = codes
         sectors = TerraSectorGeometry.build(map)
         hover = TerraHoverGrid(map: map)
         var land = map.cells.reduce(CGRect.null) { $0.union(CGRect(origin: $1.position, size: .zero)) }
@@ -493,6 +515,7 @@ final class TerraSurfaceData {
     /// Reads and builds everything; call off the main thread.
     static func load() throws -> TerraSurfaceData {
         let map = try TerraMap.load()
-        return TerraSurfaceData(map: map, fog: try TerraFogNoise.load(map: map), emblems: try TerraEmblems.load(map: map))
+        return TerraSurfaceData(map: map, fog: try TerraFogNoise.load(map: map), emblems: try TerraEmblems.load(map: map),
+                                codes: try MapOperationCodeTable.load())
     }
 }

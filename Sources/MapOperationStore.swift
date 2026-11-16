@@ -48,7 +48,10 @@ final class MapOperationStore {
 /// `HUDMainRunLoop`. Edits change memory at once; saves within
 /// `MapOperationRules.saveMergeWindow` merge into one, at most one write runs
 /// and one waits (a newer edit replaces the waiting one). A
-/// failed write leaves the module read-only with its memory kept. Nothing runs while idle.
+/// failed write leaves the module read-only with its memory kept; a write
+/// that may succeed later (a full disk, a permission) is retried when the
+/// module is shown again and before the app quits (MAC-PLAN D12, as
+/// `ArchiveController.retryPendingSaves`). Nothing runs while idle.
 final class MapOperationController {
     typealias Executor = (@escaping () -> Void) -> Void
     typealias Scheduler = (TimeInterval, DispatchWorkItem) -> Void
@@ -64,6 +67,12 @@ final class MapOperationController {
     private(set) var isLoaded = false, isLoading = false, isReadOnly = false
     /// Why the module turned read-only.
     private(set) var failure: Error?
+    /// The failure was a write that may succeed later; a load failure, a file
+    /// changed on disk or an invalid record stays read-only for good (D21).
+    private(set) var isRetryable = false
+    /// A failure's notice was shown: a retry that fails again for a
+    /// retryable reason shows no second one until a write succeeds.
+    private var noticeShown = false
     var error: String? { failure?.localizedDescription }
     private var revision: UInt64 = 0, savedRevision: UInt64 = 0
     private var placing = false
@@ -90,6 +99,16 @@ final class MapOperationController {
 
     var state: MapOperationState { progress?.state ?? baseState }
     var hasUnsavedChanges: Bool { revision != savedRevision }
+    /// Edits a retryable failure kept from the disk: the quit waits for them
+    /// (the drain retries once and answers false while they stay unsaved).
+    var blocksQuit: Bool { isReadOnly && isRetryable && hasUnsavedChanges }
+    /// The quit's answer for a drain that answered `drained`: a store that
+    /// still takes edits waits for them (a write, a load or a cycle Archive
+    /// is saving still running at the deadline cancels the quit, as Archive's
+    /// and Calendar's do); a module read-only for good (a newer or unreadable
+    /// file, a file changed on disk) holds no edits it could write and never
+    /// blocks the quit (D12).
+    func allowsQuit(drained: Bool) -> Bool { drained || (isReadOnly && !blocksQuit) }
     /// The folder the store's file lives in, where the Terra map keeps its
     /// built clouds too (`TerraFogCache`); nil keeps nothing beside it.
     let directory: URL?
@@ -143,7 +162,7 @@ final class MapOperationController {
                     // The user's choice wins over the file's, and is saved.
                     if let mode = pendingMode, mode != loaded.mode { applyMode(mode); scheduleSave() }
                 case .failure(let failure):
-                    enterReadOnly(failure)
+                    enterReadOnly(failure, retryable: false)
                 }
                 pendingMode = nil
                 onChange?()
@@ -232,8 +251,12 @@ final class MapOperationController {
             deliver { [self] in
                 writingRevision = nil
                 switch result {
-                case .success: savedRevision = max(savedRevision, snapshot.revision)
-                case .failure(let failure): enterReadOnly(failure)
+                case .success: savedRevision = max(savedRevision, snapshot.revision); noticeShown = false
+                case .failure(let failure):
+                    let wasReadOnly = isReadOnly
+                    enterReadOnly(failure, retryable: Self.isRetryable(failure))
+                    // The listener turns its edit controls off (a retried write that failed again shows no second notice).
+                    if !wasReadOnly { onChange?() }
                 }
                 if let next = waiting {
                     waiting = nil
@@ -245,13 +268,40 @@ final class MapOperationController {
         }
     }
 
-    private func enterReadOnly(_ failure: Error) {
+    private func enterReadOnly(_ failure: Error, retryable: Bool) {
         let first = !isReadOnly
         isReadOnly = true
         self.failure = failure
-        guard first else { return }
+        isRetryable = retryable
+        // A retried write failing again for the same kind of reason shows no
+        // second notice; one that can no longer be retried says so.
+        guard first, !(noticeShown && retryable) else { return }
+        noticeShown = true
         notice = failure.localizedDescription
         onError?()
+    }
+
+    /// A write failure other than the file changing on disk or an invalid record.
+    private static func isRetryable(_ failure: Error) -> Bool {
+        guard let failure = failure as? WorldMapStoreError else { return true }
+        if case .persistence = failure { return true }
+        return false
+    }
+
+    /// D12: a retryable failure clears and the kept edits are written again
+    /// (the Map module shown again, and the drain before a quit). A second
+    /// retryable failure turns read-only again without a second notice; a
+    /// permanent one (the file changed on disk) shows its own.
+    func retryPendingSaves() {
+        guard isReadOnly, isRetryable else { return }
+        isReadOnly = false
+        failure = nil
+        isRetryable = false
+        // The listener turns its edit controls on before the write, which may turn them off again.
+        onChange?()
+        flush()
+        // A placement that landed while read-only was dropped: it runs again.
+        placeIfNeeded()
     }
 
     /// The read-only notice not shown yet, once.
@@ -263,7 +313,8 @@ final class MapOperationController {
     /// Places operations that have no position on the worker (a start pick
     /// moves every assignment) and applies the result only if nothing changed meanwhile.
     private func placeIfNeeded() {
-        guard !placing, !isReadOnly, !isArchiving, let progress, progress.needsPlacement else { return }
+        // Asked on every edit: the progress is copied only when something waits to be placed.
+        guard !placing, !isReadOnly, !isArchiving, progress?.needsPlacement == true, let progress else { return }
         placing = true
         let basis = progress.state.assignments, map = progress.map, held = Set(progress.state.progress.unlocked)
         work { [self] in
@@ -333,10 +384,13 @@ final class MapOperationController {
     /// reached the disk within `timeout`. A cycle Archive is saving belongs to
     /// the drain too, so its reset is written before the app quits. It joins
     /// `OverlayController.drainDocumentWrites` beside the Archive, Reader and
-    /// Calendar controllers. A module made read-only by a failed write answers
-    /// false here for the rest of the session; until MAC-PLAN decision D12
-    /// gives it a retry, the quit sequence does not let that cancel the quit.
+    /// Calendar controllers. Edits a retryable failure kept are retried once
+    /// first (D12); while they stay unsaved the answer is false and the quit
+    /// is cancelled, as Archive's and Calendar's are. A module read-only for
+    /// good (a newer or unreadable file, a file changed on disk) holds no
+    /// edits it could write, so it never blocks the quit (`blocksQuit`).
     func drainPendingWrites(timeout: TimeInterval = HUDDrainBarrier.defaultSeconds, completion: @escaping (Bool) -> Void) {
+        if blocksQuit { retryPendingSaves() }
         flush()
         guard writing || isLoading || isArchiving else { completion(!hasUnsavedChanges); return }
         drains.wait(seconds: timeout, completion: completion)

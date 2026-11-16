@@ -22,16 +22,25 @@ final class HUDChip {
     private var glyph: HUDIconLayer?
 
     init(_ title: String, variant: Variant, icon: HUDIcon? = nil, env: HUDDesignEnvironment) {
+        HUDMotion.perform {
+            layer.addSublayer(text)
+            if let icon { let g = HUDIconLayer(icon, size: 10, color: variant.colors.text); glyph = g; layer.addSublayer(g) }
+        }
+        setVariant(variant)
+        setTitle(title)
+        env.applyScale(to: layer)
+    }
+
+    /// The chip's colours in place: a row whose kinds change builds no new chip.
+    func setVariant(_ variant: Variant) {
         let colors = variant.colors
         HUDMotion.perform {
             layer.backgroundColor = colors.fill
-            if let ring = colors.ring { layer.borderWidth = 1; layer.borderColor = ring }
+            layer.borderWidth = colors.ring == nil ? 0 : 1
+            layer.borderColor = colors.ring
             text.textStyle = HUDType.chip.colored(colors.text)
-            layer.addSublayer(text)
-            if let icon { let g = HUDIconLayer(icon, size: 10, color: colors.text); glyph = g; layer.addSublayer(g) }
+            glyph?.color = colors.text
         }
-        setTitle(title)
-        env.applyScale(to: layer)
     }
 
     func setTitle(_ title: String) {

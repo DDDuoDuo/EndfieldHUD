@@ -398,8 +398,15 @@ struct MapOperationProgress {
     // MARK: Placement
 
     /// True while an assignment in a held sector has an operation without a position.
+    /// Every edit asks (`MapOperationController.placeIfNeeded`), so it reads
+    /// the positions in place, without copying an assignment, and looks the
+    /// sector up only for an assignment with an unplaced operation.
     var needsPlacement: Bool {
-        state.assignments.contains { assignment in isHeld(assignment.sector) && assignment.operations.contains { $0.position == nil } }
+        let assignments = state.assignments
+        for a in assignments.indices where assignments[a].operations.indices.contains(where: { assignments[a].operations[$0].position == nil }) {
+            if isHeld(assignments[a].sector) { return true }
+        }
+        return false
     }
 
     /// Places every unplaced operation in held sectors. Run it on a worker for a

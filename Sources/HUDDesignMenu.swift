@@ -33,7 +33,11 @@ protocol HUDMenuAnchor: AnyObject {
 /// Dropdown field (spec §2.6): dark field, ellipsised value, yellow caret, and
 /// a yellow left bar that scales in on hover or while its menu is open.
 final class HUDDropdown: HUDControl, HUDMenuAnchor {
-    enum Size { case regular, small }
+    enum Size {
+        case regular, small
+        /// The field's height (Map & Operation's form fields match the small one).
+        var height: CGFloat { self == .small ? 26 : 30 }
+    }
     private let size: Size
     private let value = HUDTextLayer(style: HUDType.dropdownValue)
     private let accentBar = HUDLayer.plain("dropdown.bar")
@@ -45,7 +49,7 @@ final class HUDDropdown: HUDControl, HUDMenuAnchor {
          width: CGFloat? = nil, env: HUDDesignEnvironment) {
         self.size = size; valueText = text
         let style = size == .small ? HUDType.dropdownValue.sized(12) : HUDType.dropdownValue
-        let height: CGFloat = size == .small ? 26 : 30
+        let height = size.height
         let natural = 12 + HUDText.width(text, style, language: valueLanguage ?? HUDTextLanguage.tag()) + 14 + 9 + 10
         let fieldWidth = width ?? (size == .small ? max(96, natural) : 178)
         let bounds = CGRect(x: 0, y: 0, width: fieldWidth, height: height)
@@ -117,7 +121,7 @@ final class HUDDropdown: HUDControl, HUDMenuAnchor {
     }
 
     override func hoverChanged() { renderState() }
-    override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : 0.35 } }
+    override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
     override var accessibilityRole: HUDAccessibilityItem.Role? { .popUp(valueText) }
 }
 
@@ -200,7 +204,7 @@ final class HUDMenu {
                     mark.addSublayer(gap); mark.addSublayer(core)
                     layer.addSublayer(mark)
                 }
-                layer.opacity = item.enabled ? 1 : 0.35
+                layer.opacity = item.enabled ? 1 : HUDMetric.disabledOpacity
             }
             isEnabled = item.enabled
             setTarget(bounds)
@@ -228,7 +232,7 @@ final class HUDMenu {
                 ring.borderColor = item.selected ? HUDColor.accentInk : HUDColor.menuText
                 ring.opacity = item.selected ? 1 : 0
                 [picture, brighten, edge, ring].forEach(layer.addSublayer)
-                layer.opacity = item.enabled ? 1 : 0.35
+                layer.opacity = item.enabled ? 1 : HUDMetric.disabledOpacity
             }
             isEnabled = item.enabled
             setTarget(bounds)
@@ -475,6 +479,8 @@ final class HUDPopover {
     let env: HUDDesignEnvironment
     private(set) var close: HUDIconButton?
     var onClose: (() -> Void)?
+    /// The title over the content.
+    static var headingStyle: HUDTextStyle { HUDTextStyle(size: 12, weight: .bold, color: HUDColor.textOnDark, tracking: 0.16) }
 
     /// An empty title without a subtitle or close button drops the header row
     /// (the E-Reader settings pop-over).
@@ -487,7 +493,7 @@ final class HUDPopover {
         HUDPanelChrome.apply(to: layer, size: CGSize(width: width, height: height))
         HUDMotion.perform {
             layer.zPosition = HUDLayerOrder.menu
-            let heading = HUDTextLayer(title, style: HUDTextStyle(size: 12, weight: .bold, color: HUDColor.textOnDark, tracking: 0.16))
+            let heading = HUDTextLayer(title, style: Self.headingStyle)
             heading.lineFrame = CGRect(x: 12, y: 10, width: heading.preferredWidth + 1, height: 12)
             if !headerless { layer.addSublayer(heading) }
             if let subtitle {

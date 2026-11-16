@@ -191,7 +191,9 @@ enum MapOperationAssignments {
     static func stars(_ operation: MapOperation, deadline: HUDCalendarDay, zone: TimeZone) -> [Bool] {
         let value = progress(operation), cleared = value >= 1
         let onTime = cleared && (operation.clearedAt.map { isOnTime($0, deadline: deadline, zone: zone) } ?? false)
-        return [value >= 1.0 / 3, value >= 2.0 / 3, cleared, onTime]
+        let stars = [value >= 1.0 / 3, value >= 2.0 / 3, cleared, onTime]
+        assert(stars.count == MapOperationRules.starCount)
+        return stars
     }
 
     static func status(_ assignment: MapAssignment, today: HUDCalendarDay) -> Status {

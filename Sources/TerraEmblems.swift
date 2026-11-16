@@ -93,18 +93,22 @@ struct TerraEmblems {
 /// with the emblem's box, the picture cropped to what they cover. Painted on
 /// the maps' paint worker with the pins' plates (`TerraSurface` starts the job).
 enum TerraLabelEmblem {
-    /// What a picture shows: the emblem, its box's side (box px) and the backing scale.
-    struct Look: Equatable {
+    /// What a picture shows: the emblem, its box's side (box px) and the
+    /// backing scale; `dark` inverts it (the demo's `filter:invert(1)` on the
+    /// country view's light well): the emblem black over a white silhouette.
+    struct Look: Hashable {
         let id: String
         let side: CGFloat
         let scale: CGFloat
+        let dark: Bool
     }
 
-    /// The silhouette's and the white emblem's frames in the emblem's box (box px), each the whole frame square, with their colours.
+    /// The silhouette's and the emblem's frames in the emblem's box (box px), each the whole frame square, with their colours.
     private static func layers(_ look: Look) -> [(frame: CGRect, colour: CGColor)] {
         typealias L = MapOperationMetric.Label
         let art = L.emblemArt
-        return [(L.emblemShadow, HUDColor.black(1)), (art.origin, HUDColor.white(1))].map { origin, colour in
+        let (shadow, emblem) = look.dark ? (HUDColor.white(1), HUDColor.black(1)) : (HUDColor.black(1), HUDColor.white(1))
+        return [(L.emblemShadow, shadow), (art.origin, emblem)].map { origin, colour in
             (CGRect(x: origin.x * look.side, y: origin.y * look.side, width: art.width * look.side, height: art.height * look.side), colour)
         }
     }
