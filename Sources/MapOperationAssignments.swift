@@ -14,7 +14,11 @@ enum MapOperationAssignments {
 
     enum Status: Equatable { case active, overdue, cleared }
 
-    enum OperationStatus: Equatable { case active, locked, overdue, cleared }
+    enum OperationStatus: Equatable {
+        case active, locked, overdue, cleared
+        /// Open: it can be deployed, stepped and is a NEXT target (active or overdue).
+        var isOpen: Bool { self == .active || self == .overdue }
+    }
 
     // MARK: Order
 
@@ -59,6 +63,10 @@ enum MapOperationAssignments {
         }
         return labels
     }
+
+    /// One operation's current label (`labels`), or the assignment's code
+    /// when it is not in the assignment.
+    static func label(of id: UUID, in assignment: MapAssignment) -> String { labels(assignment)[id] ?? assignment.code }
 
     /// The operation that must clear first: the one before it on its line (for
     /// the first of a branch line, its host). Nil for the first main-line operation.

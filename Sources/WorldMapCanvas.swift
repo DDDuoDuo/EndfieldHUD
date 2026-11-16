@@ -125,6 +125,30 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private var newButton: HUDButton?
     /// The deadline's day picker while it may be open (`setPopoverControls` checks it still is).
     private weak var dayPicker: HUDPopover?
+    /// An operation's focus session (Work Mode's countdown, DESIGN §4) and
+    /// its bar at the top of the disc: page content, built with the Terra
+    /// page while the session runs or is paused, installed or removed in
+    /// place when it starts or ends (`reconcileFocus`).
+    let focus: MapOperationFocus
+    /// NEW CYCLE's hand-off to Archive.
+    private let archiver: MapOperationArchiving
+    private var focusBar: MapOperationFocusBar?
+    /// The session the bar shows (its owner and whether it is paused): any
+    /// other change of the shared session is a tick.
+    private var shownFocus: (owner: WorkModeOwner, paused: Bool)?
+    /// The canvas is a viewer of the session: one-second ticks, only while the bar is on screen.
+    private var viewingFocus = false
+    /// `endFocusInEdit` runs: the edit's pass refreshes the map and the panel.
+    private var endingFocusInEdit = false
+    /// Work Mode's Focus problem (`setFocusStatusMessage`), shown on the bar.
+    private var focusWarning: WorkModeCanvas.FocusWarning?
+    var onRequestFocusAccess: (() -> Void)?
+    /// The pick banner and its CANCEL; they fade out while the bar shows.
+    private var pickBanner: (layer: CALayer, cancel: HUDButton?)?
+    private var pickBannerConcealed = false
+    /// A Terra page is being built: the session's changes reported meanwhile
+    /// (a viewer joining publishes at once) wait for the page, which reads it.
+    private var buildingTerra = false
 
     /// The camera centre in content-box px: the backdrop disc's centre.
     static let mapCenter = HUDCentreBackdrop.centre
@@ -155,6 +179,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     init(context: HUDDesignContext, store: WorldMapStore?, error: String? = nil, terrain: WorldMapTerrain? = nil,
          countries: WorldMapCountries? = nil, loadsTerrain: Bool = true, operations: MapOperationController,
+         workMode: WorkModeController, archiver: MapOperationArchiving,
          terraData: TerraSurfaceData? = nil, terraRelief: CGImage? = nil) {
         storeAvailable = store != nil; message = error
         surface = WorldMapSurface(store: store, terrain: terrain, countries: countries, loadsTerrain: loadsTerrain,
@@ -163,6 +188,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         terra = TerraSurface(env: context.env, accent: HUDColor.yellow, data: terraData, relief: terraRelief, loadsData: loadsTerrain,
                              fogCache: operations.directory.map(TerraFogCache.init(folder:)), ambient: { HUDRuntimeAppearance.ambientEnabled })
         self.operations = operations
+        focus = MapOperationFocus(controller: workMode)
+        self.archiver = archiver
         shownMode = operations.state.mode
         followedSavedMode = operations.isLoaded
         super.init(module: .map, context: context)
@@ -178,6 +205,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         terra.onSmallEmblems = { [weak self] in self?.smallEmblemsArrived() }
         operations.onChange = { [weak self] in self?.operationsChanged() }
         operations.onError = { [weak self] in self?.showOperationsNotice() }
+        focus.onChange = { [weak self] finished in self?.focusChanged(finished: finished) }
         HUDMotion.perform {
             for (host, map) in [(earthHost, surface.layer), (terraHost, terra.layer)] {
                 host.frame = Self.mapFrame; map.frame = host.bounds; host.addSublayer(map)
@@ -191,7 +219,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
         if let terraData { terraDataArrived(terraData) }
     }
 
-    deinit { gestureEnd?.cancel() }
+    deinit {
+        gestureEnd?.cancel()
+        if viewingFocus { focus.setViewing(false, by: self) }
+    }
 
     // MARK: Host compatibility (SystemHUDView, verification)
 
@@ -210,6 +241,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     var panelContentForVerification: MapOperationPanel.Content? { panelContent }
     var newButtonForVerification: HUDButton? { newButton }
     var pointsButtonForVerification: HUDButton? { pointsButton }
+    var focusBarForVerification: MapOperationFocusBar? { focusBar }
     /// Starts the shown map's data (and Earth's bounded painter) while the shell deploys, before input is enabled.
     func prepareForPresentation() {
         if shownMode == .earth { surface.prepareForPresentation() } else { terra.prepareForPresentation() }
@@ -241,7 +273,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private func onTerrain(_ point: CGPoint) -> Bool {
         Self.onMap(point) && !chrome.contains { !$0.isHidden && $0.frame.contains(point) }
             && column?.covers(point) != true && location?.covers(point) != true
-            && !(panel != nil && MapOperationPanel.covers(point))
+            && !(panel != nil && MapOperationPanel.covers(point)) && focusBar?.covers(point) != true
     }
 
     // MARK: Lifecycle
@@ -265,6 +297,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
             surface.activate()
             cameraChanged(animated: false)
         } else { terra.activate() }
+        // The session may have started, paused or ended while another module showed.
+        reconcileFocus(animated: false)
         if let message, !messageShown { messageShown = true; toast(icon: .warn, "Notice", "提示", detail: message) }
         showOperationsNotice()
     }
@@ -277,6 +311,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     override func didDeactivate() {
+        setFocusViewing(false)
         releaseGesture(commit: false)
         surface.deactivate()
         terra.deactivate()
@@ -446,6 +481,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
         chrome = controls.map(\.layer) + [plate, coordinatePlate]
         pointsButton = nil; newButton = nil
         self.column = nil; location = nil
+        // The focus bar is Terra content: Earth shows the header.
+        focusBar = nil; shownFocus = nil; pickBanner = nil
+        setFocusViewing(false)
+        setHeaderConcealed(false, duration: 0)
         page.stagger(well)
         updateCoordinates()
         cameraChanged(animated: false)
@@ -454,6 +493,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// Terra: the map, the pick banner while a sector is picked, and the
     /// points button in the header once a sector is held.
     private func buildTerra(_ page: HUDDesignPage, modeSwitch: HUDSegmentedControl) {
+        buildingTerra = true
+        defer { buildingTerra = false }
+        // The bar of the page this one replaces goes with it.
+        focusBar = nil; shownFocus = nil
         let pick = currentPick
         var actions: [HUDControl] = []
         // The unlock pick keeps the points it spends in view (not ready).
@@ -482,6 +525,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         terra.setAccent(HUDColor.yellow)
         readout = nil; coordinates = nil; zoomIn = nil; zoomOut = nil; placePin = nil
         chrome = []
+        pickBanner = nil; pickBannerConcealed = false
         let banner = pick.map { buildPickBanner($0, page: page, well: well) }
         if let banner { chrome.append(banner) }
         column = nil; location = nil; panel = nil
@@ -491,20 +535,26 @@ final class WorldMapCanvas: HUDDesignCanvas {
             column?.setConcealed(true, animated: false); location?.setConcealed(true, animated: false)
             if !panelDeferred { installPanel(on: page, animated: false) }
         }
+        // A running or paused session brings its bar with the page (a HUD
+        // reopened, a language or Theme change, a page built after a swap).
+        if focus.session != nil { installFocusBar(on: page, animated: false) }
+        applyFocusChrome(animated: false, on: page)
         // Terra's relief is bright: its veil follows the demo's horizon, longer and denser than Earth's.
         let metric = MapOperationMetric.self
         let headerBottom = HUDMetric.headerHeight - Self.mapFrame.minY
+        headerCovers = []
         if let scrim = WorldMapSurface.headerScrim(bottom: headerBottom,
                                                    feather: metric.headerVeilFeather * metric.demoScale, alpha: metric.headerVeilAlpha,
                                                    shoulder: (metric.headerVeilShoulderRise * metric.demoScale, metric.headerVeilShoulderAlpha)) {
-            // The names the header band and the banner cover fade out (map px).
+            // The names the header band, the banner and the focus bar cover fade out (map px).
             let header = CGRect(x: scrim.frame.minX, y: 0, width: scrim.frame.width, height: headerBottom)
-            let covers = [header] + (banner.map { [$0.frame.offsetBy(dx: -Self.mapFrame.minX, dy: -Self.mapFrame.minY)] } ?? [])
-            terra.setHeaderScrim(scrim.image, frame: scrim.frame, covering: covers)
+            headerCovers = [header] + (banner.map { [$0.frame.offsetBy(dx: -Self.mapFrame.minX, dy: -Self.mapFrame.minY)] } ?? [])
+            terra.setHeaderScrim(scrim.image, frame: scrim.frame, covering: nameCovers)
         }
         builtTerraPage = terraPageState
         refreshTerraModel()
         refreshLocation(animated: false)
+        updateNameCovers()
         preparePanels()
         prepareResultBadges()
     }
@@ -583,7 +633,32 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private func makeLocation(on page: HUDDesignPage, _ progress: MapOperationProgress) -> MapOperationLocation {
         let block = MapOperationLocation(page: page, env: env, countryView: openCountry != nil, showsSwitch: progress.heldMask.nonzeroBitCount >= 2)
         block.onSwitch = { [weak self] in self?.quickSwitch(1) }
+        block.onCoverChanged = { [weak self] in self?.updateNameCovers() }
         return block
+    }
+
+    /// The header band and a pick banner (map px) the Terra page was built
+    /// with: the names under them fade out (`TerraSurface.setHeaderScrim`).
+    private var headerCovers: [CGRect] = []
+
+    /// The header's covers and, while it shows, the focus bar's plate (map
+    /// px): it stands in the header's place and reaches lower, so the names
+    /// under it fade out as under the header instead of being cut by its edge.
+    private var nameCovers: [CGRect] {
+        guard let bar = focusBar, !bar.isConcealed else { return headerCovers }
+        return headerCovers + [MapOperationFocusBar.frame.offsetBy(dx: -Self.mapFrame.minX, dy: -Self.mapFrame.minY)]
+    }
+
+    /// The LOCATION block and the empty list's line have no backing: the
+    /// map's names under the boxes they show, padded by `coverMargin`, fade
+    /// out (map px, `TerraSurface.setCoverBoxes`; unchanged boxes change
+    /// nothing). Not during a swap: the next page's build sets them.
+    private func updateNameCovers() {
+        guard !isTransitioning else { return }
+        let origin = Self.mapFrame.origin, margin = -MapOperationMetric.coverMargin * MapOperationMetric.demoScale
+        terra.setCoverBoxes([column?.coverBox, location?.coverBox].compactMap {
+            $0?.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: margin, dy: margin)
+        })
     }
 
     /// The assignment list (the open country's assignments in a country
@@ -599,6 +674,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         made.onFold = { [weak self] in self?.toggleList() }
         made.onTab = { [weak self] tab in self?.switchListTab(to: tab) }
         made.onControlsChanged = { [weak self] in self?.refreshRouter() }
+        made.onCoverChanged = { [weak self] in self?.updateNameCovers() }
         let block = makeLocation(on: page, progress)
         HUDMotion.perform { well.addSublayer(made.layer); well.addSublayer(block.layer) }
         column = made; location = block
@@ -655,7 +731,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
                 well.addSublayer(cancel.layer)
             }
             page.add(cancel)
-        }
+            pickBanner = (banner, cancel)
+        } else { pickBanner = (banner, nil) }
         env.applyScale(to: banner)
         page.stagger(banner)
         return banner
@@ -666,21 +743,23 @@ final class WorldMapCanvas: HUDDesignCanvas {
         guard let state = pointsButtonState else { pointsButton = nil; return nil }
         let title = state.title, ready = state.ready
         let button = HUDButton(id: "map.points", title: title, kind: ready ? .primary : .secondary, size: .small, env: env)
-        button.onActivate = { [weak self] in self?.startUnlockPick() }
-        // NEW CYCLE (Archive) comes with the assignments; until then the chip only reports.
+        button.onActivate = { [weak self] in self?.pointsPressed() }
         button.isEnabled = ready
         button.place(at: .zero)
         pointsButton = button
         return button
     }
 
-    /// The points button's title and whether it opens the unlock pick (never
-    /// during it); nil before a sector is held.
+    /// The points button's title and whether it takes presses: it opens the
+    /// unlock pick (never during it), or, with every sector held, asks for a
+    /// new cycle (not while read-only, while Archive saves a cycle or in the
+    /// last cycle); nil before a sector is held.
     private var pointsButtonState: (title: String, ready: Bool)? {
         guard let progress = operations.progress, progress.heldMask != 0 else { return nil }
         let points = HUDFormat.pad2(progress.state.progress.surveyPoints)
         let all = progress.heldMask == progress.map.allSectorsMask
-        let ready = currentPick == nil && !all && progress.map.sectors.contains { progress.canUnlock($0.id) } && !operations.isReadOnly
+        let ready = all ? progress.canStartNewCycle && !operations.isReadOnly && !operations.isArchiving
+            : currentPick == nil && progress.map.sectors.contains { progress.canUnlock($0.id) } && !operations.isReadOnly
         let title = all ? L10n.text("TERRA SURVEYED / NEW CYCLE", "泰拉已全部勘测 / 新周期")
             : (ready ? L10n.text("NEW SECTOR AVAILABLE", "可解锁新区域") : L10n.text("SURVEY", "勘测点")) + "  " + points
         return (title, ready)
@@ -800,6 +879,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// loaded file, the map and the header follow the progress. During a
     /// sub-page swap the page is left alone (the swap builds the next page).
     private func operationsChanged() {
+        // A list dimmed under the focus bar (also one a clear in this edit brings back) catches up next turn.
+        let listDimmed = column?.isDimmed == true
         if operations.isLoaded, !followedSavedMode {
             followedSavedMode = true
             if operations.state.mode != shownMode { adoptMode(operations.state.mode) }
@@ -809,6 +890,17 @@ final class WorldMapCanvas: HUDDesignCanvas {
         // one whose assignment is gone goes up to its country.
         if let country = openCountry, operations.progress?.isHeld(index: country) != true { clearLevels() }
         if let id = openAssignment, !operations.state.assignments.contains(where: { $0.id == id }) { openAssignment = nil }
+        // The session of an operation that cleared or is no longer saved
+        // ends in this pass (never before the file and the map are loaded: a
+        // reopened HUD keeps its session meanwhile). A relabelled or moved
+        // operation renames it, so Work Mode and the Event Log name it as the map does.
+        if operations.isLoaded, operations.progress != nil, let owner = focus.snapshot.owner {
+            if let found = locateOperation(owner.id), !MapOperationAssignments.isCleared(found.operation) {
+                focus.relabel(owner.id, code: MapOperationAssignments.label(of: owner.id, in: found.assignment), sector: found.assignment.sector)
+            } else if focus.session != nil {
+                endFocusInEdit(owner.id)
+            }
+        }
         // A panel whose assignment or operation is gone closes (the demo's `renderPanel`).
         if let content = panelContent, !panelTargetExists(content) { forgetPanel() }
         refreshTerraModel()
@@ -829,12 +921,30 @@ final class WorldMapCanvas: HUDDesignCanvas {
         newButton?.isEnabled = canCreateAssignment
         // A list or block a panel hides catches up when it closes (`closeShownPanel`).
         if let column, !column.isConcealed, let progress = operations.progress, progress.state.assignments != listSource {
-            column.update(listCards(progress, today: today))
+            if listDimmed { updateListLater() } else { column.update(listCards(progress, today: today)) }
         }
         refreshLocation(animated: false, today: today)
+        if let bar = focusBar, let owner = shownFocus?.owner { bar.update(focusLook(owner)) }
         if panel != nil, panelContent == nil { closeShownPanel() }
         else if let panel, let progress = operations.progress, !panel.update(panelContext(progress)) { closePanel() }
     }
+
+    /// The dimmed list's cards a run-loop turn after an edit (STEP COMPLETE,
+    /// a clear that ends the session), as a hidden list catches up later,
+    /// so the edit's own turn builds no card. Once per turn; not during a
+    /// swap, nor once the page, the list or the mode changed.
+    private func updateListLater() {
+        guard !listUpdateQueued else { return }
+        listUpdateQueued = true
+        DispatchQueue.main.async { [weak self, weak column] in
+            guard let self else { return }
+            self.listUpdateQueued = false
+            guard let column, column === self.column, !self.isTransitioning, self.isActive, self.builtMode == .terra, !column.isConcealed,
+                  let progress = self.operations.progress, progress.state.assignments != self.listSource else { return }
+            column.update(self.listCards(progress, today: HUDCalendarDay(Date())))
+        }
+    }
+    private var listUpdateQueued = false
 
     /// The points button's title and kind in place (a clear that earned
     /// points, SURVEY to NEW SECTOR AVAILABLE and back); its right edge stays
@@ -890,7 +1000,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         model.country = openCountry
         model.assignment = openAssignment
         model.cycle = progress.state.progress.cycle
-        model.editable = !operations.isReadOnly && !operations.isArchiving
+        // Pins and tags hold still during a focus session (D29); a press still opens them.
+        model.editable = !operations.isReadOnly && !operations.isArchiving && focus.session == nil
         model.selectedTag = selectedTag
         if let country = openCountry {
             // In place, as the dots below: no assignment is copied.
@@ -1059,7 +1170,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private func panelContext(_ progress: MapOperationProgress) -> MapOperationPanel.Context {
         MapOperationPanel.Context(progress: progress, today: HUDCalendarDay(Date()), zone: .current,
                                   editable: !operations.isReadOnly && !operations.isArchiving, redacted: context.recordingMode,
-                                  emblem: { [weak self] in self?.terra.smallEmblem($0, dark: HUDColor.isLight) }, codes: terra.data?.codes)
+                                  emblem: { [weak self] in self?.terra.smallEmblem($0, dark: HUDColor.isLight) }, codes: terra.data?.codes,
+                                  focused: focus.session?.id)
     }
 
     /// The panel content and draft are dropped (the page's next build has no panel).
@@ -1077,6 +1189,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         shown.controls.forEach(page.remove)
         shown.dismiss(animated: false)
         terra.setSelectedTag(nil)
+        applyFocusChrome(animated: false)
     }
 
     /// Builds the panel for `panelContent` on `page` in one pass; the list and
@@ -1099,6 +1212,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         panel = made
         column?.setConcealed(true, animated: animated)
         location?.setConcealed(true, animated: animated)
+        // The focus bar would stand under the panel's top: it fades out too.
+        applyFocusChrome(animated: animated)
     }
 
     /// The panel shows `content`: in place when one is open; built with its
@@ -1162,6 +1277,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         column?.setConcealed(false, animated: true)
         location?.setConcealed(false, animated: true)
         terra.setSelectedTag(nil)
+        applyFocusChrome(animated: true)
         // The list and the block catch up with the edits and the level changes
         // made while hidden: on the wider map `showLevel` does it with Back.
         if openCountry == nil, !isTransitioning, builtMode == .terra { showLevel(); return }
@@ -1171,9 +1287,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     /// A panel opened in the assignment level frames the route left of it
-    /// (the demo's `frameAsg`), flown over `panelFrame`.
+    /// (the demo's `frameAsg`), flown over `panelFrame`; the camera holds
+    /// still during a focus session, as in the demo's `openPanel`.
     private func frameRoute() {
-        guard let id = panelContent?.assignment, id == openAssignment, let country = openCountry, let data = terra.data,
+        guard focus.session == nil, let id = panelContent?.assignment, id == openAssignment, let country = openCountry, let data = terra.data,
               let progress = operations.progress, let assignment = progress.state.assignments.first(where: { $0.id == id }) else { return }
         let spots = assignment.operations.compactMap { $0.position.map(progress.map.worldPoint) }
         guard let camera = TerraProjection.assignmentFraming(data.map.sectors[country], spots: spots) else { return }
@@ -1199,6 +1316,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
         case .back: goUp()
         case .openOperation(let id), .next(let id):
             if let assignment = content.assignment { showPanel(.operation(id, in: assignment)) }
+        case .deploy(let id):
+            guard case .operation(let shown, let owner) = content, shown == id else { return }
+            deploy(id, in: owner)
         case .edit: editShownPanel(content)
         case .delete: askDelete(content)
         case .addOperation(let title):
@@ -1286,6 +1406,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
             // The assignment's panel shows first, so the edit relabels its rows in
             // place (the demo's `deleteOp`); the last operation takes the assignment, and the panel, with it.
             showPanel(.assignment(id))
+            // Its focus session ends with it in the edit's pass (the demo's `renderFocus`, `operationsChanged`).
             guard let events = operations.edit({ $0.deleteOperation(operationID, in: id, zone: .current) }) else { return }
             toast(HUDToastRequest(icon: .trash, title: L10n.text("DELETED", "已删除"), caption: code))
             showResults(events)
@@ -1297,14 +1418,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     /// The result popup for a clear (the demo's `clearOp`): the operation's,
     /// replaced by the assignment's when it cleared too, with the hex badge.
+    /// The clear has already ended that operation's running or paused focus
+    /// session in the edit's pass (the demo's `clearOp`: the timer stops when
+    /// the operation clears; `operationsChanged`).
     private func showResults(_ events: [MapOperationEvent]) {
         guard let event = events.last, let progress = operations.progress else { return }
-        func badge(_ onTime: Bool) -> CGImage? {
-            if let ready = resultBadges, ready.key == resultBadgeKey { return onTime ? ready.onTime : ready.late }
-            let made = Self.paintResultBadges(inks: .current, scale: env.renderScale, language: HUDTextLanguage.tag())
-            resultBadges = (resultBadgeKey, made.onTime, made.late)
-            return onTime ? made.onTime : made.late
-        }
+        let badge = resultBadge
         switch event {
         case .assignmentCleared(_, let onTime, let points):
             let timing = onTime ? L10n.text("ON SCHEDULE", "按时完成") : L10n.text("LATE", "逾期")
@@ -1322,6 +1441,14 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// painted on a worker once the Terra page is built (`prepareResultBadges`),
     /// so a clear only shows them.
     private var resultBadges: (key: String, onTime: CGImage?, late: CGImage?)?
+
+    /// The on-time or late badge, from `resultBadges` when ready.
+    private func resultBadge(_ onTime: Bool) -> CGImage? {
+        if let ready = resultBadges, ready.key == resultBadgeKey { return onTime ? ready.onTime : ready.late }
+        let made = Self.paintResultBadges(inks: .current, scale: env.renderScale, language: HUDTextLanguage.tag())
+        resultBadges = (resultBadgeKey, made.onTime, made.late)
+        return onTime ? made.onTime : made.late
+    }
     private var resultBadgeKey: String { "\(HUDColor.paletteGeneration)|\(env.renderScale)|\(HUDTextLanguage.tag())" }
 
     private static func paintResultBadges(inks: TerraOperationTag.Inks, scale: CGFloat, language: String) -> (onTime: CGImage?, late: CGImage?) {
@@ -1531,8 +1658,13 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// the country view takes no sector clicks (a pin opens its assignment).
     private func terraClick(at point: CGPoint) {
         if openCountry != nil {
-            // A store that takes no edits holds no pin: a click on one still opens its assignment.
-            if case .pin(let id)? = terra.mark(at: point) { openAssignmentLevel(id) }
+            // A store that takes no edits, or a focus session, holds no mark:
+            // a click on a pin still opens its assignment, on a tag its panel.
+            switch terra.mark(at: point) {
+            case .pin(let id)?: openAssignmentLevel(id)
+            case .tag(let id)?: tagPressed(id)
+            case nil: break
+            }
             return
         }
         guard terra.shownDot(at: point) == nil, let sector = terra.sector(at: point) else { return }
@@ -1571,6 +1703,271 @@ final class WorldMapCanvas: HUDDesignCanvas {
         let taken = operations.edit { start ? $0.start(id) : $0.unlock(id) } ?? false
         guard taken else { unlockPicking = picking; return }
         terra.fly(toSector: sector)
+    }
+
+    // MARK: Focus session (DESIGN §4, Focus timer)
+
+    /// The operation and its assignment, by the operation's ID.
+    private func locateOperation(_ id: UUID) -> (assignment: MapAssignment, operation: MapOperation)? {
+        for assignment in operations.state.assignments {
+            if let operation = assignment.operations.first(where: { $0.id == id }) { return (assignment, operation) }
+        }
+        return nil
+    }
+
+    /// DEPLOY on an open operation (active or overdue): the panel closes and
+    /// its countdown starts at once; while another Work Mode session runs or
+    /// is paused, the confirm band asks first (D34). A confirm that lands
+    /// after the operation cleared, locked, went or left the panel does nothing.
+    private func deploy(_ id: UUID, in owner: UUID) {
+        guard !isTransitioning, let found = deployable(id, in: owner) else { return }
+        let code = MapOperationAssignments.label(of: id, in: found.assignment)
+        guard focus.snapshot.isActive else {
+            closePanel()
+            focus.replaceAndDeploy(found.operation, code: code, sector: found.assignment.sector)
+            return
+        }
+        guard focus.session?.id != id else { return }
+        confirm(HUDConfirmRequest(id: "map.replaceTimer", title: L10n.text("Replace the running timer?", "替换正在运行的计时？"),
+                                  message: L10n.text("The current Work Mode session ends and this operation's focus block starts",
+                                                     "当前的工作模式计时将结束，并开始这个作战的专注时长"),
+                                  confirmTitle: L10n.text("Deploy", "开始行动"))) { [weak self] in
+            guard let self, !self.isTransitioning, self.panelContent == .operation(id, in: owner),
+                  let again = self.deployable(id, in: owner) else { return }
+            let label = MapOperationAssignments.label(of: id, in: again.assignment)
+            self.closePanel()
+            self.focus.replaceAndDeploy(again.operation, code: label, sector: again.assignment.sector)
+        }
+    }
+
+    /// The operation when it can be deployed now: open, in its assignment.
+    private func deployable(_ id: UUID, in owner: UUID) -> (assignment: MapAssignment, operation: MapOperation)? {
+        guard let assignment = operations.state.assignments.first(where: { $0.id == owner }),
+              let operation = assignment.operations.first(where: { $0.id == id }) else { return nil }
+        let status = MapOperationAssignments.status(operation, in: assignment, today: HUDCalendarDay(Date()))
+        return status.isOpen ? (assignment, operation) : nil
+    }
+
+    /// The shared session changed: a countdown that ran out shows SESSION
+    /// COMPLETE (whatever module shows, while the HUD is on screen, as Work
+    /// Mode's toast does); on the built Terra page a tick changes the
+    /// digits and the fill, and a start, pause, resume or end changes the
+    /// page in place. Nothing is written during a sub-page swap or while the
+    /// module is not active: `didActivate` and the next page read it afresh.
+    private func focusChanged(finished: WorkModeOwner?) {
+        if let finished { showSessionComplete(finished) }
+        guard isActive, !isTransitioning, !buildingTerra, builtMode == .terra else { return }
+        let value = focus.snapshot
+        if let bar = focusBar, let shown = shownFocus, let owner = focus.session, owner.id == shown.owner.id, (value.phase == .paused) == shown.paused {
+            var look = bar.look
+            look.time = WorkModeCanvas.timeText(value)
+            look.progress = CGFloat(value.progress)
+            bar.update(look)
+            return
+        }
+        reconcileFocus(animated: true)
+    }
+
+    /// The bar, the header, the pick banner and the list follow the session:
+    /// the bar comes in (or fades out) in place, without a page build.
+    private func reconcileFocus(animated: Bool) {
+        guard builtMode == .terra, !isTransitioning, !buildingTerra else { return }
+        let before = shownFocus?.owner
+        if let owner = focus.session {
+            if focusBar == nil { installFocusBar(on: page, animated: animated) }
+            else { shownFocus = (owner, focus.snapshot.phase == .paused); focusBar?.update(focusLook(owner)) }
+        } else if let bar = focusBar {
+            focusBar = nil; shownFocus = nil
+            bar.dismiss(animated: animated)
+        }
+        let headerWas = headerConcealed
+        applyFocusChrome(animated: animated)
+        guard before?.id != shownFocus?.owner.id else { return }
+        // Pins and tags hold still while a session runs; DEPLOY follows the
+        // session. A session an edit ended has both done by the edit's own pass next.
+        if !endingFocusInEdit {
+            refreshTerraModel()
+            if let panel, let progress = operations.progress { panel.update(panelContext(progress)) }
+        }
+        // A bar that came or went turned the header, whose conceal refreshed
+        // the router once the bar's and the banner's controls had changed.
+        if headerConcealed == headerWas { refreshRouter() }
+    }
+
+    /// Ends the session of an operation an edit cleared or removed, inside
+    /// that edit's `operationsChanged`: the bar goes and the chrome comes back
+    /// at once, and the edit's own pass then updates the map and the panel
+    /// once for both.
+    private func endFocusInEdit(_ id: UUID) {
+        endingFocusInEdit = true
+        focus.end(id)
+        endingFocusInEdit = false
+    }
+
+    /// Builds the bar for the running or paused session on `page` in one pass.
+    private func installFocusBar(on page: HUDDesignPage, animated: Bool) {
+        guard let owner = focus.session else { return }
+        let bar = MapOperationFocusBar(page: page, look: focusLook(owner), env: env)
+        bar.onStep = { [weak self] in self?.completeStep() }
+        bar.onEnd = { [weak self] in self?.endFocus() }
+        bar.onWarning = { [weak self] in self?.focusWarningPressed() }
+        bar.onControlsChanged = { [weak self] in self?.refreshRouter() }
+        HUDMotion.perform { page.layer.addSublayer(bar.layer) }
+        focusBar = bar
+        shownFocus = (owner, focus.snapshot.phase == .paused)
+        // Added to a page on screen it wipes in; built with the page it
+        // enters with the page's rows (after the Terra intro's marks), so it
+        // never stands over the intro or ahead of the list.
+        if animated { bar.playEntrance() } else { page.stagger(bar.layer) }
+    }
+
+    /// While the bar shows, the header and a pick banner fade out and take no
+    /// input and the list dims (D29); an open panel hides the bar. The
+    /// canvas takes one-second ticks only while the bar is on screen and the
+    /// countdown runs.
+    private func applyFocusChrome(animated: Bool, on target: HUDDesignPage? = nil) {
+        let running = focusBar != nil
+        concealPickBanner(running, animated: animated, on: target ?? page)
+        column?.setDimmed(running, animated: animated)
+        focusBar?.setConcealed(panel != nil, animated: animated)
+        // Last: turning, it refreshes the router with the controls above as they now are.
+        setHeaderConcealed(running, duration: animated ? MapOperationDuration.listFade : 0)
+        setFocusViewing(isActive && focusBar.map { !$0.isConcealed } == true && focus.snapshot.phase == .running)
+        // The bar came, went or hid under a panel: the names under it follow
+        // (unchanged covers change none). A page being built sets them itself.
+        if !isTransitioning, !buildingTerra, builtMode == .terra { terra.setCovers(nameCovers) }
+    }
+
+    private func setFocusViewing(_ viewing: Bool) {
+        guard viewing != viewingFocus else { return }
+        viewingFocus = viewing
+        focus.setViewing(viewing, by: self)
+    }
+
+    /// The pick banner fades out with the header; a sector can still be picked on the map.
+    private func concealPickBanner(_ concealed: Bool, animated: Bool, on target: HUDDesignPage) {
+        guard let banner = pickBanner, concealed != pickBannerConcealed else { return }
+        pickBannerConcealed = concealed
+        HUDMotion.animate(banner.layer, "opacity", to: Float(concealed ? 0 : 1), duration: animated ? MapOperationDuration.listFade : 0,
+                          timing: HUDEasing.ease, env: env)
+        if concealed { chrome.removeAll { $0 === banner.layer } } else { chrome.append(banner.layer) }
+        if let cancel = banner.cancel {
+            if concealed { cancel.clearInteractionState(); target.remove(cancel) } else { target.add(cancel) }
+        }
+    }
+
+    /// What the bar shows for `owner`: the operation's current code (a
+    /// reorder relabels it), its title and its first open step; while the
+    /// file is still loading, the code at deploy and the time only.
+    private func focusLook(_ owner: WorkModeOwner) -> MapOperationFocusBar.Look {
+        let value = focus.snapshot
+        var look = MapOperationFocusBar.Look(code: owner.code, title: "", time: WorkModeCanvas.timeText(value), progress: CGFloat(value.progress),
+                                             paused: value.phase == .paused, stepKey: "", stepText: "", stepIsItem: false, canStep: false,
+                                             redacted: context.recordingMode, warning: focusWarning)
+        guard let found = locateOperation(owner.id) else { return look }
+        let operation = found.operation, step = L10n.text("STEP", "步骤")
+        look.code = MapOperationAssignments.label(of: operation.id, in: found.assignment)
+        look.title = operation.title
+        if let index = operation.checklist.firstIndex(where: { !$0.done }) {
+            look.stepKey = step + " " + HUDFormat.pad2(index + 1) + "/" + HUDFormat.pad2(operation.checklist.count) + "  "
+                + HUDFormat.percent(MapOperationAssignments.progress(operation))
+            look.stepText = operation.checklist[index].text
+            look.stepIsItem = true
+        } else {
+            look.stepKey = step + " " + HUDFormat.pad2(1) + "/" + HUDFormat.pad2(1)
+            look.stepText = L10n.text("Mark as cleared", "标记为完成")
+        }
+        // Off where the check would change nothing: an assignment waiting for a new cycle's start, a locked or cleared operation.
+        let status = MapOperationAssignments.status(operation, in: found.assignment, today: HUDCalendarDay(Date()))
+        look.canStep = operations.isLoaded && !operations.isReadOnly && !operations.isArchiving
+            && operations.progress?.canEdit(operation.id, in: found.assignment.id) == true && status.isOpen
+        return look
+    }
+
+    /// STEP COMPLETE: the panel's check on the first open item, or Mark as
+    /// cleared (the demo's `stepdone`); the clear that follows ends the session.
+    private func completeStep() {
+        guard !isTransitioning, let owner = focus.session, let found = locateOperation(owner.id) else { return }
+        let item = found.operation.checklist.firstIndex { !$0.done }
+        guard item != nil || found.operation.checklist.isEmpty else { return }
+        showResults(operations.edit { $0.toggle(item: item, of: owner.id, in: found.assignment.id, now: Date(), zone: .current) } ?? [])
+    }
+
+    /// END: the session ends, and the operation's panel opens on the next
+    /// run-loop turn, once the bar has gone (the demo's `endFocus`).
+    private func endFocus() {
+        guard !isTransitioning, let owner = focus.session else { return }
+        focus.end(owner.id)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isActive, !self.isTransitioning, self.shownMode == .terra, let progress = self.operations.progress,
+                  let found = self.locateOperation(owner.id), self.deployable(owner.id, in: found.assignment.id) != nil,
+                  let sector = progress.map.sectorIndex(id: found.assignment.sector), progress.isHeld(index: sector) else { return }
+            self.openLevel(country: sector, assignment: found.assignment.id, panel: .operation(owner.id, in: found.assignment.id))
+        }
+    }
+
+    /// SESSION COMPLETE with the late hex badge and the operation's code
+    /// (D35); the operation stays open, so DEPLOY is on again.
+    private func showSessionComplete(_ owner: WorkModeOwner) {
+        guard context.host?.window?.isVisible == true else { return }
+        // The owner carries the operation's current code (`operationsChanged` relabels it).
+        toast(HUDToastRequest(icon: .timer, title: L10n.text("SESSION COMPLETE", "专注结束"), caption: owner.code, image: resultBadge(false)))
+    }
+
+    /// Esc is held while the bar can show: Terra on the active module, the session the map's.
+    private var focusBlocksEsc: Bool { isActive && shownMode == .terra && focus.session != nil }
+
+    /// Work Mode's Focus problems, from the app owner (as `WorkModeCanvas`):
+    /// the bar's chip gives way to the warning button.
+    func setFocusStatusMessage(_ value: String?, needsAccessibilityPermission: Bool = false) {
+        focusWarning = WorkModeCanvas.FocusWarning(value, needsAccessibilityPermission: needsAccessibilityPermission)
+        guard !isTransitioning, let bar = focusBar else { return }
+        var look = bar.look
+        look.warning = focusWarning
+        bar.update(look)
+    }
+
+    private func focusWarningPressed() { focusWarning?.press(on: self, requestAccess: onRequestFocusAccess) }
+
+    // MARK: New cycle
+
+    /// The points button: the unlock pick, or with every sector held, NEW CYCLE.
+    private func pointsPressed() {
+        guard let progress = operations.progress else { return }
+        if progress.heldMask == progress.map.allSectorsMask { askNewCycle() } else { startUnlockPick() }
+    }
+
+    /// NEW CYCLE asks first (the demo's texts), then hands the cleared
+    /// assignments to Archive; the controls wait meanwhile (`isArchiving`).
+    private func askNewCycle() {
+        guard !isTransitioning, operations.progress?.canStartNewCycle == true, !operations.isReadOnly, !operations.isArchiving else { return }
+        let request = HUDConfirmRequest(id: "map.newCycle", title: L10n.text("Start a new cycle?", "开始新周期？"),
+                                        message: L10n.text("Cleared assignments go to Archive, the rest to your new start. Points and sectors reset and the start is free",
+                                                           "已完成的委托存入档案库，其余移至新起点。勘测点与区域重置，新起点免费"),
+                                        confirmTitle: L10n.text("Start", "开始"))
+        confirm(request) { [weak self] in self?.startNewCycle() }
+    }
+
+    /// The hand-off; its completion may run at once (nothing cleared) or
+    /// after Archive saved. The page follows the reset through `operationsChanged`.
+    private func startNewCycle() {
+        guard !isTransitioning else { return }
+        let cycle = operations.state.progress.cycle
+        operations.startNewCycle(using: archiver) { [weak self] result in self?.newCycleFinished(result, cycle: cycle) }
+    }
+
+    /// STORED IN ARCHIVE / OPERATIONS / CYCLE 01, CYCLE / 02 when nothing was
+    /// archived, or NEW CYCLE NOT STARTED with the reason (the cycle is kept).
+    /// A write landing after the HUD closed finds no canvas: no popup.
+    private func newCycleFinished(_ result: Result<Bool, Error>, cycle: Int) {
+        switch result {
+        case .success(true):
+            toast(HUDToastRequest(icon: .check, title: L10n.text("STORED IN ARCHIVE", "已存入档案库"), caption: MapOperationArchiveDocument.title(cycle: cycle)))
+        case .success(false):
+            toast(HUDToastRequest(icon: .check, title: L10n.text("CYCLE", "周期"), caption: HUDFormat.pad2(cycle + 1)))
+        case .failure(let failure):
+            toast(HUDToastRequest(icon: .warn, title: L10n.text("NEW CYCLE NOT STARTED", "未能开始新周期"), caption: failure.localizedDescription))
+        }
     }
 
     // MARK: Live chrome (in place; no re-render on camera or pin changes)
@@ -1825,6 +2222,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
     override func handleKey(_ event: NSEvent) -> Bool {
         if introTakesInput { skipIntro(); return true }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        // Esc does nothing during a focus session (D6): no level change and
+        // the HUD stays open; a lifted operation row still goes back.
+        if event.keyCode == 53, focusBlocksEsc {
+            _ = panel?.cancelRowDrag()
+            return true
+        }
         // Q / E: in a country view they switch countries (the list's tabs
         // stay); on the wider map the page's tabs cycle them. During a
         // sub-page swap they do nothing, so the leaving page's tabs never cycle.
@@ -1933,6 +2336,14 @@ final class WorldMapCanvas: HUDDesignCanvas {
             }
             // VoiceOver cannot drag: each operation row of the assignment panel offers its moves.
             items += rowMoveItems
+            if let bar = focusBar, !bar.isConcealed {
+                // The running operation and whether it is paused, as the bar's top row shows them.
+                items.append(HUDAccessibilityItem(id: "map.focus.operation", label: bar.summary, role: .text(bar.look.code),
+                                                  rect: bar.layer.convert(bar.topRow, to: root)))
+                let time = bar.look.time
+                items.append(HUDAccessibilityItem(id: "map.focus.time", label: L10n.text("Focus time \(time)", "专注时间 \(time)"), role: .text(time),
+                                                  rect: bar.digitsLayer.convert(bar.digitsLayer.bounds, to: root)))
+            }
             // The list's cards not built yet open their assignments too.
             for card in column?.unbuiltCards ?? [] {
                 items.append(HUDAccessibilityItem(id: "map.card:" + card.id.uuidString, label: card.title, role: .button, rect: card.rect))

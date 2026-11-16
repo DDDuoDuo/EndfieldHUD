@@ -171,6 +171,19 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
     private var isStale: Bool { renderedLanguage != L10n.resolvedLanguage || renderedPalette != HUDColor.paletteGeneration }
     /// False for modules without the shared header (Now Playing).
     var showsHeader = true { didSet { HUDMotion.perform { header.layer.isHidden = !showsHeader } } }
+    /// The header faded out and takes no input (the Map's focus session,
+    /// whose bar stands in its place); kept through module switches and swaps.
+    private(set) var headerConcealed = false
+
+    /// Fades the header out (or back in) over `duration`; its controls leave
+    /// the router at once and come back with it.
+    func setHeaderConcealed(_ concealed: Bool, duration: CFTimeInterval) {
+        guard concealed != headerConcealed else { return }
+        headerConcealed = concealed
+        if concealed { header.controls.forEach { $0.clearInteractionState() } }
+        HUDMotion.animate(header.layer, "opacity", to: Float(concealed ? 0 : 1), duration: duration, timing: HUDEasing.ease, env: env)
+        refreshRouter()
+    }
     private var swapWork: DispatchWorkItem?
     private var leavingPage: CALayer?
     private var menuState: (menu: HUDMenu, anchor: HUDControl?)?
@@ -417,7 +430,7 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
         HUDMotion.perform {
             leavingPage?.removeAnimation(forKey: "hud.page.leave")
             leavingPage?.removeFromSuperlayer()
-            if showsHeader { header.layer.removeAnimation(forKey: "hud.header.leave"); header.layer.opacity = 1 }
+            if showsHeader { header.layer.removeAnimation(forKey: "hud.header.leave"); header.layer.opacity = headerConcealed ? 0 : 1 }
         }
         leavingPage = nil
     }
@@ -452,7 +465,7 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
 
     func refreshRouter() {
         var controls = page.controls
-        if showsHeader { controls.insert(contentsOf: header.controls, at: 0) }
+        if showsHeader, !headerConcealed { controls.insert(contentsOf: header.controls, at: 0) }
         // A field placed in its row keeps that place; others follow the page.
         controls += textFields.filter { field in !controls.contains { $0 === field } }
         if let state = popoverState { controls += state.controls + (state.popover.close.map { [$0] } ?? []) }

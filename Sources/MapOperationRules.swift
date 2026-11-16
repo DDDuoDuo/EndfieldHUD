@@ -131,6 +131,10 @@ extension MapOperationMetric {
     static let demoDisc: CGFloat = 850
     /// Box px per demo px.
     static var demoScale: CGFloat { HUDCentreBackdrop.frame.width / demoDisc }
+    /// The LOCATION block's and the empty list's line's cover boxes
+    /// (`TerraSurface.setCoverBoxes`) reach this far past the text, so a
+    /// label whose chips only touch the text fades too.
+    static let coverMargin: CGFloat = 4
 
     /// The wider map's camera.
     enum Camera {
@@ -943,6 +947,63 @@ extension MapOperationMetric {
         static let plateTracking: CGFloat = 0.3, captionTracking: CGFloat = 0.2
         static let countSteps = 10
     }
+
+    /// The focus bar at the top of the disc while an operation's focus
+    /// session runs (demo px unless noted; the demo's `#focus`): `width`
+    /// wide, centred on the disc, its top `top` box px into the box (it
+    /// stands in the header's band, its bottom just over the list's top as
+    /// in the demo), padded `inset` at the sides. The top row (`topRowTop`
+    /// down): OPERATION, the code on its plate (`plateHeight` tall, its text
+    /// `plateSize`, padded `platePadding`), the title (at most `titleWidth`)
+    /// `topGap` apart, the chip at the right. The middle row (`midTop` below,
+    /// `midHeight` tall, `midBottom` above the rule): two skewed marks
+    /// (`mark`, skewed `markSkew` degrees, ring `markRing`, `markGap`
+    /// apart), the digits (`digitsSize`, at least `digitsWidth` wide), the
+    /// progress bar `midGap` after them. The bottom row (`bottomTop` below
+    /// the rule, `bottomBottom` above the edge): the step key and text
+    /// (`stepKeySize`, `stepSize` on a line `stepLineHeight` times its size,
+    /// `stepGap` apart), STEP COMPLETE and END `bottomGap` apart. The rule
+    /// above the bottom row and the plate's border are `hairline` box px.
+    /// The list dims to `listDim` meanwhile.
+    enum Focus {
+        static let top: CGFloat = 8
+        static let width: CGFloat = 520
+        static let inset: CGFloat = 10
+        static let topRowTop: CGFloat = 7
+        static let topGap: CGFloat = 7
+        static let keySize: CGFloat = 7.5
+        static let keyTracking: CGFloat = 0.16
+        static let plateHeight: CGFloat = 13
+        static let plateSize: CGFloat = 8.5
+        static let plateTracking: CGFloat = 0.06
+        static let platePadding: CGFloat = 4
+        static let titleWidth: CGFloat = 220
+        static let midTop: CGFloat = 3
+        static let midHeight: CGFloat = 34
+        static let midBottom: CGFloat = 6
+        static let midGap: CGFloat = 10
+        static let mark = CGSize(width: 8, height: 18)
+        static let markSkew: CGFloat = 18
+        static let markRing: CGFloat = 1.5
+        static let markGap: CGFloat = 2
+        /// The skewed marks before the digits.
+        static let markCount = 2
+        static let digitsSize: CGFloat = 28
+        static let digitsWidth: CGFloat = 108
+        static let bottomTop: CGFloat = 6
+        static let bottomBottom: CGFloat = 7
+        static let bottomGap: CGFloat = 6
+        static let stepKeySize: CGFloat = 7.5
+        static let stepKeyTracking: CGFloat = 0.14
+        static let stepSize: CGFloat = 10
+        static let stepLineHeight: CGFloat = 1.2
+        static let stepGap: CGFloat = 6
+        static let hairline: CGFloat = 1
+        /// The bar's drop shadow (box px; the demo's 0 8px 20px).
+        static let shadowOffset = CGSize(width: 0, height: 8)
+        static let shadowRadius: CGFloat = 10
+        static let listDim: CGFloat = 0.25
+    }
 }
 
 /// Map & Operation's timings, defined once. Each is zero under Reduce Motion,
@@ -1027,6 +1088,9 @@ enum MapOperationPalette {
     static let seaBadge = HUDColor.rgb(0x16466E)
     static let seaBadgeText = HUDColor.rgb(0xD6EBFA)
     static let pickBanner = HUDColor.nearBlack.copy(alpha: 0.9)
+    /// The focus bar's plate and its shadow (the demo's `#focus`).
+    static let focusPlate = HUDColor.nearBlack.copy(alpha: 0.93)!
+    static let focusShadow = HUDColor.black(0.6)
     static let introPlateBorder = HUDColor.white(0.7)
     static let introStripes = HUDColor.white(0.85)
     static let introTicks = HUDColor.white(0.55)

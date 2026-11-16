@@ -196,6 +196,8 @@ final class TerraSurface {
     /// The most a label's name line reaches above its point (box px at its
     /// zoom-1 size), kept with the labels' look for `coverReach`.
     private var tallestNameLine: CGFloat = 0
+    /// The tallest and the widest label (box px at their zoom-1 size), for the cover boxes' reach.
+    private var tallestLabel: CGFloat = 0, widestLabel: CGFloat = 0
     private var geographyLabels: [Place] = []
     private var player: (mark: CALayer, marker: CALayer, rings: [CAShapeLayer])?
     private var dots: [UUID: DotMark] = [:]
@@ -241,8 +243,12 @@ final class TerraSurface {
     /// backing scale in the mark job, let go with the labels' pictures.
     private var smallEmblems: [TerraLabelEmblem.Look: CGImage] = [:]
     private var smallEmblemsLanding = false
-    /// What covers the names (surface px): the header band and a pick banner (`updateCover`).
+    /// What covers the names (surface px): the header band, a pick banner and the focus bar (`setCovers`).
     private var covers: [CGRect] = []
+    /// The text over the map without a backing (surface px): the LOCATION
+    /// block and the empty list's line. A label or a ground name whose box
+    /// meets one fades out as under the header (`setCoverBoxes`).
+    private var coverBoxes: [CGRect] = []
     /// The dots whose pulse ring loops now.
     private var pulsingDots: Set<UUID> = []
     private var blocks: [Int: Block] = [:]
@@ -291,10 +297,14 @@ final class TerraSurface {
     /// A geography name on the ground and the magnification it was drawn at.
     private struct Place {
         let text: HUDTextLayer
-        /// Its text's far edge (world y), for `coverReach`.
+        /// Its text's far and near edges (world y) and its left and right
+        /// edges (world x), for `coverReach`.
         let farEdge: CGFloat
+        let nearEdge: CGFloat
+        let left: CGFloat
+        let right: CGFloat
         var magnification: CGFloat = 0
-        /// The header or a pick banner covers it (`updateCover`).
+        /// The header, a pick banner or a cover box covers it (`updateCover`).
         var isCovered = false
     }
 
@@ -423,17 +433,33 @@ final class TerraSurface {
 
     /// The header veil (`WorldMapSurface.headerScrim`'s image, at Terra's
     /// strength), over the labels and pins as the demo's horizon covers its
-    /// marks. `covering` holds the header band and a pick banner (surface
-    /// px): a name they cover fades out (`updateCover`), so none reads
-    /// through the header or the banner. A page's rebuild hands the same
-    /// covers again and changes no name (nor a fly-to's fades).
+    /// marks, and the covers (`setCovers`).
     func setHeaderScrim(_ image: CGImage?, frame: CGRect, covering: [CGRect]) {
-        let moved = covering != covers
+        HUDMotion.perform { scrim.frame = frame; scrim.contents = image; scrim.isHidden = image == nil }
+        setCovers(covering)
+    }
+
+    /// What covers the names from the top (surface px): the header band, a
+    /// pick banner and the focus bar. A name they cover fades out
+    /// (`updateCover`), so none reads through them or is cut by their edge.
+    /// A page's rebuild hands the same covers again and changes no name (nor
+    /// a fly-to's fades).
+    func setCovers(_ covering: [CGRect]) {
+        guard covering != covers else { return }
         covers = covering
-        HUDMotion.perform {
-            scrim.frame = frame; scrim.contents = image; scrim.isHidden = image == nil
-            if moved { updateCover() }
-        }
+        HUDMotion.perform { updateCover() }
+    }
+
+    /// The LOCATION block's and the empty list's line's boxes (surface px;
+    /// none while they are hidden). A label (its emblem, name and chips) or
+    /// a ground name whose box meets one fades out as under the header, and
+    /// back in once the box moves away or hides, so neither the text nor
+    /// the names under it read through each other. The dots still draw over
+    /// both. Unchanged boxes change no name.
+    func setCoverBoxes(_ boxes: [CGRect]) {
+        guard boxes != coverBoxes else { return }
+        coverBoxes = boxes
+        HUDMotion.perform { updateCover() }
     }
 
     /// Starts the one-time data load before input is enabled. Shown again
@@ -1047,12 +1073,17 @@ final class TerraSurface {
     func screen(_ world: CGPoint) -> CGPoint { TerraProjection.screen(world, camera: camera) }
 
     /// The sector a surface point belongs to: a label first (so the
-    /// highlight never drops over a name; one the header or a pick banner
-    /// covers is skipped), then the country around the cell.
+    /// highlight never drops over a name; one the header, a pick banner or
+    /// a cover box covers is skipped), then the country around the cell.
+    /// The hovered sector's own label keeps the hover while only a cover box
+    /// covers it: the LOCATION block names the hovered sector and grows with
+    /// a longer name, so it may cover the label it names, which would
+    /// otherwise drop the hover, shrink the block and hover it again on the
+    /// next move.
     func sector(at point: CGPoint) -> Int? {
         guard let data, point.x.isFinite, point.y.isFinite else { return nil }
         var best: (sector: Int, distance: CGFloat)?
-        for label in labels where !label.isCovered {
+        for label in labels where !label.isCovered || (label.sector == hovered && !isCovered(nameLine(label, labelPlacement(label, camera: camera)))) {
             let box = labelBox(label)
             guard box.contains(point) else { continue }
             let distance = abs(point.x - box.midX) + abs(point.y - box.maxY)
@@ -1177,18 +1208,21 @@ final class TerraSurface {
         }
     }
 
-    /// Fades out the names the header or a pick banner covers: a label whose
-    /// name line, or a ground name whose projected text, reaches above a
-    /// cover's bottom within its x range, so no name is cut by a cover's
+    /// Fades out the names the header, a pick banner or the focus bar
+    /// covers: a label whose name line, or a ground name whose projected
+    /// text, reaches above a cover's bottom within its x range, so no name is cut by a cover's
     /// edge. A label's emblem, above its name, passes under a cover until
-    /// its name reaches it, as the demo's header lies over its labels.
+    /// its name reaches it, as the demo's header lies over its labels. A
+    /// cover box (`setCoverBoxes`) hides a label whose whole box (emblem,
+    /// name and chips) or a ground name whose projected text meets it.
     /// The assignment dots simply draw over the names, as in the demo.
     /// Runs on every camera event of a drag, a wheel or pinch and the arrow
     /// keys and on each change (the labels' look, the names, the covers); a
-    /// name lying well below every cover is clear without its own test
-    /// (`coverReach`), so an event tests only the few names near a cover's
-    /// edge. A camera event (`flipsOnly`) compares with each name's last
-    /// state and touches only the layers that flipped; the other changes
+    /// name lying well below every cover and outside each box's band is
+    /// clear without its own test (`coverReach`), so an event tests only the
+    /// few names near a cover's edge or a box. A camera event (`flipsOnly`)
+    /// compares with each name's last state and touches only the layers
+    /// that flipped; the other changes
     /// compare with each layer's opacity. On a camera event a name that
     /// slides under a cover hides at once, as a fly-to's fade out ends where
     /// the name slides under (a fade would show it through the cover while it
@@ -1204,10 +1238,11 @@ final class TerraSurface {
             return coverFlight(at: flightProgress, fresh: !animated)
         }
         // With no covers every name already shows (the covers' change set it), so a camera event checks none.
-        if flipsOnly && covers.isEmpty { return }
+        if flipsOnly && covers.isEmpty && coverBoxes.isEmpty { return }
         let reach = coverReach()
         for label in labels {
-            let covered = label.point.y < reach.label && isCovered(label, at: camera)
+            let near = label.point.y < reach.label || reach.boxLabels.contains { $0.y.contains(label.point.y) && $0.x.contains(label.point.x) }
+            let covered = near && isCovered(label, at: camera)
             guard !flipsOnly || covered != label.isCovered else { continue }
             label.isCovered = covered
             let fades = animated && !(flipsOnly && covered) && TerraProjection.reachesDisc(labelBox(label))
@@ -1215,7 +1250,10 @@ final class TerraSurface {
         }
         for index in geographyLabels.indices {
             let place = geographyLabels[index]
-            let covered = place.farEdge < reach.place && isCovered(place, at: camera)
+            let near = place.farEdge < reach.place || reach.boxPlaces.contains {
+                place.nearEdge > $0.y.lowerBound && place.farEdge < $0.y.upperBound && place.right > $0.x.lowerBound && place.left < $0.x.upperBound
+            }
+            let covered = near && isCovered(place, at: camera)
             guard !flipsOnly || covered != place.isCovered else { continue }
             geographyLabels[index].isCovered = covered
             let fades = animated && !(flipsOnly && covered) && TerraProjection.reachesDisc(groundName(place, at: camera))
@@ -1225,17 +1263,41 @@ final class TerraSurface {
 
     /// The world y at and below which a name cannot reach a cover at the
     /// camera: for a label's point, and for a ground name's far edge
-    /// (`infinity` tests every name). A surface y depends on the ground y
-    /// alone and grows with it, so a ground name whose far edge lies below
-    /// the lowest cover's bottom is clear, and so is a label whose point lies
-    /// below it by more than the tallest name line at the disc's nearest
-    /// magnification (`nearDepthScale`; a point below the disc lies far
-    /// lower than any name is tall).
-    private func coverReach() -> (label: CGFloat, place: CGFloat) {
-        guard let lowest = covers.map(\.maxY).max() else { return (.infinity, .infinity) }
-        let side = TerraProjection.side, reach = lowest + tallestNameLine * Self.labelScale(camera.zoom) * TerraProjection.nearDepthScale
+    /// (`infinity` tests every name; `-infinity` none). A surface y depends
+    /// on the ground y alone and grows with it, so a ground name whose far
+    /// edge lies below the lowest cover's bottom is clear, and so is a label
+    /// whose point lies below it by more than the tallest name line at the
+    /// disc's nearest magnification (`nearDepthScale`; a point below the
+    /// disc lies far lower than any name is tall). For each cover box, the
+    /// world rows and columns a label's point must lie in to meet it (below
+    /// the box's top, above its bottom by less than the tallest label, and
+    /// within half the widest label of its sides), and those a ground name's
+    /// text must overlap (an edge above the horizon lies beyond every name).
+    /// A surface x at one ground row maps linearly to a world x (the tilt
+    /// turns about the x axis), so the box's corners bound its columns, and
+    /// a label's half width on the ground does not depend on its depth.
+    private func coverReach() -> (label: CGFloat, place: CGFloat, boxLabels: [CoverBand], boxPlaces: [CoverBand]) {
+        let side = TerraProjection.side, scale = Self.labelScale(camera.zoom), tallest = scale * TerraProjection.nearDepthScale
         func worldY(_ y: CGFloat) -> CGFloat { TerraProjection.world(at: CGPoint(x: side / 2, y: y), camera: camera)?.y ?? .infinity }
-        return (worldY(reach), worldY(lowest))
+        func edge(_ y: CGFloat) -> CGFloat { TerraProjection.world(at: CGPoint(x: side / 2, y: y), camera: camera)?.y ?? -.infinity }
+        func band(_ box: CGRect, bottom: CGFloat, reach: CGFloat) -> CoverBand {
+            let a = edge(box.minY), b = edge(bottom)
+            let corners = [box.minX, box.maxX].flatMap { x in [box.minY, bottom].map { TerraProjection.world(at: CGPoint(x: x, y: $0), camera: camera)?.x } }
+            let xs = corners.compactMap { $0 }
+            let columns = xs.count == corners.count ? (xs.min()! - reach)..<(xs.max()! + reach) : -.infinity..<CGFloat.infinity
+            return CoverBand(y: min(a, b)..<max(a, b), x: columns)
+        }
+        let halfWidest = widestLabel / 2 * scale / TerraProjection.scale(camera.zoom)
+        let boxLabels = coverBoxes.map { band($0, bottom: $0.maxY + tallestLabel * tallest, reach: halfWidest) }
+        let boxPlaces = coverBoxes.map { band($0, bottom: $0.maxY, reach: 0) }
+        guard let lowest = covers.map(\.maxY).max() else { return (-.infinity, -.infinity, boxLabels, boxPlaces) }
+        return (worldY(lowest + tallestNameLine * tallest), worldY(lowest), boxLabels, boxPlaces)
+    }
+
+    /// The world rows and columns where a name may meet a cover box (`coverReach`).
+    private struct CoverBand {
+        let y: Range<CGFloat>
+        let x: Range<CGFloat>
     }
 
     /// A fly-to's cover. Core Animation moves the camera, so each name's fades
@@ -1250,8 +1312,9 @@ final class TerraSurface {
     /// on screen (the state there for names just built, `fresh`); the model
     /// holds the landing's state, which hit-testing uses, from the start.
     /// Most names never come near a cover or the disc (`span`): one that
-    /// stays below every cover keeps no track, and one that stays above the
-    /// disc, where its mask hides it, takes the landing's state at once.
+    /// stays below every cover and clear of each cover box's rows keeps no
+    /// track, and one that stays above the disc, where its mask hides it,
+    /// takes the landing's state at once.
     private func coverFlight(at progress: CGFloat, fresh: Bool = false) {
         guard let flight, model.country == nil else { return }
         let end = TerraProjection.worldTransform(camera), steps = Metric.Camera.flightScaleSteps
@@ -1259,8 +1322,9 @@ final class TerraSurface {
         let cameras = samples.map { Self.flightCamera(from: flight.start, to: end, at: $0) }
         let lowestCover = covers.map(\.maxY).max() ?? -.infinity
         let discTop = TerraProjection.groundCentre.y - HUDCentreBackdrop.radius
-        func track(_ item: CALayer, span: (top: CGFloat, bottom: CGFloat), _ covered: (TerraCamera) -> Bool) -> Bool {
-            if span.top >= lowestCover {
+        func track(_ item: CALayer, span: FlightSpan, _ covered: (TerraCamera) -> Bool) -> Bool {
+            if span.top >= lowestCover,
+               !coverBoxes.contains(where: { span.bottom > $0.minY && span.boxTop < $0.maxY && span.right > $0.minX && span.left < $0.maxX }) {
                 // Shown all the way: only a fade still running, or a name not shown, needs a track.
                 if item.opacity != 1 || item.animation(forKey: Self.coverKey) != nil {
                     setCovered(item, along: [], from: progress, coveredFirst: false, fresh: fresh)
@@ -1297,29 +1361,54 @@ final class TerraSurface {
         }
     }
 
-    /// The least surface y a label's name line reaches, and the greatest its
-    /// box's bottom (its anchor) reaches, while the camera moves in a
-    /// straight line of the world layer's transform from `a` to `b` (a
-    /// fly-to's path): a ground point's ground y is linear along it, so its
-    /// surface y and the tilt's depth scale are monotonic and the zoom too;
-    /// the anchor's highest point less the line's height at the largest
-    /// scale bounds the top. NaN (behind the eye) compares as neither clear nor above.
-    private func span(of label: Label, from a: TerraCamera, to b: TerraCamera) -> (top: CGFloat, bottom: CGFloat) {
-        let p = TerraProjection.surface(fromGround: TerraProjection.ground(label.point, camera: a))
-        let q = TerraProjection.surface(fromGround: TerraProjection.ground(label.point, camera: b))
-        guard !p.point.y.isNaN, !q.point.y.isNaN else { return (.nan, .nan) }
-        let scale = Self.labelScale(max(a.zoom, b.zoom)) * max(p.depthScale, q.depthScale)
-        return (min(p.point.y, q.point.y) - (label.size.height - label.text.lineFrame.minY) * scale, max(p.point.y, q.point.y))
+    /// The least surface y a label's name line and its whole box reach, and
+    /// the greatest its box's bottom (its anchor) reaches, while the camera
+    /// moves in a straight line of the world layer's transform from `a` to
+    /// `b` (a fly-to's path): a ground point's ground y is linear along it,
+    /// so its surface y and the tilt's depth scale are monotonic and the zoom
+    /// too; the anchor's highest point less the line's (or the box's) height
+    /// at the largest scale bounds the top. Its sides (`columns`) bound where
+    /// the box can meet a cover box. NaN (behind the eye) compares as neither
+    /// clear nor above.
+    private func span(of label: Label, from a: TerraCamera, to b: TerraCamera) -> FlightSpan {
+        let g = TerraProjection.ground(label.point, camera: a), h = TerraProjection.ground(label.point, camera: b)
+        let p = TerraProjection.surface(fromGround: g), q = TerraProjection.surface(fromGround: h)
+        guard !p.point.y.isNaN, !q.point.y.isNaN else { return FlightSpan(top: .nan, boxTop: .nan, bottom: .nan, left: .nan, right: .nan) }
+        let scale = Self.labelScale(max(a.zoom, b.zoom)) * max(p.depthScale, q.depthScale), highest = min(p.point.y, q.point.y)
+        let sides = Self.columns(ground: [g.x, h.x], depthScales: [p.depthScale, q.depthScale]), half = label.size.width / 2 * scale
+        return FlightSpan(top: highest - (label.size.height - label.text.lineFrame.minY) * scale, boxTop: highest - label.size.height * scale,
+                          bottom: max(p.point.y, q.point.y), left: sides.left - half, right: sides.right + half)
     }
 
     /// The same for a ground name: the surface y of its far and near edges (a
-    /// surface y depends on the ground y alone) at either end.
-    private func span(of place: Place, from a: TerraCamera, to b: TerraCamera) -> (top: CGFloat, bottom: CGFloat) {
+    /// surface y depends on the ground y alone) at either end and the sides
+    /// its corners reach; its text is its box.
+    private func span(of place: Place, from a: TerraCamera, to b: TerraCamera) -> FlightSpan {
         let frame = place.text.frame
-        let far = [a, b].map { TerraProjection.screen(CGPoint(x: frame.midX, y: frame.minY), camera: $0).y }
-        let near = [a, b].map { TerraProjection.screen(CGPoint(x: frame.midX, y: frame.maxY), camera: $0).y }
-        guard !(far + near).contains(where: \.isNaN) else { return (.nan, .nan) }
-        return (min(far[0], far[1]), max(near[0], near[1]))
+        let rows = [a, b].flatMap { camera in [frame.minY, frame.maxY].map { TerraProjection.surface(fromGround: TerraProjection.ground(CGPoint(x: frame.midX, y: $0), camera: camera), flat: camera.isFlat) } }
+        guard !rows.contains(where: { $0.point.y.isNaN }) else { return FlightSpan(top: .nan, boxTop: .nan, bottom: .nan, left: .nan, right: .nan) }
+        let far = [rows[0].point.y, rows[2].point.y], near = [rows[1].point.y, rows[3].point.y]
+        let ground = [a, b].flatMap { camera in [frame.minX, frame.maxX].map { TerraProjection.ground(CGPoint(x: $0, y: frame.minY), camera: camera).x } }
+        let sides = Self.columns(ground: ground, depthScales: rows.map(\.depthScale))
+        let top = min(far[0], far[1])
+        return FlightSpan(top: top, boxTop: top, bottom: max(near[0], near[1]), left: sides.left, right: sides.right)
+    }
+
+    /// What a name reaches along a fly-to (`span`): surface px.
+    private struct FlightSpan {
+        let top: CGFloat, boxTop: CGFloat, bottom: CGFloat, left: CGFloat, right: CGFloat
+    }
+
+    /// The surface x range of ground points whose ground x lies within
+    /// `ground` and whose depth scale within `depthScales`: a surface x is
+    /// the perspective origin's plus the ground x's offset from it times the
+    /// depth scale (the tilt turns about the x axis), so the range's ends are
+    /// products of the ends.
+    private static func columns(ground: [CGFloat], depthScales: [CGFloat]) -> (left: CGFloat, right: CGFloat) {
+        let o = TerraProjection.perspectiveOrigin.x
+        let low = ground.min()! - o, high = ground.max()! - o, near = depthScales.max()!, far = depthScales.min()!
+        let products = [low * near, low * far, high * near, high * far]
+        return (o + products.min()!, o + products.max()!)
     }
 
     /// A cut-short fly-to's fades stop where they are on screen, and the
@@ -1335,14 +1424,20 @@ final class TerraSurface {
 
     private static let coverKey = "terra.cover"
 
-    /// Whether a cover hides a label at `camera` (`nameLine`).
+    /// Whether a cover hides a label at `camera` (`nameLine`), or a cover
+    /// box meets its whole box.
     private func isCovered(_ label: Label, at camera: TerraCamera) -> Bool {
-        !covers.isEmpty && isCovered(nameLine(label, labelPlacement(label, camera: camera)))
+        guard !covers.isEmpty || !coverBoxes.isEmpty else { return false }
+        let shown = labelPlacement(label, camera: camera)
+        return isCovered(nameLine(label, shown)) || coverBoxes.contains { $0.intersects(shown.box) }
     }
 
-    /// Whether a cover hides a ground name at `camera` (`groundName`).
+    /// Whether a cover hides a ground name at `camera` (`groundName`), or a
+    /// cover box meets it.
     private func isCovered(_ place: Place, at camera: TerraCamera) -> Bool {
-        !covers.isEmpty && isCovered(groundName(place, at: camera))
+        guard !covers.isEmpty || !coverBoxes.isEmpty else { return false }
+        let name = groundName(place, at: camera)
+        return isCovered(name) || coverBoxes.contains { $0.intersects(name) }
     }
 
     /// A label's name line on the surface, at the label's on-screen scale.
@@ -1370,7 +1465,8 @@ final class TerraSurface {
     }
 
     /// A cover hides a name whose top lies above its bottom within its x
-    /// range (the header band reaches the surface's top; a banner sits just under it).
+    /// range (the header band reaches the surface's top; a banner sits just
+    /// under it and the focus bar over it, both from near the top).
     private func isCovered(_ name: CGRect) -> Bool {
         covers.contains { name.minY < $0.maxY && name.minX < $0.maxX && $0.minX < name.maxX }
     }
@@ -1515,7 +1611,7 @@ final class TerraSurface {
     }
 
     /// Accessibility and the canvas: each sector's name and its label's rect,
-    /// leaving out the names the header or a pick banner covers.
+    /// leaving out the names the header, a pick banner or a cover box covers.
     var sectorLabels: [(sector: Int, name: String, rect: CGRect)] {
         // The country view hides them.
         guard model.country == nil else { return [] }
@@ -1969,7 +2065,7 @@ final class TerraSurface {
         var state: State?
         /// The magnification its text was last drawn at (0: not yet).
         var magnification: CGFloat = 0
-        /// The header or a pick banner covers it: faded out and not hit-tested (`updateCover`).
+        /// The header, a pick banner or a cover box covers it: faded out and not hit-tested (`updateCover`).
         var isCovered = false
         /// The emblem picture the label wants for its size and scale, and the one shown.
         var wantedEmblem: TerraLabelEmblem.Look?
@@ -2078,6 +2174,8 @@ final class TerraSurface {
         }
         relaid.forEach(layout)
         tallestNameLine = labels.map { $0.size.height - $0.text.lineFrame.minY }.max() ?? 0
+        tallestLabel = labels.map(\.size.height).max() ?? 0
+        widestLabel = labels.map(\.size.width).max() ?? 0
         HUDMotion.perform { renderLabels(); if !built { updateCover() } }
     }
 
@@ -2275,7 +2373,7 @@ final class TerraSurface {
             let width = text.preferredWidth
             text.lineFrame = CGRect(x: place.position.x - width / 2, y: place.position.y - size / 2, width: width + 1, height: size)
             places.addSublayer(text)
-            return Place(text: text, farEdge: text.frame.minY)
+            return Place(text: text, farEdge: text.frame.minY, nearEdge: text.frame.maxY, left: text.frame.minX, right: text.frame.maxX)
         }
         renderLabels()
     }

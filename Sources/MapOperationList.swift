@@ -119,6 +119,8 @@ final class MapOperationListColumn {
     private let countText: HUDTextLayer
     private let area: HUDScrollArea
     private let emptyText: HUDTextLayer
+    /// The empty line's text width, for `coverBox`.
+    private let emptyWidth: CGFloat
     private let windowFrame: CGRect
     /// The open assignment's card shows the corner marks (`selection`).
     private var selected: UUID?
@@ -148,6 +150,8 @@ final class MapOperationListColumn {
     var onFold: (() -> Void)?
     var onTab: ((Tab) -> Void)?
     var onControlsChanged: (() -> Void)?
+    /// The empty line showed or hid (`coverBox`).
+    var onCoverChanged: (() -> Void)?
 
     private static var ds: CGFloat { MapOperationMetric.demoScale }
     private static var pitch: CGFloat { HUDListCard.height + MapOperationMetric.List.cardGap * ds }
@@ -188,6 +192,7 @@ final class MapOperationListColumn {
         emptyText = HUDTextLayer(L10n.text("NO ASSIGNMENTS", "暂无委托"),
                                  style: HUDTextStyle(size: L.emptySize * ds, weight: .bold, color: HUDTheme.dark.muted, tracking: L.emptyTracking,
                                                      uppercase: true))
+        emptyWidth = ceil(emptyText.preferredWidth)
         let header = HUDLayer.plain("map.list.header")
         let mask = HUDLayer.gradient("map.list.fade")
         HUDMotion.perform {
@@ -230,10 +235,12 @@ final class MapOperationListColumn {
     /// The count, the empty line and the content's height for `cards`.
     private func layOut() {
         typealias L = MapOperationMetric.List
+        let wasEmpty = emptyText.isHidden
         HUDMotion.perform {
             countText.text = HUDFormat.pad2(cards.count)
             emptyText.isHidden = !cards.isEmpty || isFolded
         }
+        if emptyText.isHidden != wasEmpty { onCoverChanged?() }
         let ds = Self.ds
         area.setContentHeight(cards.isEmpty ? windowFrame.height
                               : Self.contentTop + CGFloat(cards.count) * Self.pitch - L.cardGap * ds + L.windowBottom * ds)
@@ -460,6 +467,7 @@ final class MapOperationListColumn {
         }
         HUDMotion.perform { emptyText.isHidden = !cards.isEmpty || folded }
         onControlsChanged?()
+        onCoverChanged?()
     }
 
     /// The column's controls: the fold button, the tabs and the built cards.
@@ -475,11 +483,36 @@ final class MapOperationListColumn {
             if concealed { control.clearInteractionState(); page?.remove(control) }
             else if page?.controls.contains(where: { $0 === control }) == false { page?.add(control) }
         }
-        let duration = animated ? D.listFade : 0
-        HUDMotion.animate(layer, "opacity", to: Float(concealed ? 0 : 1), duration: duration, timing: HUDEasing.ease, env: env)
+        applyOpacity(animated: animated)
         HUDMotion.animate(layer, "transform.translation.x", to: concealed ? -MapOperationMetric.List.hideShift * Self.ds : 0,
                           duration: animated ? D.listSlide : 0, env: env)
         onControlsChanged?()
+        onCoverChanged?()
+    }
+
+    /// While a focus session runs the column stays at a quarter and still
+    /// takes input (the demo's `body.running #left`).
+    private(set) var isDimmed = false
+
+    func setDimmed(_ dimmed: Bool, animated: Bool) {
+        guard dimmed != isDimmed else { return }
+        isDimmed = dimmed
+        // Hidden under a panel it stays at 0; showing again takes the dim (`setConcealed`).
+        if !isConcealed { applyOpacity(animated: animated) }
+    }
+
+    /// One opacity for both states: hidden behind a panel, dimmed, or shown.
+    private func applyOpacity(animated: Bool) {
+        let opacity: CGFloat = isConcealed ? 0 : (isDimmed ? MapOperationMetric.Focus.listDim : 1)
+        HUDMotion.animate(layer, "opacity", to: Float(opacity), duration: animated ? MapOperationDuration.listFade : 0, timing: HUDEasing.ease, env: env)
+    }
+
+    /// The empty line's text (box px) while it shows: it has no backing, so
+    /// map names under it fade out (`TerraSurface.setCoverBoxes`).
+    var coverBox: CGRect? {
+        guard !isConcealed, !emptyText.isHidden else { return nil }
+        let line = emptyText.lineFrame
+        return CGRect(x: windowFrame.minX + line.minX, y: windowFrame.minY + line.minY - area.offset, width: emptyWidth, height: line.height)
     }
 
     /// Over a control of the column: the fold button, the tabs or a shown card. Box px.
@@ -622,6 +655,10 @@ final class MapOperationLocation {
     /// Hidden behind an open panel: QUICK SWITCH takes no input.
     private(set) var isConcealed = false
     var onSwitch: (() -> Void)?
+    /// The block's box changed, showed or hid (`coverBox`).
+    var onCoverChanged: (() -> Void)?
+    /// LOCATION's text width, for `coverBox`.
+    private let keyWidth: CGFloat
 
     /// In a country view (`countryView`) the text turns dark on the light well and the emblem inverts.
     init(page: HUDDesignPage, env: HUDDesignEnvironment, countryView: Bool, showsSwitch: Bool) {
@@ -633,6 +670,7 @@ final class MapOperationLocation {
         key = HUDTextLayer(L10n.text("LOCATION", "LOCATION"),
                            style: HUDTextStyle(size: L.keySize * ds, weight: .regular, color: HUDTheme.dark.segmentedText,
                                                tracking: L.keyTracking, uppercase: true), alignment: .right)
+        keyWidth = ceil(key.preferredWidth)
         name = HUDTextLayer(style: HUDTextStyle(size: L.nameSize * ds, weight: .black, color: HUDTheme.dark.titleText,
                                                 tracking: L.nameTracking, uppercase: true))
         quickSwitch = showsSwitch ? HUDButton(id: "map.location.switch", title: L10n.text("QUICK SWITCH", "快速切换"), icon: .play,
@@ -723,6 +761,7 @@ final class MapOperationLocation {
         if renamed, animated {
             HUDMotion.wipe(nameGroup, from: .left, duration: HUDDuration.titleWipe, timing: HUDEasing.standard, env: env)
         }
+        onCoverChanged?()
     }
 
     /// The emblem landing after the block was built.
@@ -744,6 +783,19 @@ final class MapOperationLocation {
         HUDMotion.animate(layer, "opacity", to: Float(concealed ? 0 : 1), duration: animated ? D.listFade : 0, timing: HUDEasing.ease, env: env)
         HUDMotion.animate(layer, "transform.translation.x", to: concealed ? MapOperationMetric.Location.hideShift * MapOperationMetric.demoScale : 0,
                           duration: animated ? D.listSlide : 0, env: env)
+        onCoverChanged?()
+    }
+
+    /// The box LOCATION, the emblem and name, the chips and QUICK SWITCH
+    /// take (box px) while the block shows: it has no backing (D26), so map
+    /// names under it fade out (`TerraSurface.setCoverBoxes`).
+    var coverBox: CGRect? {
+        guard !isConcealed, look != nil else { return nil }
+        let line = key.lineFrame
+        var box = CGRect(x: right - keyWidth, y: line.minY, width: keyWidth, height: line.height).union(nameGroup.frame)
+        for chip in chips { box = box.union(chip.layer.frame) }
+        if let quickSwitch { box = box.union(quickSwitch.layer.frame) }
+        return box
     }
 
     /// Over QUICK SWITCH (the block's only control). Box px.

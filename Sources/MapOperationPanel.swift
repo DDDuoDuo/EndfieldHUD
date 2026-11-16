@@ -64,7 +64,7 @@ final class MapOperationPanel {
     }
 
     enum Action {
-        case back, openOperation(UUID), next(UUID), edit, delete
+        case back, openOperation(UUID), next(UUID), deploy(UUID), edit, delete
         case addOperation(String), toggle(Int?), removeItem(Int), addItem(String), focus(TimeInterval)
         case move(UUID, MapOperationAssignments.DropIntent)
         case submit, pickSector(HUDControl), pickDeadline(HUDControl), draft(Draft)
@@ -80,6 +80,24 @@ final class MapOperationPanel {
         let redacted: Bool
         let emblem: (String) -> CGImage?
         let codes: MapOperationCodeTable?
+        /// The operation whose focus session runs or is paused (its DEPLOY is off).
+        let focused: UUID?
+    }
+
+    /// A progress bar: a track in `track` with a theme-colour fill from its
+    /// left (anchored at the origin: its width is the share). The assignment
+    /// panel's PROGRESS bar and the Map's focus bar.
+    static func progressBar(frame: CGRect, track color: CGColor) -> (track: CALayer, fill: CALayer) {
+        let track = HUDLayer.plain("map.progress"), fill = HUDLayer.plain("map.progress.fill")
+        HUDMotion.perform {
+            track.frame = frame
+            track.backgroundColor = color
+            fill.anchorPoint = .zero
+            fill.frame = CGRect(x: 0, y: 0, width: 0, height: frame.height)
+            fill.backgroundColor = HUDColor.yellow
+            track.addSublayer(fill)
+        }
+        return (track, fill)
     }
 
     // MARK: Pure rules
@@ -116,10 +134,7 @@ final class MapOperationPanel {
     /// order, else the first open one (the demo's `nextOpOf`); with no
     /// operation, the assignment's first open one (its NEXT).
     static func next(after operation: UUID?, in assignment: MapAssignment, today: HUDCalendarDay) -> MapOperation? {
-        let open = { (item: MapOperation) -> Bool in
-            let status = MapOperationAssignments.status(item, in: assignment, today: today)
-            return status == .active || status == .overdue
-        }
+        let open = { (item: MapOperation) -> Bool in MapOperationAssignments.status(item, in: assignment, today: today).isOpen }
         let list = assignment.operations
         guard let operation, let index = list.firstIndex(where: { $0.id == operation }) else { return list.first(where: open) }
         return list[(index + 1)...].first(where: open) ?? list.first(where: open)
@@ -277,6 +292,8 @@ final class MapOperationPanel {
     private var actions: (delete: HUDButton?, edit: HUDButton?, main: HUDButton?)
     /// The operation NEXT opens.
     private(set) var nextTarget: UUID?
+    /// The operation DEPLOY starts, while it is on.
+    private(set) var deployTarget: UUID?
     private var lowerTop: CGFloat = 0
     private var lowerLayers: [CALayer] = []
     private var form: MapOperationForm?
@@ -515,15 +532,10 @@ final class MapOperationPanel {
         let percent = HUDTextLayer(style: HUDTextStyle(size: lineHeight, weight: .light, color: HUDColor.titleText, tabular: true), alignment: .right)
         let percentWidth = ceil(HUDText.width("100%", percent.textStyle)) + 2
         let count = sectionLine(key: L10n.text("PROGRESS", "进度"), value: "", y: y, trailing: percentWidth + P.sectionGap * ds, height: lineHeight)
-        let track = HUDLayer.plain("map.panel.progress"), fill = HUDLayer.plain("map.panel.progress.fill")
+        let (track, fill) = Self.progressBar(frame: CGRect(x: Self.x0, y: y + lineHeight + P.progressBarGap * ds, width: Self.contentWidth,
+                                                           height: P.progressBar * ds), track: HUDColor.separator)
         HUDMotion.perform {
             percent.lineFrame = CGRect(x: Self.x0 + Self.contentWidth - percentWidth, y: y, width: percentWidth, height: lineHeight)
-            track.frame = CGRect(x: Self.x0, y: y + lineHeight + P.progressBarGap * ds, width: Self.contentWidth, height: P.progressBar * ds)
-            track.backgroundColor = HUDColor.separator
-            fill.anchorPoint = .zero
-            fill.frame = CGRect(x: 0, y: 0, width: 0, height: track.bounds.height)
-            fill.backgroundColor = HUDColor.yellow
-            track.addSublayer(fill)
             body.addSublayer(percent); body.addSublayer(track)
         }
         progress = (count, percent, fill, Self.contentWidth)
@@ -610,14 +622,17 @@ final class MapOperationPanel {
     /// under `lowerTop`; built again whole when the checklist's length or
     /// the lock changes. Returns the rows to stagger.
     /// NEXT once the operation is cleared (owner: cleared operations show
-    /// NEXT instead of DEPLOY), else DEPLOY in its final place and look,
-    /// which Phase 5 enables (D20).
+    /// NEXT instead of DEPLOY), else DEPLOY, which starts the operation's
+    /// focus session (off while it is locked or its session runs).
     /// One button for both: a check that clears the operation (or reopens
     /// it) changes its title in place (`operationMainTitle`; the button lays
     /// itself out), so no control is built and the page's controls stay.
     private func operationMain(cleared: Bool) -> HUDButton {
         let main = HUDButton(id: "map.panel.main", title: Self.operationMainTitle(cleared: cleared), kind: .primary, size: .large, env: env)
-        main.onActivate = { [weak self] in if let id = self?.nextTarget { self?.emit(.next(id)) } }
+        main.onActivate = { [weak self] in
+            guard let self else { return }
+            if let id = self.nextTarget { self.emit(.next(id)) } else if let id = self.deployTarget { self.emit(.deploy(id)) }
+        }
         return main
     }
 
@@ -639,7 +654,7 @@ final class MapOperationPanel {
         var rows: [CALayer] = []
         if status == .locked, let previous = MapOperationAssignments.predecessor(of: operation, in: assignment.operations) {
             y += P.deadlineGap * ds
-            let code = MapOperationAssignments.labels(assignment)[previous.id] ?? assignment.code
+            let code = MapOperationAssignments.label(of: previous.id, in: assignment)
             let chip = HUDChip(L10n.text("CLEAR FIRST", "需先完成") + " " + code, variant: .outline, icon: .lock, env: env)
             HUDMotion.perform {
                 chip.layer.frame.origin = CGPoint(x: Self.x0, y: y + (P.lockHeight * ds - chip.layer.bounds.height) / 2)
@@ -696,13 +711,16 @@ final class MapOperationPanel {
         if status == .cleared {
             let next = Self.next(after: operation.id, in: assignment, today: context.today)
             nextTarget = next?.id
+            deployTarget = nil
             actions.main?.detail = next.flatMap { labels[$0.id] }
             actions.main?.isEnabled = next != nil
         } else {
-            // DEPLOY stays off until Phase 5 (D20).
+            // DEPLOY saves nothing, so it stays on while the store takes no edits (D32).
             nextTarget = nil
+            let deployable = status.isOpen && context.focused != operation.id
+            deployTarget = deployable ? operation.id : nil
             actions.main?.detail = WorkModeCanvas.durationTitle(operation.focusSeconds)
-            actions.main?.isEnabled = false
+            actions.main?.isEnabled = deployable
         }
         actions.delete?.isEnabled = context.editable
         // Recording mode (D25): the form would show the saved title.

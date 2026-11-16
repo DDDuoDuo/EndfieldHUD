@@ -150,7 +150,9 @@ final class WorkModeCanvas: HUDDesignCanvas {
     private struct Lap: Equatable { let number: Int, seconds: Int }
     private struct Structure: Equatable {
         let kind: WorkModeKind, phase: WorkModePhase, duration: TimeInterval
-        let laps: [Lap], editingCustom: Bool, focus: String?, focusAccess: Bool
+        let laps: [Lap], editingCustom: Bool, focus: FocusWarning?
+        /// The Map & Operation operation's code while it owns the session.
+        let owner: String?
     }
     private var observer: UUID?
     private var renderedStructure: Structure?
@@ -159,8 +161,7 @@ final class WorkModeCanvas: HUDDesignCanvas {
     private var lapCount = 0
     private(set) var isEditingCustom = false
     private var applying = false
-    private(set) var focusMessage: String?
-    private var focusNeedsAccess = false
+    private var focusWarning: FocusWarning?
     private var ring: WorkModeRing?
     private weak var timerText: HUDTextLayer?
     private weak var stateDot: CALayer?
@@ -190,7 +191,7 @@ final class WorkModeCanvas: HUDDesignCanvas {
     deinit {
         if let observer { controller.removeObserver(observer) }
         // The session belongs to the controller; the visible ticker ends with this view.
-        if isActive { controller.setVisible(false) }
+        if isActive { controller.setVisible(false, for: self) }
     }
 
     // MARK: Host interface
@@ -199,12 +200,10 @@ final class WorkModeCanvas: HUDDesignCanvas {
     /// warning button beside the state label (it opens Accessibility settings
     /// when that permission is missing). Normal operation shows nothing.
     func setFocusStatusMessage(_ value: String?, needsAccessibilityPermission: Bool = false) {
-        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let message = trimmed?.isEmpty == false ? trimmed : nil
-        let appeared = message != nil && message != focusMessage
-        focusMessage = message
-        focusNeedsAccess = needsAccessibilityPermission && message != nil
-        if appeared, isActive, let message { toast(icon: .warn, "Focus mode", "专注模式", detail: message) }
+        let warning = FocusWarning(value, needsAccessibilityPermission: needsAccessibilityPermission)
+        let appeared = warning != nil && warning?.message != focusWarning?.message
+        focusWarning = warning
+        if appeared, isActive { warning?.showToast(on: self) }
         refresh(animated: false)
     }
 
@@ -223,13 +222,13 @@ final class WorkModeCanvas: HUDDesignCanvas {
     }
 
     override func didActivate() {
-        controller.setVisible(true)
+        controller.setVisible(true, for: self)
         refresh(animated: false)
         applyBlink()
     }
 
     override func didDeactivate() {
-        controller.setVisible(false)
+        controller.setVisible(false, for: self)
         stateDot?.removeAnimation(forKey: "workMode.blink")
         if isEditingCustom, !customField.isEditing { isEditingCustom = false; customField.setInvalid(false) }
     }
@@ -249,7 +248,7 @@ final class WorkModeCanvas: HUDDesignCanvas {
     private var structure: Structure {
         let value = controller.snapshot
         return Structure(kind: value.kind, phase: value.phase, duration: value.duration, laps: laps,
-                         editingCustom: isEditingCustom, focus: focusMessage, focusAccess: focusNeedsAccess)
+                         editingCustom: isEditingCustom, focus: focusWarning, owner: value.owner?.code)
     }
 
     private func controllerChanged() {
@@ -257,9 +256,13 @@ final class WorkModeCanvas: HUDDesignCanvas {
         let finished = lastPhase == .running && value.phase == .completed
         lastPhase = value.phase
         // The countdown keeps its deadline while the module is hidden; the toast
-        // appears whenever the HUD is on screen.
-        if finished, context.host?.window?.isVisible == true { toast(icon: .timer, "Session complete", "专注结束") }
-        if !applying { refresh(animated: true) }
+        // appears whenever the HUD is on screen. An operation's countdown has
+        // the Map's own popup instead (SESSION COMPLETE), so there is one.
+        if finished, value.owner == nil, context.host?.window?.isVisible == true { toast(icon: .timer, "Session complete", "专注结束") }
+        // A hidden page is not rebuilt for each change (the map's DEPLOY and
+        // clears change the session while Work Mode is hidden): `didActivate`
+        // reads the session afresh and rebuilds a stale page.
+        if !applying, isActive { refresh(animated: true) }
     }
 
     /// Structure changes re-render in place; anything else updates the digits,
@@ -292,9 +295,14 @@ final class WorkModeCanvas: HUDDesignCanvas {
 
     static func timeText(_ value: WorkModeSnapshot) -> String { HUDFormat.clock(seconds: value.displayedSeconds) }
 
+    /// The kind and the time, and the operation that owns the session (the state line's chip).
     private func accessibilityStatus(_ value: WorkModeSnapshot) -> String {
-        (value.kind == .countdown ? L10n.text("Countdown", "倒计时") : L10n.text("Stopwatch", "秒表")) + " " + Self.timeText(value)
+        let status = (value.kind == .countdown ? L10n.text("Countdown", "倒计时") : L10n.text("Stopwatch", "秒表")) + " " + Self.timeText(value)
+        return value.owner.map { status + ", " + Self.ownerTitle($0) } ?? status
     }
+
+    /// `OPERATION QL-2`: the state line's chip while an operation owns the session.
+    private static func ownerTitle(_ owner: WorkModeOwner) -> String { L10n.text("OPERATION", "OPERATION") + " " + owner.code }
 
     /// `5 min` for whole minutes, `1:30` otherwise.
     static func durationTitle(_ seconds: TimeInterval) -> String {
@@ -365,26 +373,70 @@ final class WorkModeCanvas: HUDDesignCanvas {
         page.stagger(tabs.layer)
     }
 
+    /// A Focus problem the app owner reports (`setFocusStatusMessage`),
+    /// shown by Work Mode's state line and the Map's focus bar alike.
+    struct FocusWarning: Equatable {
+        let message: String
+        /// The Accessibility permission is missing: the button opens its settings.
+        let needsAccess: Bool
+
+        /// The message trimmed; nil for none or a blank one (normal operation).
+        init?(_ value: String?, needsAccessibilityPermission: Bool) {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            message = trimmed
+            needsAccess = needsAccessibilityPermission
+        }
+
+        /// The warning button's label: the message, or Accessibility settings.
+        var label: String { needsAccess ? L10n.text("Open Accessibility Settings", "打开辅助功能设置") : message }
+
+        func showToast(on canvas: HUDDesignCanvas) { canvas.toast(icon: .warn, "Focus mode", "专注模式", detail: message) }
+
+        /// The button's press: Accessibility settings, or the message again as a toast.
+        func press(on canvas: HUDDesignCanvas, requestAccess: (() -> Void)?) {
+            if needsAccess { requestAccess?() } else { showToast(on: canvas) }
+        }
+    }
+
+    /// The Focus warning button beside a Focus state line (Work Mode's, the
+    /// Map's focus bar), labelled as `FocusWarning.label`.
+    static func focusWarningButton(id: String, warning: FocusWarning, env: HUDDesignEnvironment) -> HUDIconButton {
+        HUDIconButton(id: id, label: warning.label, icon: .warn, side: focusWarningSide, iconSize: focusWarningIcon, env: env)
+    }
+    static let focusWarningSide: CGFloat = 22
+    private static let focusWarningIcon: CGFloat = 12
+    /// The state line's gap before the warning button and the owner chip.
+    private static let stateGap: CGFloat = 10
+
     private func buildState(_ page: HUDDesignPage, _ value: WorkModeSnapshot) {
         let group = HUDLayer.plain("workMode.state")
         let text = HUDTextLayer(value.isActive ? L10n.text("Focus on", "专注中") : L10n.text("Standby", "待机"), style: HUDType.label)
         let dot = HUDLayer.plain("workMode.state.dot")
         var alert: HUDIconButton?
-        if let focusMessage {
-            let button = HUDIconButton(id: "workMode.focus", label: focusNeedsAccess ? L10n.text("Open Accessibility Settings", "打开辅助功能设置") : focusMessage,
-                                       icon: .warn, side: 22, iconSize: 12, env: env)
-            button.onActivate = { [weak self] in self?.focusAlertPressed() }
+        if let focusWarning {
+            let button = Self.focusWarningButton(id: "workMode.focus", warning: focusWarning, env: env)
+            button.onActivate = { [weak self] in
+                guard let self else { return }
+                focusWarning.press(on: self, requestAccess: self.onRequestFocusAccess)
+            }
             alert = button
         }
-        let textWidth = ceil(text.preferredWidth)
-        let width = 7 + 8 + textWidth + (alert == nil ? 0 : 10 + 22)
+        // A Map & Operation operation's countdown names it (OPERATION QL-2).
+        let chip = value.owner.map { HUDChip(Self.ownerTitle($0), variant: .dark, env: env) }
+        let side = Self.focusWarningSide, gap = Self.stateGap
+        let textWidth = ceil(text.preferredWidth), chipWidth = chip?.layer.bounds.width ?? 0
+        let width = 7 + 8 + textWidth + (chip == nil ? 0 : gap + chipWidth) + (alert == nil ? 0 : gap + side)
         HUDMotion.perform {
             group.frame = CGRect(x: (295 - width / 2).rounded(), y: 196, width: width, height: 10)
             dot.frame = CGRect(x: 0, y: 1.5, width: 7, height: 7)
             dot.backgroundColor = value.isActive ? HUDColor.green : HUDColor.tone(0x666666)
             text.lineFrame = CGRect(x: 15, y: 0, width: textWidth + 1, height: 10)
             [dot, text].forEach(group.addSublayer)
-            if let alert { alert.layer.frame = CGRect(x: width - 22, y: -6, width: 22, height: 22); group.addSublayer(alert.layer) }
+            if let chip {
+                chip.layer.frame.origin = CGPoint(x: 15 + textWidth + gap, y: (group.bounds.height - chip.layer.bounds.height) / 2)
+                group.addSublayer(chip.layer)
+            }
+            if let alert { alert.layer.frame = CGRect(x: width - side, y: (group.bounds.height - side) / 2, width: side, height: side); group.addSublayer(alert.layer) }
             page.layer.addSublayer(group)
         }
         if let alert { page.add(alert) }
@@ -539,11 +591,6 @@ final class WorkModeCanvas: HUDDesignCanvas {
         apply { controller.reset() }
         laps = []; lapCount = 0
         refresh(animated: true)
-    }
-
-    private func focusAlertPressed() {
-        if focusNeedsAccess { onRequestFocusAccess?() }
-        else if let focusMessage { toast(icon: .warn, "Focus mode", "专注模式", detail: focusMessage) }
     }
 
     /// Space or Return: Start, Pause or Resume.

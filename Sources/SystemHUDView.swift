@@ -142,6 +142,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     var onRequestFocusAccess: (() -> Void)?
     private func updateFocusStatus() {
         workCanvas.setFocusStatusMessage(workFocusStatusMessage, needsAccessibilityPermission: workFocusNeedsAccessibilityPermission)
+        mapCanvas.setFocusStatusMessage(workFocusStatusMessage, needsAccessibilityPermission: workFocusNeedsAccessibilityPermission)
     }
     var interactionEnabled = false {
         didSet {
@@ -396,9 +397,14 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         HUDRuntimeAppearance.configuration = configuration
         // The context's shared overlay was built before Theme and the theme colour applied.
         context.refreshPalette()
+        // An operation's focus session is Work Mode's countdown; NEW CYCLE saves through Archive's controller.
+        let archiver = MapOperationArchiver(archive: archive)
         switch mapStore {
-        case .success(let store): mapCanvas = WorldMapCanvas(context: context, store: store, operations: mapOperation)
-        case .failure(let error): mapCanvas = WorldMapCanvas(context: context, store: nil, error: error.localizedDescription, operations: mapOperation)
+        case .success(let store):
+            mapCanvas = WorldMapCanvas(context: context, store: store, operations: mapOperation, workMode: workMode, archiver: archiver)
+        case .failure(let error):
+            mapCanvas = WorldMapCanvas(context: context, store: nil, error: error.localizedDescription, operations: mapOperation,
+                                       workMode: workMode, archiver: archiver)
         }
         self.profileStore = try? profile.get()
         profileStore?.hidesSystemAccount = configuration.recordingMode
@@ -3886,6 +3892,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         storageCanvas.onOpenSystemStorage = { [weak self] in self?.onOpenSystemStorage?() }
         batteryCanvas.onOpenBatteryAlert = { [weak self] in self?.openBatterySettings() }
         workCanvas.onRequestFocusAccess = { [weak self] in self?.onRequestFocusAccess?() }
+        mapCanvas.onRequestFocusAccess = { [weak self] in self?.onRequestFocusAccess?() }
         appShortcutCanvas.onLaunch = { [weak self] id in self?.onLaunchAppShortcut?(id) }
         appShortcutCanvas.onSaved = { [weak self] _ in self?.refreshAppNavigation(animated: true) }
         appShortcutCanvas.onRemoved = { [weak self] _ in self?.refreshAppNavigation(animated: true) }

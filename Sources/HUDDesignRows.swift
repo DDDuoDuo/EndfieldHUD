@@ -259,7 +259,9 @@ final class HUDToggle: HUDControl {
     override var accessibilityRole: HUDAccessibilityItem.Role? { .toggle(isOn) }
 }
 
-/// Equal-column segmented control (spec §2.5); `yellow` is Work Mode's variant.
+/// Equal-column segmented control (spec §2.5); `yellow` is Work Mode's
+/// variant. With `fitsLabels`, a label wider than its equal column gets the
+/// width it needs and the other segments share what is left.
 final class HUDSegmentedControl: HUDControl {
     final class Segment: HUDControl {
         fileprivate let text: HUDTextLayer
@@ -288,6 +290,9 @@ final class HUDSegmentedControl: HUDControl {
     let segments: [Segment]
     /// The control's height (each segment's too).
     static let height: CGFloat = 30
+    /// The gap between segments, and a label's inset at each side.
+    static let gap: CGFloat = 4
+    static let labelInset: CGFloat = 6
     private(set) var selectedIndex: Int
     let yellow: Bool
     var onChange: ((Int) -> Void)?
@@ -295,25 +300,40 @@ final class HUDSegmentedControl: HUDControl {
     var onReselect: ((Int) -> Void)?
 
     init(id: String, label: String, options: [String], selectedIndex: Int, width: CGFloat, yellow: Bool = false,
-         env: HUDDesignEnvironment) {
+         fitsLabels: Bool = false, env: HUDDesignEnvironment) {
         self.selectedIndex = selectedIndex; self.yellow = yellow
         segments = options.enumerated().map { Segment(id: id + ":\($0.offset)", title: $0.element, index: $0.offset, env: env) }
         super.init(id: id, label: label, env: env)
-        let gap: CGFloat = 4, count = CGFloat(max(1, options.count))
-        let segmentWidth = (width - gap * (count - 1)) / count
+        let widths = Self.widths(options, width: width, fitsLabels: fitsLabels)
         HUDMotion.perform {
             layer.bounds = CGRect(x: 0, y: 0, width: width, height: Self.height)
+            var x: CGFloat = 0
             for segment in segments {
                 segment.owner = self
-                let frame = CGRect(x: CGFloat(segment.index) * (segmentWidth + gap), y: 0, width: segmentWidth, height: Self.height)
+                let segmentWidth = widths[segment.index]
+                let frame = CGRect(x: x, y: 0, width: segmentWidth, height: Self.height)
+                x += segmentWidth + Self.gap
                 segment.layer.frame = frame
-                segment.text.lineFrame = CGRect(x: 6, y: 8.75, width: segmentWidth - 12, height: 12.5)
+                segment.text.lineFrame = CGRect(x: Self.labelInset, y: 8.75, width: segmentWidth - 2 * Self.labelInset, height: 12.5)
                 segment.bar.frame = CGRect(x: 0, y: 0, width: 3, height: Self.height)
                 layer.addSublayer(segment.layer)
                 segment.setTarget(CGRect(origin: .zero, size: frame.size))
             }
         }
         renderSegments(animated: false)
+    }
+
+    /// Each segment's width: equal columns, or with `fitsLabels` the
+    /// columns too narrow for their label widened to it, the others equal.
+    private static func widths(_ options: [String], width: CGFloat, fitsLabels: Bool) -> [CGFloat] {
+        let count = CGFloat(max(1, options.count)), room = width - gap * (count - 1)
+        let equal = room / count
+        guard fitsLabels else { return options.map { _ in equal } }
+        let needs = options.map { ceil(HUDText.width($0, HUDType.segmented)) + 2 * labelInset }
+        let wide = needs.filter { $0 > equal }
+        guard !wide.isEmpty, wide.count < options.count else { return options.map { _ in equal } }
+        let shared = (room - wide.reduce(0, +)) / CGFloat(options.count - wide.count)
+        return needs.map { $0 > equal ? $0 : shared }
     }
 
     func select(_ index: Int, notify: Bool) {

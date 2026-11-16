@@ -45,6 +45,11 @@ enum EventLogText {
         let stopwatch = m["kind"] == "stopwatch"
         let duration = stopwatch ? nil : m["seconds"].flatMap(Int.init).map { WorkModeCanvas.durationTitle(TimeInterval($0)) }
         let percentage = m["percentage"].map { $0 + "%" }
+        // A Map & Operation countdown names its operation and sector (QL-2-1 Yan).
+        let operation = m["operation"].map { code in
+            m["sector"].map { code + " " + (TerraNames.sector($0) ?? $0) } ?? code
+        }
+        func work(_ phrase: String) -> String { joined(joined(phrase, duration), operation) }
         switch event.kind {
         case .overlayOpened: return L10n.text("HUD opened", "界面已打开")
         case .moduleOpened: return L10n.text("Module opened", "模块已打开")
@@ -69,14 +74,14 @@ enum EventLogText {
             if let count = m["count"] { return L10n.text("Shelf cleared, \(count) items", "暂存架已清空，共 \(count) 项") }
             return L10n.text("Shelf cleared", "暂存架已清空")
         case .workStarted:
-            return stopwatch ? L10n.text("Stopwatch started", "秒表开始") : joined(L10n.text("Countdown started", "倒计时开始"), duration)
+            return stopwatch ? L10n.text("Stopwatch started", "秒表开始") : work(L10n.text("Countdown started", "倒计时开始"))
         case .workPaused:
-            return stopwatch ? L10n.text("Stopwatch paused", "秒表暂停") : joined(L10n.text("Countdown paused", "倒计时暂停"), duration)
+            return stopwatch ? L10n.text("Stopwatch paused", "秒表暂停") : work(L10n.text("Countdown paused", "倒计时暂停"))
         case .workResumed:
-            return stopwatch ? L10n.text("Stopwatch resumed", "秒表继续") : joined(L10n.text("Countdown resumed", "倒计时继续"), duration)
+            return stopwatch ? L10n.text("Stopwatch resumed", "秒表继续") : work(L10n.text("Countdown resumed", "倒计时继续"))
         case .workReset:
-            return stopwatch ? L10n.text("Stopwatch reset", "秒表重置") : joined(L10n.text("Countdown reset", "倒计时重置"), duration)
-        case .workCompleted: return joined(L10n.text("Countdown finished", "倒计时结束"), duration)
+            return stopwatch ? L10n.text("Stopwatch reset", "秒表重置") : work(L10n.text("Countdown reset", "倒计时重置"))
+        case .workCompleted: return work(L10n.text("Countdown finished", "倒计时结束"))
         case .powerConnected: return joined(L10n.text("Power connected", "电源已连接"), percentage)
         case .powerDisconnected: return joined(L10n.text("Power disconnected", "电源已断开"), percentage)
         case .batteryStateChanged:

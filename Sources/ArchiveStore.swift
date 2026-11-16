@@ -25,6 +25,11 @@ struct ArchiveCategory: Codable, Equatable, Identifiable {
             name: template == .journal ? "Journal" : "Q&A", created: Date(timeIntervalSince1970: 0))
     }
     static func nameKey(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX")) }
+    /// The category of the same normalized name (`nameKey`), if any.
+    static func named(_ name: String, in categories: [ArchiveCategory]) -> ArchiveCategory? {
+        let key = nameKey(name)
+        return categories.first { nameKey($0.name) == key }
+    }
     /// The built-in All and Uncategorized filters, in every app language.
     static func isReservedName(_ name: String) -> Bool {
         let key = nameKey(name)
@@ -97,7 +102,7 @@ struct ArchiveSummary: Equatable, Identifiable {
     }
 }
 enum ArchiveError: LocalizedError {
-    case invalid, unavailable, newerVersion, full, passwordMissing, keychainUnavailable
+    case invalid, unavailable, newerVersion, full, passwordMissing, keychainUnavailable, documentBusy
     var errorDescription: String? {
         switch self {
         case .invalid: return L10n.text("This archive could not be read. The original was preserved", "无法读取档案，原始数据已保留")
@@ -106,6 +111,7 @@ enum ArchiveError: LocalizedError {
         case .full: return L10n.text("The archive is full", "档案库已满")
         case .passwordMissing: return L10n.text("This document's password is missing from the Keychain. It stays classified", "钥匙串中缺少此文档的密码，文档仍保持机密")
         case .keychainUnavailable: return L10n.text("The Keychain could not be read. The document stays classified", "无法读取钥匙串，文档仍保持机密")
+        case .documentBusy: return L10n.text("The document is locked or being changed in Archive", "该文档在档案库中已锁定或正在修改")
         }
     }
 }
@@ -777,7 +783,7 @@ final class ArchiveController {
     @discardableResult func createCategory(named name: String) -> UUID? {
         let value = ArchiveCategory(name: name.trimmingCharacters(in: .whitespacesAndNewlines), isNew: true)
         guard value.isValid else { readError = ArchiveError.invalid.localizedDescription; changed(); return nil }
-        if let existing = categories.first(where: { ArchiveCategory.nameKey($0.name) == ArchiveCategory.nameKey(value.name) }) { return existing.id }
+        if let existing = ArchiveCategory.named(value.name, in: categories) { return existing.id }
         return insertDraftCategory(value)
     }
     private func insertDraftCategory(_ value: ArchiveCategory) -> UUID? {
@@ -1165,6 +1171,58 @@ final class ArchiveController {
         }
     }
     func retryPendingSaves() { readError = nil; flush(); changed() }
+
+    /// Saves one finished document from another module (Map & Operation's
+    /// cycle) in a category: the one with `categoryID`, else the one named
+    /// `categoryName` (`ArchiveCategory.named`), else a new one of that name
+    /// with the NEW badge. Archive's own pending writes are queued first, and
+    /// the lookup and both writes run on Archive's queue after them, so a
+    /// category on disk is found even before Archive was opened. Saving the
+    /// same document ID again replaces it, unless this session has it locked
+    /// (classified and not unlocked), being deleted or (de)classified, or
+    /// holds unsaved edits of it (`documentBusy`); the open document then
+    /// shows the stored text. The lists follow on delivery; `completion`
+    /// gets the category used, or Archive's own error. A new category stays
+    /// (and is announced) when the document then fails.
+    func saveDocument(_ entry: ArchiveEntry, in categoryID: UUID?, named categoryName: String,
+                      completion: @escaping (Result<UUID, Error>) -> Void) {
+        guard dirty[entry.id] == nil, saving[entry.id] == nil, canModify(entry.id) else {
+            completion(.failure(ArchiveError.documentBusy))
+            return
+        }
+        flush()
+        let name = categoryName.trimmingCharacters(in: .whitespacesAndNewlines)
+        perform({ [store] () throws -> (category: ArchiveCategory, created: Bool, entry: ArchiveEntry, existed: Bool, failure: Error?) in
+            let existing = try store.categories()
+            var category: ArchiveCategory, created = false
+            if let id = categoryID, let found = existing.first(where: { $0.id == id }) { category = found }
+            else if let found = ArchiveCategory.named(name, in: existing) { category = found }
+            else {
+                category = ArchiveCategory(name: name, isNew: true)
+                try store.saveCategory(category)
+                created = true
+            }
+            var document = entry
+            document.categoryID = category.id
+            do {
+                let existed = try store.entry(document.id) != nil
+                try store.save(document)
+                return (category, created, document, existed, nil)
+            } catch { return (category, created, document, false, error) }
+        }) { [self] result in
+            switch result {
+            case .failure(let failure): completion(.failure(failure))
+            case .success(let saved):
+                if saved.created, categoryRemovals[saved.category.id] == nil { upsertCategory(saved.category); onEvent?("categoryCreated") }
+                if let failure = saved.failure { changed(); completion(.failure(failure)); return }
+                if !deleting.contains(saved.entry.id) { upsertSummary(saved.entry) }
+                if selected?.id == saved.entry.id { selected = saved.entry }
+                if !saved.existed { onEvent?("created") }
+                changed()
+                completion(.success(saved.category.id))
+            }
+        }
+    }
     /// Locked documents cannot be deleted; unlock (or recover) first.
     func deleteSelected() { if let id = selected?.id { delete(id) } }
     /// Deletes the open document or, from the gallery, any other one. Only the

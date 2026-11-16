@@ -81,8 +81,13 @@ final class MapOperationController {
     /// The revision the write in flight saves; nil while nothing is written.
     private var writingRevision: UInt64?
     private var writing: Bool { writingRevision != nil }
-    /// True while Archive saves a cycle: edits wait, so nothing archived changes meanwhile.
-    private(set) var isArchiving = false
+    /// True while Archive saves a cycle: edits wait, so nothing archived
+    /// changes meanwhile. The listener hears each change (it turns its edit
+    /// controls off and back on), in the same call as the edit beside it
+    /// (`notifying`); no save is scheduled for it.
+    private(set) var isArchiving = false { didSet { if isArchiving != oldValue { notify() } } }
+    /// Inside `notifying`: the changes are reported once, at its end.
+    private var holdsNotice = false, heldNotice = false
     /// NEW CYCLE's call to Archive, waiting for the write in flight.
     private var afterWrites: (() -> Void)?
     private var waiting: (state: MapOperationState, revision: UInt64)?
@@ -218,8 +223,23 @@ final class MapOperationController {
 
     private func changed() {
         scheduleSave()
-        onChange?()
+        notify()
         placeIfNeeded()
+    }
+
+    /// The listener hears a change: at once, or at the end of `notifying`.
+    private func notify() {
+        if holdsNotice { heldNotice = true } else { onChange?() }
+    }
+
+    /// Runs `body` and reports its changes (an edit and `isArchiving`) to the
+    /// listener once, so the map follows both in one pass.
+    private func notifying<T>(_ body: () -> T) -> T {
+        holdsNotice = true
+        let result = body()
+        holdsNotice = false
+        if heldNotice { heldNotice = false; onChange?() }
+        return result
     }
 
     /// A new revision, written after the merge window.
@@ -333,18 +353,21 @@ final class MapOperationController {
     /// never reach the disk, the file still offers this cycle's NEW CYCLE with
     /// the same ID, so Archive replaces its document instead of adding a second.
     /// Nothing is written while Archive saves (edits wait). A cycle without
-    /// cleared assignments resets at once, with nothing for Archive. Returns
-    /// false when no new cycle can start now.
+    /// cleared assignments resets at once, with nothing for Archive. The
+    /// listener hears the press once (the prepared ID and `isArchiving`) and
+    /// the landing once (the reset). `completion` gets whether Archive stored
+    /// a document; returns false when no new cycle can start now.
     @discardableResult
-    func startNewCycle(using archiver: MapOperationArchiving, completion: @escaping (Result<Void, Error>) -> Void) -> Bool {
-        guard !isArchiving, isLoaded, !isReadOnly, let prepared = edit({ $0.prepareNewCycle() }), let snapshot = prepared else {
-            return false
+    func startNewCycle(using archiver: MapOperationArchiving, completion: @escaping (Result<Bool, Error>) -> Void) -> Bool {
+        var snapshot: MapOperationCycleSnapshot?, reset: Result<Bool, Error>?
+        notifying { () -> Void in
+            guard !isArchiving, isLoaded, !isReadOnly, let prepared = edit({ $0.prepareNewCycle() }) else { return }
+            snapshot = prepared
+            guard let prepared else { return }
+            if prepared.assignments.isEmpty { reset = commitNewCycle(prepared, categoryID: nil).map { false } } else { isArchiving = true }
         }
-        guard !snapshot.assignments.isEmpty else {
-            completion(commitNewCycle(snapshot, categoryID: nil))
-            return true
-        }
-        isArchiving = true
+        guard let snapshot else { return false }
+        if let reset { completion(reset); return true }
         let category = state.progress.archiveCategoryID
         let archive = { [self] in
             if let failure {
@@ -355,13 +378,18 @@ final class MapOperationController {
             }
             archiver.archive(snapshot, categoryID: category) { [self] result in
                 deliver { [self] in
-                    isArchiving = false
                     switch result {
                     case .failure(let failure):
+                        isArchiving = false
                         completion(.failure(failure))
                         placeIfNeeded()
                     case .success(let category):
-                        completion(commitNewCycle(snapshot, categoryID: category))
+                        // The controls come back with the reset, in one pass.
+                        let reset = notifying { () -> Result<Bool, Error> in
+                            isArchiving = false
+                            return commitNewCycle(snapshot, categoryID: category).map { true }
+                        }
+                        completion(reset)
                     }
                     finishDrainsIfIdle()
                 }

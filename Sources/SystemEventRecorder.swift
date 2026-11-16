@@ -130,6 +130,8 @@ final class SystemEventRecorder {
         if value.kind == .countdown, value.duration.isFinite {
             result["seconds"] = String(Int(min(86_400, max(1, value.duration))))
         }
+        // A Map & Operation countdown: its operation's code and sector ID, never a title.
+        if let owner = value.owner { result["operation"] = owner.code; result["sector"] = owner.sector }
         return result
     }
 }

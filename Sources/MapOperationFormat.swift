@@ -33,8 +33,11 @@ enum MapOperationFormat {
         day.date(in: zone).map { HUDFormat.dotted($0, calendar: HUDCalendarDay.calendar(zone)) } ?? day.string
     }
 
-    /// Two parts of one line, as the demo joins them (`QR / 02-05 OPS`).
-    static func joined(_ first: String, _ second: String) -> String { L10n.text("\(first) / \(second)", "\(first) / \(second)") }
+    /// Two parts of one line, as the demo joins them (`QR / 02-05 OPS`). A
+    /// worker passes the language it captured on the main thread.
+    static func joined(_ first: String, _ second: String, language: AppLanguage? = nil) -> String {
+        L10n.text("\(first) / \(second)", "\(first) / \(second)", language: language)
+    }
 
     /// An assignment's status colour: the theme colour, red or green.
     static func tone(_ status: MapOperationAssignments.Status) -> CGColor {

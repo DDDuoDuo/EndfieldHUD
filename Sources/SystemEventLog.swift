@@ -124,6 +124,7 @@ struct SystemEvent: Identifiable, Codable, Equatable {
         if let seconds = metadata["seconds"].flatMap(Int.init) {
             fields.append(String(format: "%02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60))
         }
+        if let operation = metadata["operation"] { fields.append(operation) }
         if let state = metadata["state"] {
             let titles = ["charging": "Charging", "full": "Full",
                           "connected": "Connected", "battery": "On battery",
@@ -167,7 +168,7 @@ struct SystemEvent: Identifiable, Codable, Equatable {
             "deletedNote": "Note deleted", "mediaPlayback": "Media playback", "playPause": "Play / pause", "previous": "Previous track",
             "next": "Next track", "seek": "Seek"][action] { fields.append(title) }
         if let source = metadata["source"], let name = ["music": "Music", "spotify": "Spotify", "netease": "NetEase Music", "qqMusic": "QQ Music", "kugou": "Kugou", "system": "Now Playing"][source] { fields.append(name) }
-        return fields.joined(separator: " · ")
+        return fields.joined(separator: " / ")
     }
 }
 
@@ -301,6 +302,22 @@ final class SystemEventLog {
         func number(_ key: String, _ range: ClosedRange<Int>) {
             if let value = raw[key], value.utf8.count <= 12, let number = Int(value), range.contains(number) { result[key] = String(number) }
         }
+        // A Map & Operation operation code: two capitals, then -1 to -8, then an optional -1 to -7 (QL-2, QL-4-1).
+        func operationCode(_ key: String) {
+            guard let value = raw[key], value.utf8.count <= 8 else { return }
+            let parts = value.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+            let letters = parts[0].unicodeScalars
+            guard (2...3).contains(parts.count), letters.count == 2, letters.allSatisfy({ ("A"..."Z").contains($0) }),
+                  let main = Int(parts[1]), String(main) == parts[1], (1...8).contains(main),
+                  parts.count == 2 || (Int(parts[2]).map { String($0) == parts[2] && (1...7).contains($0) } ?? false) else { return }
+            result[key] = value
+        }
+        // A sector ID: 1 to 16 lowercase ASCII letters, digits or underscores.
+        func sectorID(_ key: String) {
+            guard let value = raw[key], (1...16).contains(value.utf8.count),
+                  value.unicodeScalars.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "_" }) else { return }
+            result[key] = value
+        }
         switch kind {
         case .moduleOpened: oneOf("module", Set(HUDModule.allCases.map(\.rawValue)))
         case .appShortcutOpened:
@@ -318,6 +335,7 @@ final class SystemEventLog {
         case .shelfCleared: number("count", 0...1_000_000)
         case .workStarted, .workPaused, .workResumed, .workReset, .workCompleted:
             oneOf("kind", ["countdown", "stopwatch"]); number("seconds", 0...31_536_000)
+            operationCode("operation"); sectorID("sector")
         case .powerConnected, .powerDisconnected, .batteryStateChanged:
             oneOf("state", ["charging", "full", "connected", "battery", "noBattery", "unavailable"])
             number("percentage", 0...100)

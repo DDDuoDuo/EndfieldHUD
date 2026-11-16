@@ -4,11 +4,22 @@ import Darwin
 enum WorkModeKind: String { case countdown, stopwatch }
 enum WorkModePhase: String { case idle, running, paused, stopped, completed }
 
+/// The Map & Operation operation that started a countdown: its ID, its
+/// current code (a reorder or a branch relabels it, `relabelOwner`) and its
+/// sector's ID. Not saved.
+struct WorkModeOwner: Equatable {
+    let id: UUID
+    let code: String
+    let sector: String
+}
+
 struct WorkModeSnapshot: Equatable {
     let kind: WorkModeKind
     let phase: WorkModePhase
     let duration: TimeInterval
     let elapsed: TimeInterval
+    /// The operation whose countdown this is; nil for the user's own session.
+    var owner: WorkModeOwner? = nil
     var remaining: TimeInterval { kind == .countdown ? max(0, duration - elapsed) : 0 }
     var progress: Double {
         kind == .countdown ? min(1, max(0, elapsed / duration)) : elapsed.truncatingRemainder(dividingBy: 60) / 60
@@ -55,7 +66,8 @@ extension Timer: WorkModeTimer {}
 
 /// Timing uses the monotonic continuous clock, including time spent asleep.
 /// Hidden stopwatches have no timer. Hidden countdowns retain only one finish
-/// deadline; one-second text updates exist solely while this module is visible.
+/// deadline; one-second text updates exist solely while a viewer shows the
+/// session (Work Mode's page, the Map's focus bar).
 final class WorkModeController {
     typealias ScheduleTimer = (_ interval: TimeInterval, _ repeats: Bool, _ tolerance: TimeInterval,
                               _ action: @escaping () -> Void) -> WorkModeTimer
@@ -66,7 +78,10 @@ final class WorkModeController {
     private var duration: TimeInterval = 30 * 60
     private var accumulated: TimeInterval = 0
     private var startedAt: TimeInterval?
-    private var visible = false
+    /// Who shows the session now; identifiers, so a viewer is never retained.
+    private var viewers: Set<ObjectIdentifier> = []
+    private var visible: Bool { !viewers.isEmpty }
+    private var owner: WorkModeOwner?
     private var suspended = false
     private var displayTimer: WorkModeTimer?
     private var completionTimer: WorkModeTimer?
@@ -107,7 +122,7 @@ final class WorkModeController {
         let interval = startedAt.map { max(0, clock() - $0) } ?? 0
         let elapsed = max(0, accumulated + (interval.isFinite ? interval : 0))
         return WorkModeSnapshot(kind: kind, phase: phase, duration: duration,
-                                elapsed: kind == .countdown ? min(duration, elapsed) : elapsed)
+                                elapsed: kind == .countdown ? min(duration, elapsed) : elapsed, owner: owner)
     }
 
     @discardableResult func observe(_ callback: @escaping () -> Void) -> UUID {
@@ -116,11 +131,14 @@ final class WorkModeController {
     }
     func removeObserver(_ id: UUID) { precondition(Thread.isMainThread); observers.removeValue(forKey: id) }
 
-    @discardableResult func chooseCountdown(seconds: TimeInterval) -> Bool {
+    /// A countdown of `seconds`, ready to start; `owner` names the operation
+    /// that chose it (Map & Operation's DEPLOY), nil the user's own.
+    @discardableResult func chooseCountdown(seconds: TimeInterval, owner: WorkModeOwner? = nil) -> Bool {
         precondition(Thread.isMainThread)
         guard seconds.isFinite, seconds >= 1, seconds <= 86_400 else { return false }
         checkpointWorkTime()
         kind = .countdown; duration = seconds.rounded(); accumulated = 0; startedAt = nil; phase = .idle
+        self.owner = owner
         trackedSessionElapsed = 0
         changed(); return true
     }
@@ -129,6 +147,7 @@ final class WorkModeController {
         precondition(Thread.isMainThread)
         checkpointWorkTime()
         kind = .stopwatch; accumulated = 0; startedAt = nil; phase = .idle
+        owner = nil
         trackedSessionElapsed = 0
         changed()
     }
@@ -138,6 +157,8 @@ final class WorkModeController {
         guard phase != .running else { return }
         if phase == .paused { resume(); return }
         checkpointWorkTime()
+        // A finished or stopped session started again is the user's own.
+        if phase != .idle { owner = nil }
         accumulated = 0; startedAt = clock(); phase = .running
         trackedSessionElapsed = 0
         changed()
@@ -172,14 +193,43 @@ final class WorkModeController {
         precondition(Thread.isMainThread)
         checkpointWorkTime()
         accumulated = 0; startedAt = nil; phase = .idle
+        owner = nil
         trackedSessionElapsed = 0
         changed()
     }
 
-    func setVisible(_ value: Bool) {
+    /// Resets only a running or paused session that operation `id` owns,
+    /// so a clear never stops the user's own timer, and a finished
+    /// countdown keeps its 00:00. Returns whether it reset.
+    @discardableResult func reset(ifOwnedBy id: UUID) -> Bool {
         precondition(Thread.isMainThread)
-        guard visible != value else { return }
-        visible = value
+        guard owner?.id == id, phase == .running || phase == .paused else { return false }
+        reset()
+        return true
+    }
+
+    /// The owning operation was relabelled or moved (a reorder, a branch, a
+    /// new cycle's start): Work Mode and later Event Log lines name it as the
+    /// map does. Nothing else changes; another owner, or none, is left alone.
+    func relabelOwner(_ id: UUID, code: String, sector: String) {
+        precondition(Thread.isMainThread)
+        guard let owner, owner.id == id, owner.code != code || owner.sector != sector else { return }
+        self.owner = WorkModeOwner(id: id, code: code, sector: sector)
+        revision += 1
+        publish(force: true)
+    }
+
+    /// `viewer` shows the session (true) or stopped showing it (false). The
+    /// one-second text updates run while any viewer shows it.
+    func setVisible(_ value: Bool, for viewer: AnyObject) {
+        precondition(Thread.isMainThread)
+        let id = ObjectIdentifier(viewer), wasVisible = visible
+        guard value ? viewers.insert(id).inserted : viewers.remove(id) != nil else { return }
+        guard visible != wasVisible else {
+            // A second viewer joining reads the current text at once.
+            if value { publish(force: true) }
+            return
+        }
         refresh()
         if !value { checkpointWorkTime() }
         reconcileTimers()
@@ -215,7 +265,7 @@ final class WorkModeController {
         accumulated = snapshot.elapsed
         startedAt = nil
         if phase == .running { phase = .stopped }
-        visible = false; suspended = true
+        viewers = []; suspended = true
         invalidateDisplayTimer(); invalidateCompletionTimer()
     }
 

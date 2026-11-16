@@ -10,9 +10,9 @@ struct MapOperationCycleSnapshot: Equatable {
 }
 
 /// Writes the Archive document `snapshot.documentID` for a cycle, replacing a
-/// document already saved under that ID, so a cycle never gets two. Not
-/// implemented yet: Archive's controller takes this role when the module is
-/// wired in. On success it returns the Operations category it used, kept as
+/// document already saved under that ID, so a cycle never gets two
+/// (`MapOperationArchiver`, through `ArchiveController.saveDocument`). On
+/// success it returns the Operations category it used, kept as
 /// `MapProgress.archiveCategoryID`. The new cycle starts only after success.
 protocol MapOperationArchiving: AnyObject {
     func archive(_ snapshot: MapOperationCycleSnapshot, categoryID: UUID?, completion: @escaping (Result<UUID, Error>) -> Void)
@@ -330,6 +330,14 @@ struct MapOperationProgress {
             state.assignments[a].operations[o].markedCleared.toggle()
         }
         return settle(a, o, was: was, now: now, zone: zone)
+    }
+
+    /// Whether a check of the operation's items (or its Mark as cleared)
+    /// would change it: its assignment's sector is held (`heldAssignment`;
+    /// after a new cycle the unfinished assignments wait for the next start)
+    /// and the operation is cleared or not locked (`isEditable`).
+    func canEdit(_ operation: UUID, in assignment: UUID) -> Bool {
+        locate(operation, in: assignment).map { isEditable($0.0, $0.1) } ?? false
     }
 
     /// Cleared, or not locked: the demo's panel offers no check, × or added

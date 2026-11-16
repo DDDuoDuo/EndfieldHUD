@@ -9,12 +9,14 @@ enum HUDDurationPicker {
     /// The custom field takes at most this many characters (`999:59` and a spare).
     static let customFieldLength = 7
 
-    /// `presets` then Custom; the segment of `selected`, else Custom, is selected.
+    /// `presets` then Custom; the segment of `selected`, else Custom, is
+    /// selected. A label wider than its column (Custom in Korean on the
+    /// map's narrower panel) takes the width it needs.
     static func segments(id: String, label: String, presets: [TimeInterval], selected: TimeInterval, width: CGFloat, env: HUDDesignEnvironment,
                          onPreset: @escaping (Int) -> Void, onCustom: @escaping () -> Void) -> HUDSegmentedControl {
         let options = presets.map { WorkModeCanvas.durationTitle($0) } + [L10n.text("Custom", "自定")]
         let control = HUDSegmentedControl(id: id, label: label, options: options, selectedIndex: presets.firstIndex(of: selected) ?? presets.count,
-                                          width: width, yellow: true, env: env)
+                                          width: width, yellow: true, fitsLabels: true, env: env)
         control.onChange = { index in if presets.indices.contains(index) { onPreset(index) } else { onCustom() } }
         control.onReselect = { index in if index == presets.count { onCustom() } }
         return control
