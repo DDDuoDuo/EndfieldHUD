@@ -109,18 +109,20 @@ enum HUDArtwork {
     private static let lock = NSRecursiveLock()
 
     /// repeating-linear-gradient(-45deg, c 0 1px, transparent 1px 3.5px).
-    static func hatch(_ kind: Hatch, size: CGSize, scale: CGFloat) -> CGImage? {
-        // The light hatch follows Theme: the key names it (the cache is also dropped on a change).
-        image("hatch.\(kind).\(kind == .light && HUDColor.isLight)", size: size, scale: scale) { ctx, size in
-            drawHatch(kind, in: CGRect(origin: .zero, size: size), ctx: ctx)
+    /// The light hatch follows Theme (`light: false` on a surface that stays
+    /// dark in either Theme).
+    static func hatch(_ kind: Hatch, size: CGSize, scale: CGFloat, light: Bool = HUDColor.isLight) -> CGImage? {
+        // The key names the light hatch's Theme (the cache is also dropped on a change).
+        image("hatch.\(kind).\(kind == .light && light)", size: size, scale: scale) { ctx, size in
+            drawHatch(kind, in: CGRect(origin: .zero, size: size), ctx: ctx, light: light)
         }
     }
 
     /// Stripes run bottom-left to top-right, 1 px thick and 3.5 px apart across them.
-    static func drawHatch(_ kind: Hatch, in rect: CGRect, ctx: CGContext) {
+    static func drawHatch(_ kind: Hatch, in rect: CGRect, ctx: CGContext, light: Bool = HUDColor.isLight) {
         ctx.saveGState()
         ctx.clip(to: rect)
-        ctx.setFillColor(kind == .dark ? HUDColor.black(0.42) : HUDColor.foreground(0.14))
+        ctx.setFillColor(kind == .dark ? HUDColor.black(0.42) : HUDColor.foreground(0.14, light: light))
         let spacing = 3.5 * CGFloat(2).squareRoot(), thickness = CGFloat(2).squareRoot()
         var offset = rect.minX - rect.height
         while offset < rect.maxX + rect.height {

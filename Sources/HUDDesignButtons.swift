@@ -195,6 +195,9 @@ final class HUDIconButton: HUDControl {
     }
 
     var isOn = false { didSet { if isOn != oldValue { applyStyle() } } }
+    /// The round back button on content that stays dark in either Theme
+    /// (the Map module's header, D23): the dark Theme's colours.
+    var staysOnDark = false { didSet { if staysOnDark != oldValue { applyStyle() } } }
 
     /// Swaps the glyph in place (Volume's mute button shows `mute` while muted).
     func setIcon(_ icon: HUDIcon) { HUDMotion.perform { glyph.set(icon, size: glyph.bounds.width) } }
@@ -203,8 +206,10 @@ final class HUDIconButton: HUDControl {
         let hovered = isHovered && isEnabled
         let (fill, ring, icon): (CGColor, CGColor, CGColor)
         switch (style, isOn) {
-        case (.back, _): (fill, ring, icon) = (hovered ? HUDColor.foreground(1) : HUDColor.clear, HUDColor.tone(0xDDDDDD),
-                                               hovered ? HUDColor.tone(0x111111) : HUDColor.foreground(1))
+        case (.back, _):
+            let light = HUDColor.isLight && !staysOnDark
+            (fill, ring, icon) = (hovered ? HUDColor.foreground(1, light: light) : HUDColor.clear, HUDColor.tone(0xDDDDDD, light: light),
+                                  hovered ? HUDColor.tone(0x111111, light: light) : HUDColor.foreground(1, light: light))
         case (_, true): (fill, ring, icon) = (HUDColor.yellow, HUDColor.clear, HUDColor.nearBlack)
         case (.light, _): (fill, ring, icon) = (HUDColor.lightButton[0], HUDColor.rgb(0xB9BAB5), HUDColor.counterBackground)
         default: (fill, ring, icon) = (HUDColor.iconButton, hovered ? HUDColor.tone(0x888888) : HUDColor.ringIcon, HUDColor.textOnDark)

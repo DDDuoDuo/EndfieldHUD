@@ -62,12 +62,16 @@ enum HUDColor {
 
     /// A neutral literal that follows Theme: `hex` itself in dark, its light
     /// counterpart (`HUDTheme.lightTone`) in light. Use it for greys drawn on
-    /// theme surfaces; plates, photos and fixed dark tags keep `rgb`.
-    static func tone(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
-        rgb(theme.isLight ? HUDTheme.lightTone(hex) : hex, alpha)
+    /// theme surfaces; plates, photos and fixed dark tags keep `rgb`. A
+    /// surface that stays dark in either Theme passes `light: false`.
+    static func tone(_ hex: UInt32, _ alpha: CGFloat = 1, light: Bool = HUDColor.isLight) -> CGColor {
+        rgb(light ? HUDTheme.lightTone(hex) : hex, alpha)
     }
-    /// Text and hairlines on theme surfaces: white in dark, ink in light.
-    static func foreground(_ alpha: CGFloat) -> CGColor { theme.isLight ? theme.foreground.copy(alpha: alpha) ?? clear : white(alpha) }
+    /// Text and hairlines on theme surfaces: white in dark, ink in light
+    /// (`light: false` on a surface that stays dark in either Theme).
+    static func foreground(_ alpha: CGFloat, light: Bool = HUDColor.isLight) -> CGColor {
+        light ? HUDTheme.light.foreground.copy(alpha: alpha) ?? clear : white(alpha)
+    }
     /// A status or accent colour as text or a thin line on a theme surface
     /// (light variants keep their meaning with enough contrast on light).
     static func legible(_ color: CGColor) -> CGColor {

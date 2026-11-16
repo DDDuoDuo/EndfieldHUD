@@ -384,6 +384,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     // MARK: Page
 
     override func buildPage(_ page: HUDDesignPage) {
+        // Both maps stay dark in either Theme (D23): the header's text keeps the dark Theme's colours.
+        header.staysOnDark = true
         let modeSwitch = HUDSegmentedControl(id: "map.mode", label: L10n.text("Map", "地图"),
                                              options: [L10n.text("TERRA", "泰拉"), L10n.text("EARTH", "地球")],
                                              selectedIndex: shownMode == .terra ? 0 : 1, width: MapOperationMetric.modeSwitchWidth, env: env)

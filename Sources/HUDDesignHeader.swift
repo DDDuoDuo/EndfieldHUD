@@ -47,6 +47,19 @@ final class HUDModuleHeader {
     private let counter = HUDTextLayer(style: HUDType.ruleCounter)
     private var actionControls: [HUDControl] = []
     private var crumbLayers: [HUDTextLayer] = []
+    /// The header stands on content that stays dark in either Theme (the
+    /// Map module's map, D23): its text, rule, hatch tail and Back keep the
+    /// dark Theme's colours. The actions follow Theme, as the module's
+    /// other controls do. The crumbs take it with the next path.
+    var staysOnDark = false {
+        didSet {
+            guard staysOnDark != oldValue else { return }
+            applyPalette()
+            back?.staysOnDark = staysOnDark
+        }
+    }
+    /// The Theme the header's own colours follow (`staysOnDark`).
+    private var ink: HUDTheme { HUDColor.isLight && !staysOnDark ? .light : .dark }
 
     static let width = HUDMetric.box.width
 
@@ -135,7 +148,7 @@ final class HUDModuleHeader {
         let parts = ["// HUD"] + path.flatMap { ["/", $0] }, language = HUDTextLanguage.tag()
         for (index, part) in parts.enumerated() {
             let current = index == parts.count - 1 && index > 0
-            let style = current ? HUDType.breadcrumb.colored(HUDColor.crumbCurrent) : HUDType.breadcrumb
+            let style = HUDType.breadcrumb.colored(current ? ink.crumbCurrent : ink.steel)
             let text: HUDTextLayer, width: CGFloat
             if index < crumbLayers.count {
                 text = crumbLayers[index]
@@ -158,6 +171,7 @@ final class HUDModuleHeader {
         crumbs.frame = CGRect(x: 0, y: 0, width: Self.width, height: 14)
         if showsBack, back == nil {
             let button = HUDIconButton(id: "back", label: L10n.text("Back", "返回"), icon: .back, style: .back, env: env)
+            button.staysOnDark = staysOnDark
             back = button; layer.addSublayer(button.layer)
         } else if !showsBack, let button = back { button.layer.removeFromSuperlayer(); back = nil }
         back?.layer.frame = CGRect(x: 0, y: 20, width: 30, height: 30)
@@ -166,15 +180,17 @@ final class HUDModuleHeader {
     /// Recolours the header after a theme colour or Theme change (the
     /// breadcrumb path is rebuilt by `configure`).
     func applyPalette() {
+        let ink = ink
         HUDMotion.perform {
-            ruleLine.backgroundColor = HUDColor.foreground(0.22)
+            ruleLine.backgroundColor = HUDColor.foreground(0.22, light: ink.isLight)
             lead.backgroundColor = HUDColor.yellow
-            ladder.fillColor = HUDColor.foreground(0.35)
+            ladder.fillColor = HUDColor.foreground(0.35, light: ink.isLight)
             counter.textStyle = HUDType.ruleCounter
-            codeText.textStyle = HUDType.breadcrumb
-            title.textStyle = HUDType.moduleTitle
-            subtitle.textStyle = HUDType.titleSubtitle
-            tail.showArtwork(HUDArtwork.hatch(.light, size: CGSize(width: 34, height: 7), scale: env.renderScale), scale: env.renderScale)
+            codeText.textStyle = HUDType.breadcrumb.colored(ink.steel)
+            title.textStyle = HUDType.moduleTitle.colored(ink.titleText)
+            subtitle.textStyle = HUDType.titleSubtitle.colored(ink.steel)
+            tail.showArtwork(HUDArtwork.hatch(.light, size: CGSize(width: 34, height: 7), scale: env.renderScale, light: ink.isLight),
+                             scale: env.renderScale)
         }
     }
 
