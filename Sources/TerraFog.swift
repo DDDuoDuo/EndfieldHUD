@@ -104,16 +104,16 @@ enum TerraFogField {
     typealias C = MapOperationPalette.Cloud
 
     /// One density byte per grid pixel (255 is full cloud): a field at
-    /// `fieldReduction` of the grid's resolution starts at `baseDensity`;
-    /// every cell the held set has not cleared stamps a square of full
-    /// cloud, then held sector cells and cleared wild ground clear wider
+    /// `fieldReduction` of the grid's resolution starts clear (no haze over
+    /// the sea or the margin); every cell the held set has not cleared stamps
+    /// a square of full cloud, then held sector cells and cleared wild ground clear wider
     /// squares (at this scale a cell is about two pixels across, so a square
     /// blurs like a hexagon); a Gaussian blur, then each grid pixel reads the
     /// field bilinearly at its warped spot, so the edges wander.
     static func density(held: UInt32, map: TerraMap, noise: TerraFogNoise) -> [UInt8] {
         let k = F.fieldReduction
         let width = (noise.width + k - 1) / k, height = (noise.height + k - 1) / k
-        var field = [Float](repeating: F.baseDensity, count: width * height)
+        var field = [Float](repeating: 0, count: width * height)
         let pixel = noise.step * CGFloat(k), origin = noise.origin
         field.withUnsafeMutableBufferPointer { buffer in
             // A square of half-size `half` (world units) at `centre`, at `value`,
@@ -528,8 +528,8 @@ struct TerraFogCache {
     static let fileName = "terra-fog.cache"
     static let magic = Data("EHUDFGC1".utf8)
     /// Raised when the file's layout or the field's code changes (the
-    /// constants it reads are in `recipe`).
-    static let formatVersion: UInt32 = 3
+    /// constants it reads are in `recipe`); 4 since the field starts clear.
+    static let formatVersion: UInt32 = 4
 
     /// What a field was built for: the file's format, both resources'
     /// revisions, the field's constants (`recipe`), the held sectors and the grid.
@@ -543,7 +543,7 @@ struct TerraFogCache {
     /// `SeededRandom.hash`: a build that tunes any of them never reads a field built with the old ones.
     static let recipe: UInt32 = {
         typealias F = MapOperationMetric.Fog
-        let constants: [CustomStringConvertible] = [F.baseDensity, F.lockedSquare, F.heldSquare, F.wildSquare, F.fieldReduction,
+        let constants: [CustomStringConvertible] = [F.lockedSquare, F.heldSquare, F.wildSquare, F.fieldReduction,
                                                     F.cloudBlur, F.blurReach, F.warpEdgeGuard]
         return SeededRandom.hash(constants.map(\.description).joined(separator: "/"))
     }()

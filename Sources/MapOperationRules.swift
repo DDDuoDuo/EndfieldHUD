@@ -311,11 +311,15 @@ extension MapOperationMetric {
     /// are in cell radii (half-sizes of the squares stamped for each cell),
     /// blur sizes in grid px; densities, noise and alpha are shares of 1.
     enum Fog {
-        /// The sea and the map's margin: a light haze of the same cloud.
-        static let baseDensity: Float = 88.0 / 255
-        /// A cell that is not cleared stamps full cloud; a held sector's cell
-        /// and cleared wild ground clear wider squares.
-        static let lockedSquare: CGFloat = 0.95
+        /// The field starts clear, so the sea and the map's margin carry no
+        /// haze (the demo's base density of 88/255 crossed the threshold with
+        /// the noise in thin wisps; the owner's decision, 2026-11-14). A cell
+        /// that is not cleared stamps full cloud; a held sector's cell and
+        /// cleared wild ground clear wider squares. The locked square is wider
+        /// than the demo's 0.95, which leaned on the haze at the coasts: it
+        /// keeps coastal locked land under cloud (inside land the squares
+        /// overlap either way, and the cleared squares are stamped over them).
+        static let lockedSquare: CGFloat = 1.45
         static let heldSquare: CGFloat = 2.3
         static let wildSquare: CGFloat = 1.25
         /// The field is stamped at half the grid's resolution, blurred
