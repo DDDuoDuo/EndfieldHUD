@@ -64,6 +64,18 @@ enum HUDMotion {
         layer.add(animation, forKey: key)
     }
 
+    /// A layer glides so its frame's origin lands at `origin`, from where it
+    /// shows, as the app's lists make room (`HUDDuration.listSlide`): Map &
+    /// Operation's operation rows and Earth's clock rows. `animated` false (a
+    /// staggered entrance) or Reduce Motion moves it at once; a layer that
+    /// already rests there is left alone.
+    static func glide(_ layer: CALayer, to origin: CGPoint, animated: Bool = true, env: HUDDesignEnvironment, key: String? = nil) {
+        let rest = CGPoint(x: origin.x + layer.bounds.width * layer.anchorPoint.x, y: origin.y + layer.bounds.height * layer.anchorPoint.y)
+        guard layer.position != rest else { return }
+        animate(layer, "position", to: NSValue(point: rest), duration: animated ? HUDDuration.listSlide : 0, timing: HUDEasing.listSlide,
+                env: env, key: key)
+    }
+
     /// stIn(dx, dy): fades in (opaque at 60 %) while sliding from `offset` to rest.
     /// A negative `delay` resumes an entrance that began that long ago (enter,
     /// wipe and grow): a page rebuilt mid-entrance carries on in phase.

@@ -811,8 +811,9 @@ final class MapOperationPanel {
     func cancelRowDrag() -> Bool { list?.cancelDrag() ?? false }
     /// The shown rows' operations, top to bottom (box px frames in the panel's layer).
     var operationRowFrames: [(id: UUID, frame: CGRect)] { list?.rows.map { ($0.id, $0.plate.layer.frame) } ?? [] }
-    /// The drop marks shown now: the line's frame, whether the ring and the corner line show.
-    var dropMarksForTesting: (line: CGRect?, ring: Bool) { list?.marksForTesting ?? (nil, false) }
+    /// Where a lifted row would land now (the slot the other rows left
+    /// for it, nil without a drop), and whether the ring and the corner line show.
+    var dropMarksForTesting: (landing: CGRect?, ring: Bool) { list?.marksForTesting ?? (nil, false) }
     func operationRow(_ id: UUID) -> HUDRowPlate? { list?.rows.first { $0.id == id }?.plate }
     func operationGrip(_ id: UUID) -> HUDDragGrip? { list?.rows.first { $0.id == id }?.grip }
     var addOperationField: HUDDesignTextField? { list?.addField }
@@ -1008,15 +1009,17 @@ private final class OperationList {
     private var drag: (id: UUID, reorder: HUDListReorder<UUID>, start: CGPoint, tone: CGColor?, intent: MapOperationAssignments.DropIntent?)?
     /// A drop's move is being saved: the layout that follows glides the rows.
     private var landing = false
-    /// Where a drag would land: a line above or below the target row, or its
-    /// ring and the dragged row's corner line when it would take a branch.
-    private let dropLine = HUDLayer.plain("map.panel.drop.line")
+    /// Where a drag would land: the other rows make room for it there
+    /// (`showDrop`), a row it would join as a branch shows the ring, and the
+    /// lifted row the grey corner line while it would land as a branch.
     private let dropRing = HUDLayer.plain("map.panel.drop.ring")
     private let dropCorner = HUDLayer.shape("map.panel.drop.corner")
+    /// The slot the lifted row would land in (nil without a drop).
+    private var landingSlot: CGRect?
     var isDragging: Bool { drag != nil }
     /// The grips a drag can lift now (the open hand shows over them).
     var dragGrips: [HUDDragGrip] { editable && rows.count > 1 ? rows.map(\.grip) : [] }
-    var marksForTesting: (line: CGRect?, ring: Bool) { (dropLine.isHidden ? nil : dropLine.frame, !dropRing.isHidden && !dropCorner.isHidden) }
+    var marksForTesting: (landing: CGRect?, ring: Bool) { (landingSlot, !dropRing.isHidden && !dropCorner.isHidden) }
     private var pitch: CGFloat { HUDMetric.denseRowHeight + MapOperationMetric.Panel.rowGap * MapOperationMetric.demoScale }
 
     var controls: [HUDControl] { rows.flatMap { [$0.plate, $0.grip] as [HUDControl] } + ([addField, addButton] as [HUDControl?]).compactMap { $0 } }
@@ -1038,13 +1041,13 @@ private final class OperationList {
         HUDMotion.perform {
             corners.fillColor = nil; corners.strokeColor = HUDColor.steel; corners.lineWidth = MapOperationMetric.Panel.cornerLineWidth
             layer.addSublayer(corners)
-            dropLine.backgroundColor = HUDColor.accentInk
             dropRing.borderColor = HUDColor.muted; dropRing.borderWidth = MapOperationMetric.Drag.ringWidth * ds
             dropCorner.fillColor = nil; dropCorner.strokeColor = HUDColor.steel; dropCorner.lineWidth = MapOperationMetric.Panel.cornerLineWidth
             dropCorner.anchorPoint = .zero
             dropCorner.path = Self.cornerPath(height: HUDMetric.denseRowHeight, more: false)
-            for mark in [dropLine, dropRing, dropCorner] {
-                mark.isHidden = true; mark.zPosition = MapOperationMetric.Drag.markDepth
+            // Over the lifted row, which stands over the others.
+            for mark in [dropRing, dropCorner] {
+                mark.isHidden = true; mark.zPosition = MapOperationMetric.Drag.liftDepth * 2
                 layer.addSublayer(mark)
             }
         }
@@ -1120,39 +1123,40 @@ private final class OperationList {
         return path
     }
 
-    /// The rows, the corner lines and the add row (or the limit line) at
-    /// their places; after a drop the rows that stayed (`gliding`) move
-    /// there from where they show.
-    private func layOut(_ assignment: MapAssignment, gliding: Set<UUID> = []) {
-        typealias P = MapOperationMetric.Panel
-        let ds = MapOperationMetric.demoScale, height = HUDMetric.denseRowHeight, gap = P.rowGap * ds
+    /// Slot `index`'s frame (list px): branch rows stand `branchIndent` in and narrower.
+    private func slotFrame(_ index: Int, branch: Bool) -> CGRect {
+        let indent = branch ? MapOperationMetric.Panel.branchIndent * MapOperationMetric.demoScale : 0
+        return CGRect(x: x + indent, y: top + CGFloat(index) * pitch, width: rowWidth(branch: branch), height: HUDMetric.denseRowHeight)
+    }
+
+    /// The grey corner lines of the branch rows of `operations`, each in its slot.
+    private func cornersPath(_ operations: [MapOperation]) -> CGPath {
         let path = CGMutablePath()
-        var y = top
-        let operations = assignment.operations
+        for (index, operation) in operations.enumerated() where operation.under != nil {
+            let more = operations[(index + 1)...].contains { $0.under == operation.under }
+            Self.cornerPath(height: HUDMetric.denseRowHeight, more: more, into: path, at: slotFrame(index, branch: true).origin)
+        }
+        return path
+    }
+
+    /// The rows of `operations`, the corner lines and the add row (or the
+    /// limit line) at their places; the rows in `gliding` move there from
+    /// where they show (after a drop, or back after a drop that saved nothing).
+    private func layOut(_ operations: [MapOperation], gliding: Set<UUID> = []) {
+        typealias P = MapOperationMetric.Panel
+        let ds = MapOperationMetric.demoScale
         HUDMotion.perform {
-            for (index, (row, operation)) in zip(rows, operations).enumerated() {
-                let rowX = x + (row.branch ? P.branchIndent * ds : 0)
-                let rowLayer = row.plate.layer
-                if gliding.contains(row.id), rowLayer.frame.origin != CGPoint(x: rowX, y: y) {
-                    let rest = CGPoint(x: rowX + rowLayer.bounds.width * rowLayer.anchorPoint.x, y: y + rowLayer.bounds.height * rowLayer.anchorPoint.y)
-                    // From where the row stands (a dropped row's model is where it was let go).
-                    HUDMotion.animate(rowLayer, "position", to: NSValue(point: rest), duration: HUDDuration.listSlide, env: env,
-                                      shown: NSValue(point: rowLayer.position))
-                } else {
-                    rowLayer.frame.origin = CGPoint(x: rowX, y: y)
-                }
-                if row.branch {
-                    let more = operations[(index + 1)...].contains(where: { $0.under == operation.under })
-                    Self.cornerPath(height: height, more: more, into: path, at: CGPoint(x: rowX, y: y))
-                }
-                y += height + gap
+            for (index, row) in rows.prefix(operations.count).enumerated() {
+                let rowLayer = row.plate.layer, origin = slotFrame(index, branch: row.branch).origin
+                if gliding.contains(row.id), rowLayer.frame.origin != origin { HUDMotion.glide(rowLayer, to: origin, env: env) } else { rowLayer.frame.origin = origin }
             }
-            corners.path = path
+            corners.path = cornersPath(operations)
+            let y = top + CGFloat(min(rows.count, operations.count)) * pitch
             let rowHeight = P.addRowHeight * ds
             addField?.layer.frame.origin = CGPoint(x: x, y: y)
             addButton?.layer.frame.origin = CGPoint(x: x + width - rowHeight, y: y)
             limitNote?.lineFrame = CGRect(x: x, y: y + (rowHeight - P.sectionSize * ds) / 2, width: width, height: P.sectionSize * ds)
-            bottom = addField != nil || limitNote != nil ? y + rowHeight : y - gap
+            bottom = addField != nil || limitNote != nil ? y + rowHeight : y - P.rowGap * ds
             layer.frame = CGRect(x: 0, y: 0, width: x + width, height: bottom)
         }
     }
@@ -1232,7 +1236,7 @@ private final class OperationList {
                 buildAddRow(assignment, addable: addable)
             }
             shape = next
-            layOut(assignment, gliding: glide ? staying : [])
+            layOut(assignment.operations, gliding: glide ? staying : [])
             // Every control leaves and joins again in the new order (the
             // page's order is what VoiceOver reads); the owner clears only the ones that left.
             removed = before; added = controls
@@ -1260,7 +1264,7 @@ private final class OperationList {
             let shadow = MapOperationMetric.Drag.lifted, ds = MapOperationMetric.demoScale
             HUDMotion.perform {
                 let plate = row.plate.layer
-                plate.zPosition = MapOperationMetric.Drag.markDepth * 2
+                plate.zPosition = MapOperationMetric.Drag.liftDepth
                 plate.shadowColor = HUDColor.black(1); plate.shadowOpacity = shadow.alpha
                 plate.shadowOffset = CGSize(width: 0, height: shadow.drop * ds); plate.shadowRadius = shadow.blur * ds / 2
                 plate.shadowPath = CGPath(rect: plate.bounds, transform: nil)
@@ -1270,28 +1274,36 @@ private final class OperationList {
         case .moved:
             guard var current = drag, current.id == id, let index = rows.firstIndex(where: { $0.id == id }) else { return }
             let ds = MapOperationMetric.demoScale, range = MapOperationMetric.Drag.horizontal
+            let plate = rows[index].plate.layer
             current.reorder.moveFreely(to: point, from: current.start, horizontal: (range.lowerBound * ds)...(range.upperBound * ds),
-                                       list: layer, root: layer, layer: rows[index].plate.layer)
-            current.intent = intent(dragging: index, at: point, shift: current.reorder.shift / ds)
+                                       list: layer, root: layer, layer: plate)
+            let next = intent(dragging: index, current.reorder, previous: current.intent)
+            // The other rows move only when the drop changes (a slot crossed, the branch edge).
+            if next != current.intent {
+                current.intent = next
+                showDrop(next, dragging: id)
+            }
             drag = current
-            mark(current.intent, dragging: index)
+            if !dropCorner.isHidden { HUDMotion.perform { dropCorner.position = plate.frame.origin } }
         case .ended:
             guard let current = drag, current.id == id else { return }
             drag = nil
-            showMarks(nil)
+            hideMarks()
             guard let row = rows.first(where: { $0.id == id }) else { return }
             settle(row, tone: current.tone)
             // Cut short (a swap, a leave, the HUD's close): back at once, nothing saved.
-            guard !isCancelling() else { current.reorder.cancel(restoring: rows.map(\.id), layers: plateLayer); return }
+            guard !isCancelling() else { snapBack(current.reorder); return }
             if let intent = current.intent {
                 landing = true
                 onMove?(id, intent)
-                // Saved: the model's change laid the rows out (`update`) and they glide.
+                // Saved: the model's change laid the rows out (`update`); the
+                // others already stand there and the dropped row glides into its slot.
                 guard landing else { return }
                 landing = false
             }
-            // Nowhere to go, refused or unchanged: the row settles back into its place.
+            // Nowhere to go, refused or unchanged: every row glides back to its place.
             current.reorder.drop(row.plate.layer, env: env)
+            layOut(shown, gliding: Set(rows.map(\.id)).subtracting([id]))
         }
     }
 
@@ -1301,46 +1313,74 @@ private final class OperationList {
     private func settle(_ row: Row, tone: CGColor?) {
         let plate = row.plate.layer
         HUDMotion.perform { plate.shadowOpacity = 0; plate.shadowPath = nil; plate.opacity = 1; plate.zPosition = 0 }
-        HUDMotion.animate(plate, "transform.scale", to: 1, duration: HUDDuration.listSlide, env: env,
+        HUDMotion.animate(plate, "transform.scale", to: 1, duration: HUDDuration.listSlide, timing: HUDEasing.listSlide, env: env,
                           shown: plate.value(forKeyPath: "transform.scale"))
         row.plate.notchTone = tone
     }
 
-    /// The drop the pointer makes now (the demo's rule, `dropIntent`): the
-    /// row under it other than the dragged one, within `rowHitSlack`, and how
-    /// far down it the pointer is; `shift` in demo px.
-    private func intent(dragging index: Int, at point: CGPoint, shift: CGFloat) -> MapOperationAssignments.DropIntent? {
-        let slack = MapOperationMetric.Drag.rowHitSlack * MapOperationMetric.demoScale
-        let hovered = rows.indices.first { other in
-            let frame = rows[other].plate.layer.frame
-            return other != index && point.y >= frame.minY - slack && point.y <= frame.maxY + slack
-        }
-        let fraction = hovered.map { (point.y - rows[$0].plate.layer.frame.minY) / HUDMetric.denseRowHeight } ?? 0
-        return MapOperationAssignments.dropIntent(source: index, hovered: hovered, shift: shift, fraction: fraction, in: shown)
+    /// The drop the lifted row makes now (the demo's rule, `dropIntent`):
+    /// the row in the slot it is nearest, other than its own, and how far
+    /// down that row its middle is, so the same move does the same for every
+    /// place the row was grabbed; `previous` keeps a branch edge steady.
+    /// The middle is where the pointer puts it (`pointerTop`), not where the
+    /// list's ends stop the row, so a branch taken above its parent in the
+    /// first slot still lands before that parent.
+    private func intent(dragging index: Int, _ reorder: HUDListReorder<UUID>,
+                        previous: MapOperationAssignments.DropIntent?) -> MapOperationAssignments.DropIntent? {
+        let plate = rows[index].plate.layer, slot = reorder.nearestSlot, height = HUDMetric.denseRowHeight
+        let middle = reorder.pointerTop + plate.bounds.height / 2
+        let fraction = (middle - reorder.slotY(slot)) / height
+        return MapOperationAssignments.dropIntent(source: index, hovered: slot == index ? nil : slot, shift: reorder.shift / MapOperationMetric.demoScale,
+                                                  fraction: fraction, in: shown, previous: previous)
     }
 
-    /// Shows where `intent` lands: a line above (before) or below (after)
-    /// its target, or the target's ring and the dragged row's corner line (a branch).
-    private func mark(_ intent: MapOperationAssignments.DropIntent?, dragging index: Int) {
-        let target = intent.flatMap { intent in rows.first { $0.id == intent.target } }
-        showMarks(target.map { ($0.plate.layer.frame, intent!.mode) }, dragged: rows[index].plate.layer.frame.origin)
-    }
-
-    private func showMarks(_ target: (frame: CGRect, mode: MapOperationAssignments.MoveMode)?, dragged: CGPoint = .zero) {
-        let line = MapOperationMetric.Drag.markLine * MapOperationMetric.demoScale
+    /// The other rows make room where `intent` lands, worked out by the
+    /// model's own move (a drop after a row with a branch line opens the gap
+    /// below that line): each glides to its slot, the corner lines follow,
+    /// the ring stands on a row the dragged one would join as a branch, and
+    /// the lifted row shows the corner line while it would land as a branch.
+    /// Without a drop the rows go back to their places.
+    private func showDrop(_ intent: MapOperationAssignments.DropIntent?, dragging id: UUID) {
+        var preview = shown
+        if let intent { _ = MapOperationAssignments.move(id, relativeTo: intent.target, mode: intent.mode, in: &preview) }
+        let target = intent?.mode == .branch ? intent.flatMap { intent in rows.first { $0.id == intent.target } } : nil
+        let slot = preview.firstIndex { $0.id == id }
+        let branch = slot.map { preview[$0].under != nil } ?? false
         HUDMotion.perform {
-            dropLine.isHidden = target == nil || target?.mode == .branch
-            dropRing.isHidden = target?.mode != .branch
-            dropCorner.isHidden = target?.mode != .branch
-            guard let target else { return }
-            switch target.mode {
-            case .before: dropLine.frame = CGRect(x: target.frame.minX, y: target.frame.minY - line, width: target.frame.width, height: line)
-            case .after: dropLine.frame = CGRect(x: target.frame.minX, y: target.frame.maxY, width: target.frame.width, height: line)
-            case .branch:
-                dropRing.frame = target.frame
-                dropCorner.position = dragged
+            for (index, operation) in preview.enumerated() where operation.id != id {
+                guard let row = rows.first(where: { $0.id == operation.id }) else { continue }
+                let origin = slotFrame(index, branch: row.branch).origin
+                if row.plate.layer.frame.origin != origin { HUDMotion.glide(row.plate.layer, to: origin, env: env) }
+            }
+            corners.path = cornersPath(preview)
+            landingSlot = intent == nil ? nil : slot.map { slotFrame($0, branch: branch) }
+            dropCorner.isHidden = !branch
+            if let target, let goal = preview.firstIndex(where: { $0.id == target.id }) {
+                let frame = slotFrame(goal, branch: target.branch), ringed = target.plate.layer.presentation() ?? target.plate.layer
+                let shown = CGPoint(x: ringed.position.x + ringed.bounds.width * (0.5 - ringed.anchorPoint.x),
+                                    y: ringed.position.y + ringed.bounds.height * (0.5 - ringed.anchorPoint.y))
+                let wasHidden = dropRing.isHidden
+                dropRing.isHidden = false
+                dropRing.bounds = CGRect(origin: .zero, size: frame.size)
+                // With the row it rings, from where that row shows.
+                HUDMotion.animate(dropRing, "position", to: NSValue(point: CGPoint(x: frame.midX, y: frame.midY)), duration: HUDDuration.listSlide,
+                                  timing: HUDEasing.listSlide, env: env, shown: wasHidden ? NSValue(point: shown) : nil)
+            } else {
+                dropRing.isHidden = true
             }
         }
+    }
+
+    private func hideMarks() {
+        landingSlot = nil
+        HUDMotion.perform { dropRing.isHidden = true; dropCorner.isHidden = true }
+    }
+
+    /// Every row back at once in the shown order (a drag cut short or the model changed under it).
+    private func snapBack(_ reorder: HUDListReorder<UUID>) {
+        reorder.cancel(restoring: rows.map(\.id), layers: plateLayer)
+        for row in rows { row.plate.layer.removeAnimation(forKey: "hud.position") }
+        layOut(shown)
     }
 
     /// A lifted row goes back at once and nothing is saved (the model
@@ -1348,9 +1388,9 @@ private final class OperationList {
     @discardableResult func cancelDrag() -> Bool {
         guard let current = drag else { return false }
         drag = nil
-        showMarks(nil)
+        hideMarks()
         if let row = rows.first(where: { $0.id == current.id }) { settle(row, tone: current.tone) }
-        current.reorder.cancel(restoring: rows.map(\.id), layers: plateLayer)
+        snapBack(current.reorder)
         return true
     }
 

@@ -93,21 +93,33 @@ struct TerraEmblems {
 /// with the emblem's box, the picture cropped to what they cover. Painted on
 /// the maps' paint worker with the pins' plates (`TerraSurface` starts the job).
 enum TerraLabelEmblem {
-    /// What a picture shows: the emblem, its box's side (box px) and the
-    /// backing scale; `dark` inverts it (the demo's `filter:invert(1)` on the
-    /// country view's light well): the emblem black over a white silhouette.
+    /// What a picture shows: the emblem, its box's side (box px), the
+    /// backing scale and its ink.
     struct Look: Hashable {
         let id: String
         let side: CGFloat
         let scale: CGFloat
-        let dark: Bool
+        let ink: Ink
+    }
+
+    /// The emblem white over its black silhouette; `dark` inverted (the
+    /// demo's `filter:invert(1)` on the country view's light well), black
+    /// over a white silhouette; `locked` a locked sector's label, in
+    /// `MapOperationPalette.lockedLabelInk` over the black silhouette.
+    enum Ink: Hashable {
+        case white, dark, locked
     }
 
     /// The silhouette's and the emblem's frames in the emblem's box (box px), each the whole frame square, with their colours.
     private static func layers(_ look: Look) -> [(frame: CGRect, colour: CGColor)] {
         typealias L = MapOperationMetric.Label
         let art = L.emblemArt
-        let (shadow, emblem) = look.dark ? (HUDColor.white(1), HUDColor.black(1)) : (HUDColor.black(1), HUDColor.white(1))
+        let (shadow, emblem): (CGColor, CGColor)
+        switch look.ink {
+        case .white: (shadow, emblem) = (HUDColor.black(1), HUDColor.white(1))
+        case .dark: (shadow, emblem) = (HUDColor.white(1), HUDColor.black(1))
+        case .locked: (shadow, emblem) = (HUDColor.black(1), MapOperationPalette.lockedLabelInk)
+        }
         return [(L.emblemShadow, shadow), (art.origin, emblem)].map { origin, colour in
             (CGRect(x: origin.x * look.side, y: origin.y * look.side, width: art.width * look.side, height: art.height * look.side), colour)
         }

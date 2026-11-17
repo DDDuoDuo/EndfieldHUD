@@ -9,11 +9,14 @@ import QuartzCore
 /// under the header (behind a subtle scrim) and under the source shell's
 /// bottom plates (the host cuts their contours out of it). Presses, the wheel
 /// and pinch count inside v1.2.0's round map, a circle concentric with the
-/// disc at the shell's inner rim. The zoom column, the centre placement
-/// button, the zoom readout and the coordinates box of the selected pin sit
-/// where v1.2.0 had its controls; the pins are v1.2.0's yellow, green and
-/// player markers. The map names no countries; the painter still highlights
-/// the one under the centre. Geography, pins and camera live in WorldMapSurface.
+/// disc at the shell's inner rim. The zoom readout sits where v1.2.0 had it
+/// and the zoom column on the right of the circle (D51); the pins are
+/// v1.2.0's yellow, green and player markers. The map names no countries;
+/// the painter still highlights the one under the centre. Geography, pins
+/// and camera live in WorldMapSurface. Earth's pins are clocks (DESIGN §2):
+/// `EarthClockController` keeps the clock column, the meeting window, the
+/// LOCATION block, the pins' plates and day and night; a pin comes only from
+/// ADD CLOCK and goes only with its clock, so right-click and Delete do nothing on Earth.
 ///
 /// Terra is `TerraSurface`, the tilted continent with its sectors: the first
 /// open (and every new cycle) asks for a free starting sector, later sectors
@@ -34,11 +37,23 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// Why the map archive could not be opened; shown once as a notice.
     private let message: String?
     private var messageShown = false
-    private var zoomIn: HUDIconButton?, zoomOut: HUDIconButton?, placePin: HUDIconButton?
+    private var zoomIn: HUDIconButton?, zoomOut: HUDIconButton?
     /// Buttons and plates drawn on the map: presses there are not map presses.
     private var chrome: [CALayer] = []
     private var readout: (plate: CALayer, text: HUDTextLayer)?
-    private var coordinates: (plate: CALayer, lines: [HUDTextLayer])?
+    /// Earth's clocks (built with the Earth page; their timer runs only while Earth shows and is active).
+    private(set) lazy var earth: EarthClockController = {
+        let made = EarthClockController(canvas: self, surface: surface, storeAvailable: storeAvailable, notice: message, time: earthTime)
+        earthIfMade = made
+        made.onCountChanged = { [weak self] in
+            guard let self, self.shownMode == .earth, !self.isTransitioning else { return }
+            self.header.setCounter(self.counterText)
+        }
+        return made
+    }()
+    private let earthTime: EarthClockController.Time
+    /// `earth` once the Earth page made it: a Terra-only session makes no clocks (no formatter, no zone observer).
+    private var earthIfMade: EarthClockController?
     private var readoutWidths: [Int: CGFloat] = [:]
     private var gestureHeld = false
     private var gestureDeadline: TimeInterval = 0
@@ -175,14 +190,13 @@ final class WorldMapCanvas: HUDDesignCanvas {
     static let buttonZoomStep: Double = 1.5
     static let keyPanStep: CGFloat = 40
     private static var readoutStyle: HUDTextStyle { HUDTextStyle(size: 11, weight: .bold, color: HUDColor.yellow, tabular: true) }
-    private static let coordinateStyle = HUDTextStyle(size: 11, weight: .bold, color: HUDColor.onDarkTag, lineHeight: 1.5, tabular: true)
 
     init(context: HUDDesignContext, store: WorldMapStore?, error: String? = nil, terrain: WorldMapTerrain? = nil,
-         countries: WorldMapCountries? = nil, loadsTerrain: Bool = true, operations: MapOperationController,
+         countries: WorldMapCountries? = nil, cities: EarthCities? = nil, loadsTerrain: Bool = true, operations: MapOperationController,
          workMode: WorkModeController, archiver: MapOperationArchiving,
-         terraData: TerraSurfaceData? = nil, terraRelief: CGImage? = nil) {
-        storeAvailable = store != nil; message = error
-        surface = WorldMapSurface(store: store, terrain: terrain, countries: countries, loadsTerrain: loadsTerrain,
+         terraData: TerraSurfaceData? = nil, terraRelief: CGImage? = nil, earthTime: EarthClockController.Time = .live) {
+        storeAvailable = store != nil; message = error; self.earthTime = earthTime
+        surface = WorldMapSurface(store: store, terrain: terrain, countries: countries, cities: cities, loadsTerrain: loadsTerrain,
                                   accent: HUDColor.yellow, reduceMotion: { [env = context.env] in env.reducesMotion },
                                   ambient: { HUDRuntimeAppearance.ambientEnabled })
         terra = TerraSurface(env: context.env, accent: HUDColor.yellow, data: terraData, relief: terraRelief, loadsData: loadsTerrain,
@@ -198,6 +212,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         surface.onError = { [weak self] text in self?.toast(icon: .warn, "Notice", "提示", detail: text) }
         surface.onRecenter = { [weak self] in self?.onRecenter?() }
         surface.onPinStyleChanged = { [weak self] style in self?.onPinStyleChanged?(style) }
+        surface.onCities = { [weak self] _ in self?.citiesArrived() }
         terra.onError = { [weak self] text in self?.toast(icon: .warn, "Notice", "提示", detail: text) }
         terra.onData = { [weak self] data in self?.terraDataArrived(data) }
         terra.onHover = { [weak self] sector in self?.terraHoverChanged(sector) }
@@ -229,7 +244,6 @@ final class WorldMapCanvas: HUDDesignCanvas {
     var layer: CALayer { root }
     var pins: [MapPin] { surface.pins }
     var viewport: WorldMapViewport { surface.camera }
-    var showsPinCoordinates: Bool { surface.selectedPin != nil }
     var isRasterSettledForVerification: Bool {
         shownMode == .earth ? surface.isRasterSettledForVerification : terra.isRasterSettledForVerification
     }
@@ -272,7 +286,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// through to the map.
     private func onTerrain(_ point: CGPoint) -> Bool {
         Self.onMap(point) && !chrome.contains { !$0.isHidden && $0.frame.contains(point) }
-            && column?.covers(point) != true && location?.covers(point) != true
+            && column?.covers(point) != true && location?.covers(point) != true && (shownMode != .earth || !earth.covers(point))
             && !(panel != nil && MapOperationPanel.covers(point)) && focusBar?.covers(point) != true
     }
 
@@ -295,6 +309,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         operations.retryPendingSaves()
         if shownMode == .earth {
             surface.activate()
+            if builtMode == .earth { earth.setActive(true) }
             cameraChanged(animated: false)
         } else { terra.activate() }
         // The session may have started, paused or ended while another module showed.
@@ -313,6 +328,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     override func didDeactivate() {
         setFocusViewing(false)
         releaseGesture(commit: false)
+        // The clocks stop before the leaving picture is kept, so nothing writes into it.
+        earthIfMade?.setActive(false)
         surface.deactivate()
         terra.deactivate()
         // A module that is left, and the closing HUD, come back at the top
@@ -335,6 +352,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         // Each one is ended, so the results are read without short-circuiting.
         let ended = [releaseGesture(commit: false), surface.cancelDrag(), terra.cancelDrag()]
         listWheelDeadline = 0
+        earthIfMade?.suspendInput()
         if ended.contains(true) { cameraUnsettled = true }
         super.suspendInput()
     }
@@ -419,11 +437,13 @@ final class WorldMapCanvas: HUDDesignCanvas {
     // MARK: Page
 
     override func buildPage(_ page: HUDDesignPage) {
-        // Both maps stay dark in either Theme (D23): the header's text keeps the dark Theme's colours.
+        // Both maps stay dark in either Theme (D23): the header's text and the
+        // TERRA / EARTH switch keep the dark Theme's colours (D64).
         header.staysOnDark = true
         let modeSwitch = HUDSegmentedControl(id: "map.mode", label: L10n.text("Map", "地图"),
                                              options: [L10n.text("TERRA", "泰拉"), L10n.text("EARTH", "地球")],
-                                             selectedIndex: shownMode == .terra ? 0 : 1, width: MapOperationMetric.modeSwitchWidth, env: env)
+                                             selectedIndex: shownMode == .terra ? 0 : 1, width: MapOperationMetric.modeSwitchWidth,
+                                             staysOnDark: true, env: env)
         modeSwitch.onChange = { [weak self] index in self?.switchMode(to: index == 0 ? .terra : .earth) }
         // The header holds the group; its segments take the presses.
         page.add(modeSwitch.segments)
@@ -432,24 +452,15 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     private func buildEarth(_ page: HUDDesignPage, modeSwitch: HUDSegmentedControl) {
-        header.configure(crumbs: ["MAP"], code: "MOD-13", title: HUDModuleTitle("Map", "地图"), counter: counterText, showsBack: false,
-                         actions: [modeSwitch])
         let well = HUDLayer.plain("map.well")
-        let crosshair = HUDEmptyState.crosshair()
         let plate = HUDLayer.plain("map.zoom.plate"), text = HUDTextLayer(style: Self.readoutStyle, alignment: .center)
         text.language = HUDTextLanguage.tag()
-        let coordinatePlate = HUDLayer.plain("map.coordinates")
-        let lines = (0..<3).map { HUDTextLayer(style: $0 == 0 ? Self.coordinateStyle.colored(HUDColor.yellow) : Self.coordinateStyle) }
         HUDMotion.perform {
             well.frame = CGRect(origin: .zero, size: HUDMetric.box)
             // v1.2.0's dark well; it fades out with the map (the disc's mask).
             surface.layer.backgroundColor = Self.well
-            crosshair.position = Self.mapCenter
             plate.backgroundColor = HUDColor.counterBackground; plate.addSublayer(text)
-            coordinatePlate.backgroundColor = HUDColor.rgb(0x121212, 0.92)
-            coordinatePlate.borderWidth = 1; coordinatePlate.borderColor = HUDColor.rgb(0x444444)
-            lines.forEach(coordinatePlate.addSublayer)
-            [terraHost, earthHost, crosshair, plate, coordinatePlate].forEach(well.addSublayer)
+            [terraHost, earthHost, plate].forEach(well.addSublayer)
             page.layer.addSublayer(well)
         }
         // The header is drawn over the map's top: a dark veil keeps it legible on light terrain.
@@ -457,37 +468,43 @@ final class WorldMapCanvas: HUDDesignCanvas {
         surface.setContentsScale(env.renderScale)
         surface.setAccent(HUDColor.yellow)
         readout = (plate, text)
-        coordinates = (coordinatePlate, lines)
-        // v1.2.0's controls inside the circle, as redesign buttons at its
-        // centres: the zoom column on the left (the spec's 4 px gap), the
-        // centre placement on the right.
-        let column = Self.v1(37, 223), pitch: CGFloat = 34
+        // The zoom column inside the circle on its right (D51), with v1.2.0's
+        // pitch: the clock column stands where v1.2.0 had it.
+        let anchor = MapOperationMetric.Earth.zoomColumn, column = Self.v1(anchor.x, anchor.y), pitch: CGFloat = 34
         let buttons: [(String, String, HUDIcon, CGPoint, () -> Void)] = [
             ("map.zoomIn", L10n.text("Zoom in", "放大"), .plus, CGPoint(x: column.x, y: column.y - pitch),
              { [weak self] in self?.zoomStep(Self.buttonZoomStep) }),
             ("map.zoomOut", L10n.text("Zoom out", "缩小"), .minus, column, { [weak self] in self?.zoomStep(1 / Self.buttonZoomStep) }),
-            ("map.reset", L10n.text("Reset view", "重置视图"), .reset, CGPoint(x: column.x, y: column.y + pitch), { [weak self] in self?.resetView() }),
-            ("map.addPin", L10n.text("Place pin at map center", "在地图中心放置标记"), .rec, Self.v1(403, 218), { [weak self] in self?.addCenterPin() })
+            ("map.reset", L10n.text("Reset view", "重置视图"), .reset, CGPoint(x: column.x, y: column.y + pitch), { [weak self] in self?.resetView() })
         ]
         let controls = buttons.map { item -> HUDIconButton in
-            let button = HUDIconButton(id: item.0, label: item.1, icon: item.2, round: item.0 == "map.addPin", env: env)
+            let button = HUDIconButton(id: item.0, label: item.1, icon: item.2, env: env)
             button.onActivate = item.4
             HUDMotion.perform { button.layer.position = item.3; well.addSublayer(button.layer) }
             page.add(button)
             return button
         }
-        zoomIn = controls[0]; zoomOut = controls[1]; placePin = controls[3]
-        placePin?.isEnabled = canPlacePin
-        chrome = controls.map(\.layer) + [plate, coordinatePlate]
+        zoomIn = controls[0]; zoomOut = controls[1]
+        chrome = controls.map(\.layer) + [plate]
         pointsButton = nil; newButton = nil
         self.column = nil; location = nil
+        // The clocks first: an empty list gets this computer's clock, which the header counts.
+        earth.build(on: page, well: well)
+        header.configure(crumbs: ["MAP", L10n.text("EARTH", "地球")], code: "MOD-13", title: HUDModuleTitle("Map", "地图"), counter: counterText, showsBack: false,
+                         actions: [modeSwitch])
         // The focus bar is Terra content: Earth shows the header.
         focusBar = nil; shownFocus = nil; pickBanner = nil
         setFocusViewing(false)
         setHeaderConcealed(false, duration: 0)
         page.stagger(well)
-        updateCoordinates()
         cameraChanged(animated: false)
+        if isActive { earth.setActive(true) }
+    }
+
+    /// Earth's city data landed: a shown Earth page builds again with its clocks (once).
+    private func citiesArrived() {
+        guard builtMode == .earth, !isTransitioning else { return }
+        rerender()
     }
 
     /// Terra: the map, the pick banner while a sector is picked, and the
@@ -523,7 +540,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         terra.setWell(Self.well)
         terra.setContentsScale(env.renderScale)
         terra.setAccent(HUDColor.yellow)
-        readout = nil; coordinates = nil; zoomIn = nil; zoomOut = nil; placePin = nil
+        readout = nil; zoomIn = nil; zoomOut = nil
         chrome = []
         pickBanner = nil; pickBannerConcealed = false
         let banner = pick.map { buildPickBanner($0, page: page, well: well) }
@@ -541,20 +558,14 @@ final class WorldMapCanvas: HUDDesignCanvas {
         applyFocusChrome(animated: false, on: page)
         // Terra's relief is bright: its veil follows the demo's horizon, longer and denser than Earth's.
         let metric = MapOperationMetric.self
-        let headerBottom = HUDMetric.headerHeight - Self.mapFrame.minY
-        headerCovers = []
-        if let scrim = WorldMapSurface.headerScrim(bottom: headerBottom,
+        if let scrim = WorldMapSurface.headerScrim(bottom: HUDMetric.headerHeight - Self.mapFrame.minY,
                                                    feather: metric.headerVeilFeather * metric.demoScale, alpha: metric.headerVeilAlpha,
                                                    shoulder: (metric.headerVeilShoulderRise * metric.demoScale, metric.headerVeilShoulderAlpha)) {
-            // The names the header band, the banner and the focus bar cover fade out (map px).
-            let header = CGRect(x: scrim.frame.minX, y: 0, width: scrim.frame.width, height: headerBottom)
-            headerCovers = [header] + (banner.map { [$0.frame.offsetBy(dx: -Self.mapFrame.minX, dy: -Self.mapFrame.minY)] } ?? [])
-            terra.setHeaderScrim(scrim.image, frame: scrim.frame, covering: nameCovers)
+            terra.setHeaderScrim(scrim.image, frame: scrim.frame)
         }
         builtTerraPage = terraPageState
         refreshTerraModel()
         refreshLocation(animated: false)
-        updateNameCovers()
         preparePanels()
         prepareResultBadges()
     }
@@ -612,6 +623,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         location?.setConcealed(concealed, animated: false)
         if concealed { column?.showLater(selected: openAssignment) } else { showList(progress) }
         location?.setCountryView(openCountry != nil)
+        column?.setCountryView(openCountry != nil)
         builtTerraPage = terraPageState
         refreshLocation(animated: false)
         refreshRouter()
@@ -633,32 +645,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private func makeLocation(on page: HUDDesignPage, _ progress: MapOperationProgress) -> MapOperationLocation {
         let block = MapOperationLocation(page: page, env: env, countryView: openCountry != nil, showsSwitch: progress.heldMask.nonzeroBitCount >= 2)
         block.onSwitch = { [weak self] in self?.quickSwitch(1) }
-        block.onCoverChanged = { [weak self] in self?.updateNameCovers() }
         return block
-    }
-
-    /// The header band and a pick banner (map px) the Terra page was built
-    /// with: the names under them fade out (`TerraSurface.setHeaderScrim`).
-    private var headerCovers: [CGRect] = []
-
-    /// The header's covers and, while it shows, the focus bar's plate (map
-    /// px): it stands in the header's place and reaches lower, so the names
-    /// under it fade out as under the header instead of being cut by its edge.
-    private var nameCovers: [CGRect] {
-        guard let bar = focusBar, !bar.isConcealed else { return headerCovers }
-        return headerCovers + [MapOperationFocusBar.frame.offsetBy(dx: -Self.mapFrame.minX, dy: -Self.mapFrame.minY)]
-    }
-
-    /// The LOCATION block and the empty list's line have no backing: the
-    /// map's names under the boxes they show, padded by `coverMargin`, fade
-    /// out (map px, `TerraSurface.setCoverBoxes`; unchanged boxes change
-    /// nothing). Not during a swap: the next page's build sets them.
-    private func updateNameCovers() {
-        guard !isTransitioning else { return }
-        let origin = Self.mapFrame.origin, margin = -MapOperationMetric.coverMargin * MapOperationMetric.demoScale
-        terra.setCoverBoxes([column?.coverBox, location?.coverBox].compactMap {
-            $0?.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: margin, dy: margin)
-        })
     }
 
     /// The assignment list (the open country's assignments in a country
@@ -667,14 +654,15 @@ final class WorldMapCanvas: HUDDesignCanvas {
         // One window per tab: a level change keeps it and starts it at the top (`showLevel`).
         let made = MapOperationListColumn(page: page, env: env, cards: listCards(progress, today: HUDCalendarDay(Date())), tab: listTab, tabFrom: listTabFrom, folded: listFolded,
                                           scrollID: "map.list:\(listTab.rawValue)", selected: openAssignment,
-                                          redacted: context.recordingMode, emblem: { [weak self] in self?.terra.smallEmblem($0, dark: false) })
+                                          redacted: context.recordingMode, editable: canEdit, countryView: openCountry != nil,
+                                          emblem: { [weak self] in self?.terra.smallEmblem($0, dark: false) })
         listTabFrom = nil
         made.onOpen = { [weak self] id in self?.openAssignmentFromList(id) }
+        made.onDelete = { [weak self] id in self?.askDelete(.assignment(id), fromList: true) }
         made.onHover = { [weak self] sector in self?.listHoverChanged(sector) }
         made.onFold = { [weak self] in self?.toggleList() }
         made.onTab = { [weak self] tab in self?.switchListTab(to: tab) }
         made.onControlsChanged = { [weak self] in self?.refreshRouter() }
-        made.onCoverChanged = { [weak self] in self?.updateNameCovers() }
         let block = makeLocation(on: page, progress)
         HUDMotion.perform { well.addSublayer(made.layer); well.addSublayer(block.layer) }
         column = made; location = block
@@ -758,7 +746,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         guard let progress = operations.progress, progress.heldMask != 0 else { return nil }
         let points = HUDFormat.pad2(progress.state.progress.surveyPoints)
         let all = progress.heldMask == progress.map.allSectorsMask
-        let ready = all ? progress.canStartNewCycle && !operations.isReadOnly && !operations.isArchiving
+        let ready = all ? progress.canStartNewCycle && canEdit
             : currentPick == nil && progress.map.sectors.contains { progress.canUnlock($0.id) } && !operations.isReadOnly
         let title = all ? L10n.text("TERRA SURVEYED / NEW CYCLE", "泰拉已全部勘测 / 新周期")
             : (ready ? L10n.text("NEW SECTOR AVAILABLE", "可解锁新区域") : L10n.text("SURVEY", "勘测点")) + "  " + points
@@ -788,7 +776,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// Terra's counter names the cycle at once (the saved state outlives the
     /// map); the held and total sectors follow when the map is attached.
     private var counterText: String {
-        if shownMode == .earth { return HUDFormat.pad2(surface.pins.count) + " " + L10n.text("PINS", "标记") }
+        if shownMode == .earth { return HUDFormat.pad2(earth.clockCount) + " " + L10n.text("CLOCKS", "时钟") }
         let cycle = L10n.text("CYCLE", "周期") + " " + HUDFormat.pad2(operations.state.progress.cycle)
         guard let progress = operations.progress else { return cycle }
         return cycle + "  " + HUDFormat.pad2(progress.heldMask.nonzeroBitCount) + "/" + HUDFormat.pad2(progress.map.sectors.count)
@@ -809,7 +797,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         // The header and the page enter now, not after Terra's intro, whose
         // frame holds on the leaving map until the wipe hides it.
         let releasesEntrance = shownMode == .terra && terra.introHoldsEntrance
-        if shownMode == .earth { surface.deactivate() } else { terra.deactivate() }
+        // Earth's clocks stop at the switch (their night and plates go when the wipe ends).
+        if shownMode == .earth { earth.setActive(false); surface.deactivate() } else { terra.deactivate() }
         if releasesEntrance { super.playEntrance(from: .zero, delay: 0) }
         // The country view and the panel close at once (the map they were on is leaving).
         if clearLevels() { refreshTerraModel() }
@@ -834,11 +823,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     /// The map behind the other one is hidden (unless a later switch showed
     /// it again). Terra lets go of its relief, outlines and blocks
-    /// (FEASIBILITY 2.8); Earth keeps its image as today until Phase 6.
+    /// (FEASIBILITY 2.8); Earth keeps its raster image, so a switch back
+    /// shows the map at once (D56), and lets go of its night and plates.
     private func hideMap(_ mode: MapOperationMode) {
         guard mode != shownMode else { return }
         HUDMotion.perform { host(of: mode).isHidden = true; host(of: mode).zPosition = 0 }
-        if mode == .terra { terra.releaseImages() }
+        if mode == .terra { terra.releaseImages() } else { earth.leave() }
     }
 
     /// The diagnostic HUD runs v1.2.0's Earth checks (`MapInteractionHUDVerification`).
@@ -851,7 +841,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     /// The pick on screen: the free start while nothing is held, or the unlock pick.
     private var currentPick: TerraSurface.Pick? {
-        guard let progress = operations.progress, !operations.isReadOnly, !operations.isArchiving else { return nil }
+        guard let progress = operations.progress, canEdit else { return nil }
         if progress.heldMask == 0 { return .start }
         return unlockPicking ? .unlock : nil
     }
@@ -919,6 +909,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         let today = HUDCalendarDay(Date())
         updatePointsButton()
         newButton?.isEnabled = canCreateAssignment
+        column?.setEditable(canEdit)
         // A list or block a panel hides catches up when it closes (`closeShownPanel`).
         if let column, !column.isConcealed, let progress = operations.progress, progress.state.assignments != listSource {
             if listDimmed { updateListLater() } else { column.update(listCards(progress, today: today)) }
@@ -959,10 +950,13 @@ final class WorldMapCanvas: HUDDesignCanvas {
         HUDMotion.perform { button.layer.frame.origin = CGPoint(x: frame.maxX - button.layer.bounds.width, y: frame.minY) }
     }
 
+    /// The store takes edits (not read-only, Archive not saving a cycle).
+    private var canEdit: Bool { !operations.isReadOnly && !operations.isArchiving }
+
     /// NEW: below the cap, a sector held, the store taking edits.
     private var canCreateAssignment: Bool {
         guard let progress = operations.progress else { return false }
-        return progress.canAddAssignment && progress.heldMask != 0 && !operations.isReadOnly && !operations.isArchiving
+        return progress.canAddAssignment && progress.heldMask != 0 && canEdit
     }
 
     /// The file read after the canvas was made names the other map: it is
@@ -970,7 +964,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// intro still holding the header and the page back lets them in now.
     private func adoptMode(_ mode: MapOperationMode) {
         skipIntro()
-        if isActive { if shownMode == .earth { surface.deactivate() } else { terra.deactivate() } }
+        if isActive { if shownMode == .earth { earth.setActive(false); surface.deactivate() } else { terra.deactivate() } }
         if clearLevels() { refreshTerraModel() }
         removeShownPanel()
         shownMode = mode
@@ -1001,7 +995,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         model.assignment = openAssignment
         model.cycle = progress.state.progress.cycle
         // Pins and tags hold still during a focus session (D29); a press still opens them.
-        model.editable = !operations.isReadOnly && !operations.isArchiving && focus.session == nil
+        model.editable = canEdit && focus.session == nil
         model.selectedTag = selectedTag
         if let country = openCountry {
             // In place, as the dots below: no assignment is copied.
@@ -1169,7 +1163,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// follow Theme, so their emblem is the dark one on the light Theme.
     private func panelContext(_ progress: MapOperationProgress) -> MapOperationPanel.Context {
         MapOperationPanel.Context(progress: progress, today: HUDCalendarDay(Date()), zone: .current,
-                                  editable: !operations.isReadOnly && !operations.isArchiving, redacted: context.recordingMode,
+                                  editable: canEdit, redacted: context.recordingMode,
                                   emblem: { [weak self] in self?.terra.smallEmblem($0, dark: HUDColor.isLight) }, codes: terra.data?.codes,
                                   focused: focus.session?.id)
     }
@@ -1382,9 +1376,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
         }
     }
 
-    /// DELETE asks first (the assignment's question shows its emblem); a
-    /// confirm that lands after the target is gone does nothing.
-    private func askDelete(_ content: MapOperationPanel.Content) {
+    /// DELETE, or a card's × (`fromList`), asks first (the assignment's
+    /// question shows its emblem); a confirm that lands after the target is
+    /// gone, or once a panel opened or closed meanwhile, does nothing.
+    private func askDelete(_ content: MapOperationPanel.Content, fromList: Bool = false) {
         guard let id = content.assignment, let assignment = operations.state.assignments.first(where: { $0.id == id }) else { return }
         let request: HUDConfirmRequest
         if case .operation = content {
@@ -1397,11 +1392,11 @@ final class WorldMapCanvas: HUDDesignCanvas {
                                                            "其中的作战与检查项将被移除，已获得的勘测点保留"),
                                         confirmTitle: L10n.text("Delete", "删除"), danger: true, image: terra.smallEmblem(assignment.sector, dark: HUDColor.isLight))
         }
-        confirm(request) { [weak self] in self?.delete(content, code: assignment.code) }
+        confirm(request) { [weak self] in self?.delete(content, code: assignment.code, fromList: fromList) }
     }
 
-    private func delete(_ content: MapOperationPanel.Content, code: String) {
-        guard !isTransitioning, panelContent == content, let id = content.assignment else { return }
+    private func delete(_ content: MapOperationPanel.Content, code: String, fromList: Bool) {
+        guard !isTransitioning, panelContent == (fromList ? nil : content), canEdit, let id = content.assignment else { return }
         if case .operation(let operationID, _) = content {
             // The assignment's panel shows first, so the edit relabels its rows in
             // place (the demo's `deleteOp`); the last operation takes the assignment, and the panel, with it.
@@ -1654,8 +1649,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     /// A click on the Terra map: a pickable sector asks to start or unlock
     /// there; a held sector opens its country view. A press on a shown
-    /// assignment dot does nothing in the world view, as in the demo, and
-    /// the country view takes no sector clicks (a pin opens its assignment).
+    /// assignment dot on the wider map counts as a press on its sector (it
+    /// enters the country view, not the assignment), and the country view
+    /// takes no sector clicks (a pin opens its assignment).
     private func terraClick(at point: CGPoint) {
         if openCountry != nil {
             // A store that takes no edits, or a focus session, holds no mark:
@@ -1667,7 +1663,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
             }
             return
         }
-        guard terra.shownDot(at: point) == nil, let sector = terra.sector(at: point) else { return }
+        guard let sector = terra.shownDot(at: point)?.sector ?? terra.sector(at: point) else { return }
         activateSector(sector)
     }
 
@@ -1833,9 +1829,6 @@ final class WorldMapCanvas: HUDDesignCanvas {
         // Last: turning, it refreshes the router with the controls above as they now are.
         setHeaderConcealed(running, duration: animated ? MapOperationDuration.listFade : 0)
         setFocusViewing(isActive && focusBar.map { !$0.isConcealed } == true && focus.snapshot.phase == .running)
-        // The bar came, went or hid under a panel: the names under it follow
-        // (unchanged covers change none). A page being built sets them itself.
-        if !isTransitioning, !buildingTerra, builtMode == .terra { terra.setCovers(nameCovers) }
     }
 
     private func setFocusViewing(_ viewing: Bool) {
@@ -1879,7 +1872,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         }
         // Off where the check would change nothing: an assignment waiting for a new cycle's start, a locked or cleared operation.
         let status = MapOperationAssignments.status(operation, in: found.assignment, today: HUDCalendarDay(Date()))
-        look.canStep = operations.isLoaded && !operations.isReadOnly && !operations.isArchiving
+        look.canStep = operations.isLoaded && canEdit
             && operations.progress?.canEdit(operation.id, in: found.assignment.id) == true && status.isOpen
         return look
     }
@@ -1940,7 +1933,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// NEW CYCLE asks first (the demo's texts), then hands the cleared
     /// assignments to Archive; the controls wait meanwhile (`isArchiving`).
     private func askNewCycle() {
-        guard !isTransitioning, operations.progress?.canStartNewCycle == true, !operations.isReadOnly, !operations.isArchiving else { return }
+        guard !isTransitioning, operations.progress?.canStartNewCycle == true, canEdit else { return }
         let request = HUDConfirmRequest(id: "map.newCycle", title: L10n.text("Start a new cycle?", "开始新周期？"),
                                         message: L10n.text("Cleared assignments go to Archive, the rest to your new start. Points and sectors reset and the start is free",
                                                            "已完成的委托存入档案库，其余移至新起点。勘测点与区域重置，新起点免费"),
@@ -1988,38 +1981,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
         }
     }
 
-    private var canPlacePin: Bool { storeAvailable && surface.pins.count < WorldMapStore.maximumPinCount }
-
     private func pinsChanged() {
-        placePin?.isEnabled = canPlacePin
-        if shownMode == .earth { header.setCounter(counterText) }
-        updateCoordinates()
+        if shownMode == .earth, !isTransitioning { header.setCounter(counterText) }
         context.onInputStateChange?()
-    }
-
-    private func updateCoordinates() {
-        guard let coordinates else { return }
-        let pins = surface.pins
-        guard let index = pins.firstIndex(where: { $0.id == surface.selectedPinID }) else {
-            HUDMotion.perform { coordinates.plate.isHidden = true }; return
-        }
-        let pin = pins[index]
-        let latitude = 90 - pin.y * 180, longitude = WorldMapStore.wrappedX(pin.x) * 360 - 180
-        let texts = [L10n.text("PIN", "标记") + " " + HUDFormat.pad2(index + 1),
-                     String(format: "%@ %.2f", latitude < 0 ? "S" : "N", abs(latitude)),
-                     String(format: "%@ %.2f", longitude < 0 ? "W" : "E", abs(longitude))]
-        HUDMotion.perform {
-            zip(coordinates.lines, texts).forEach { $0.text = $1 }
-            let width = ceil(coordinates.lines.map(\.preferredWidth).max() ?? 0)
-            let size = CGSize(width: width + 20, height: 3 * 16.5 + 12)
-            // Where v1.2.0 showed the selected pin's coordinates: centred above the bottom plates.
-            coordinates.plate.frame = CGRect(x: Self.mapCenter.x - size.width / 2, y: Self.v1(0, 301).y, width: size.width, height: size.height)
-            for (row, line) in coordinates.lines.enumerated() {
-                line.lineFrame = CGRect(x: 10, y: 6 + CGFloat(row) * 16.5, width: width + 1, height: 16.5)
-            }
-            coordinates.plate.isHidden = false
-        }
-        env.applyScale(to: coordinates.plate)
     }
 
     // MARK: Actions
@@ -2038,20 +2002,6 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private func resetView() {
         releaseGesture(commit: false)
         surface.reset()
-    }
-
-    private func deletePin(_ id: UUID) {
-        guard surface.removePin(id: id) else { return }
-        toast(icon: .trash, "PIN DELETED", "标记已删除")
-    }
-
-    private func addCenterPin() { if canPlacePin { addPin(at: WorldMapSurface.center) } }
-
-    private func addPin(at point: CGPoint) {
-        guard storeAvailable else {
-            toast(icon: .warn, "Notice", "提示", detail: message ?? L10n.text("Map", "地图")); return
-        }
-        surface.addPin(at: point)
     }
 
     private func local(_ point: CGPoint) -> CGPoint {
@@ -2135,12 +2085,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
         context.onInputStateChange?()
     }
 
+    /// Terra's sector menu; on Earth a right-click does nothing (pins come only from ADD CLOCK).
     override func handleRightPointerDown(at point: CGPoint) -> Bool {
         guard onTerrain(point) else { return false }
-        guard shownMode == .earth else { sectorMenu(at: point); return true }
-        guard !surface.isDragging else { return true }
-        let target = local(point)
-        if let pin = surface.pin(at: target) { deletePin(pin.id) } else { addPin(at: target) }
+        if shownMode == .terra { sectorMenu(at: point) }
         return true
     }
 
@@ -2216,8 +2164,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         return true
     }
 
-    /// Arrows pan, + / − zoom; on Earth, Delete removes the selected pin and
-    /// Esc deselects it. Esc leaves the unlock pick through the back action.
+    /// Arrows pan, + / − zoom; on Earth, Esc deselects the selected pin (a
+    /// pin goes only with its clock). Esc leaves the unlock pick through the back action.
     /// During the Terra intro every key only skips it (Esc does not close the HUD).
     override func handleKey(_ event: NSEvent) -> Bool {
         if introTakesInput { skipIntro(); return true }
@@ -2229,13 +2177,19 @@ final class WorldMapCanvas: HUDDesignCanvas {
             return true
         }
         // Q / E: in a country view they switch countries (the list's tabs
-        // stay); on the wider map the page's tabs cycle them. During a
-        // sub-page swap they do nothing, so the leaving page's tabs never cycle.
+        // stay), also with an assignment or operation panel open, which the
+        // switch closes (the demo's `quickSwitch`); on the wider map the
+        // page's tabs cycle them. During a sub-page swap they do nothing, so
+        // the leaving page's tabs never cycle.
         if shownMode == .terra, let key = event.charactersIgnoringModifiers?.lowercased(), key == "q" || key == "e" {
-            // While a panel is open the hidden list's tabs and Quick Switch stay still.
-            if isTransitioning || panelContent != nil { return true }
-            if openCountry != nil { quickSwitch(key == "q" ? -1 : 1); return true }
-            return false
+            if isTransitioning { return true }
+            if openCountry != nil, panelContent?.isForm != true, panel?.isDraggingRow != true {
+                quickSwitch(key == "q" ? -1 : 1)
+                return true
+            }
+            // A form (its draft would be lost), a lifted row, or the wider
+            // map's panel hiding the list's tabs: nothing.
+            return panelContent != nil
         }
         let step = Self.keyPanStep
         let pan: CGPoint?
@@ -2254,9 +2208,6 @@ final class WorldMapCanvas: HUDDesignCanvas {
         switch event.keyCode {
         case 24, 69: zoomStep(Self.buttonZoomStep)
         case 27, 78: zoomStep(1 / Self.buttonZoomStep)
-        case 51, 117:
-            guard shownMode == .earth, let id = surface.selectedPinID else { return false }
-            deletePin(id)
         case 53:
             guard shownMode == .earth, surface.selectedPinID != nil else { return false }
             surface.deselect()
@@ -2314,8 +2265,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     // MARK: Accessibility
 
-    /// Pins and the centre placement are accessibility actions too: VoiceOver
-    /// cannot right-click, and pins are drawn by the map rather than controls.
+    /// Pins are accessibility actions too (they are drawn by the map rather
+    /// than controls), each named with its clock's city and time; a clock
+    /// row's × is offered while it is transparent.
     /// On Terra, a sector whose name lies inside the input circle is a button
     /// while a click there does something (start, unlock or open it).
     override var accessibilityItems: [HUDAccessibilityItem] {
@@ -2344,31 +2296,30 @@ final class WorldMapCanvas: HUDDesignCanvas {
                 items.append(HUDAccessibilityItem(id: "map.focus.time", label: L10n.text("Focus time \(time)", "专注时间 \(time)"), role: .text(time),
                                                   rect: bar.digitsLayer.convert(bar.digitsLayer.bounds, to: root)))
             }
-            // The list's cards not built yet open their assignments too.
+            // The list's cards not built yet open their assignments too, and delete them while the store takes edits.
             for card in column?.unbuiltCards ?? [] {
                 items.append(HUDAccessibilityItem(id: "map.card:" + card.id.uuidString, label: card.title, role: .button, rect: card.rect))
+                if canEdit {
+                    items.append(HUDAccessibilityItem(id: MapOperationListColumn.deletePrefix + card.id.uuidString, label: L10n.text("Delete: ", "删除：") + card.title,
+                                                      role: .button, rect: card.rect))
+                }
             }
             return items
         }
         for (index, pin) in surface.pins.enumerated() {
-            let point = surface.screen(CGPoint(x: pin.x, y: pin.y))
+            let point = surface.screen(surface.pinPoint(pin))
             guard WorldMapSurface.contains(point) else { continue }
             items.append(HUDAccessibilityItem(id: "map.pin:" + pin.id.uuidString,
-                label: WorldMapPinArtwork.title(for: pin.style) + " " + HUDFormat.pad2(index + 1) + ", "
-                    + WorldMapGeometry.coordinateDescription(x: pin.x, y: pin.y),
+                label: WorldMapPinArtwork.title(for: pin.style) + " " + HUDFormat.pad2(index + 1) + (earth.spoken(pin).map { ", " + $0 } ?? ""),
                 role: .button, rect: CGRect(origin: CGPoint(x: origin.x + point.x, y: origin.y + point.y), size: .zero)
                     .insetBy(dx: -WorldMapSurface.pinHitRadius(pin.style), dy: -WorldMapSurface.pinHitRadius(pin.style))))
         }
-        if surface.selectedPinID != nil, let plate = coordinates?.plate {
-            items.append(HUDAccessibilityItem(id: "map.removePin", label: L10n.text("Remove selected pin", "移除选中标记"),
-                                              role: .button, rect: plate.convert(plate.bounds, to: root)))
-        }
-        return items
+        return items + earth.accessibilityItems(in: root)
     }
 
     /// The open assignment panel's row moves (`MapOperationPanel.rowMoves`), on each row's grip, while the store takes edits.
     private var rowMoveItems: [HUDAccessibilityItem] {
-        guard case .assignment(let owner)? = panelContent, let panel, !operations.isReadOnly, !operations.isArchiving,
+        guard case .assignment(let owner)? = panelContent, let panel, canEdit,
               let assignment = operations.state.assignments.first(where: { $0.id == owner }) else { return [] }
         let labels = MapOperationAssignments.labels(assignment)
         return MapOperationPanel.rowMoves(assignment).compactMap { move in
@@ -2394,10 +2345,21 @@ final class WorldMapCanvas: HUDDesignCanvas {
         if id.hasPrefix("terra.sector:"), let sector = Int(id.dropFirst(13)) { activateSector(sector); return }
         if id.hasPrefix("terra.pin:"), let uuid = UUID(uuidString: String(id.dropFirst(10))) { openAssignmentLevel(uuid); return }
         if id.hasPrefix("map.card:"), let uuid = UUID(uuidString: String(id.dropFirst(9))) { openAssignmentFromList(uuid); return }
-        if id.hasPrefix("map.move:") { performRowMove(id); return }
-        switch id {
-        case "map.removePin": if let selected = surface.selectedPinID { deletePin(selected) }
-        default: super.performAccessibilityAction(id)
+        // A card not built yet has no × control: its delete item asks here.
+        let deletePrefix = MapOperationListColumn.deletePrefix
+        if id.hasPrefix(deletePrefix), let uuid = UUID(uuidString: String(id.dropFirst(deletePrefix.count))), column?.builtCard(uuid) == nil {
+            if canEdit { askDelete(.assignment(uuid), fromList: true) }
+            return
         }
+        if id.hasPrefix("map.move:") { performRowMove(id); return }
+        super.performAccessibilityAction(id)
+    }
+
+    /// VoiceOver moves the meeting window's preview (its slider).
+    override func adjustAccessibilitySlider(_ id: String, value: Double) {
+        guard id == "map.meeting", shownMode == .earth, !isTransitioning, let meeting = earth.meeting else {
+            super.adjustAccessibilitySlider(id, value: value); return
+        }
+        meeting.onPreview?(value)
     }
 }

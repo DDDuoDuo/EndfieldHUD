@@ -14,7 +14,7 @@ enum TerraNames {
         case "leithanien": return L10n.text("Leithanien", "莱塔尼亚")
         case "kazimierz": return L10n.text("Kazimierz", "卡西米尔")
         case "ursus": return L10n.text("Ursus", "乌萨斯")
-        case "yan": return L10n.text("Yan", "炎")
+        case "yan": return L10n.text("Yan", "炎国")
         case "higashi": return L10n.text("Higashi", "东国")
         case "sami": return L10n.text("Sami", "萨米")
         case "columbia": return L10n.text("Columbia", "哥伦比亚")

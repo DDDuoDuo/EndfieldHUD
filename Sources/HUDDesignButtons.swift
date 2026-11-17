@@ -31,6 +31,9 @@ final class HUDButton: HUDControl {
 
     private(set) var kind: Kind
     let size: Size
+    /// On content that stays dark in either Theme (the Earth meeting window's
+    /// NOW, D69): a secondary button keeps the dark Theme's plate, text and bar.
+    let staysOnDark: Bool
     var title: String { didSet { if title != oldValue { label = title; layoutContents() } } }
     /// The small second label at the bottom right (`detailSize`, `detailInset` from the corner).
     var detail: String? { didSet { if detail != oldValue { layoutContents() } } }
@@ -45,9 +48,10 @@ final class HUDButton: HUDControl {
     private let bar = HUDLayer.shape("button.bar")
     private let corner = HUDLayer.plain("button.pixel")
 
-    init(id: String, title: String, icon: HUDIcon? = nil, kind: Kind, size: Size = .regular, env: HUDDesignEnvironment) {
-        self.kind = kind; self.size = size; self.title = title; self.icon = icon
-        let color = Self.textColor(kind)
+    init(id: String, title: String, icon: HUDIcon? = nil, kind: Kind, size: Size = .regular, staysOnDark: Bool = false,
+         env: HUDDesignEnvironment) {
+        self.kind = kind; self.size = size; self.title = title; self.icon = icon; self.staysOnDark = staysOnDark
+        let color = Self.textColor(kind, staysOnDark: staysOnDark)
         text = HUDTextLayer(title, style: HUDType.button.sized(size.fontSize).colored(color))
         detailText = HUDTextLayer(style: HUDType.button.sized(Self.detailSize).colored(color), alignment: .right)
         super.init(id: id, label: title, env: env)
@@ -56,15 +60,23 @@ final class HUDButton: HUDControl {
         if let icon { let glyph = HUDIconLayer(icon, size: 15, color: color); iconLayer = glyph; layer.addSublayer(glyph) }
         layer.addSublayer(text)
         layer.addSublayer(detailText)
-        bar.fillColor = HUDColor.accentInk
+        bar.fillColor = staysOnDark ? HUDColor.yellow : HUDColor.accentInk
         corner.backgroundColor = HUDColor.nearBlack
         if kind == .secondary { layer.addSublayer(bar) }
         if kind == .primary { layer.addSublayer(corner) }
         layoutContents()
     }
 
-    private static func textColor(_ kind: Kind) -> CGColor {
-        kind == .secondary ? HUDColor.textOnDark : kind == .light ? HUDColor.counterBackground : kind == .danger ? HUDColor.white(1) : HUDColor.nearBlack
+    private static func textColor(_ kind: Kind, staysOnDark: Bool) -> CGColor {
+        kind == .secondary ? (staysOnDark ? HUDTheme.dark.textOnDark : HUDColor.textOnDark)
+            : kind == .light ? HUDColor.counterBackground : kind == .danger ? HUDColor.white(1) : HUDColor.nearBlack
+    }
+
+    /// The secondary plate's fill, resting or under the pointer.
+    private var secondaryPlate: CGColor {
+        let on = isHovered && isEnabled
+        if staysOnDark { return on ? HUDTheme.dark.secondaryButtonHover : HUDTheme.dark.secondaryButton }
+        return on ? HUDColor.secondaryButtonHover : HUDColor.secondaryButton
     }
 
     /// Another kind and title in place, laid out once (Map & Operation's
@@ -75,7 +87,7 @@ final class HUDButton: HUDControl {
     func restyle(kind next: Kind, title newTitle: String) {
         if next != kind {
             kind = next
-            let color = Self.textColor(next)
+            let color = Self.textColor(next, staysOnDark: staysOnDark)
             HUDMotion.perform {
                 text.textStyle = text.textStyle.colored(color)
                 detailText.textStyle = detailText.textStyle.colored(color)
@@ -122,7 +134,7 @@ final class HUDButton: HUDControl {
                 brighten.path = HUDShape.chamfer(bounds, cut: HUDMetric.buttonChamfer)
             case .secondary:
                 plate.contents = nil
-                plate.backgroundColor = isHovered && isEnabled ? HUDColor.secondaryButtonHover : HUDColor.secondaryButton
+                plate.backgroundColor = secondaryPlate
                 brighten.path = CGPath(rect: bounds, transform: nil)
                 bar.frame = CGRect(x: 8, y: (bounds.height - 12) / 2, width: 7, height: 12)
                 bar.path = Self.barPath(arrow: isHovered && isEnabled)
@@ -157,7 +169,7 @@ final class HUDButton: HUDControl {
         applyHoverMotion(lift: 1, pressScale: 0.965, brighten: brighten)
         if kind == .secondary {
             let on = isHovered && isEnabled
-            HUDMotion.animate(plate, "backgroundColor", to: on ? HUDColor.secondaryButtonHover : HUDColor.secondaryButton,
+            HUDMotion.animate(plate, "backgroundColor", to: secondaryPlate,
                               duration: HUDDuration.hover, timing: HUDEasing.ease, env: env)
             HUDMotion.animate(bar, "path", to: Self.barPath(arrow: on), duration: 0.2, timing: HUDEasing.ease, env: env)
         }
@@ -471,12 +483,25 @@ struct HUDListReorder<ID: Hashable> {
 
     func slotY(_ slot: Int) -> CGFloat { top + CGFloat(slot) * pitch }
 
+    /// The slot a row whose top stands at `y` (list content) is nearest,
+    /// within the list: the same for every place the row was grabbed.
+    func slot(forTop y: CGFloat) -> Int { min(max(0, Int(((y - top) / pitch).rounded())), order.count - 1) }
+
+    /// The slot the lifted row is nearest after `moveFreely` (its own slot until it moves).
+    private(set) var nearestSlot: Int
+
+    /// Where the pointer puts the lifted row's top after `moveFreely`
+    /// (list content), before the first and last slots stop the row: past
+    /// either end it keeps saying how far the row was taken.
+    private(set) var pointerTop: CGFloat
+
     /// Lifts `id` (nil when it is not in `order`), grabbed at `grabY` in the
     /// list content (converted when the press began).
     init?(lifting id: ID, order: [ID], layer: CALayer, grabY: CGFloat, top: CGFloat, pitch: CGFloat, env: HUDDesignEnvironment) {
         guard let index = order.firstIndex(of: id) else { return nil }
-        self.id = id; self.top = top; self.pitch = pitch; self.index = index; self.order = order
-        grab = grabY - (top + CGFloat(index) * pitch)
+        self.id = id; self.top = top; self.pitch = pitch; self.index = index; self.order = order; nearestSlot = index
+        pointerTop = top + CGFloat(index) * pitch
+        grab = grabY - pointerTop
         HUDMotion.perform { layer.zPosition = 10 }
         HUDMotion.animate(layer, "transform.scale", to: 1.015, duration: HUDDuration.hover, env: env)
     }
@@ -490,38 +515,51 @@ struct HUDListReorder<ID: Hashable> {
         if edge < 0 { list.setOffset(max(0, list.offset + edge * 0.5)); list.noteScroll() }
         else if edge > visible { list.setOffset(min(list.maximumOffset, list.offset + (edge - visible) * 0.5)); list.noteScroll() }
         let y = min(max(slotY(0), local.y - grab), slotY(order.count - 1))
+        Self.stopGlide(lifted)
         HUDMotion.perform { lifted.position.y = y + lifted.bounds.height / 2 }
-        let target = min(max(0, Int(((y - top) / pitch).rounded())), order.count - 1)
+        let target = slot(forTop: y)
         guard target != index else { return }
         order.remove(at: index); order.insert(id, at: target); index = target
         for (slot, other) in order.enumerated() where other != id {
             guard let layer = layers(other) else { continue }
-            HUDMotion.animate(layer, "position.y", to: slotY(slot) + layer.bounds.height / 2, duration: HUDDuration.listSlide, env: env)
+            HUDMotion.animate(layer, "position.y", to: slotY(slot) + layer.bounds.height / 2, duration: HUDDuration.listSlide,
+                              timing: HUDEasing.listSlide, env: env)
         }
     }
 
     /// The lifted row follows `point` (in `root`, pressed at `start`)
-    /// without reflowing the others, whose owner marks the drop target
-    /// instead (Map & Operation's operation rows): across within
-    /// `horizontal` of where it was lifted, and down the list's slots. The
-    /// list never scrolls. `shift` keeps the horizontal distance dragged.
+    /// without reordering `order`; its owner works out the drop from
+    /// `nearestSlot` and `shift` and lays the other rows out for it (Map &
+    /// Operation's operation rows, whose drop can also make a branch):
+    /// across within `horizontal` of where it was lifted, and down the
+    /// list's slots. The list never scrolls.
     mutating func moveFreely(to point: CGPoint, from start: CGPoint, horizontal: ClosedRange<CGFloat>, list: CALayer, root: CALayer,
                              layer: CALayer) {
         let local = list.convert(point, from: root)
         if restX == nil { restX = layer.position.x }
         shift = point.x - start.x
+        pointerTop = local.y - grab
         let x = restX! + min(max(horizontal.lowerBound, shift), horizontal.upperBound)
-        let y = min(max(slotY(0), local.y - grab), slotY(order.count - 1))
+        let y = min(max(slotY(0), pointerTop), slotY(order.count - 1))
+        Self.stopGlide(layer)
         HUDMotion.perform { layer.position = CGPoint(x: x, y: y + layer.bounds.height / 2) }
+        nearestSlot = slot(forTop: y)
+    }
+
+    /// A row lifted while it still glides into place (a drop just before)
+    /// follows the pointer from the first event, not the glide.
+    private static func stopGlide(_ layer: CALayer) {
+        for key in ["hud.position", "hud.position.x", "hud.position.y"] { layer.removeAnimation(forKey: key) }
     }
 
     /// The lifted row settles into its slot (and back across after
     /// `moveFreely`); the owner then saves `order`.
     func drop(_ layer: CALayer?, env: HUDDesignEnvironment) {
         guard let layer else { return }
-        HUDMotion.animate(layer, "position.y", to: slotY(index) + layer.bounds.height / 2, duration: HUDDuration.listSlide, env: env)
-        if let restX { HUDMotion.animate(layer, "position.x", to: restX, duration: HUDDuration.listSlide, env: env) }
-        HUDMotion.animate(layer, "transform.scale", to: 1, duration: HUDDuration.listSlide, env: env)
+        HUDMotion.animate(layer, "position.y", to: slotY(index) + layer.bounds.height / 2, duration: HUDDuration.listSlide,
+                          timing: HUDEasing.listSlide, env: env)
+        if let restX { HUDMotion.animate(layer, "position.x", to: restX, duration: HUDDuration.listSlide, timing: HUDEasing.listSlide, env: env) }
+        HUDMotion.animate(layer, "transform.scale", to: 1, duration: HUDDuration.listSlide, timing: HUDEasing.listSlide, env: env)
         HUDMotion.perform { layer.zPosition = 0 }
     }
 

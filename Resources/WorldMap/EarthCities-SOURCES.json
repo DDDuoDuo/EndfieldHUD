@@ -1,0 +1,27 @@
+{
+  "shipped": {
+    "file": "EarthCities.bin",
+    "bytes": 13858,
+    "sha256": "6b16aaa7c44f16e3937e69423e1f58b6f088eb434461b2a74a5ff881b9d62bfa",
+    "cities": 73,
+    "zones": 418,
+    "aliases": 25
+  },
+  "zones": {
+    "source": "IANA Time Zone Database zone.tab",
+    "version": "2026d",
+    "source_page": "https://www.iana.org/time-zones",
+    "source_file": "/usr/share/zoneinfo/zone.tab (macOS 15.7.4)",
+    "source_sha256": "0718261beed45895d9a215d979febfb35c14fdcaa4fa7eec644401e5471d7b65",
+    "license": "Public domain",
+    "use": "Each zone's ISO 6709 point, the place of this computer's clock when its zone has no listed city"
+  },
+  "aliases": {
+    "source": "ICU canonical time-zone IDs, read through JavaScriptCore's Intl.DateTimeFormat on macOS 15.7.4",
+    "use": "Older and newer spellings of one zone (Asia/Calcutta and Asia/Kolkata) find the same city"
+  },
+  "cities": {
+    "source": "City coordinates (geographic facts) and IANA zones, the Map & Operation demo's cities.json",
+    "use": "At least one city for every UTC offset in use; names come from the app's own translations"
+  }
+}

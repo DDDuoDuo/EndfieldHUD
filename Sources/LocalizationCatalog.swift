@@ -848,12 +848,9 @@ enum LocalizationCatalog {
         "Zoom in\u{1F}放大": "확대",
         "Zoom out\u{1F}缩小": "축소",
         "Reset zoom to 3×\u{1F}重置缩放至3×": "3배 배율로 초기화",
-        "Place pin at map center\u{1F}在地图中心放置标记": "지도 중앙에 핀 놓기",
-        "Remove selected pin\u{1F}移除选中标记": "선택한 핀 제거",
         "Pin \u{1F}标记 ": "핀 ",
         "MAP\u{1F}地图": "지도",
         "LOADING TERRAIN\u{1F}载入地形": "지형 불러오는 중",
-        "PINS\u{1F}标记": "핀",
     ]
 
     private static let coreEntries: [Entry] = [
@@ -1725,11 +1722,8 @@ enum LocalizationCatalog {
         Entry("Zoom in", "放大", "放大", "拡大"),
         Entry("Zoom out", "缩小", "縮小", "縮小"),
         Entry("Reset zoom to 3×", "重置缩放至3×", "重設縮放至3×", "ズームを3倍に戻す"),
-        Entry("Place pin at map center", "在地图中心放置标记", "在地圖中心放置標記", "マップの中央にピンを配置"),
-        Entry("Remove selected pin", "移除选中标记", "移除選中標記", "選択したピンを削除"),
         Entry("Pin ", "标记 ", "標記 ", "ピン "),
         Entry("MAP", "地图", "地圖", "マップ"),
         Entry("LOADING TERRAIN", "载入地形", "載入地形", "地形を読み込み中"),
-        Entry("PINS", "标记", "標記", "ピン"),
     ]
 }

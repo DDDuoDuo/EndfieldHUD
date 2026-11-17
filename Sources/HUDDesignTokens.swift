@@ -322,6 +322,8 @@ enum HUDType {
     /// The dense row's label (`HUDRowPlate.Variant.dense`) and its bold code.
     static let denseRowLabel = HUDTextStyle(size: 10, weight: .medium, color: HUDColor.ink, lineHeight: 1.2)
     static let denseRowCode = HUDTextStyle(size: 9, weight: .bold, color: HUDColor.ink, tabular: true)
+    /// The dense row's optional second line (the Earth clock row's zone and state).
+    static let denseRowSublabel = HUDTextStyle(size: 7.5, weight: .regular, color: HUDColor.steel2, lineHeight: 1.2, tracking: 0.06, uppercase: true)
 }
 
 /// Shared geometry (spec §1.4, §2.1, §2.3). Component-specific dimensions stay
@@ -341,6 +343,10 @@ enum HUDMetric {
     static let denseRowChamfer: CGFloat = 7
     static let denseRowInset: CGFloat = 10
     static let denseRowNotch = CGSize(width: 2, height: 6)
+    /// A dense row's label and its sublabel stand this far apart; a long
+    /// sublabel shrinks to fit, down to this scale, before it is cut.
+    static let denseRowLineGap: CGFloat = 3
+    static let denseRowSublabelMinimumScale: CGFloat = 0.8
     static let rowGap: CGFloat = 6
     static let rowChamfer: CGFloat = 11
     static let buttonChamfer: CGFloat = 9

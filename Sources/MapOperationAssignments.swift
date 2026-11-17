@@ -111,19 +111,24 @@ enum MapOperationAssignments {
     }
 
     /// The row drag as a pure function. `source` is the dragged row,
-    /// `hovered` the row under the pointer other than the dragged one (nil when
+    /// `hovered` the row the dragged one is over, other than its own (nil when
     /// none), `shift` the horizontal drag distance and `fraction` how far down the
-    /// hovered row the pointer is (0 at its top, 1 at its bottom). Rows are the
-    /// normalised operations. `HUDDragGrip.liftDistance` still separates a press from a drag.
+    /// hovered row the dragged row's middle is (0 at its top, 1 at its bottom). Rows are the
+    /// normalised operations. `previous` is the drag's drop before this
+    /// event: a drag in a branch, or out of one by the left nudge, keeps it
+    /// until the shift comes back `branchRelease` past the edge.
+    /// `HUDDragGrip.liftDistance` still separates a press from a drag.
     static func dropIntent(source: Int, hovered: Int?, shift: CGFloat, fraction: CGFloat,
-                           in operations: [MapOperation]) -> DropIntent? {
+                           in operations: [MapOperation], previous: DropIntent? = nil) -> DropIntent? {
         guard operations.indices.contains(source), hovered.map({ operations.indices.contains($0) && $0 != source }) ?? true else { return nil }
         let moving = operations[source]
         let host = moving.under.flatMap { id in operations.first { $0.id == id } }
-        let right = shift > MapOperationMetric.branchShift
+        let release = MapOperationMetric.branchRelease
+        let right = shift > MapOperationMetric.branchShift - (previous?.mode == .branch ? release : 0)
         if let host, !right {
+            let nudged = hovered == nil && previous == DropIntent(target: host.id, mode: .after)
             let ontoParent = hovered.map { operations[$0].id == host.id && fraction > MapOperationMetric.unbranchFraction }
-                ?? (shift < -MapOperationMetric.unbranchShift)
+                ?? (shift < -(MapOperationMetric.unbranchShift - (nudged ? release : 0)))
             if ontoParent { return DropIntent(target: host.id, mode: .after) }
         }
         let candidate = hovered ?? (right && source > 0 ? source - 1 : nil)

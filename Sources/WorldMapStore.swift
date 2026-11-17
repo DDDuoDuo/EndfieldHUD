@@ -17,11 +17,20 @@ struct MapPin: Codable, Equatable, Identifiable {
     let y: Double
     let createdAt: Date
     let style: MapPinStyle
+    /// A clock's time zone (an IANA ID, or `systemZone` for this computer's
+    /// clock) and its listed city's id; a pin without a zone is a free pin of
+    /// 1.3.1 and earlier, which the store clears (DESIGN §2: pins are time zones).
+    let zone: String?
+    let city: String?
+    /// The zone of this computer's clock, which follows the system time zone.
+    static let systemZone = "system"
+    /// A saved zone or city id: 1 to this many printable ASCII characters.
+    static let maximumTagLength = 64
 
-    init(id: UUID, x: Double, y: Double, createdAt: Date, style: MapPinStyle = .yellow) {
-        self.id = id; self.x = x; self.y = y; self.createdAt = createdAt; self.style = style
+    init(id: UUID, x: Double, y: Double, createdAt: Date, style: MapPinStyle = .yellow, zone: String? = nil, city: String? = nil) {
+        self.id = id; self.x = x; self.y = y; self.createdAt = createdAt; self.style = style; self.zone = zone; self.city = city
     }
-    private enum CodingKeys: String, CodingKey { case id, x, y, createdAt, style }
+    private enum CodingKeys: String, CodingKey { case id, x, y, createdAt, style, zone, city }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(UUID.self, forKey: .id)
@@ -29,6 +38,14 @@ struct MapPin: Codable, Equatable, Identifiable {
         createdAt = try values.decode(Date.self, forKey: .createdAt)
         // The additive field leaves all earlier version-1...4 pins readable.
         style = try values.decodeIfPresent(MapPinStyle.self, forKey: .style) ?? .yellow
+        zone = try values.decodeIfPresent(String.self, forKey: .zone)
+        city = try values.decodeIfPresent(String.self, forKey: .city)
+    }
+
+    /// An absent zone or city, or one of 1 to `maximumTagLength` printable ASCII characters.
+    static func isValidTag(_ value: String?) -> Bool {
+        guard let value else { return true }
+        return (1...maximumTagLength).contains(value.unicodeScalars.count) && value.unicodeScalars.allSatisfy { (0x21...0x7E).contains($0.value) }
     }
 }
 
@@ -124,22 +141,30 @@ final class WorldMapStore {
         pins = archive.pins
         viewport = archive.camera
         persistedData = data
-        // Upgrade only old starting cameras once, preserving custom
-        // views and every pin. Schema 4 lets users later choose either
-        // previous default zoom without resetting it on each launch.
+        // Old starting cameras are upgraded once, keeping custom views.
+        // Schema 4 lets users later choose either previous default zoom
+        // without resetting it on each launch. The same one write clears
+        // the pins without a zone (below), on any open that finds one.
         let oldDefault = (archive.version == 2 && archive.viewport == WorldMapViewport(zoom: 24))
             || (archive.version == 3 && archive.viewport == WorldMapViewport(zoom: 72))
-        if archive.version < 4 {
+        // Pins are time zones (DESIGN §2): every pin without one (a free pin
+        // of 1.3.1 and earlier) is cleared in the same one write, and the
+        // camera stays. Nothing marks it, so pins an older build adds later go too.
+        let kept = pins.filter { $0.zone != nil }
+        if archive.version < 4 || kept.count != pins.count {
             let next = archive.version == 1 || oldDefault ? WorldMapViewport() : viewport
-            try commit(pins: pins, viewport: next)
+            try commit(pins: kept, viewport: next)
         }
     }
 
+    /// A clock's pin (`zone` and `city` as `MapPin` keeps them) at its
+    /// place, yellow; older builds read it as a free pin there.
     @discardableResult
-    func addPin(x: Double, y: Double) throws -> MapPin {
+    func addClock(zone: String, city: String?, x: Double, y: Double) throws -> MapPin {
         guard x.isFinite, y.isFinite else { throw WorldMapStoreError.invalidCoordinates }
+        guard MapPin.isValidTag(zone), MapPin.isValidTag(city) else { throw WorldMapStoreError.invalidRecord }
         guard pins.count < Self.maximumPinCount else { throw WorldMapStoreError.pinLimit }
-        let pin = MapPin(id: UUID(), x: Self.wrappedX(x), y: min(1, max(0, y)), createdAt: Date())
+        let pin = MapPin(id: UUID(), x: Self.wrappedX(x), y: min(1, max(0, y)), createdAt: Date(), zone: zone, city: city)
         try commit(pins: pins + [pin], viewport: viewport)
         return pin
     }
@@ -156,7 +181,7 @@ final class WorldMapStore {
         guard let index = pins.firstIndex(where: { $0.id == id }) else { return nil }
         let original = pins[index]
         let updated = MapPin(id: original.id, x: original.x, y: original.y,
-                             createdAt: original.createdAt, style: original.style.next)
+                             createdAt: original.createdAt, style: original.style.next, zone: original.zone, city: original.city)
         var next = pins; next[index] = updated
         try commit(pins: next, viewport: viewport)
         return updated
@@ -245,7 +270,8 @@ final class WorldMapStore {
                   archive.pins.allSatisfy({
                       $0.x.isFinite && $0.y.isFinite && $0.createdAt.timeIntervalSinceReferenceDate.isFinite
                           && $0.x >= 0 && $0.x < 1 && $0.y >= 0 && $0.y <= 1
-                  }) else { return false }
+                  }),
+                  archive.pins.allSatisfy({ MapPin.isValidTag($0.zone) && MapPin.isValidTag($0.city) }) else { return false }
             if version == 1 {
                 let camera = archive.viewport
                 return camera.centerX.isFinite && camera.centerY.isFinite && camera.zoom.isFinite

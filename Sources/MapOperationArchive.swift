@@ -39,8 +39,7 @@ enum MapOperationArchiveDocument {
         }
     }
 
-    /// Between a key and its value, and between a line's parts.
-    private static let gap = "  "
+    private static let gap = MapOperationFormat.gap
     /// A checklist item's indent under its operation.
     private static let indent = "    "
 

@@ -5,7 +5,7 @@ import QuartzCore
 final class HUDChip {
     enum Variant: Equatable {
         case yellow, dark, light, outline, cyan
-        case custom(fill: CGColor, text: CGColor)
+        case custom(fill: CGColor, text: CGColor, ring: CGColor? = nil)
         var colors: (fill: CGColor, text: CGColor, ring: CGColor?) {
             switch self {
             case .yellow: return (HUDColor.yellow, HUDColor.nearBlack, nil)
@@ -13,7 +13,7 @@ final class HUDChip {
             case .light: return (HUDColor.plate, HUDColor.nearBlack, nil)
             case .outline: return (HUDColor.clear, HUDColor.tone(0xCFCFCF), HUDColor.tone(0x5A5A5A))
             case .cyan: return (HUDColor.cyan, HUDColor.rgb(0x06263A), nil)
-            case .custom(let fill, let text): return (fill, text, nil)
+            case .custom(let fill, let text, let ring): return (fill, text, ring)
             }
         }
     }
@@ -295,14 +295,6 @@ enum HUDEmptyState {
     /// Where the reserved space begins in a panel made with `reserving`.
     static func textBottom(size: CGSize, subtitle: Bool, reserving: CGFloat) -> CGFloat {
         (size.height - textHeight(subtitle: subtitle) - reserving) / 2 + textHeight(subtitle: subtitle)
-    }
-
-    /// The 11 × 11 crosshair (spec §2.11).
-    static func crosshair() -> CALayer {
-        let mark = HUDLayer.shape("crosshair")
-        mark.bounds = CGRect(x: 0, y: 0, width: 11, height: 11)
-        mark.path = HUDShape.crosshair(); mark.fillColor = HUDColor.foreground(0.45)
-        return mark
     }
 }
 

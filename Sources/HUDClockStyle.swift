@@ -19,6 +19,28 @@ enum HUDClockStyle: String, Codable, CaseIterable {
     }
 }
 
+/// A HUD clock reading (`HUDClock`'s "HH:mm:ss" or "hh:mm:ss a") in its
+/// parts: the time without the meridiem, its numbers and the meridiem, which
+/// every clock style and the Earth clocks set apart.
+struct HUDClockReadingParts {
+    let time: String
+    let fields: [String]
+    let meridiem: String
+
+    init(_ reading: String) {
+        let words = reading.split(separator: " ", maxSplits: 1).map(String.init)
+        meridiem = words.count > 1 ? words[1] : ""
+        time = words.first ?? reading
+        fields = time.split(separator: ":").map(String.init)
+    }
+
+    /// `14:05` of `14:05:32`.
+    var hoursMinutes: String { fields.prefix(2).joined(separator: ":") }
+    var seconds: String? { fields.count > 2 ? fields[2] : nil }
+    /// `text` with the meridiem after it, as the reading writes it (`02:05 PM`).
+    func withMeridiem(_ text: String) -> String { meridiem.isEmpty ? text : text + " " + meridiem }
+}
+
 /// Only the inner page moves. Its clipping ancestor, authored frame, selection
 /// marks and Work Mode badge remain on the status panel's original HUD plane.
 final class HUDClockPageViewport {
@@ -173,10 +195,9 @@ final class HUDClockStyleArtwork {
         CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
         let value = reading?.time ?? "--:--:--", day = reading?.date ?? ""
         // "HH:mm:ss" or "hh:mm:ss a": the meridiem is set apart in every style.
-        let words = value.split(separator: " ", maxSplits: 1).map(String.init)
-        let meridiem = words.count > 1 ? words[1] : ""
-        let parts = (words.first ?? value).split(separator: ":").map(String.init)
-        let hm = parts.prefix(2).joined(separator: ":"), ss = parts.count > 2 ? parts[2] : "--"
+        let reading = HUDClockReadingParts(value)
+        let meridiem = reading.meridiem, parts = reading.fields
+        let hm = reading.hoursMinutes, ss = reading.seconds ?? "--"
         let numbers = parts.map { Double($0) ?? 0 }
         var hour = numbers.first ?? 0
         if meridiem == "PM", hour < 12 { hour += 12 } else if meridiem == "AM", hour == 12 { hour = 0 }
@@ -200,7 +221,7 @@ final class HUDClockStyleArtwork {
         switch style {
         case .digital:
             // Full-width time; date and a 60-second ruler share the line below.
-            time.string = words.first ?? value
+            time.string = reading.time
             fit(time, size: 50, width: area.width - (meridiem.isEmpty ? 0 : 44))
             place(time, x: area.minX, capTop: 17, width: area.width)
             if !meridiem.isEmpty { aux.fontSize = 14; place(aux, x: area.maxX - 40, capTop: 17, width: 40); aux.alignmentMode = .right }
@@ -242,7 +263,7 @@ final class HUDClockStyleArtwork {
             sweep.move(to: CGPoint(x: center.x - sin(secondAngle) * 7, y: center.y + cos(secondAngle) * 7))
             sweep.addLine(to: CGPoint(x: center.x + sin(secondAngle) * 30, y: center.y - cos(secondAngle) * 30))
             solid.addEllipse(in: CGRect(x: center.x - 2.5, y: center.y - 2.5, width: 5, height: 5))
-            time.string = words.first ?? value
+            time.string = reading.time
             let column = area.maxX - 104
             fit(time, size: 38, width: column - (meridiem.isEmpty ? 0 : 30))
             place(time, x: 104, capTop: 22, width: column)
@@ -251,7 +272,7 @@ final class HUDClockStyleArtwork {
             lines.move(to: CGPoint(x: 104, y: 56.5)); lines.addLine(to: CGPoint(x: area.maxX, y: 56.5))
         case .rail:
             // Time and date on one line above a 24-hour rail of the day so far.
-            time.string = words.first ?? value
+            time.string = reading.time
             fit(time, size: 40, width: 200)
             place(time, x: area.minX, capTop: 17, width: 210)
             date.fontSize = 13; date.alignmentMode = .right
@@ -273,7 +294,7 @@ final class HUDClockStyleArtwork {
             date.fontSize = 13; date.weight = .bold; date.foregroundColor = HUDColor.nearBlack
             place(date, x: area.minX + 8, capTop: 20, width: 150)
             if !meridiem.isEmpty { aux.fontSize = 12; aux.alignmentMode = .right; aux.foregroundColor = HUDColor.nearBlack; place(aux, x: area.maxX - 48, capTop: 20.5, width: 40) }
-            time.string = words.first ?? value
+            time.string = reading.time
             fit(time, size: 44, width: 222)
             place(time, x: area.minX, capTop: 46, width: 226)
             let weekday = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].firstIndex(of: String(day.prefix(3))) ?? -1

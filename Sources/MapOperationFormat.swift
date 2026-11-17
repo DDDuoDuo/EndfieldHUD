@@ -3,6 +3,11 @@ import QuartzCore
 /// The texts and colours the assignment list, the LOCATION block, the side
 /// panel, its forms and the result popups share, each written once.
 enum MapOperationFormat {
+    /// Between a key and its value, and between a line's parts (the
+    /// archived cycle's lines, the meeting window's chip, a clock plate's
+    /// offset and date).
+    static let gap = "  "
+
     /// Whole days from `day` to `later` (negative when `later` comes first),
     /// from the days' own numbers: no calendar is made, so the list can count
     /// every card's days on each edit and level change.

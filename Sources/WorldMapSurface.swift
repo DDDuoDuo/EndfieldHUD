@@ -13,6 +13,13 @@ import QuartzCore
 /// camera. Pointer events only move retained layers. While active, up to 12
 /// pins pulse as in v1.2.0 (Reduce Motion and disabled ambient motion stop
 /// them; nothing animates while hidden). The layer is decorative to the hover pass.
+///
+/// Earth's pins are clocks (DESIGN §2): `pinPoint` places each at its
+/// clock's city (this computer's clock follows its zone), `setPlates` shows
+/// a clock plate beside each, and `setNight` draws day and night: four
+/// night bands and the dashed terminator in `nightHost` under the header
+/// veil and the pins, mapped to the camera at each settle and moved by one
+/// transform per camera event in between, and the sun's mark.
 final class WorldMapSurface {
     /// Content-box px per v1.2.0 map unit: its 440-unit viewport was scaled
     /// 1.14 on the source shell's plane, where one box px is
@@ -42,6 +49,11 @@ final class WorldMapSurface {
     var onError: ((String) -> Void)?
     var onRecenter: (() -> Void)?
     var onPinStyleChanged: ((MapPinStyle) -> Void)?
+    /// The Earth clock cities landed (`requestData`).
+    var onCities: ((EarthCities) -> Void)?
+    /// Where a pin is drawn and hit (normalised world units); the canvas
+    /// places this computer's clock at its zone's place.
+    var pinPoint: (MapPin) -> CGPoint = { CGPoint(x: $0.x, y: $0.y) }
     private(set) var camera: WorldMapViewport
     private(set) var selectedPinID: UUID?
     var pins: [MapPin] { store?.pins ?? [] }
@@ -58,7 +70,24 @@ final class WorldMapSurface {
     private let rasterHost = CALayer()
     private let scrim = CALayer()
     private let pinLayer = CALayer()
+    /// The clocks' plates, under every marker: a plate never covers a pin,
+    /// though plates may overlap each other (the selected pin's on top).
+    private let plateLayer = CALayer()
     private let fade = CALayer()
+    /// Day and night (`setNight`): the bands and the terminator in map px for
+    /// `nightCamera`, and the sun's mark, moved like a pin.
+    private let nightHost = CALayer()
+    private let nightBands: [CAShapeLayer]
+    private let terminator = CAShapeLayer()
+    private let sunMark = CAShapeLayer()
+    private(set) var night: EarthNight?
+    private var nightCamera: WorldMapViewport?
+    private var nightSettle: DispatchWorkItem?
+    /// Each clock's plate beside its marker, which side it stands on and
+    /// its picture's origin (the hard shadow reaches left of the plate).
+    private var plates: [UUID: CALayer] = [:]
+    private var plateFlipped: [UUID: Bool] = [:]
+    private var plateOrigins: [UUID: CGPoint] = [:]
     private var markers: [UUID: CALayer] = [:]
     private var markerStyles: [UUID: MapPinStyle] = [:]
     private var pulsingIDs: Set<UUID> = []
@@ -67,19 +96,23 @@ final class WorldMapSurface {
     private var active = false
     private var terrain: WorldMapTerrain?
     private var countries: WorldMapCountries?
+    private(set) var cities: EarthCities?
     private var terrainRequested = false
     private var contentsScale: CGFloat = 2
     private var drag: (start: CGPoint, camera: WorldMapViewport, moved: Bool)?
     private var relievedPaintCount = 0
-    /// The one off-main loader of the maps' bundled data (Earth's terrain and
-    /// countries, the Terra map and its relief); `releaseSharedData` empties it.
+    /// The one off-main loader of the maps' bundled data (Earth's terrain,
+    /// countries and clock cities, the Terra map and its relief) and of
+    /// Earth's clock plates; `releaseSharedData` empties its caches.
     static let loaderQueue = DispatchQueue(label: "EndfieldHUD.world-map", qos: .utility)
     private static var cachedTerrain: Result<WorldMapTerrain, Error>?
     private static var cachedCountries: Result<WorldMapCountries, Error>?
+    private static var cachedCities: Result<EarthCities, Error>?
 
-    init(store: WorldMapStore?, terrain: WorldMapTerrain? = nil, countries: WorldMapCountries? = nil, loadsTerrain: Bool = true,
-         accent: CGColor, reduceMotion: @escaping () -> Bool, ambient: @escaping () -> Bool) {
-        self.store = store; self.terrain = terrain; self.countries = countries
+    init(store: WorldMapStore?, terrain: WorldMapTerrain? = nil, countries: WorldMapCountries? = nil, cities: EarthCities? = nil,
+         loadsTerrain: Bool = true, accent: CGColor, reduceMotion: @escaping () -> Bool, ambient: @escaping () -> Bool) {
+        self.store = store; self.terrain = terrain; self.countries = countries; self.cities = cities
+        nightBands = MapOperationMetric.Earth.bandAlphas.indices.map { _ in CAShapeLayer() }
         self.loadsTerrain = loadsTerrain; self.accent = accent; self.reduceMotion = reduceMotion; self.ambient = ambient
         camera = Self.constrained(store?.viewport ?? WorldMapViewport())
         withoutActions {
@@ -89,11 +122,23 @@ final class WorldMapSurface {
             rasterHost.name = "map.raster.host"; rasterHost.bounds = CGRect(origin: .zero, size: WorldMapGeometry.size)
             scrim.name = "map.scrim"; scrim.contentsGravity = .resize; scrim.isHidden = true
             pinLayer.name = "map.pins"; pinLayer.frame = layer.bounds
+            plateLayer.name = "map.pins.plates"; plateLayer.frame = layer.bounds
+            nightHost.name = "map.night"; nightHost.frame = layer.bounds; nightHost.isHidden = true
+            for (index, band) in nightBands.enumerated() {
+                band.name = "map.night.band"; band.frame = layer.bounds
+                band.fillColor = MapOperationPalette.Earth.night.copy(alpha: MapOperationMetric.Earth.bandAlphas[index])
+                nightHost.addSublayer(band)
+            }
+            terminator.name = "map.night.terminator"; terminator.frame = layer.bounds; terminator.fillColor = nil
+            terminator.lineWidth = MapOperationMetric.Earth.terminatorWidth; terminator.lineDashPattern = MapOperationMetric.Earth.terminatorDash
+            nightHost.addSublayer(terminator)
+            sunMark.name = "map.night.sun"; sunMark.isHidden = true; sunMark.fillColor = nil
             rasterHost.addSublayer(raster.layer)
-            [rasterHost, scrim, pinLayer].forEach(layer.addSublayer)
+            [rasterHost, nightHost, sunMark, scrim, plateLayer, pinLayer].forEach(layer.addSublayer)
         }
         raster.setData(terrain: terrain, countries: countries)
         raster.configure(dark: true, accent: accent, contentsScale: contentsScale * Self.rasterScale)
+        applyNightAccent(accent)
         applyCamera(animated: false, notify: false)
     }
 
@@ -169,9 +214,10 @@ final class WorldMapSurface {
         withoutActions { markers.values.forEach { $0.sublayers?.forEach { $0.contentsScale = value } } }
     }
 
-    /// The theme colour of the highlighted country (a page build passes the
-    /// current accent; an unchanged one costs nothing).
+    /// The theme colour of the highlighted country, the terminator and the
+    /// sun's mark (a page build passes the current accent; an unchanged one costs nothing).
     func setAccent(_ value: CGColor) {
+        applyNightAccent(value)
         guard value != accent else { return }
         accent = value
         raster.configure(dark: true, accent: value, contentsScale: contentsScale * Self.rasterScale)
@@ -245,16 +291,17 @@ final class WorldMapSurface {
     /// 35 MB), are dropped and decoded again, off the main thread, when a map
     /// is next shown. Call off the main thread; it waits for a load.
     static func releaseSharedData() {
-        loaderQueue.sync { cachedTerrain = nil; cachedCountries = nil; TerraSurface.releaseCachedData() }
+        loaderQueue.sync { cachedTerrain = nil; cachedCountries = nil; cachedCities = nil; TerraSurface.releaseCachedData() }
     }
 
     private func requestData() {
-        guard terrain == nil || countries == nil, !terrainRequested, loadsTerrain else { return }
+        guard terrain == nil || countries == nil || cities == nil, !terrainRequested, loadsTerrain else { return }
         terrainRequested = true
         Self.loaderQueue.async { [weak self] in
             if Self.cachedTerrain == nil { Self.cachedTerrain = Result { try WorldMapTerrain.load() } }
             if Self.cachedCountries == nil { Self.cachedCountries = Result { try WorldMapCountries.load() } }
-            let terrain = Self.cachedTerrain!, countries = Self.cachedCountries!
+            if Self.cachedCities == nil { Self.cachedCities = Result { try EarthCities.load() } }
+            let terrain = Self.cachedTerrain!, countries = Self.cachedCountries!, cities = Self.cachedCities!
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 switch terrain {
@@ -266,6 +313,13 @@ final class WorldMapSurface {
                 case .failure: self.onError?(L10n.text("Country shapes could not be loaded", "无法载入地图轮廓"))
                 }
                 self.raster.setData(terrain: self.terrain, countries: self.countries)
+                switch cities {
+                case .success(let data):
+                    guard self.cities == nil else { break }
+                    self.cities = data
+                    self.onCities?(data)
+                case .failure: self.onError?(L10n.text("City data could not be loaded", "无法载入城市数据"))
+                }
             }
         }
     }
@@ -336,6 +390,7 @@ final class WorldMapSurface {
             camera = next
             applyCamera(animated: !reduceMotion())
             raster.finishGesture()
+            settleNight()
             onRecenter?()
         } catch { onError?(error.localizedDescription) }
     }
@@ -343,6 +398,7 @@ final class WorldMapSurface {
     /// Final detail and one archive write once a gesture or key step settles.
     func endGesture() {
         raster.finishGesture()
+        settleNight()
         guard let store else { return }
         do { try store.setViewport(camera) } catch { onError?(error.localizedDescription) }
     }
@@ -353,7 +409,7 @@ final class WorldMapSurface {
     func pin(at point: CGPoint) -> MapPin? {
         var best: (pin: MapPin, distance: CGFloat)?
         for pin in pins {
-            let p = Self.screen(x: pin.x, y: pin.y, camera: camera)
+            let world = pinPoint(pin), p = Self.screen(x: world.x, y: world.y, camera: camera)
             guard Self.contains(p) else { continue }
             let distance = hypot(p.x - point.x, p.y - point.y)
             if distance < Self.pinHitRadius(pin.style), distance < best?.distance ?? .infinity { best = (pin, distance) }
@@ -361,17 +417,17 @@ final class WorldMapSurface {
         return best?.pin
     }
 
-    /// Adds a yellow pin at `point` and selects it. False beyond the poles or on failure.
-    @discardableResult func addPin(at point: CGPoint) -> Bool {
-        guard let store else { return false }
-        let location = world(at: point)
-        guard (0...1).contains(location.y) else { return false }
+    /// Adds a clock's yellow pin at its place (`MapPin.zone`, `MapPin.city`),
+    /// selected (a picked city, so it is found) or not (this computer's
+    /// first clock); nil when the store is missing or refuses it.
+    @discardableResult func addClock(zone: String, city: String?, at place: CGPoint, select: Bool) -> MapPin? {
+        guard let store else { return nil }
         do {
-            let pin = try store.addPin(x: location.x, y: location.y)
-            selectedPinID = pin.id
+            let pin = try store.addClock(zone: zone, city: city, x: place.x, y: place.y)
+            if select { selectedPinID = pin.id }
             pinsChanged()
-            return true
-        } catch { onError?(error.localizedDescription); return false }
+            return pin
+        } catch { onError?(error.localizedDescription); return nil }
     }
 
     @discardableResult func removePin(id: UUID) -> Bool {
@@ -379,6 +435,7 @@ final class WorldMapSurface {
         do {
             try store.removePin(id: id)
             if selectedPinID == id { selectedPinID = nil }
+            plates.removeValue(forKey: id)?.removeFromSuperlayer(); plateFlipped[id] = nil; plateOrigins[id] = nil
             pinsChanged()
             return true
         } catch { onError?(error.localizedDescription); return false }
@@ -406,8 +463,163 @@ final class WorldMapSurface {
 
     var selectedPin: MapPin? { pins.first { $0.id == selectedPinID } }
 
+    /// Places the pins again (`pinPoint` changed: this computer's zone moved).
+    func placePins() { withoutActions { updatePins(animated: false) } }
+
     private func pinsChanged() {
         withoutActions { updatePins(animated: false); onPins?() }
+    }
+
+    // MARK: Earth clocks: plates and day and night
+
+    /// Each clock's plate picture (painted on `loaderQueue`), beside its
+    /// marker; a pin left out loses its plate. Installed without actions.
+    func setPlates(_ pictures: [UUID: TerraMarkPicture]) {
+        withoutActions {
+            for (id, plate) in plates where pictures[id] == nil {
+                plate.removeFromSuperlayer(); plates[id] = nil; plateFlipped[id] = nil; plateOrigins[id] = nil
+            }
+            for (id, picture) in pictures {
+                let plate = plates[id] ?? {
+                    let made = CALayer()
+                    made.name = "map.pin.plate." + id.uuidString; made.isHidden = true
+                    plateLayer.addSublayer(made); plates[id] = made
+                    return made
+                }()
+                plate.contents = picture.image
+                plate.contentsScale = CGFloat(picture.image.width) / max(1, picture.rect.width)
+                plate.bounds = CGRect(origin: .zero, size: picture.rect.size)
+                plateOrigins[id] = picture.rect.origin
+                plateFlipped[id] = nil
+            }
+            updatePins(animated: false)
+        }
+    }
+
+    /// The plates shown now, for verification and renders.
+    var plateLayers: [CALayer] { Array(plates.values) }
+
+    /// Beside the pin at `point` (map px): to its right, or to its left on
+    /// the right part of the disc (the demo's `flip`); the side's frame
+    /// changes only when the side does. The offset places the plate itself:
+    /// its picture starts at the shadow left of it (the picture's origin),
+    /// and on the left side the plate's right edge is the picture's.
+    private func place(_ plate: CALayer, of id: UUID, at point: CGPoint, depth: CGFloat, animated: Bool) {
+        typealias E = MapOperationMetric.Earth
+        let ds = MapOperationMetric.demoScale
+        let flipped = point.x > Self.size.width * E.plateFlipShare
+        if plateFlipped[id] != flipped {
+            plateFlipped[id] = flipped
+            let origin = plateOrigins[id] ?? .zero, width = max(1, plate.bounds.width)
+            plate.anchorPoint = CGPoint(x: flipped ? 1 + E.plateOffset.x * ds / width : -(E.plateOffset.x * ds + origin.x) / width,
+                                        y: -(E.plateOffset.y * ds + origin.y) / max(1, plate.bounds.height))
+        }
+        if plate.zPosition != depth { plate.zPosition = depth }
+        if plate.isHidden { plate.isHidden = false }
+        Self.move(plate, to: point, animated: animated)
+    }
+
+    /// Day and night at `night`'s time (nil hides them): mapped to the camera at once.
+    func setNight(_ value: EarthNight?) {
+        night = value
+        withoutActions {
+            nightHost.isHidden = value == nil; sunMark.isHidden = value == nil
+            if value == nil { nightBands.forEach { $0.path = nil }; terminator.path = nil; nightCamera = nil }
+        }
+        guard value != nil else { nightSettle?.cancel(); nightSettle = nil; return }
+        mapNight()
+    }
+
+    /// Earth hidden: the night's paths and the plates go (the raster image stays, D56).
+    func releaseNight() {
+        setNight(nil)
+        withoutActions { plates.values.forEach { $0.removeFromSuperlayer() } }
+        plates = [:]; plateFlipped = [:]; plateOrigins = [:]
+    }
+
+    private func applyNightAccent(_ value: CGColor) {
+        let ink = value.copy(alpha: MapOperationMetric.Earth.terminatorAlpha)
+        guard terminator.strokeColor != ink else { return }
+        withoutActions {
+            terminator.strokeColor = ink
+            sunMark.strokeColor = value
+            (sunMark.sublayers?.first as? CAShapeLayer)?.fillColor = value
+        }
+    }
+
+    /// Maps the bands and the terminator to the camera (map px): the
+    /// longitudes the disc shows, sampled finer when zoomed in, and a margin
+    /// for the gesture until the next settle, so a drag or a zoom-out never
+    /// uncovers the night's end (`MapOperationRules.Earth.nightMarginCoarsening`).
+    private func mapNight() {
+        guard let night else { return }
+        typealias Rules = MapOperationRules.Earth
+        let unit = Self.unit(camera.zoom)
+        // The disc's longitudes in the camera's unwrapped frame.
+        let west = EarthPlace.longitude(worldX: camera.centerX - Double(Self.center.x) / unit.width)
+        let east = EarthPlace.longitude(worldX: camera.centerX + Double(Self.size.width - Self.center.x) / unit.width)
+        let step = min(Rules.terminatorStep, (east - west) / Rules.terminatorSamples)
+        let marginStep = min(Rules.terminatorStep, step * Rules.nightMarginCoarsening)
+        let margin = east - west
+        // Half the widest view's longitudes: a zoom-out about any point of the disc stays inside.
+        let reach = max(margin, Double(Self.size.width / Self.unit(Self.zoomRange.lowerBound).width) * Rules.halfTurn)
+        let spans: [(west: Double, east: Double, step: Double)] = [
+            (west - reach, west - margin, Rules.nightReachStep), (west - margin, west, marginStep), (west, east, step),
+            (east, east + margin, marginStep), (east + margin, east + reach, Rules.nightReachStep)]
+        func mapped(_ points: [CGPoint], closed: Bool) -> CGPath {
+            let path = CGMutablePath()
+            path.addLines(between: points.map { CGPoint(x: Self.center.x + ($0.x - camera.centerX) * unit.width,
+                                                        y: Self.center.y + ($0.y - camera.centerY) * unit.height) })
+            if closed { path.closeSubpath() }
+            return path
+        }
+        withoutActions {
+            for (index, band) in nightBands.enumerated() {
+                band.path = mapped(night.outline(night.edge(band: Rules.nightBandDegrees[index], spans: spans)), closed: true)
+            }
+            terminator.path = mapped(night.edge(band: 0, spans: spans), closed: false)
+            nightHost.removeAllAnimations()
+            nightHost.position = Self.center; nightHost.setAffineTransform(.identity)
+            let ds = MapOperationMetric.demoScale, E = MapOperationMetric.Earth.self
+            let mark = CGMutablePath()
+            mark.addEllipse(in: CGRect(x: -E.sunRadius * ds, y: -E.sunRadius * ds, width: 2 * E.sunRadius * ds, height: 2 * E.sunRadius * ds))
+            sunMark.path = mark
+            sunMark.lineWidth = E.sunLine * ds
+            let dot = sunMark.sublayers?.first as? CAShapeLayer ?? {
+                let made = CAShapeLayer(); sunMark.addSublayer(made); return made
+            }()
+            dot.path = CGPath(rect: CGRect(x: -E.sunDot * ds / 2, y: -E.sunDot * ds / 2, width: E.sunDot * ds, height: E.sunDot * ds), transform: nil)
+            dot.fillColor = sunMark.strokeColor
+        }
+        nightCamera = camera
+        moveNight(animated: false)
+    }
+
+    /// The night follows a pan or zoom with one transform from the camera
+    /// it was mapped for (as the raster does) and the sun's mark moves like a pin.
+    private func moveNight(animated: Bool) {
+        guard let night, let basis = nightCamera else { return }
+        let scale = CGFloat(camera.zoom / basis.zoom), unit = Self.unit(camera.zoom)
+        var dx = basis.centerX - camera.centerX; dx -= dx.rounded()
+        let position = CGPoint(x: Self.center.x + dx * unit.width, y: Self.center.y + (basis.centerY - camera.centerY) * unit.height)
+        WorldMapLayerCoordinates.apply(nightHost, position: position, transform: CGAffineTransform(scaleX: scale, y: scale),
+                                       from: animated ? WorldMapLayerCoordinates.capture(nightHost) : nil)
+        Self.move(sunMark, to: screen(night.sun), animated: animated)
+    }
+
+    /// Maps the night again once the camera settles; after an animated
+    /// camera (a zoom button, Reset, a recentre) once its motion has played.
+    private func settleNight() {
+        nightSettle?.cancel(); nightSettle = nil
+        guard night != nil else { return }
+        let now = CACurrentMediaTime()
+        let ends = (nightHost.animationKeys() ?? []).compactMap { nightHost.animation(forKey: $0) }
+            .map { ($0.beginTime > 0 ? $0.beginTime : now) + $0.duration }.max() ?? now
+        // Nothing moved since the night was mapped (a HUD close, a module leave): it stays as it is.
+        guard ends > now else { if nightCamera != camera { mapNight() }; return }
+        let work = DispatchWorkItem { [weak self] in self?.nightSettle = nil; self?.mapNight() }
+        nightSettle = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (ends - now), execute: work)
     }
 
     // MARK: Layers
@@ -426,6 +638,7 @@ final class WorldMapSurface {
             transform: CGAffineTransform(scaleX: scale, y: scale),
             from: animated ? WorldMapLayerCoordinates.capture(rasterHost) : nil)
         updatePins(animated: animated)
+        moveNight(animated: animated)
         if notify { onCamera?(animated) }
         CATransaction.commit()
     }
@@ -435,7 +648,7 @@ final class WorldMapSurface {
     private func updatePins(animated: Bool) {
         var visible: [MapPin] = []
         for pin in pins {
-            let point = Self.screen(x: pin.x, y: pin.y, camera: camera)
+            let world = pinPoint(pin), point = Self.screen(x: world.x, y: world.y, camera: camera)
             guard Self.contains(point, within: Self.visibleRadius) else { continue }
             visible.append(pin)
             let marker = markers[pin.id] ?? makeMarker(pin.id)
@@ -445,11 +658,14 @@ final class WorldMapSurface {
             let z: CGFloat = pin.id == selectedPinID ? 1 : 0
             if marker.zPosition != z { marker.zPosition = z }
             Self.move(marker, to: point, animated: animated)
+            if let plate = plates[pin.id] { place(plate, of: pin.id, at: point, depth: z, animated: animated) }
         }
         let ids = Set(visible.map(\.id))
         for id in Array(markers.keys) where !ids.contains(id) {
             markers.removeValue(forKey: id)?.removeFromSuperlayer(); markerStyles.removeValue(forKey: id)
         }
+        // A plate off the disc hides with its marker and keeps its picture.
+        for (id, plate) in plates where !ids.contains(id) && !plate.isHidden { plate.isHidden = true }
         let pulses = active && !reduceMotion() && ambient()
         if let key = pulseKey, key.visible == ids, key.selected == selectedPinID, key.running == pulses { return }
         if pulseKey.map({ $0.visible != ids || $0.selected != selectedPinID }) ?? true {

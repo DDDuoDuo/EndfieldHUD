@@ -182,9 +182,9 @@ enum TerraSlabPainter {
 /// dot grid fading out before the edge, two long lines and a ring, a network
 /// of square nodes with their codes linked to the border's corners, short
 /// connectors, a dot matrix, mosaics, a hatched band, crosses, a barcode,
-/// the authorisation key, the country's emblem in dark grey at the upper
-/// right, fading out, and striped hexagons, with a white puff over the
-/// emblem's lower half. Seeded from the sector's
+/// the authorisation key, striped hexagons and a white puff around the
+/// country's emblem, which stands over them in flat dark grey at the upper
+/// right. Seeded from the sector's
 /// ID, drawing in the demo's order, so each country's layout matches it.
 /// Sizes are demo px at the country's zoom (`u` world units each).
 enum TerraDecorationPainter {
@@ -373,17 +373,9 @@ enum TerraDecorationPainter {
         text(String(repeating: "0", count: max(0, D.keyDigits - number.count)) + number, size: D.keySize * u, colour: P.key,
              at: CGPoint(x: keyPoint.x, y: keyPoint.y + D.keyLine * u), centred: true)
 
-        // The emblem: dark grey, fading out towards its lower right; the hexagons and the puff are placed around it.
+        // The emblem's spot: the hexagons, the mosaic and the puff are placed around it, and it is drawn last.
         let emblemSpot = TerraProjection.emblemSpot(sector)
         let emblem = emblemSpot.width, ex = emblemSpot.minX, ey = emblemSpot.minY
-        g.saveGState()
-        data.emblems.emblem(sector.id)!.clip(g, frame: emblemSpot)
-        if let fade = CGGradient(colorsSpace: TerraOutlinePainter.colorSpace, colors: D.emblemFadeStops.map { P.emblem.copy(alpha: $0.alpha)! } as CFArray,
-                                 locations: D.emblemFadeStops.map(\.location)) {
-            let centre = CGPoint(x: ex + emblem * D.emblemFadeCentre.x, y: ey + emblem * D.emblemFadeCentre.y)
-            g.drawRadialGradient(fade, startCenter: centre, startRadius: 0, endCenter: centre, endRadius: emblem * D.emblemFadeRadius, options: [])
-        }
-        g.restoreGState()
         // Striped hexagons near the emblem and around the country, never overlapping.
         var hexes: [(centre: CGPoint, radius: CGFloat)] = []
         func tryHex(_ centre: CGPoint, _ radius: CGFloat) -> Bool {
@@ -420,12 +412,20 @@ enum TerraDecorationPainter {
         }
         let emblemMosaic = D.emblemMosaic
         mosaic(CGPoint(x: ex + emblem * emblemMosaic.x, y: ey + emblem * emblemMosaic.y), length: emblemMosaic.length, tile: emblemMosaic.tile * u)
-        // The white puff over the emblem's lower half: the whole gradient, no cut line.
+        // The white puff under the emblem's lower half: the whole gradient, no cut line.
         let puff = CGPoint(x: ex + emblem * D.puffCentre.x, y: ey + emblem * D.puffCentre.y)
         if let gradient = CGGradient(colorsSpace: TerraOutlinePainter.colorSpace, colors: D.puffStops.map { P.puff.copy(alpha: $0.alpha)! } as CFArray,
                                      locations: D.puffStops.map(\.location)) {
             g.drawRadialGradient(gradient, startCenter: puff, startRadius: 0, endCenter: puff, endRadius: emblem * D.puffRadius, options: [])
         }
+        // The emblem in flat dark grey over everything near it: no map emblem fades (D68), and no stripes,
+        // mosaic or mist lie on it. It replaces what is under it, so the puff never shows through as a fade.
+        g.saveGState()
+        data.emblems.emblem(sector.id)!.clip(g, frame: emblemSpot)
+        g.setBlendMode(.copy)
+        g.setFillColor(P.emblem)
+        g.fill(emblemSpot)
+        g.restoreGState()
         guard !isCancelled(), let image = g.makeImage() else { return nil }
         return TerraWorldImage(image: image, rect: canvas)
     }

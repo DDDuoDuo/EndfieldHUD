@@ -237,8 +237,9 @@ final class HUDListCard: HUDControl {
     private let sheen = HUDSheen()
     private let copy = HUDLayer.plain("card.copy")
     private let ageText = HUDTextLayer(style: HUDListCard.metaColumn, alignment: .right)
-    /// Row actions (Clipboard's pin and delete), nested left of the age
-    /// column; they fade in with the hover or focus state.
+    /// Row actions (Clipboard's pin and delete, Map & Operation's delete),
+    /// nested left of the age column, or at the top right over an age at the
+    /// bottom; they fade in with the hover or focus state.
     let actions: [HUDControl]
     private let actionStrip = HUDLayer.plain("card.actions")
     private let thumbnailImage = HUDLayer.plain("card.thumbnail")
@@ -251,7 +252,8 @@ final class HUDListCard: HUDControl {
     ///   Operation's `DUE 3D`); the block then shows the thumbnail whole
     ///   (an emblem, which may land later through `setThumbnail`) or nothing.
     /// - ageAtBottom: the age column moves to the bottom right (a percentage)
-    ///   and the title and meta lines take its width.
+    ///   and the title and meta lines take its width; the actions stand at
+    ///   the top right, level with the title line.
     /// - segments: a segment bar under the meta line (one cell per part,
     ///   `filled` lit in `tone`), the lines moved up to make room.
     init(id: String, kind: Kind, title: String, meta: String, age: String, pinned: Bool, width: CGFloat,
@@ -332,11 +334,15 @@ final class HUDListCard: HUDControl {
             // Without a COPY title there is no reveal.
             if !copyTitle.isEmpty { layer.addSublayer(copy) }
             if !actions.isEmpty {
-                actionStrip.frame = CGRect(x: width - 80 - stripWidth, y: 0, width: stripWidth, height: Self.height); actionStrip.opacity = 0
+                // Over a bottom age the strip takes the top right, its right edge on the age's.
+                let stripHeight = ageAtBottom ? actions.map(\.layer.bounds.height).max() ?? 0 : Self.height
+                actionStrip.frame = CGRect(x: ageAtBottom ? ageText.lineFrame.maxX - stripWidth : width - 80 - stripWidth, y: ageAtBottom ? top : 0,
+                                           width: stripWidth, height: stripHeight)
+                actionStrip.opacity = 0
                 var x: CGFloat = 0
                 for action in actions {
                     let size = action.layer.bounds.size
-                    action.layer.frame = CGRect(origin: CGPoint(x: x, y: ((Self.height - size.height) / 2).rounded()), size: size)
+                    action.layer.frame = CGRect(origin: CGPoint(x: x, y: ((stripHeight - size.height) / 2).rounded()), size: size)
                     actionStrip.addSublayer(action.layer); x += size.width + 6
                 }
                 layer.addSublayer(actionStrip)

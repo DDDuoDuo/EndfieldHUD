@@ -9,9 +9,10 @@ import QuartzCore
 /// held (`TerraFogLayer`), which break apart when a sector is held.
 ///
 /// Performance (MAC-PLAN Phase 2): a camera event moves two transforms (the
-/// world layer and the marks' plane) and, on a zoom, a shared scale set on
-/// every label, each shown dot and the player, and runs the names' cover
-/// check (`updateCover`); nothing is painted on the main thread. The outlines are one retained
+/// world layer, the ground's names and the marks' plane) and, on a zoom, a shared scale set on
+/// every label, each shown dot and the player; nothing is painted on the
+/// main thread. Nothing drawn over the map fades a name: only the disc's
+/// edge does (`fade`, the centre backdrop's mask). The outlines are one retained
 /// raster painted on the maps' paint worker (`WorldMapPaintScheduler`) when
 /// the camera settles, and at a lower scale during a gesture; a raised block
 /// is painted there on demand and kept only for the hovered and home sectors.
@@ -142,10 +143,15 @@ final class TerraSurface {
     private let loadsData: Bool
     private var accent: CGColor
     /// One perspective host per drawing layer, in order: the ground, the
-    /// labels, the pins. A host flattens its own 3D content, so the pins always
-    /// draw over the labels, and within a host nearer marks cover farther ones.
-    private let hosts = ["terra.host", "terra.host.labels", "terra.host.pins"].map { HUDLayer.plain($0) }
+    /// ground's names, the labels, the pins. A host flattens its own 3D
+    /// content, so the pins always draw over the labels, and within a host
+    /// nearer marks cover farther ones. The header veil lies between the
+    /// ground and the names (`setHeaderScrim`).
+    private let hosts = ["terra.host", "terra.host.places", "terra.host.labels", "terra.host.pins"].map { HUDLayer.plain($0) }
+    private var labelHost: CALayer { hosts[2] }
     private let ground = HUDLayer.plain("terra.ground")
+    /// The tilted layer of the ground's names, as `ground` is the world's.
+    private let placesGround = HUDLayer.plain("terra.ground.places")
     private let world = HUDLayer.plain("terra.world")
     private let relief = HUDLayer.plain("terra.relief")
     private let outlines = HUDLayer.plain("terra.outlines")
@@ -158,6 +164,7 @@ final class TerraSurface {
     /// The installed field was built before the model was known: the first
     /// change from it lands without a dissolve.
     private var fogPlaceholder = false
+    /// The ground's names, over the header veil: it takes the world layer's camera (`worldLayers`).
     private let places = HUDLayer.plain("terra.geography")
     private let scan = HUDLayer.gradient("terra.scan")
     /// The country view (DESIGN §2 item 2): the mist (one picture over the
@@ -193,11 +200,6 @@ final class TerraSurface {
     private let scrim = HUDLayer.plain("terra.scrim")
     private let cover = HUDLayer.plain("terra.intro")
     private var labels: [Label] = []
-    /// The most a label's name line reaches above its point (box px at its
-    /// zoom-1 size), kept with the labels' look for `coverReach`.
-    private var tallestNameLine: CGFloat = 0
-    /// The tallest and the widest label (box px at their zoom-1 size), for the cover boxes' reach.
-    private var tallestLabel: CGFloat = 0, widestLabel: CGFloat = 0
     private var geographyLabels: [Place] = []
     private var player: (mark: CALayer, marker: CALayer, rings: [CAShapeLayer])?
     private var dots: [UUID: DotMark] = [:]
@@ -243,12 +245,6 @@ final class TerraSurface {
     /// backing scale in the mark job, let go with the labels' pictures.
     private var smallEmblems: [TerraLabelEmblem.Look: CGImage] = [:]
     private var smallEmblemsLanding = false
-    /// What covers the names (surface px): the header band, a pick banner and the focus bar (`setCovers`).
-    private var covers: [CGRect] = []
-    /// The text over the map without a backing (surface px): the LOCATION
-    /// block and the empty list's line. A label or a ground name whose box
-    /// meets one fades out as under the header (`setCoverBoxes`).
-    private var coverBoxes: [CGRect] = []
     /// The dots whose pulse ring loops now.
     private var pulsingDots: Set<UUID> = []
     private var blocks: [Int: Block] = [:]
@@ -272,13 +268,9 @@ final class TerraSurface {
     /// a gesture taking over or a deactivation moves it on).
     private var flightToken = 0
     /// Leaving a country, the labels' host fades in from nothing: the names'
-    /// scale keyframes and cover fades of the fly-out are added on the next
-    /// run-loop turn, on the flight's clock, so the leaving event stays light.
+    /// scale keyframes of the fly-out are added on the next run-loop turn,
+    /// on the flight's clock, so the leaving event stays light.
     private var labelFlightWaits = false
-    /// While those wait (set from the leaving event to the next turn): a
-    /// cover change meanwhile is timed there, once, instead of at once too;
-    /// true when names were built meanwhile (`coverFlight`'s `fresh`).
-    private var waitingCoverFlight: Bool?
     private var dataRequested = false
     /// The relief shown (the quarter-size one until the full one is decoded),
     /// kept while the layers let go of their images behind the other map.
@@ -297,15 +289,7 @@ final class TerraSurface {
     /// A geography name on the ground and the magnification it was drawn at.
     private struct Place {
         let text: HUDTextLayer
-        /// Its text's far and near edges (world y) and its left and right
-        /// edges (world x), for `coverReach`.
-        let farEdge: CGFloat
-        let nearEdge: CGFloat
-        let left: CGFloat
-        let right: CGFloat
         var magnification: CGFloat = 0
-        /// The header, a pick banner or a cover box covers it (`updateCover`).
-        var isCovered = false
     }
 
     /// One raised block: its layer, and what it shows and at which density
@@ -358,7 +342,7 @@ final class TerraSurface {
                 tilted.transform = TerraProjection.tiltTransform()
             }
             labelTilt.name = "terra.labels"; pinTilt.name = "terra.pins"
-            world.anchorPoint = .zero; world.position = .zero
+            for item in worldLayers { item.anchorPoint = .zero; item.position = .zero }
             relief.anchorPoint = .zero; relief.contentsGravity = .resize
             relief.minificationFilter = .trilinear; relief.magnificationFilter = .linear
             for raster in [outlines, pickOutlines, mist, decoration, slab] {
@@ -369,9 +353,11 @@ final class TerraSurface {
             scan.isHidden = true
             // The demo's order: relief, held sectors, clouds, the country
             // view's mist and decoration, then the pick outlines and blocks,
-            // the slab, the scan line and the ground's names over them.
-            [relief, outlines, fog.layer, mist, decoration, pickOutlines, slab, route.layer, scan, places].forEach(world.addSublayer)
+            // the slab and the scan line; the ground's names stand over them
+            // in their own host, above the header veil.
+            [relief, outlines, fog.layer, mist, decoration, pickOutlines, slab, route.layer, scan].forEach(world.addSublayer)
             ground.addSublayer(world)
+            placesGround.addSublayer(places)
             for (plane, tilted, name) in [(labelPlane, labelTilt, "terra.labelPlane"), (pinPlane, pinTilt, "terra.pinPlane")] {
                 plane.name = name; plane.anchorPoint = .zero; plane.position = .zero
                 tilted.addSublayer(plane)
@@ -379,7 +365,8 @@ final class TerraSurface {
             for (host, tilted) in zip(hosts, tiltedLayers) { host.addSublayer(tilted) }
             scrim.contentsGravity = .resize; scrim.isHidden = true
             cover.frame = layer.bounds; cover.isHidden = true
-            (hosts + [scrim, cover]).forEach(layer.addSublayer)
+            // The veil darkens the relief only: every name, emblem, tag and pin stands over it (D47).
+            ([hosts[0], scrim] + hosts.dropFirst() + [cover]).forEach(layer.addSublayer)
         }
         painter.hasData = { [unowned self] in self.data != nil }
         painter.needsPaint = { [unowned self] in self.outlineNeedsPaint }
@@ -432,34 +419,12 @@ final class TerraSurface {
     }
 
     /// The header veil (`WorldMapSurface.headerScrim`'s image, at Terra's
-    /// strength), over the labels and pins as the demo's horizon covers its
-    /// marks, and the covers (`setCovers`).
-    func setHeaderScrim(_ image: CGImage?, frame: CGRect, covering: [CGRect]) {
+    /// strength), over the ground and under the ground's names, the labels
+    /// and the pins, as Earth's veil lies under its pins: it darkens only the
+    /// relief, the clouds and the outlines, and no name or emblem fades under
+    /// it (D47; the demo's horizon covered its marks).
+    func setHeaderScrim(_ image: CGImage?, frame: CGRect) {
         HUDMotion.perform { scrim.frame = frame; scrim.contents = image; scrim.isHidden = image == nil }
-        setCovers(covering)
-    }
-
-    /// What covers the names from the top (surface px): the header band, a
-    /// pick banner and the focus bar. A name they cover fades out
-    /// (`updateCover`), so none reads through them or is cut by their edge.
-    /// A page's rebuild hands the same covers again and changes no name (nor
-    /// a fly-to's fades).
-    func setCovers(_ covering: [CGRect]) {
-        guard covering != covers else { return }
-        covers = covering
-        HUDMotion.perform { updateCover() }
-    }
-
-    /// The LOCATION block's and the empty list's line's boxes (surface px;
-    /// none while they are hidden). A label (its emblem, name and chips) or
-    /// a ground name whose box meets one fades out as under the header, and
-    /// back in once the box moves away or hides, so neither the text nor
-    /// the names under it read through each other. The dots still draw over
-    /// both. Unchanged boxes change no name.
-    func setCoverBoxes(_ boxes: [CGRect]) {
-        guard boxes != coverBoxes else { return }
-        coverBoxes = boxes
-        HUDMotion.perform { updateCover() }
     }
 
     /// Starts the one-time data load before input is enabled. Shown again
@@ -483,7 +448,7 @@ final class TerraSurface {
         guard !isActive else { return }
         isActive = true
         painter.activate()
-        HUDMotion.perform { updatePulses(); renderLabels(); updateCover() }
+        HUDMotion.perform { updatePulses(); renderLabels() }
         refreshBlocks()
         requestMarkPictures()
         if let country = model.country, !imagesReleased { showCountryArt(country) }
@@ -641,7 +606,7 @@ final class TerraSurface {
         self.data = data
         reliefImage = image
         fogPlaceholder = !modelSeen || field.held != model.held
-        // The names are built and covered for the camera the map opens at.
+        // The names are built for the camera the map opens at.
         camera = TerraProjection.constrained(camera, bounds: data.bounds, country: countryLimit)
         HUDMotion.perform {
             world.bounds = CGRect(origin: .zero, size: data.map.worldSize)
@@ -651,7 +616,7 @@ final class TerraSurface {
             if imagesReleased { fog.releaseContents() }
             relief.contents = imagesReleased ? nil : image
             fog.install(field, noise: data.fog)
-            places.frame = world.bounds
+            places.bounds = world.bounds
             buildNames(data)
         }
         applyCamera(animated: false, interacting: false)
@@ -838,7 +803,7 @@ final class TerraSurface {
     }
 
     /// Labels and blocks for the camera at rest (the outline raster follows
-    /// through the painter's own settle; the cover already follows each camera event).
+    /// through the painter's own settle).
     private func settleMarks() {
         // The country view hides the labels; they are drawn again on the way out.
         if model.country == nil { HUDMotion.perform { renderLabels() } }
@@ -870,8 +835,7 @@ final class TerraSurface {
             camera = data.map { TerraProjection.constrained(read, bounds: $0.bounds, country: countryLimit) } ?? read
         }
         HUDMotion.perform {
-            for item in [world] + planes + tiltedLayers + allMarks { item.removeAnimation(forKey: Self.flyKey) }
-            holdCoverFades()
+            for item in worldLayers + planes + tiltedLayers + allMarks { item.removeAnimation(forKey: Self.flyKey) }
         }
         applyCamera(animated: false, interacting: true)
         return true
@@ -888,8 +852,11 @@ final class TerraSurface {
         (player.map { [$0.mark] } ?? []) + dots.values.map(\.mark) + tags.values.map(\.mark) + (coordinate.map { [$0.mark] } ?? [])
     }
 
-    /// The layers the tilt turns: the ground and the marks' two planes.
-    private var tiltedLayers: [CALayer] { [ground, labelTilt, pinTilt] }
+    /// The layers the tilt turns: the ground, the ground's names and the
+    /// marks' two planes, in the order of `hosts`.
+    private var tiltedLayers: [CALayer] { [ground, placesGround, labelTilt, pinTilt] }
+    /// The layers that take the world's affine camera: the world and the ground's names.
+    private var worldLayers: [CALayer] { [world, places] }
 
     /// The tilt's share a camera shows: 1 tilted, 0 flat.
     private static func tiltShare(_ camera: TerraCamera) -> CGFloat { camera.isFlat ? 0 : 1 }
@@ -901,13 +868,11 @@ final class TerraSurface {
     }
 
     /// One transaction per camera event: the world layer's affine camera, the
-    /// marks' plane, on a zoom each mark's own scale, and the names' cover.
-    /// `interacting` is a gesture's step (the outlines paint at the lower
-    /// scale until it ends).
+    /// marks' plane and, on a zoom, each mark's own scale. `interacting` is a
+    /// gesture's step (the outlines paint at the lower scale until it ends).
     ///
-    /// The fly-to animates the first three with Core Animation from what is
-    /// on screen, and times the cover's fades along it (`coverFlight`), every
-    /// track on the flight's one clock (`timeFlight`).
+    /// The fly-to animates them with Core Animation from what is on screen,
+    /// every track on the flight's one clock (`timeFlight`).
     /// `WorldMapLayerCoordinates.apply` is not used: it moves one affine
     /// layer over a fixed 0.18 s, while the fly-to also moves the marks' 3D
     /// plane and each mark's scale in step over `MapOperationDuration`.
@@ -923,7 +888,8 @@ final class TerraSurface {
         let startPlane = animated ? (labelPlane.presentation() ?? labelPlane).transform : nil
         let tilt = Self.tiltShare(camera)
         let startTilt = animated ? Self.tiltShare(of: (ground.presentation() ?? ground).transform) : tilt
-        world.setAffineTransform(TerraProjection.worldTransform(camera))
+        let worldTransform = TerraProjection.worldTransform(camera)
+        worldLayers.forEach { $0.setAffineTransform(worldTransform) }
         let plane = TerraProjection.markPlaneTransform(camera)
         planes.forEach { $0.transform = plane }
         // Into the country view the camera untilts, and tilts again on the way out.
@@ -933,7 +899,7 @@ final class TerraSurface {
         if let start, let startPlane {
             let begins = CACurrentMediaTime()
             flight = (start, (from: startTilt, to: tilt), begins, begins + MapOperationDuration.resolved(duration, reduceMotion: env.reducesMotion))
-            animate(world, from: CATransform3DMakeAffineTransform(start), to: CATransform3DMakeAffineTransform(world.affineTransform()))
+            worldLayers.forEach { animate($0, from: CATransform3DMakeAffineTransform(start), to: CATransform3DMakeAffineTransform(worldTransform)) }
             planes.forEach { animate($0, from: startPlane, to: plane) }
             if abs(startTilt - tilt) > Metric.Camera.tiltTolerance {
                 tiltedLayers.forEach { animate($0, from: TerraProjection.tiltTransform(share: startTilt), to: tilted) }
@@ -941,29 +907,14 @@ final class TerraSurface {
             if labelFlightWaits {
                 animateMarkScales(from: start, marks: pinPlaneMarks)
                 let token = flightToken
-                waitingCoverFlight = false
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    let fresh = self.waitingCoverFlight ?? false
-                    self.waitingCoverFlight = nil
-                    // A newer camera timed the cover itself, for names built meanwhile too.
-                    guard self.flightToken == token else {
-                        if fresh { HUDMotion.perform { self.updateCover(animated: false) } }
-                        return
-                    }
-                    HUDMotion.perform {
-                        // A stall as long as the flight: the cover is set for its landing.
-                        guard self.isFlying else { return self.updateCover(animated: false) }
-                        self.animateMarkScales(from: start, marks: self.labels.map(\.mark))
-                        self.coverFlight(at: self.flightProgress, fresh: fresh)
-                    }
+                    // A newer camera, or a stall as long as the flight, leaves the labels at the landing's scale.
+                    guard let self, self.flightToken == token, self.isFlying else { return }
+                    HUDMotion.perform { self.animateMarkScales(from: start, marks: self.labels.map(\.mark)) }
                 }
             } else {
                 animateMarkScales(from: start, marks: allMarks)
-                coverFlight(at: 0)
             }
-        } else {
-            updateCover(flipsOnly: true)
         }
         painter.exactRequested = false
         if isActive { painter.interacting = interacting }
@@ -986,15 +937,6 @@ final class TerraSurface {
         func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * progress }
         let k = mix(start.a, end.a)
         return TerraProjection.camera(showing: CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: mix(start.tx, end.tx), ty: mix(start.ty, end.ty)))
-    }
-
-    /// The share of the fly-to flown on screen now, read back from the world layer.
-    private var flightProgress: CGFloat {
-        guard let flight else { return 1 }
-        let end = TerraProjection.worldTransform(camera), shown = (world.presentation() ?? world).affineTransform()
-        let spans = [(flight.start.a, end.a, shown.a), (flight.start.tx, end.tx, shown.tx), (flight.start.ty, end.ty, shown.ty)]
-        guard let widest = spans.max(by: { abs($0.1 - $0.0) < abs($1.1 - $1.0) }), widest.1 != widest.0 else { return 1 }
-        return min(1, max(0, (widest.2 - widest.0) / (widest.1 - widest.0)))
     }
 
     private func animate(_ item: CALayer, from: CATransform3D, to: CATransform3D) {
@@ -1073,17 +1015,11 @@ final class TerraSurface {
     func screen(_ world: CGPoint) -> CGPoint { TerraProjection.screen(world, camera: camera) }
 
     /// The sector a surface point belongs to: a label first (so the
-    /// highlight never drops over a name; one the header, a pick banner or
-    /// a cover box covers is skipped), then the country around the cell.
-    /// The hovered sector's own label keeps the hover while only a cover box
-    /// covers it: the LOCATION block names the hovered sector and grows with
-    /// a longer name, so it may cover the label it names, which would
-    /// otherwise drop the hover, shrink the block and hover it again on the
-    /// next move.
+    /// highlight never drops over a name), then the country around the cell.
     func sector(at point: CGPoint) -> Int? {
         guard let data, point.x.isFinite, point.y.isFinite else { return nil }
         var best: (sector: Int, distance: CGFloat)?
-        for label in labels where !label.isCovered || (label.sector == hovered && !isCovered(nameLine(label, labelPlacement(label, camera: camera)))) {
+        for label in labels {
             let box = labelBox(label)
             guard box.contains(point) else { continue }
             let distance = abs(point.x - box.midX) + abs(point.y - box.maxY)
@@ -1097,8 +1033,10 @@ final class TerraSurface {
     /// at the dots' pin scale and their anchor's depth scale, so the hit circle
     /// matches the drawn pin, or on its label plate (part of the pin, as in
     /// the demo). Only the hovered sector's few dots are shown, or the open
-    /// country's. Hover keeps the dot's sector there, and a press on it does
-    /// nothing in the world view, as the demo's dots above its hit layer do.
+    /// country's. On the wider map a dot neither grows nor opens its
+    /// assignment: hover keeps the dot's sector raised and a press on it
+    /// enters that sector's country view, as a press on the sector does (the
+    /// owner's choice, 2026-11-16).
     func shownDot(at point: CGPoint) -> Dot? {
         guard !shownDots.isEmpty, point.x.isFinite, point.y.isFinite else { return nil }
         var best: (dot: Dot, distance: CGFloat)?
@@ -1208,333 +1146,11 @@ final class TerraSurface {
         }
     }
 
-    /// Fades out the names the header, a pick banner or the focus bar
-    /// covers: a label whose name line, or a ground name whose projected
-    /// text, reaches above a cover's bottom within its x range, so no name is cut by a cover's
-    /// edge. A label's emblem, above its name, passes under a cover until
-    /// its name reaches it, as the demo's header lies over its labels. A
-    /// cover box (`setCoverBoxes`) hides a label whose whole box (emblem,
-    /// name and chips) or a ground name whose projected text meets it.
-    /// The assignment dots simply draw over the names, as in the demo.
-    /// Runs on every camera event of a drag, a wheel or pinch and the arrow
-    /// keys and on each change (the labels' look, the names, the covers); a
-    /// name lying well below every cover and outside each box's band is
-    /// clear without its own test (`coverReach`), so an event tests only the
-    /// few names near a cover's edge or a box. A camera event (`flipsOnly`)
-    /// compares with each name's last state and touches only the layers
-    /// that flipped; the other changes
-    /// compare with each layer's opacity. On a camera event a name that
-    /// slides under a cover hides at once, as a fly-to's fade out ends where
-    /// the name slides under (a fade would show it through the cover while it
-    /// moves on), and one that comes clear fades in. During a fly-to the fades are timed along
-    /// the rest of its path instead (`coverFlight`). Names just built take it
-    /// at once (`animated`), and so does a name off the disc, which the
-    /// disc's mask hides.
-    private func updateCover(animated: Bool = true, flipsOnly: Bool = false) {
-        // The country view hides the labels' host and the ground's names.
-        guard model.country == nil else { return }
-        if isFlying {
-            if let waiting = waitingCoverFlight { waitingCoverFlight = waiting || !animated; return }
-            return coverFlight(at: flightProgress, fresh: !animated)
-        }
-        // With no covers every name already shows (the covers' change set it), so a camera event checks none.
-        if flipsOnly && covers.isEmpty && coverBoxes.isEmpty { return }
-        let reach = coverReach()
-        for label in labels {
-            let near = label.point.y < reach.label || reach.boxLabels.contains { $0.y.contains(label.point.y) && $0.x.contains(label.point.x) }
-            let covered = near && isCovered(label, at: camera)
-            guard !flipsOnly || covered != label.isCovered else { continue }
-            label.isCovered = covered
-            let fades = animated && !(flipsOnly && covered) && TerraProjection.reachesDisc(labelBox(label))
-            setCovered(label.mark, covered, animated: fades)
-        }
-        for index in geographyLabels.indices {
-            let place = geographyLabels[index]
-            let near = place.farEdge < reach.place || reach.boxPlaces.contains {
-                place.nearEdge > $0.y.lowerBound && place.farEdge < $0.y.upperBound && place.right > $0.x.lowerBound && place.left < $0.x.upperBound
-            }
-            let covered = near && isCovered(place, at: camera)
-            guard !flipsOnly || covered != place.isCovered else { continue }
-            geographyLabels[index].isCovered = covered
-            let fades = animated && !(flipsOnly && covered) && TerraProjection.reachesDisc(groundName(place, at: camera))
-            setCovered(place.text, covered, animated: fades)
-        }
-    }
-
-    /// The world y at and below which a name cannot reach a cover at the
-    /// camera: for a label's point, and for a ground name's far edge
-    /// (`infinity` tests every name; `-infinity` none). A surface y depends
-    /// on the ground y alone and grows with it, so a ground name whose far
-    /// edge lies below the lowest cover's bottom is clear, and so is a label
-    /// whose point lies below it by more than the tallest name line at the
-    /// disc's nearest magnification (`nearDepthScale`; a point below the
-    /// disc lies far lower than any name is tall). For each cover box, the
-    /// world rows and columns a label's point must lie in to meet it (below
-    /// the box's top, above its bottom by less than the tallest label, and
-    /// within half the widest label of its sides), and those a ground name's
-    /// text must overlap (an edge above the horizon lies beyond every name).
-    /// A surface x at one ground row maps linearly to a world x (the tilt
-    /// turns about the x axis), so the box's corners bound its columns, and
-    /// a label's half width on the ground does not depend on its depth.
-    private func coverReach() -> (label: CGFloat, place: CGFloat, boxLabels: [CoverBand], boxPlaces: [CoverBand]) {
-        let side = TerraProjection.side, scale = Self.labelScale(camera.zoom), tallest = scale * TerraProjection.nearDepthScale
-        func worldY(_ y: CGFloat) -> CGFloat { TerraProjection.world(at: CGPoint(x: side / 2, y: y), camera: camera)?.y ?? .infinity }
-        func edge(_ y: CGFloat) -> CGFloat { TerraProjection.world(at: CGPoint(x: side / 2, y: y), camera: camera)?.y ?? -.infinity }
-        func band(_ box: CGRect, bottom: CGFloat, reach: CGFloat) -> CoverBand {
-            let a = edge(box.minY), b = edge(bottom)
-            let corners = [box.minX, box.maxX].flatMap { x in [box.minY, bottom].map { TerraProjection.world(at: CGPoint(x: x, y: $0), camera: camera)?.x } }
-            let xs = corners.compactMap { $0 }
-            let columns = xs.count == corners.count ? (xs.min()! - reach)..<(xs.max()! + reach) : -.infinity..<CGFloat.infinity
-            return CoverBand(y: min(a, b)..<max(a, b), x: columns)
-        }
-        let halfWidest = widestLabel / 2 * scale / TerraProjection.scale(camera.zoom)
-        let boxLabels = coverBoxes.map { band($0, bottom: $0.maxY + tallestLabel * tallest, reach: halfWidest) }
-        let boxPlaces = coverBoxes.map { band($0, bottom: $0.maxY, reach: 0) }
-        guard let lowest = covers.map(\.maxY).max() else { return (-.infinity, -.infinity, boxLabels, boxPlaces) }
-        return (worldY(lowest + tallestNameLine * tallest), worldY(lowest), boxLabels, boxPlaces)
-    }
-
-    /// The world rows and columns where a name may meet a cover box (`coverReach`).
-    private struct CoverBand {
-        let y: Range<CGFloat>
-        let x: Range<CGFloat>
-    }
-
-    /// A fly-to's cover. Core Animation moves the camera, so each name's fades
-    /// are timed once along the rest of the flight from `progress` (the share
-    /// flown): at its start, and again when the covers or the labels' look
-    /// change on the way. The flight is sampled `flightScaleSteps` times, as
-    /// for the marks' scales, and where a name's state flips between two
-    /// samples the crossing is found by halving that step
-    /// `flightCrossingHalvings` times. The name then fades in from the moment
-    /// it is clear and has faded out by the moment it slides under, so no
-    /// fade plays while a cover hides it. Its track starts from the opacity
-    /// on screen (the state there for names just built, `fresh`); the model
-    /// holds the landing's state, which hit-testing uses, from the start.
-    /// Most names never come near a cover or the disc (`span`): one that
-    /// stays below every cover and clear of each cover box's rows keeps no
-    /// track, and one that stays above the disc, where its mask hides it,
-    /// takes the landing's state at once.
-    private func coverFlight(at progress: CGFloat, fresh: Bool = false) {
-        guard let flight, model.country == nil else { return }
-        let end = TerraProjection.worldTransform(camera), steps = Metric.Camera.flightScaleSteps
-        let samples = (0...steps).map { progress + (1 - progress) * CGFloat($0) / CGFloat(steps) }
-        let cameras = samples.map { Self.flightCamera(from: flight.start, to: end, at: $0) }
-        let lowestCover = covers.map(\.maxY).max() ?? -.infinity
-        let discTop = TerraProjection.groundCentre.y - HUDCentreBackdrop.radius
-        func track(_ item: CALayer, span: FlightSpan, _ covered: (TerraCamera) -> Bool) -> Bool {
-            if span.top >= lowestCover,
-               !coverBoxes.contains(where: { span.bottom > $0.minY && span.boxTop < $0.maxY && span.right > $0.minX && span.left < $0.maxX }) {
-                // Shown all the way: only a fade still running, or a name not shown, needs a track.
-                if item.opacity != 1 || item.animation(forKey: Self.coverKey) != nil {
-                    setCovered(item, along: [], from: progress, coveredFirst: false, fresh: fresh)
-                }
-                return false
-            }
-            if span.bottom < discTop {
-                let landing = covered(camera)
-                item.removeAnimation(forKey: Self.coverKey)
-                setCovered(item, landing, animated: false)
-                return landing
-            }
-            let states = cameras.map(covered)
-            var crossings: [(progress: CGFloat, clears: Bool)] = []
-            for index in 1..<states.count where states[index] != states[index - 1] {
-                // The last sample in the earlier state, and the first in the later one.
-                var low = samples[index - 1], high = samples[index]
-                for _ in 0..<Metric.Camera.flightCrossingHalvings {
-                    let middle = (low + high) / 2
-                    if covered(Self.flightCamera(from: flight.start, to: end, at: middle)) == states[index - 1] { low = middle } else { high = middle }
-                }
-                crossings.append(states[index] ? (low, false) : (high, true))
-            }
-            setCovered(item, along: crossings, from: progress, coveredFirst: states[0], fresh: fresh)
-            return states[states.count - 1]
-        }
-        let first = cameras[0], last = cameras[cameras.count - 1]
-        for label in labels {
-            label.isCovered = track(label.mark, span: span(of: label, from: first, to: last)) { isCovered(label, at: $0) }
-        }
-        for index in geographyLabels.indices {
-            let place = geographyLabels[index]
-            geographyLabels[index].isCovered = track(place.text, span: span(of: place, from: first, to: last)) { isCovered(place, at: $0) }
-        }
-    }
-
-    /// The least surface y a label's name line and its whole box reach, and
-    /// the greatest its box's bottom (its anchor) reaches, while the camera
-    /// moves in a straight line of the world layer's transform from `a` to
-    /// `b` (a fly-to's path): a ground point's ground y is linear along it,
-    /// so its surface y and the tilt's depth scale are monotonic and the zoom
-    /// too; the anchor's highest point less the line's (or the box's) height
-    /// at the largest scale bounds the top. Its sides (`columns`) bound where
-    /// the box can meet a cover box. NaN (behind the eye) compares as neither
-    /// clear nor above.
-    private func span(of label: Label, from a: TerraCamera, to b: TerraCamera) -> FlightSpan {
-        let g = TerraProjection.ground(label.point, camera: a), h = TerraProjection.ground(label.point, camera: b)
-        let p = TerraProjection.surface(fromGround: g), q = TerraProjection.surface(fromGround: h)
-        guard !p.point.y.isNaN, !q.point.y.isNaN else { return FlightSpan(top: .nan, boxTop: .nan, bottom: .nan, left: .nan, right: .nan) }
-        let scale = Self.labelScale(max(a.zoom, b.zoom)) * max(p.depthScale, q.depthScale), highest = min(p.point.y, q.point.y)
-        let sides = Self.columns(ground: [g.x, h.x], depthScales: [p.depthScale, q.depthScale]), half = label.size.width / 2 * scale
-        return FlightSpan(top: highest - (label.size.height - label.text.lineFrame.minY) * scale, boxTop: highest - label.size.height * scale,
-                          bottom: max(p.point.y, q.point.y), left: sides.left - half, right: sides.right + half)
-    }
-
-    /// The same for a ground name: the surface y of its far and near edges (a
-    /// surface y depends on the ground y alone) at either end and the sides
-    /// its corners reach; its text is its box.
-    private func span(of place: Place, from a: TerraCamera, to b: TerraCamera) -> FlightSpan {
-        let frame = place.text.frame
-        let rows = [a, b].flatMap { camera in [frame.minY, frame.maxY].map { TerraProjection.surface(fromGround: TerraProjection.ground(CGPoint(x: frame.midX, y: $0), camera: camera), flat: camera.isFlat) } }
-        guard !rows.contains(where: { $0.point.y.isNaN }) else { return FlightSpan(top: .nan, boxTop: .nan, bottom: .nan, left: .nan, right: .nan) }
-        let far = [rows[0].point.y, rows[2].point.y], near = [rows[1].point.y, rows[3].point.y]
-        let ground = [a, b].flatMap { camera in [frame.minX, frame.maxX].map { TerraProjection.ground(CGPoint(x: $0, y: frame.minY), camera: camera).x } }
-        let sides = Self.columns(ground: ground, depthScales: rows.map(\.depthScale))
-        let top = min(far[0], far[1])
-        return FlightSpan(top: top, boxTop: top, bottom: max(near[0], near[1]), left: sides.left, right: sides.right)
-    }
-
-    /// What a name reaches along a fly-to (`span`): surface px.
-    private struct FlightSpan {
-        let top: CGFloat, boxTop: CGFloat, bottom: CGFloat, left: CGFloat, right: CGFloat
-    }
-
-    /// The surface x range of ground points whose ground x lies within
-    /// `ground` and whose depth scale within `depthScales`: a surface x is
-    /// the perspective origin's plus the ground x's offset from it times the
-    /// depth scale (the tilt turns about the x axis), so the range's ends are
-    /// products of the ends.
-    private static func columns(ground: [CGFloat], depthScales: [CGFloat]) -> (left: CGFloat, right: CGFloat) {
-        let o = TerraProjection.perspectiveOrigin.x
-        let low = ground.min()! - o, high = ground.max()! - o, near = depthScales.max()!, far = depthScales.min()!
-        let products = [low * near, low * far, high * near, high * far]
-        return (o + products.min()!, o + products.max()!)
-    }
-
-    /// A cut-short fly-to's fades stop where they are on screen, and the
-    /// cover for the camera it stopped at fades on from there.
-    private func holdCoverFades() {
-        for item in labels.map(\.mark) + geographyLabels.map(\.text) where item.animation(forKey: Self.coverKey) != nil {
-            let shown = item.presentation()?.opacity ?? item.opacity
-            item.removeAnimation(forKey: Self.coverKey)
-            item.opacity = shown
-        }
-        updateCover()
-    }
-
-    private static let coverKey = "terra.cover"
-
-    /// Whether a cover hides a label at `camera` (`nameLine`), or a cover
-    /// box meets its whole box.
-    private func isCovered(_ label: Label, at camera: TerraCamera) -> Bool {
-        guard !covers.isEmpty || !coverBoxes.isEmpty else { return false }
-        let shown = labelPlacement(label, camera: camera)
-        return isCovered(nameLine(label, shown)) || coverBoxes.contains { $0.intersects(shown.box) }
-    }
-
-    /// Whether a cover hides a ground name at `camera` (`groundName`), or a
-    /// cover box meets it.
-    private func isCovered(_ place: Place, at camera: TerraCamera) -> Bool {
-        guard !covers.isEmpty || !coverBoxes.isEmpty else { return false }
-        let name = groundName(place, at: camera)
-        return isCovered(name) || coverBoxes.contains { $0.intersects(name) }
-    }
-
-    /// A label's name line on the surface, at the label's on-screen scale.
-    private func nameLine(_ label: Label, _ shown: (box: CGRect, scale: CGFloat)) -> CGRect {
-        surfaceRect(label.text.lineFrame, shown)
-    }
-
     /// A rect in a label (box px at its zoom-1 size) on the surface, where
     /// the label is `shown`.
     private func surfaceRect(_ part: CGRect, _ shown: (box: CGRect, scale: CGFloat)) -> CGRect {
         CGRect(x: shown.box.minX + part.minX * shown.scale, y: shown.box.minY + part.minY * shown.scale,
                width: part.width * shown.scale, height: part.height * shown.scale)
-    }
-
-    /// A ground name on the surface at `camera`: it lies on the tilted
-    /// ground, so its box bounds its four corners.
-    private func groundName(_ place: Place, at camera: TerraCamera) -> CGRect {
-        let frame = place.text.frame
-        let a = TerraProjection.screen(CGPoint(x: frame.minX, y: frame.minY), camera: camera)
-        let b = TerraProjection.screen(CGPoint(x: frame.maxX, y: frame.minY), camera: camera)
-        let c = TerraProjection.screen(CGPoint(x: frame.minX, y: frame.maxY), camera: camera)
-        let d = TerraProjection.screen(CGPoint(x: frame.maxX, y: frame.maxY), camera: camera)
-        let minX = min(a.x, b.x, c.x, d.x), minY = min(a.y, b.y, c.y, d.y)
-        return CGRect(x: minX, y: minY, width: max(a.x, b.x, c.x, d.x) - minX, height: max(a.y, b.y, c.y, d.y) - minY)
-    }
-
-    /// A cover hides a name whose top lies above its bottom within its x
-    /// range (the header band reaches the surface's top; a banner sits just
-    /// under it and the focus bar over it, both from near the top).
-    private func isCovered(_ name: CGRect) -> Bool {
-        covers.contains { name.minY < $0.maxY && name.minX < $0.maxX && $0.minX < name.maxX }
-    }
-
-    private func setCovered(_ item: CALayer, _ covered: Bool, animated: Bool) {
-        let opacity: Float = covered ? 0 : 1
-        guard item.opacity != opacity else { return }
-        if animated {
-            // With no fade running the model value is what shows, so the presentation layer is not read.
-            let shown: Float? = item.animation(forKey: Self.coverKey) == nil ? item.opacity : nil
-            HUDMotion.animate(item, "opacity", to: opacity, duration: HUDDuration.hover, env: env, key: Self.coverKey, shown: shown)
-        } else {
-            item.removeAnimation(forKey: Self.coverKey)
-            HUDMotion.perform { item.opacity = opacity }
-        }
-    }
-
-    /// A name's fades along a fly-to (`coverFadeKeys`), on the flight's clock
-    /// (`timeFlight`). The model holds the landing's state.
-    private func setCovered(_ item: CALayer, along crossings: [(progress: CGFloat, clears: Bool)], from progress: CGFloat,
-                            coveredFirst: Bool, fresh: Bool) {
-        guard let flight else { return }
-        let shown = fresh ? (coveredFirst ? 0 : 1) : item.animation(forKey: Self.coverKey) == nil ? item.opacity : item.presentation()?.opacity ?? item.opacity
-        let keys = Self.coverFadeKeys(shown: shown, coveredFirst: coveredFirst, crossings: crossings, from: progress,
-                                      span: CGFloat(HUDDuration.hover / (flight.ends - flight.begins)))
-        let landing = keys[keys.count - 1].value
-        if item.opacity != landing { HUDMotion.perform { item.opacity = landing } }
-        guard keys.contains(where: { $0.value != landing }) else { return item.removeAnimation(forKey: Self.coverKey) }
-        let track = CAKeyframeAnimation(keyPath: "opacity")
-        track.values = keys.map(\.value); track.keyTimes = keys.map { NSNumber(value: Double($0.time)) }
-        timeFlight(track, on: item)
-        item.add(track, forKey: Self.coverKey)
-    }
-
-    /// A name's opacity keys along a fly-to from flight progress `progress`
-    /// (key times are the flight's progress): `shown`, its opacity there,
-    /// first; a fade to `coveredFirst`'s state when they differ; then at each
-    /// crossing a fade in that starts there or a fade out that ends there,
-    /// each `span` long (one hover fade of the flight's time). A fade that
-    /// must start before the one before it ends cuts that one short at the
-    /// value it has reached, so a fade out still ends where the name slides
-    /// under and none shows through a cover.
-    static func coverFadeKeys(shown: Float, coveredFirst: Bool, crossings: [(progress: CGFloat, clears: Bool)],
-                              from progress: CGFloat, span: CGFloat) -> [(time: CGFloat, value: Float)] {
-        var keys: [(time: CGFloat, value: Float)] = [(0, shown), (progress, shown)]
-        func addFade(to value: Float, from start: CGFloat, until end: CGFloat) {
-            let last = keys[keys.count - 1], previous = keys[keys.count - 2]
-            var begin = min(1, max(start, progress))
-            if begin < last.time {
-                begin = max(begin, previous.time)
-                let share = last.time > previous.time ? Float((begin - previous.time) / (last.time - previous.time)) : 1
-                keys[keys.count - 1] = (begin, previous.value + (last.value - previous.value) * share)
-            } else {
-                keys.append((begin, last.value))
-            }
-            keys.append((min(1, max(end, begin)), value))
-        }
-        let first: Float = coveredFirst ? 0 : 1
-        if shown != first { addFade(to: first, from: progress, until: progress + span) }
-        for crossing in crossings {
-            if crossing.clears {
-                addFade(to: 1, from: crossing.progress, until: crossing.progress + span)
-            } else {
-                addFade(to: 0, from: crossing.progress - span, until: crossing.progress)
-            }
-        }
-        keys.append((1, keys[keys.count - 1].value))
-        return keys
     }
 
     /// A label's rect on the surface (upright, so its anchor's depth scale applies).
@@ -1573,9 +1189,9 @@ final class TerraSurface {
             setHovered(nil)
             return setHoveredMark(point.flatMap(mark(at:)))
         }
-        let dot = point.flatMap(shownDot(at:))
-        setHoveredMark(dot.map { .pin($0.id) })
-        setHovered(point.flatMap { dot?.sector ?? sector(at: $0) })
+        // A dot keeps its sector raised and does not grow on the wider map.
+        setHoveredMark(nil)
+        setHovered(point.flatMap { shownDot(at: $0)?.sector ?? sector(at: $0) })
     }
 
     /// The canvas raises a sector from outside the map (a hovered card of
@@ -1593,7 +1209,7 @@ final class TerraSurface {
     }
 
     private func smallEmblemLook(_ id: String, dark: Bool) -> TerraLabelEmblem.Look {
-        TerraLabelEmblem.Look(id: id, side: MapOperationMetric.Emblem.smallSide * MapOperationMetric.demoScale, scale: contentsScale, dark: dark)
+        TerraLabelEmblem.Look(id: id, side: MapOperationMetric.Emblem.smallSide * MapOperationMetric.demoScale, scale: contentsScale, ink: dark ? .dark : .white)
     }
 
     /// Bytes of the small emblem set.
@@ -1610,12 +1226,11 @@ final class TerraSurface {
         onHover?(sector)
     }
 
-    /// Accessibility and the canvas: each sector's name and its label's rect,
-    /// leaving out the names the header, a pick banner or a cover box covers.
+    /// Accessibility and the canvas: each sector's name and its label's rect.
     var sectorLabels: [(sector: Int, name: String, rect: CGRect)] {
         // The country view hides them.
         guard model.country == nil else { return [] }
-        return labels.filter { !$0.isCity && !$0.isCovered }.map { ($0.sector, $0.name, labelBox($0)) }
+        return labels.filter { !$0.isCity }.map { ($0.sector, $0.name, labelBox($0)) }
     }
 
     // MARK: Outline raster
@@ -1851,7 +1466,7 @@ final class TerraSurface {
     private func fadeCountry(shown: Bool) {
         let animates = isActive
         let outlineFade = animates ? MapOperationDuration.countryOutlineFade : 0, fade = animates ? MapOperationDuration.countryFade : 0
-        for item in [outlines, pickOutlines, places, hosts[1]] {
+        for item in [outlines, pickOutlines, places, labelHost] {
             HUDMotion.animate(item, "opacity", to: Float(shown ? 0 : 1), duration: outlineFade, env: env, key: Self.countryKey)
         }
         for item in [mist, decoration] {
@@ -2028,7 +1643,8 @@ final class TerraSurface {
         /// update costs no text formatting per label.
         struct State: Equatable {
             let large: Bool
-            let dimmed: Bool
+            /// A locked sector's, or a city's while its nation is locked: small and grey, never faded.
+            let locked: Bool
             let status: String?
             let variant: HUDChip.Variant?
             let paletteGeneration: Int
@@ -2065,8 +1681,8 @@ final class TerraSurface {
         var state: State?
         /// The magnification its text was last drawn at (0: not yet).
         var magnification: CGFloat = 0
-        /// The header, a pick banner or a cover box covers it: faded out and not hit-tested (`updateCover`).
-        var isCovered = false
+        /// Drawn locked (`State.locked`).
+        var isLocked: Bool { state?.locked ?? false }
         /// The emblem picture the label wants for its size and scale, and the one shown.
         var wantedEmblem: TerraLabelEmblem.Look?
         var paintedEmblem: TerraLabelEmblem.Look?
@@ -2098,8 +1714,6 @@ final class TerraSurface {
         namesLanguage = L10n.resolvedLanguage
         buildLabels(data)
         buildPlaces(data)
-        // Fresh names show nothing yet: what a cover hides is hidden at once.
-        updateCover(animated: false)
     }
 
     private func buildLabels(_ data: TerraSurfaceData) {
@@ -2121,20 +1735,18 @@ final class TerraSurface {
     }
 
     /// Each label's look for the model: held (large, its survey), pickable
-    /// during a pick (its cost), locked (small and dimmed) or a city (shown
-    /// during a pick too, dimmed while its nation is locked, as in the demo;
-    /// a click on it picks its nation).
+    /// during a pick (its cost), locked (small, its name and emblem in
+    /// `MapOperationPalette.lockedLabelInk`, never faded) or a city
+    /// (shown during a pick too, locked while its nation is; a click on it
+    /// picks its nation).
     private func updateLabels() {
         guard let data else { return }
-        typealias L = MapOperationMetric.Label
         var changed: [Label] = []
-        // Labels just built are covered by `buildNames`, once the ground's names exist too.
-        let built = labels.contains { $0.state == nil }
         for label in labels {
             let sector = data.map.sectors[label.sector]
             let held = model.isHeld(label.sector), pickable = model.isPickable(label.sector)
             let surveyed = model.surveyed.indices.contains(label.sector) ? model.surveyed[label.sector] : 0
-            let large = !label.isCity && (held || pickable), dimmed = !held && !pickable
+            let large = !label.isCity && (held || pickable), locked = !held && !pickable
             var status: (String, HUDChip.Variant)?
             if !label.isCity {
                 if pickable {
@@ -2146,11 +1758,9 @@ final class TerraSurface {
                     status = (L10n.text("LOCKED", "未解锁"), .custom(fill: HUDTheme.dark.ringField, text: HUDTheme.dark.description))
                 }
             }
-            let state = Label.State(large: large, dimmed: dimmed, status: status?.0, variant: status?.1, paletteGeneration: HUDColor.paletteGeneration)
+            let state = Label.State(large: large, locked: locked, status: status?.0, variant: status?.1, paletteGeneration: HUDColor.paletteGeneration)
             guard state != label.state else { continue }
             label.state = state; label.magnification = 0
-            label.text.opacity = dimmed ? L.lockedOpacity : 1
-            label.emblem.opacity = dimmed ? L.lockedEmblemOpacity : 1
             if let status, let chip = label.status {
                 // A survey step or a lock change restyles the chip in place.
                 chip.setVariant(status.1); chip.setTitle(status.0)
@@ -2173,10 +1783,7 @@ final class TerraSurface {
             }
         }
         relaid.forEach(layout)
-        tallestNameLine = labels.map { $0.size.height - $0.text.lineFrame.minY }.max() ?? 0
-        tallestLabel = labels.map(\.size.height).max() ?? 0
-        widestLabel = labels.map(\.size.width).max() ?? 0
-        HUDMotion.perform { renderLabels(); if !built { updateCover() } }
+        HUDMotion.perform { renderLabels() }
     }
 
     /// The labels' look the growths were fitted for (each label's `large`).
@@ -2208,7 +1815,8 @@ final class TerraSurface {
     /// The name's style at its label's look and growth.
     private static func nameStyle(_ label: Label, size: CGFloat) -> HUDTextStyle {
         let large = label.state?.large ?? false
-        return HUDTextStyle(size: size, weight: large || label.isCity ? .black : .bold, color: HUDColor.white(1),
+        return HUDTextStyle(size: size, weight: large || label.isCity ? .black : .bold,
+                            color: label.isLocked ? MapOperationPalette.lockedLabelInk : HUDColor.white(1),
                             tracking: MapOperationMetric.Label.nameTracking, uppercase: true)
     }
 
@@ -2337,8 +1945,9 @@ final class TerraSurface {
             }
             guard model.country == nil else { continue }
             let scale = env.scale(for: label.emblem, magnification: next.emblem)
-            if label.wantedEmblem?.side != label.emblemBox.width || due(label.wantedEmblem?.scale ?? 0, scale) {
-                label.wantedEmblem = TerraLabelEmblem.Look(id: label.emblemID, side: label.emblemBox.width, scale: scale, dark: false)
+            let ink: TerraLabelEmblem.Ink = label.isLocked ? .locked : .white
+            if label.wantedEmblem?.side != label.emblemBox.width || label.wantedEmblem?.ink != ink || due(label.wantedEmblem?.scale ?? 0, scale) {
+                label.wantedEmblem = TerraLabelEmblem.Look(id: label.emblemID, side: label.emblemBox.width, scale: scale, ink: ink)
             }
             if label.wantedEmblem != label.paintedEmblem { emblemsWanted = true }
         }
@@ -2373,7 +1982,7 @@ final class TerraSurface {
             let width = text.preferredWidth
             text.lineFrame = CGRect(x: place.position.x - width / 2, y: place.position.y - size / 2, width: width + 1, height: size)
             places.addSublayer(text)
-            return Place(text: text, farEdge: text.frame.minY, nearEdge: text.frame.maxY, left: text.frame.minX, right: text.frame.maxX)
+            return Place(text: text)
         }
         renderLabels()
     }
@@ -2844,7 +2453,7 @@ final class TerraSurface {
     var fogForVerification: TerraFogLayer { fog }
     var reliefLayerForVerification: CALayer { relief }
     var countryLayersForVerification: (outlines: CALayer, places: CALayer, labels: CALayer, mist: CALayer, decoration: CALayer, slab: CALayer) {
-        (outlines, places, hosts[1], mist, decoration, slab)
+        (outlines, places, labelHost, mist, decoration, slab)
     }
     var countryCacheSectorsForVerification: [Int] { countryCache.sectors }
     var countryCacheKeysForVerification: [TerraCountryArt.Key] { countryCache.entries.map(\.key) }
@@ -2856,8 +2465,7 @@ final class TerraSurface {
 
 extension TerraProjection {
     /// The tilt's magnification at the bottom of the disc, where it is
-    /// largest. Built once (the tilt and the disc are fixed): the names'
-    /// cover reads it on every camera event.
+    /// largest. Built once (the tilt and the disc are fixed).
     static let nearDepthScale: CGFloat = {
         guard let groundPoint = ground(fromSurface: CGPoint(x: side / 2, y: side)) else { return 1 }
         return max(1, surface(fromGround: groundPoint).depthScale)

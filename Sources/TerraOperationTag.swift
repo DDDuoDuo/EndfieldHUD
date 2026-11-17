@@ -44,13 +44,8 @@ enum TerraPinPlate {
         let widths = parts.map { HUDText.width($0.0, $0.1, language: look.language) }
         let chip = CGRect(x: P.offset.x * ds, y: P.offset.y * ds, width: widths[0] + 2 * P.codePadding * ds, height: height)
         let plate = CGRect(x: chip.minX, y: chip.minY, width: chip.width + widths.dropFirst().reduce(0) { $0 + gap + $1 } + P.trailing * ds, height: height)
-        let shadow = plate.offsetBy(dx: P.shadow.width * ds, dy: P.shadow.height * ds)
-        let rect = plate.union(shadow).integral
-        guard let ctx = TerraOutlinePainter.context(for: rect, density: look.scale) else { return nil }
-        ctx.setFillColor(MapOperationPalette.Marks.pinPlateShadow); ctx.fill(shadow)
-        // The plate's own colour is translucent: the shadow is cleared under it, as a box shadow.
-        ctx.setBlendMode(.clear); ctx.fill(plate); ctx.setBlendMode(.normal)
-        ctx.setFillColor(MapOperationPalette.Marks.pinPlate); ctx.fill(plate)
+        guard let backed = backing(plate, scale: look.scale) else { return nil }
+        let ctx = backed.ctx, rect = backed.rect
         ctx.setFillColor((look.cleared ? WorldMapPinArtwork.green : WorldMapPinArtwork.yellow).cgColor); ctx.fill(chip)
         var x = chip.minX + P.codePadding * ds
         for (index, (text, style)) in parts.enumerated() {
@@ -58,6 +53,23 @@ enum TerraPinPlate {
             x += widths[index] + (index == 0 ? P.codePadding * ds + gap : gap)
         }
         return ctx.makeImage().map { TerraMarkPicture(image: $0, rect: rect) }
+    }
+
+    /// A new context at `scale` holding `plate` filled near-black with its
+    /// hard shadow down-left, and the context's rect (the plate and its
+    /// shadow): the pins' plates and the Earth clocks' (`EarthClockPlate`).
+    /// Nil when out of memory.
+    static func backing(_ plate: CGRect, scale: CGFloat) -> (ctx: CGContext, rect: CGRect)? {
+        typealias P = MapOperationMetric.PinPlate
+        let ds = MapOperationMetric.demoScale
+        let shadow = plate.offsetBy(dx: P.shadow.width * ds, dy: P.shadow.height * ds)
+        let rect = plate.union(shadow).integral
+        guard let ctx = TerraOutlinePainter.context(for: rect, density: scale) else { return nil }
+        ctx.setFillColor(MapOperationPalette.Marks.pinPlateShadow); ctx.fill(shadow)
+        // The plate's own colour is translucent: the shadow is cleared under it, as a box shadow.
+        ctx.setBlendMode(.clear); ctx.fill(plate); ctx.setBlendMode(.normal)
+        ctx.setFillColor(MapOperationPalette.Marks.pinPlate); ctx.fill(plate)
+        return (ctx, rect)
     }
 }
 

@@ -16,6 +16,8 @@ import QuartzCore
 /// rest are VoiceOver buttons through the canvas (`unbuiltCards`).
 final class MapOperationListColumn {
     enum Tab: Int { case active = 0, cleared = 1 }
+    /// A card's × button's id: this and the assignment's ID.
+    static let deletePrefix = "map.card.delete:"
 
     /// What a card shows (the demo's `.ac`).
     struct Card: Equatable {
@@ -119,13 +121,13 @@ final class MapOperationListColumn {
     private let countText: HUDTextLayer
     private let area: HUDScrollArea
     private let emptyText: HUDTextLayer
-    /// The empty line's text width, for `coverBox`.
-    private let emptyWidth: CGFloat
     private let windowFrame: CGRect
     /// The open assignment's card shows the corner marks (`selection`).
     private var selected: UUID?
     private var selection: CALayer?
     private let redacted: Bool
+    /// The store takes edits: the cards' × buttons are on (`setEditable`).
+    private var editable: Bool
     private let emblem: (String) -> CGImage?
     private(set) var cards: [Card] = []
     private var built: [UUID: HUDListCard] = [:]
@@ -142,16 +144,15 @@ final class MapOperationListColumn {
     private(set) var isFolded: Bool
     /// Hidden behind an open panel: no control takes input (DESIGN §5 "Side panels").
     private(set) var isConcealed = false
-    /// A card was pressed, hovered (its sector, nil when left), the fold
-    /// button pressed, a tab picked; and controls were added or removed
-    /// outside the page's build (the canvas refreshes its router).
+    /// A card was pressed, its × pressed, hovered (its sector, nil when
+    /// left), the fold button pressed, a tab picked; and controls were added
+    /// or removed outside the page's build (the canvas refreshes its router).
     var onOpen: ((UUID) -> Void)?
+    var onDelete: ((UUID) -> Void)?
     var onHover: ((String?) -> Void)?
     var onFold: (() -> Void)?
     var onTab: ((Tab) -> Void)?
     var onControlsChanged: (() -> Void)?
-    /// The empty line showed or hid (`coverBox`).
-    var onCoverChanged: (() -> Void)?
 
     private static var ds: CGFloat { MapOperationMetric.demoScale }
     private static var pitch: CGFloat { HUDListCard.height + MapOperationMetric.List.cardGap * ds }
@@ -162,6 +163,27 @@ final class MapOperationListColumn {
     }
     private static var contentTop: CGFloat { MapOperationMetric.List.windowTop * ds }
 
+    /// The header's title (ASSIGNMENTS, Earth's CLOCKS) and its count. The
+    /// count and the corner marks sit on the always-dark map in either Theme (D23): the bright accent.
+    static var titleStyle: HUDTextStyle {
+        typealias L = MapOperationMetric.List
+        return HUDTextStyle(size: L.titleSize * ds, weight: .bold, color: HUDColor.microTagText, tracking: L.titleTracking, uppercase: true)
+    }
+    static var countStyle: HUDTextStyle {
+        HUDTextStyle(size: MapOperationMetric.List.countSize * ds, weight: .bold, color: HUDColor.yellow, tabular: true)
+    }
+
+    /// Lays the header's title and its count out on the header row,
+    /// `leading` in from its left (the fold button's room on Terra, none in
+    /// Earth's clock column). Called inside the caller's `HUDMotion.perform`.
+    static func placeHeader(title: HUDTextLayer, count: HUDTextLayer, leading: CGFloat) {
+        typealias L = MapOperationMetric.List
+        let row = L.headerHeight * ds, titleWidth = ceil(title.preferredWidth)
+        title.lineFrame = CGRect(x: leading, y: (row - L.titleSize * ds) / 2, width: titleWidth + 1, height: L.titleSize * ds)
+        count.lineFrame = CGRect(x: leading + titleWidth + L.titleGap * ds, y: (row - L.countSize * ds) / 2,
+                                 width: columnFrame.width - leading - titleWidth, height: L.countSize * ds)
+    }
+
     /// The column's left edge and width (box px): the demo's place on the disc.
     static var columnFrame: (x: CGFloat, width: CGFloat) {
         typealias L = MapOperationMetric.List
@@ -169,40 +191,35 @@ final class MapOperationListColumn {
     }
 
     /// Builds the column into `page`. `tabFrom` is the tab shown before a
-    /// switch (its fill wipes in, as `HUDTabs` does).
+    /// switch (its fill wipes in, as `HUDTabs` does); `countryView` drops
+    /// the empty line's shadow on the light well (`setCountryView`).
     init(page: HUDDesignPage, env: HUDDesignEnvironment, cards: [Card], tab: Tab, tabFrom: Tab?, folded: Bool, scrollID: String,
-         selected: UUID?, redacted: Bool, emblem: @escaping (String) -> CGImage?) {
+         selected: UUID?, redacted: Bool, editable: Bool, countryView: Bool, emblem: @escaping (String) -> CGImage?) {
         typealias L = MapOperationMetric.List
-        self.page = page; self.env = env; self.selected = selected; self.redacted = redacted; self.emblem = emblem
+        self.page = page; self.env = env; self.selected = selected; self.redacted = redacted; self.editable = editable; self.emblem = emblem
         isFolded = folded
         let ds = Self.ds, column = Self.columnFrame, top = HUDMetric.headerHeight + HUDMetric.rowGap
         let row = L.headerHeight * ds
         fold = HUDIconButton(id: "map.list.fold", label: L10n.text("Hide or show the list", "隐藏或显示列表"), icon: folded ? .right : .left,
                              side: row, iconSize: L.foldIcon * ds, env: env)
-        let title = HUDTextLayer(L10n.text("ASSIGNMENTS", "作战委托"),
-                                 style: HUDTextStyle(size: L.titleSize * ds, weight: .bold, color: HUDColor.microTagText,
-                                                     tracking: L.titleTracking, uppercase: true))
-        // The count and the corner marks sit on the always-dark map in either Theme (D23): the bright accent.
-        countText = HUDTextLayer(style: HUDTextStyle(size: L.countSize * ds, weight: .bold, color: HUDColor.yellow, tabular: true))
+        let title = HUDTextLayer(L10n.text("ASSIGNMENTS", "作战委托"), style: Self.titleStyle)
+        countText = HUDTextLayer(style: Self.countStyle)
         tabs = HUDTabs(id: "map.list.tab", titles: [(L10n.text("ACTIVE", "进行中"), nil), (L10n.text("CLEARED", "已完成"), nil)],
                        selectedIndex: (tabFrom ?? tab).rawValue, width: column.width, compact: true, env: env)
         let tabsTop = top + row + L.headerGap * ds
         windowFrame = CGRect(x: column.x, y: tabsTop + tabs.layer.bounds.height + L.headerGap * ds, width: column.width, height: L.windowHeight * ds)
         area = page.scrollArea(id: scrollID, frame: windowFrame, in: layer)
+        let look = Self.emptyLook(countryView: countryView)
         emptyText = HUDTextLayer(L10n.text("NO ASSIGNMENTS", "暂无委托"),
-                                 style: HUDTextStyle(size: L.emptySize * ds, weight: .bold, color: HUDTheme.dark.muted, tracking: L.emptyTracking,
-                                                     uppercase: true))
-        emptyWidth = ceil(emptyText.preferredWidth)
+                                 style: HUDTextStyle(size: L.emptySize * ds, weight: .bold, color: look.ink, tracking: L.emptyTracking, uppercase: true))
+        emptyText.hardShadow = look.shadow
         let header = HUDLayer.plain("map.list.header")
         let mask = HUDLayer.gradient("map.list.fade")
         HUDMotion.perform {
             layer.frame = CGRect(origin: .zero, size: HUDMetric.box)
             header.frame = CGRect(x: column.x, y: top, width: column.width, height: row)
             fold.layer.frame.origin = .zero
-            let titleX = row + L.titleGap * ds, titleWidth = ceil(title.preferredWidth)
-            title.lineFrame = CGRect(x: titleX, y: (row - L.titleSize * ds) / 2, width: titleWidth + 1, height: L.titleSize * ds)
-            countText.lineFrame = CGRect(x: titleX + titleWidth + L.titleGap * ds, y: (row - L.countSize * ds) / 2,
-                                         width: column.width - titleX - titleWidth, height: L.countSize * ds)
+            Self.placeHeader(title: title, count: countText, leading: row + L.titleGap * ds)
             [fold.layer, title, countText].forEach(header.addSublayer)
             tabs.layer.frame.origin = CGPoint(x: column.x, y: tabsTop)
             // The window's edges fade (the demo's mask), set once.
@@ -235,12 +252,10 @@ final class MapOperationListColumn {
     /// The count, the empty line and the content's height for `cards`.
     private func layOut() {
         typealias L = MapOperationMetric.List
-        let wasEmpty = emptyText.isHidden
         HUDMotion.perform {
             countText.text = HUDFormat.pad2(cards.count)
             emptyText.isHidden = !cards.isEmpty || isFolded
         }
-        if emptyText.isHidden != wasEmpty { onCoverChanged?() }
         let ds = Self.ds
         area.setContentHeight(cards.isEmpty ? windowFrame.height
                               : Self.contentTop + CGFloat(cards.count) * Self.pitch - L.cardGap * ds + L.windowBottom * ds)
@@ -277,8 +292,7 @@ final class MapOperationListColumn {
         var released = false
         for (index, card) in builtInOrder where !kept.contains(index) {
             HUDMotion.perform { card.layer.removeFromSuperlayer() }
-            card.clearInteractionState()
-            page?.remove(card)
+            leave(card)
             built[cards[index].id] = nil
             released = true
         }
@@ -297,20 +311,27 @@ final class MapOperationListColumn {
                 area.content.addSublayer(card.layer)
             }
             built[look.id] = card
-            if !isConcealed { page?.add(card) }
+            if !isConcealed { page?.add(card.controls) }
             return
         }
+        // The × at the top right deletes the assignment (after the confirm band); off while the store takes no edits.
+        let ds = Self.ds
+        let spoken = redacted ? L10n.text("Redacted", "已隐藏") : look.title
+        let delete = HUDIconButton(id: Self.deletePrefix + look.id.uuidString, label: L10n.text("Delete: ", "删除：") + spoken, icon: .x,
+                                   style: .light, side: MapOperationMetric.List.deleteSide * ds, iconSize: MapOperationMetric.List.deleteIcon * ds, env: env)
+        delete.isEnabled = editable
         let card = HUDListCard(id: "map.card:" + look.id.uuidString, kind: .text, title: look.title, meta: look.meta, age: look.percent,
-                               pinned: false, width: Self.cardWidth, thumbnail: emblem(look.sector), copyTitle: "", redacted: redacted,
+                               pinned: false, width: Self.cardWidth, thumbnail: emblem(look.sector), copyTitle: "", redacted: redacted, actions: [delete],
                                typeLabel: (look.strip, MapOperationFormat.tone(look.status)), ageAtBottom: true,
-                               segments: (count: look.operations, filled: look.cleared, cellWidth: MapOperationMetric.List.segmentCell * Self.ds,
+                               segments: (count: look.operations, filled: look.cleared, cellWidth: MapOperationMetric.List.segmentCell * ds,
                                           tone: look.status == .active ? nil
                                             : (high: MapOperationFormat.tone(look.status), low: MapOperationFormat.tone(look.status))),
                                env: env)
         // Recording mode keeps the title from VoiceOver too.
-        card.label = redacted ? L10n.text("Redacted", "已隐藏") : look.title
+        card.label = spoken
         let id = look.id, sector = look.sector
         card.onActivate = { [weak self] in self?.onOpen?(id) }
+        delete.onActivate = { [weak self] in self?.onDelete?(id) }
         card.onHoverChange = { [weak self] hovered in self?.onHover?(hovered ? sector : nil) }
         HUDMotion.perform {
             card.layer.frame.origin = origin(of: index)
@@ -318,7 +339,7 @@ final class MapOperationListColumn {
             area.content.addSublayer(card.layer)
         }
         built[id] = card
-        if !isConcealed { page?.add(card) }
+        if !isConcealed { page?.add(card.controls) }
     }
 
     /// The selected assignment's corner marks (the demo's `.ac.sel`), top left and bottom right.
@@ -371,8 +392,7 @@ final class MapOperationListColumn {
         for (index, look) in cards.enumerated() {
             guard let card = built[look.id], wanted[look.id] != look else { continue }
             HUDMotion.perform { card.layer.removeFromSuperlayer() }
-            card.clearInteractionState()
-            page?.remove(card)
+            leave(card)
             built[look.id] = nil
             guard wanted[look.id] == nil, index < reach else { continue }
             if !parks { parks = true; parkGeneration += 1 }
@@ -426,6 +446,14 @@ final class MapOperationListColumn {
         }
     }
 
+    /// The store took or stopped taking edits (read-only, Archive saving a
+    /// cycle): the built and parked cards' × buttons turn on or off in place.
+    func setEditable(_ on: Bool) {
+        guard on != editable else { return }
+        editable = on
+        for card in Array(built.values) + parked.values.map(\.card) { card.actions.forEach { $0.isEnabled = on } }
+    }
+
     /// The small emblems landed: the built cards show them in place.
     func refreshEmblems() {
         for look in cards { built[look.id]?.setThumbnail(emblem(look.sector)) }
@@ -448,15 +476,14 @@ final class MapOperationListColumn {
         for card in builtInOrder.map(\.card) {
             let step = shown.firstIndex { $0 === card }
             if folded {
-                card.clearInteractionState()
-                page?.remove(card)
+                leave(card)
                 guard let step else { HUDMotion.perform { card.layer.opacity = 0 }; continue }
                 let delay = Double(step) * D.cardOutStep
                 HUDMotion.animate(card.layer, "opacity", to: Float(0), duration: D.cardOut, delay: delay, env: env)
                 HUDMotion.animate(card.layer, "transform.translation.x", to: -L.cardOutShift * Self.ds, duration: D.cardOut, delay: delay, env: env)
             } else {
                 // Cards built just now are in the page already.
-                if page?.controls.contains(where: { $0 === card }) == false { page?.add(card) }
+                if page?.controls.contains(where: { $0 === card }) == false { page?.add(card.controls) }
                 HUDMotion.perform { card.layer.opacity = 1; card.layer.setValue(0, forKeyPath: "transform.translation.x") }
                 card.layer.removeAnimation(forKey: "hud.opacity")
                 card.layer.removeAnimation(forKey: "hud.transform.translation.x")
@@ -467,11 +494,15 @@ final class MapOperationListColumn {
         }
         HUDMotion.perform { emptyText.isHidden = !cards.isEmpty || folded }
         onControlsChanged?()
-        onCoverChanged?()
     }
 
-    /// The column's controls: the fold button, the tabs and the built cards.
-    private var allControls: [HUDControl] { [fold] + tabs.controls + (isFolded ? [] : builtInOrder.map(\.card)) }
+    /// The column's controls: the fold button, the tabs and the built cards with their delete buttons.
+    private var allControls: [HUDControl] { [fold] + tabs.controls + (isFolded ? [] : builtInOrder.flatMap(\.card.controls)) }
+
+    /// A card and its delete button leave the page's controls.
+    private func leave(_ card: HUDListCard) {
+        for control in card.controls { control.clearInteractionState(); page?.remove(control) }
+    }
 
     /// A panel opened (or closed): the column fades out sliding left and its
     /// controls leave the page at once (they come back with it).
@@ -487,7 +518,6 @@ final class MapOperationListColumn {
         HUDMotion.animate(layer, "transform.translation.x", to: concealed ? -MapOperationMetric.List.hideShift * Self.ds : 0,
                           duration: animated ? D.listSlide : 0, env: env)
         onControlsChanged?()
-        onCoverChanged?()
     }
 
     /// While a focus session runs the column stays at a quarter and still
@@ -507,12 +537,31 @@ final class MapOperationListColumn {
         HUDMotion.animate(layer, "opacity", to: Float(opacity), duration: animated ? MapOperationDuration.listFade : 0, timing: HUDEasing.ease, env: env)
     }
 
-    /// The empty line's text (box px) while it shows: it has no backing, so
-    /// map names under it fade out (`TerraSurface.setCoverBoxes`).
-    var coverBox: CGRect? {
+    /// The empty line's look. On the wider map, over bright cloud, the list
+    /// title's light ink and the LOCATION name's hard shadow (D37; the demo's
+    /// muted grey matched the cloud's and only the shadow showed the word); on
+    /// the country view's light well the grey without a shadow, as the LOCATION name.
+    private static func emptyLook(countryView: Bool) -> (ink: CGColor, shadow: HUDTextLayer.HardShadow?) {
+        countryView ? (HUDTheme.dark.muted, nil) : (HUDColor.microTagText, MapOperationLocation.nameShadow)
+    }
+
+    /// The country view's look of the empty line or the wider map's, in place.
+    func setCountryView(_ on: Bool) {
+        let look = Self.emptyLook(countryView: on)
+        guard emptyText.hardShadow != look.shadow else { return }
+        HUDMotion.perform { emptyText.hardShadow = look.shadow; emptyText.textStyle = emptyText.textStyle.colored(look.ink) }
+    }
+
+    /// The empty line's hard shadow (the LOCATION name's on the wider map) and its ink.
+    var emptyLineShadow: HUDTextLayer.HardShadow? { emptyText.hardShadow }
+    var emptyLineInk: CGColor? { emptyText.textStyle.color }
+
+    /// The empty line's text (box px) while it shows: the names under it
+    /// stay (they never fade under anything over the map).
+    var emptyLineBoxForVerification: CGRect? {
         guard !isConcealed, !emptyText.isHidden else { return nil }
         let line = emptyText.lineFrame
-        return CGRect(x: windowFrame.minX + line.minX, y: windowFrame.minY + line.minY - area.offset, width: emptyWidth, height: line.height)
+        return CGRect(x: windowFrame.minX + line.minX, y: windowFrame.minY + line.minY - area.offset, width: ceil(emptyText.preferredWidth), height: line.height)
     }
 
     /// Over a control of the column: the fold button, the tabs or a shown card. Box px.
@@ -651,26 +700,23 @@ final class MapOperationLocation {
     private var chips: [HUDChip] = []
     private(set) var look: Look?
     private let right: CGFloat, top: CGFloat
+    /// The name has an emblem beside it (Terra; Earth's `EARTH` has none).
+    private let showsEmblem: Bool
     private weak var page: HUDDesignPage?
     /// Hidden behind an open panel: QUICK SWITCH takes no input.
     private(set) var isConcealed = false
     var onSwitch: (() -> Void)?
-    /// The block's box changed, showed or hid (`coverBox`).
-    var onCoverChanged: (() -> Void)?
-    /// LOCATION's text width, for `coverBox`.
-    private let keyWidth: CGFloat
 
     /// In a country view (`countryView`) the text turns dark on the light well and the emblem inverts.
-    init(page: HUDDesignPage, env: HUDDesignEnvironment, countryView: Bool, showsSwitch: Bool) {
+    init(page: HUDDesignPage, env: HUDDesignEnvironment, countryView: Bool, showsSwitch: Bool, showsEmblem: Bool = true) {
         typealias L = MapOperationMetric.Location
-        self.env = env; self.countryView = countryView; self.page = page
+        self.env = env; self.countryView = countryView; self.page = page; self.showsEmblem = showsEmblem
         let ds = MapOperationMetric.demoScale, disc = HUDCentreBackdrop.frame
         right = disc.minX + (MapOperationMetric.demoDisc - L.rightInset) * ds
         top = disc.minY + L.top * ds
         key = HUDTextLayer(L10n.text("LOCATION", "LOCATION"),
                            style: HUDTextStyle(size: L.keySize * ds, weight: .regular, color: HUDTheme.dark.segmentedText,
                                                tracking: L.keyTracking, uppercase: true), alignment: .right)
-        keyWidth = ceil(key.preferredWidth)
         name = HUDTextLayer(style: HUDTextStyle(size: L.nameSize * ds, weight: .black, color: HUDTheme.dark.titleText,
                                                 tracking: L.nameTracking, uppercase: true))
         quickSwitch = showsSwitch ? HUDButton(id: "map.location.switch", title: L10n.text("QUICK SWITCH", "快速切换"), icon: .play,
@@ -704,12 +750,18 @@ final class MapOperationLocation {
     }
 
     private func applyCountryView() {
-        typealias L = MapOperationMetric.Location
-        let ds = MapOperationMetric.demoScale
         key.color = countryView ? HUDColor.notch : HUDTheme.dark.segmentedText
         name.color = countryView ? HUDColor.nearBlack : HUDTheme.dark.titleText
-        name.hardShadow = countryView ? nil : HUDTextLayer.HardShadow(offset: CGSize(width: L.nameShadow.width * ds, height: L.nameShadow.height * ds),
-                                                                       color: HUDColor.black(L.nameShadowAlpha))
+        name.hardShadow = countryView ? nil : Self.nameShadow
+    }
+
+    /// The name's hard shadow on the wider map, which the empty list's line
+    /// shares there (D37); none on the country view's light well.
+    static var nameShadow: HUDTextLayer.HardShadow {
+        typealias L = MapOperationMetric.Location
+        let ds = MapOperationMetric.demoScale
+        return HUDTextLayer.HardShadow(offset: CGSize(width: L.nameShadow.width * ds, height: L.nameShadow.height * ds),
+                                       color: HUDColor.black(L.nameShadowAlpha))
     }
 
     /// Shows `next` in place; the name wipes in when the sector changed and `animated`.
@@ -718,10 +770,10 @@ final class MapOperationLocation {
         guard next != look else { return setEmblem(emblem) }
         let renamed = next.name != look?.name
         let ds = MapOperationMetric.demoScale
-        let nameTop = top + (L.keySize + L.lineGap) * ds, side = L.emblemSide * ds, size = L.nameSize * ds
+        let nameTop = top + (L.keySize + L.lineGap) * ds, side = showsEmblem ? L.emblemSide * ds : 0, size = L.nameSize * ds
         HUDMotion.perform {
             name.text = next.name
-            let nameWidth = ceil(name.preferredWidth), gap = L.emblemGap * ds
+            let nameWidth = ceil(name.preferredWidth), gap = showsEmblem ? L.emblemGap * ds : 0
             let groupWidth = side + gap + nameWidth
             nameGroup.frame = CGRect(x: right - groupWidth, y: nameTop, width: groupWidth, height: size)
             emblemLayer.frame = CGRect(x: 0, y: (size - side) / 2, width: side, height: side)
@@ -761,7 +813,6 @@ final class MapOperationLocation {
         if renamed, animated {
             HUDMotion.wipe(nameGroup, from: .left, duration: HUDDuration.titleWipe, timing: HUDEasing.standard, env: env)
         }
-        onCoverChanged?()
     }
 
     /// The emblem landing after the block was built.
@@ -783,19 +834,6 @@ final class MapOperationLocation {
         HUDMotion.animate(layer, "opacity", to: Float(concealed ? 0 : 1), duration: animated ? D.listFade : 0, timing: HUDEasing.ease, env: env)
         HUDMotion.animate(layer, "transform.translation.x", to: concealed ? MapOperationMetric.Location.hideShift * MapOperationMetric.demoScale : 0,
                           duration: animated ? D.listSlide : 0, env: env)
-        onCoverChanged?()
-    }
-
-    /// The box LOCATION, the emblem and name, the chips and QUICK SWITCH
-    /// take (box px) while the block shows: it has no backing (D26), so map
-    /// names under it fade out (`TerraSurface.setCoverBoxes`).
-    var coverBox: CGRect? {
-        guard !isConcealed, look != nil else { return nil }
-        let line = key.lineFrame
-        var box = CGRect(x: right - keyWidth, y: line.minY, width: keyWidth, height: line.height).union(nameGroup.frame)
-        for chip in chips { box = box.union(chip.layer.frame) }
-        if let quickSwitch { box = box.union(quickSwitch.layer.frame) }
-        return box
     }
 
     /// Over QUICK SWITCH (the block's only control). Box px.

@@ -18,7 +18,7 @@ enum MapInteractionHUDVerification {
         var count = 0
         var inputMonitor: Any?
         var done = false
-        /// Content-box px: the crosshair, bare terrain, and a point between the
+        /// Content-box px: the map centre, bare terrain, and a point between the
         /// circle and the shell's ring (the HUD's own empty space).
         let centre = WorldMapCanvas.mapCenter, empty = CGPoint(x: 200, y: 250)
         let corner = CGPoint(x: WorldMapCanvas.mapCenter.x - 283, y: WorldMapCanvas.mapCenter.y - 283)
@@ -56,20 +56,26 @@ enum MapInteractionHUDVerification {
                       "The round map has v1.2.0's shipped size, fades at its edge through an image mask and takes input down to its bottom")
                 check(WorldMapCanvas.onMap(CGPoint(x: 295, y: 40)) && layers(map.surface.layer).contains { $0.name == "map.scrim" && !$0.isHidden && $0.contents != nil },
                       "The header lies over the map's top with a cached dark veil behind it")
-                let inside = map.accessibilityItems.filter { ["map.zoomIn", "map.zoomOut", "map.reset", "map.addPin"].contains($0.id) }
-                check(inside.count == 4 && inside.allSatisfy { item in
-                          [CGPoint(x: item.rect.minX, y: item.rect.minY), CGPoint(x: item.rect.maxX, y: item.rect.maxY)].allSatisfy(WorldMapCanvas.onMap) },
-                      "The zoom column and the centre placement sit inside the circle, as in v1.2.0")
+                let inside = map.accessibilityItems.filter { ["map.zoomIn", "map.zoomOut", "map.reset"].contains($0.id) }
+                check(inside.count == 3 && inside.allSatisfy { item in
+                          [CGPoint(x: item.rect.minX, y: item.rect.minY), CGPoint(x: item.rect.maxX, y: item.rect.maxY)].allSatisfy(WorldMapCanvas.onMap)
+                              && item.rect.midX > centre.x },
+                      "The zoom column sits inside the circle, on its right (D51)")
                 check(WorldMapPinArtwork.playerGlyph != nil && WorldMapPinArtwork.playerHalo != nil && WorldMapPinArtwork.playerBeam != nil,
                       "All three original player textures are present in the curated bundle")
                 check(!layers(map.root).contains { ["map.label", "map.labels", "map.chip"].contains($0.name ?? "") },
                       "The map names no countries: no label or region chip layers")
-                check(map.pins.isEmpty && stored().pins.isEmpty && overlay.notesForVerification.isEmpty, "Map and Notes fixtures start empty")
+                check(overlay.notesForVerification.isEmpty, "Notes fixtures start empty")
                 check(same(map.viewport, WorldMapSurface.constrained(WorldMapViewport())), "A new map opens on the default camera")
-                let ids = view.designControlIDsForVerification(.map)
-                check(["map.zoomIn", "map.zoomOut", "map.reset", "map.addPin"].allSatisfy(ids.contains) && !ids.contains("map.removePin"),
-                      "The zoom column and the centre placement are live without a selected pin")
-                settled("initial map raster") { [self] in checkOcclusion() }
+                wait("this computer's clock", until: { [self] in map.earth.hasCities && map.pins.count == 1 }) { [self] in
+                    check(map.pins.first?.zone == MapPin.systemZone && stored().pins == map.pins && map.surface.selectedPinID == nil,
+                          "A new map shows this computer's clock, saved and not selected")
+                    let ids = view.designControlIDsForVerification(.map)
+                    check(["map.zoomIn", "map.zoomOut", "map.reset", "map.addClock"].allSatisfy(ids.contains)
+                          && !ids.contains("map.addPin") && !ids.contains("map.removePin"),
+                          "The zoom column and ADD CLOCK are live; no free pin placement or removal remains")
+                    settled("initial map raster") { [self] in checkOcclusion() }
+                }
             }
         }
         /// v1.2.0's map occlusion: the bottom plates are cut out of the map and
@@ -110,8 +116,9 @@ enum MapInteractionHUDVerification {
             check(!WorldMapCanvas.onMap(corner) && map.hitBounds.contains(corner), "The probe corner lies outside the circle, in its square")
             check(map.cursor(at: tokyo) == .openHand && map.cursor(at: CGPoint(x: 295, y: 40)) == .openHand && map.cursor(at: column) == nil
                   && map.cursor(at: corner) == nil, "Terrain, also under the header, shows an open hand; the zoom column and the circle's outside keep the HUD pointer")
+            let pins = map.pins
             click(corner); rightClick(corner)
-            check(same(map.viewport, before) && map.pins.isEmpty && events(.mapRecentered) == 0,
+            check(same(map.viewport, before) && map.pins == pins && events(.mapRecentered) == 0,
                   "Presses outside the circle neither recenter nor place a marker")
             click(tokyo)
             check(same(map.viewport, WorldMapSurface.constrained(WorldMapViewport(centerX: x, centerY: y, zoom: before.zoom))),
@@ -124,7 +131,7 @@ enum MapInteractionHUDVerification {
             let start = map.viewport
             perform("map.zoomIn")
             check(same(map.viewport, WorldMapSurface.zoomed(start, at: WorldMapSurface.center, factor: 1.5)) && same(stored().viewport, map.viewport),
-                  "Zoom in steps x1.5 about the crosshair and saves the camera")
+                  "Zoom in steps x1.5 about the map centre and saves the camera")
             perform("map.zoomOut")
             check(same(map.viewport, start) && same(stored().viewport, start), "Zoom out returns to the previous camera and saves it")
             for _ in 0..<4 { perform("map.zoomOut") }
@@ -195,7 +202,7 @@ enum MapInteractionHUDVerification {
             }
         }
         func checkRecoveryMenu() {
-            let gauge = view.accountGaugeForVerification, date = Date(), camera = map.viewport, recentered = events(.mapRecentered)
+            let gauge = view.accountGaugeForVerification, date = Date(), camera = map.viewport, recentered = events(.mapRecentered), pins = map.pins
             gauge.update(value: "42 / 360", accessibilityLabel: "Fixture sanity", visible: true, accent: .systemYellow, scale: 2,
                 sanity: HypergryphSanityPresentation(game: .endfield, current: 42, maximum: 360, observedAt: date,
                     nextRecoveryAt: date.addingTimeInterval(49), fullRecoveryAt: date.addingTimeInterval(136993),
@@ -206,8 +213,8 @@ enum MapInteractionHUDVerification {
             rightClick(centre)
             scroll(-40, at: view.designBoxViewPointForVerification(centre))
             key(24, "=")
-            check(gauge.isPopoverOpen && map.pins.isEmpty && same(map.viewport, camera) && !map.isInputLocked,
-                  "The recovery menu blocks right-click pins, wheel zoom and key zoom behind it")
+            check(gauge.isPopoverOpen && map.pins == pins && same(map.viewport, camera) && !map.isInputLocked,
+                  "The recovery menu blocks right-clicks, wheel zoom and key zoom behind it")
             click(centre)
             check(!gauge.isPopoverOpen && same(map.viewport, camera) && events(.mapRecentered) == recentered,
                   "The first press outside the recovery menu only closes it")
@@ -215,17 +222,15 @@ enum MapInteractionHUDVerification {
             checkPins()
         }
         func checkPins() {
+            let start = map.pins
             rightClick(centre)
-            guard map.pins.count == 1, let pin = map.pins.first else { fail("A native right-click places one marker") }
-            let world = WorldMapSurface.world(at: local(centre), camera: map.viewport)
-            check(pin.style == .yellow && map.showsPinCoordinates
-                  && abs(pin.x - WorldMapStore.wrappedX(world.x)) < 1e-5 && abs(pin.y - world.y) < 1e-5,
-                  "A native right-click places a selected yellow marker under the pointer")
-            let ids = view.designControlIDsForVerification(.map)
-            check(ids.contains("map.pin:" + pin.id.uuidString) && ids.contains("map.removePin") && stored().pins == map.pins,
-                  "The saved marker and its remove action are exposed")
-            rightClick(column)
-            check(map.pins.count == 1, "Right-clicking the zoom column places no marker")
+            check(map.pins == start && !map.isMenuOpen, "A native right-click on Earth places no marker and opens no menu (pins are clocks)")
+            perform("map.addClock")
+            check(map.isMenuOpen && view.designControlIDsForVerification(.map).contains("map.cities:tokyo"), "ADD CLOCK opens the city menu")
+            perform("map.cities:tokyo")
+            guard map.pins.count == start.count + 1, let pin = map.pins.last else { fail("Picking Tokyo adds one clock") }
+            check(pin.style == .yellow && pin.zone == "Asia/Tokyo" && pin.city == "tokyo" && map.surface.selectedPinID == pin.id && stored().pins == map.pins,
+                  "Picking a city adds its selected yellow pin at the city, saved")
             let camera = map.viewport
             func marker(_ name: String) -> CALayer? {
                 func layers(_ layer: CALayer) -> [CALayer] { [layer] + (layer.sublayers ?? []).flatMap(layers) }
@@ -233,42 +238,35 @@ enum MapInteractionHUDVerification {
             }
             for style: MapPinStyle in [.green, .player, .yellow] {
                 click(box(pin.x, pin.y))
-                check(map.pins.count == 1 && map.pins[0].id == pin.id && map.pins[0].style == style && map.showsPinCoordinates
-                      && same(map.viewport, camera), "Clicking the selected marker cycles it to \(style.rawValue) and keeps the camera")
+                check(map.pins.last?.id == pin.id && map.pins.last?.style == style && map.pins.last?.city == "tokyo"
+                      && map.surface.selectedPinID == pin.id && same(map.viewport, camera),
+                      "Clicking the selected marker cycles it to \(style.rawValue), keeps its clock and the camera")
                 check((marker("map.pin.player")?.isHidden == false) == (style == .player) && (marker("map.pin.ring")?.isHidden == true) == (style == .player)
                       && (marker("map.pin.ring") as? CAShapeLayer)?.strokeColor == WorldMapPinArtwork.color(for: style).cgColor,
                       "The \(style.rawValue) marker is drawn with v1.2.0's artwork")
             }
             check(events(.mapPinStyleChanged) == 3 && stored().pins == map.pins, "Each style change is saved and records one event")
             click(empty)
-            check(!map.showsPinCoordinates && same(map.viewport, camera) && events(.mapRecentered) == 1
-                  && !view.designControlIDsForVerification(.map).contains("map.removePin"),
+            check(map.surface.selectedPinID == nil && same(map.viewport, camera) && events(.mapRecentered) == 1,
                   "Clicking the map with a selection deselects without recentering")
             click(box(pin.x, pin.y))
-            check(map.showsPinCoordinates && map.pins[0].style == .yellow && events(.mapPinStyleChanged) == 3,
+            check(map.surface.selectedPinID == pin.id && map.pins.last?.style == .yellow && events(.mapPinStyleChanged) == 3,
                   "Clicking an unselected marker selects it without cycling")
             key(51, "\u{7F}")
-            check(map.pins.isEmpty && stored().pins.isEmpty && view.designContext.overlay.toastState.current?.title == "PIN DELETED",
-                  "Delete removes the selected marker with its result toast")
-            rightClick(centre); rightClick(centre)
-            check(map.pins.isEmpty && stored().pins.isEmpty, "Right-clicking a marker removes it")
-            perform("map.addPin")
-            guard map.pins.count == 1, let placed = map.pins.first else { fail("The centre placement action adds one marker") }
-            check(map.showsPinCoordinates && abs(placed.x - WorldMapStore.wrappedX(map.viewport.centerX)) < 1e-9
-                  && abs(placed.y - map.viewport.centerY) < 1e-9, "The centre placement action adds a selected marker at the crosshair")
-            perform("map.pin:" + placed.id.uuidString)
-            check(map.pins.first?.style == .green && events(.mapPinStyleChanged) == 4, "The marker action cycles the selected marker")
+            check(map.pins.count == start.count + 1 && stored().pins == map.pins, "Delete removes no clock")
+            perform("map.pin:" + pin.id.uuidString)
+            check(map.pins.last?.style == .green && events(.mapPinStyleChanged) == 4, "The marker action cycles the selected marker")
             key(53, "\u{1B}")
-            check(!map.showsPinCoordinates && overlay.systemPhase == .open, "Esc deselects the marker without closing the HUD")
-            perform("map.pin:" + placed.id.uuidString)
-            check(map.showsPinCoordinates && map.pins.first?.style == .green, "The marker action selects an unselected marker without cycling")
-            perform("map.removePin")
-            check(map.pins.isEmpty && !map.showsPinCoordinates && stored().pins.isEmpty, "The remove action deletes the selected marker")
-            rightClick(centre)
-            guard let kept = map.pins.first else { fail("A native right-click places the kept marker") }
+            check(map.surface.selectedPinID == nil && overlay.systemPhase == .open, "Esc deselects the marker without closing the HUD")
+            perform("map.clock.remove:" + pin.id.uuidString)
+            check(map.pins == start && stored().pins == start && view.designContext.overlay.toastState.current?.title == "CLOCK REMOVED",
+                  "A clock row's × removes the clock and its pin with its result toast")
+            perform("map.addClock"); perform("map.cities:tokyo")
+            guard let kept = map.pins.last, kept.city == "tokyo" else { fail("Tokyo is added again") }
+            // Picked, it is selected: one click cycles it.
             click(box(kept.x, kept.y))
-            check(map.pins.count == 1 && map.pins[0].style == .green && stored().pins == map.pins && events(.mapPinStyleChanged) == 5,
-                  "The kept marker is saved in its cycled style")
+            check(map.pins.last?.style == .green && stored().pins == map.pins && events(.mapPinStyleChanged) == 5,
+                  "The kept clock is saved in its cycled style")
             checkNotes()
         }
         func checkNotes() {
@@ -310,14 +308,14 @@ enum MapInteractionHUDVerification {
                       "The interrupted pan is saved without a click recenter")
                 close("HUD close") { [self] in
                     open("Map reopening") { [self] in
-                        check(map.pins == saved.pins && same(map.viewport, saved.viewport) && !map.showsPinCoordinates,
+                        check(map.pins == saved.pins && same(map.viewport, saved.viewport) && map.surface.selectedPinID == nil,
                               "Reopening restores the saved marker and camera without a selection")
                         check(overlay.visibleNotesForVerification.isSuperset(of: fixtures.map(\.id)), "Pinned notes still cover the reopened map")
                         settled("reopened map raster") { [self] in
                             close("final HUD close") { [self] in
                                 check(fixturesUnchanged, "Map input leaves the pinned note fixtures unchanged")
                                 cleanup()
-                                print("PASS: \(count) Map native HUD assertions; terrain recenter, zoom column and limits, wheel zoom and pan with grab cursor, keyboard camera, marker add/cycle/select/delete, recovery-menu and pinned-note occlusion, saved camera and markers after reopen and clean close")
+                                print("PASS: \(count) Map native HUD assertions; terrain recenter, zoom column and limits, wheel zoom and pan with grab cursor, keyboard camera, clock add/cycle/select/remove, recovery-menu and pinned-note occlusion, saved camera and markers after reopen and clean close")
                                 MapInteractionHUDVerification.session = nil; NSApp.terminate(nil)
                             }
                         }

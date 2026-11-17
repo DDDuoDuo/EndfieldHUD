@@ -141,7 +141,14 @@ final class HUDMenu {
         /// An icon-grid entry: its artwork replaces the title, which VoiceOver
         /// still reads. Icon entries lead the menu; text rows follow below.
         var icon: Icon? = nil
+        /// A short right-aligned detail after the title (the Earth city
+        /// menu's `UTC+9`), in the caption colour with tabular figures.
+        var detail: String? = nil
     }
+
+    /// The detail's gap after the title, and its style.
+    static let detailGap: CGFloat = 12
+    static var detailStyle: HUDTextStyle { var style = HUDType.menuItem.colored(HUDColor.caption); style.tabular = true; return style }
 
     /// The artwork of an icon-grid tile: the caller's cached raster (never
     /// rebuilt on hover), shown aspect-fit in `frame` of a `size` tile.
@@ -179,6 +186,7 @@ final class HUDMenu {
         fileprivate let plate = HUDLayer.plain("menu.item.plate")
         fileprivate let bar = HUDLayer.plain("menu.item.bar")
         fileprivate let text: HUDTextLayer
+        fileprivate let detail: HUDTextLayer?
         fileprivate let mark = HUDLayer.plain("menu.item.mark")
 
         /// The control id is `menuID:itemID` (accessibility and verification).
@@ -186,7 +194,8 @@ final class HUDMenu {
             self.item = item
             text = HUDTextLayer(item.title, style: HUDType.menuItem.colored(item.danger ? HUDColor.danger : HUDColor.menuText))
             text.language = item.language
-            super.init(id: menuID + ":" + item.id, label: item.title, env: env)
+            detail = item.detail.map { HUDTextLayer($0, style: HUDMenu.detailStyle, alignment: .right) }
+            super.init(id: menuID + ":" + item.id, label: item.detail.map { item.title + ", " + $0 } ?? item.title, env: env)
             if let icon = item.icon { buildTile(icon); return }
             let bounds = CGRect(x: 0, y: 0, width: width, height: HUDMenu.rowHeight)
             HUDMotion.perform {
@@ -194,8 +203,14 @@ final class HUDMenu {
                 plate.frame = bounds; plate.backgroundColor = HUDColor.plate; plate.isHidden = true
                 bar.frame = CGRect(x: 0, y: 5, width: 3, height: 20); bar.backgroundColor = HUDColor.nearBlack
                 plate.addSublayer(bar)
-                text.lineFrame = CGRect(x: 14, y: 8.75, width: width - 14 - 12 - (item.selected ? 24 : 0), height: 12.5)
+                let right = width - 12 - (item.selected ? 24 : 0)
+                let detailWidth = detail.map { ceil($0.preferredWidth) + HUDMenu.detailGap } ?? 0
+                text.lineFrame = CGRect(x: 14, y: 8.75, width: right - 14 - detailWidth, height: 12.5)
                 [plate, text].forEach(layer.addSublayer)
+                if let detail {
+                    detail.lineFrame = CGRect(x: right - detailWidth + HUDMenu.detailGap, y: 8.75, width: detailWidth - HUDMenu.detailGap, height: 12.5)
+                    layer.addSublayer(detail)
+                }
                 if item.selected {
                     mark.frame = CGRect(x: width - 12 - 12, y: 9, width: 12, height: 12)
                     mark.backgroundColor = HUDColor.accentInk
@@ -247,6 +262,7 @@ final class HUDMenu {
             HUDMotion.perform {
                 plate.isHidden = !on
                 text.color = on ? HUDColor.nearBlack : (item.danger ? HUDColor.danger : HUDColor.menuText)
+                detail?.color = on ? HUDColor.nearBlack : HUDColor.caption
             }
         }
         override func hoverChanged() {
@@ -316,7 +332,11 @@ final class HUDMenu {
         let grid = CGSize(width: columns == 0 ? 0 : CGFloat(columns) * (tile.width + Self.tileGap) - Self.tileGap + 16,
                           height: lines == 0 ? 0 : CGFloat(lines) * (tile.height + Self.tileGap) - Self.tileGap + 8)
         let textHeight = texts.reduce(CGFloat(0)) { $0 + Self.rowHeight + ($1.separatorBefore ? 9 : 0) } + (tiles.isEmpty || texts.isEmpty ? 0 : 9)
-        let natural = texts.map { 14 + HUDText.width($0.title, HUDType.menuItem, language: $0.language ?? HUDTextLanguage.tag()) + 12 + 24 }.max() ?? 0
+        let natural = texts.map { item -> CGFloat in
+            let title: CGFloat = HUDText.width(item.title, HUDType.menuItem, language: item.language ?? HUDTextLanguage.tag())
+            let detail: CGFloat = item.detail.map { HUDText.width($0, Self.detailStyle) + Self.detailGap } ?? 0
+            return 14 + title + 12 + 24 + detail
+        }.max() ?? 0
         let long = tiles.isEmpty ? items.count > Self.longMenuThreshold : grid.height + textHeight > Self.maximumListHeight
         isLong = long
         let width = ceil(max(minimumWidth, 150, natural + (long ? 12 : 0), grid.width + (long ? 12 : 0)))

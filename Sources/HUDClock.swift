@@ -34,12 +34,21 @@ final class HUDClock {
             RunLoop.main.add(timer, forMode: .common)
             return timer
         }
-        for formatter in [timeFormatter, dateFormatter] {
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.calendar = Calendar(identifier: .gregorian)
-        }
-        timeFormatter.dateFormat = "HH:mm:ss"
+        [timeFormatter, dateFormatter].forEach(Self.prepare)
+        timeFormatter.dateFormat = Self.timePattern(.twentyFourHour)
         dateFormatter.dateFormat = "EEE MMM d"
+    }
+
+    /// The reading's time in `format` ("HH:mm:ss" or "hh:mm:ss a"), which a
+    /// time written as the clock writes it shares (the Earth meeting window).
+    static func timePattern(_ format: HUDClockFormat) -> String {
+        format == .twentyFourHour ? "HH:mm:ss" : "hh:mm:ss a"
+    }
+
+    /// A formatter set up as the clock's: the POSIX locale and the Gregorian calendar.
+    static func prepare(_ formatter: DateFormatter) {
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
     }
 
     deinit { timer?.invalidate() }
@@ -47,7 +56,7 @@ final class HUDClock {
     func setFormat(_ value: HUDClockFormat) {
         guard format != value else { return }
         format = value
-        timeFormatter.dateFormat = value == .twentyFourHour ? "HH:mm:ss" : "hh:mm:ss a"
+        timeFormatter.dateFormat = Self.timePattern(value)
         if isActive { refresh() }
     }
 
