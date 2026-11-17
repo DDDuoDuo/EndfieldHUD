@@ -73,6 +73,11 @@ std::optional<std::string> PersonalProfile::*profileLabelMember(ProfileField)noe
 // UserProfile.cleanLabel: one line without control characters, trimmed at
 // both ends (whitespace); nothing left is none (the default name).
 std::optional<std::string>profileCleanLabel(std::string_view,const ProfileTextRules&);
+// UserProfile.defaultAuthorityCaption / authorityCaption (Mac 1.3.2, GitHub #29):
+// the short caption on the desktop identity card, which is the custom Authority
+// level name when there is one.
+std::string profileDefaultAuthorityCaption(core::Language);
+std::string profileAuthorityCaption(const PersonalProfile&,core::Language);
 bool profileGeometryField(ProfileField)noexcept;                    // isGeometry
 bool profileNumericField(ProfileField)noexcept;                     // isNumeric (levels and counters)
 // PersonalProfileField.textLimit (Mac 1.3.1): name UserProfile.nameLimit

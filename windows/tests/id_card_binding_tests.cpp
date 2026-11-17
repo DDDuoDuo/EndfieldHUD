@@ -41,6 +41,11 @@ int main(int argc,char**argv){
         p.tag="9999";check(!card.update(input),"The # tag is never on the card");
         p.permissionLevel=42;card.update(input);check(card.captions()[2].text=="42"&&card.captions()[4].text.empty()&&card.level()==42,"MAX only at level 60");
         p.permissionLevel=99;card.update(input);check(card.level()==60,"Level clamps to 1...60");
+        // GitHub #29 (Mac 5bca47c): the Personal ID's custom Authority level name replaces Authority.
+        p.permissionLevelLabel="Clearance";check(card.update(input)&&card.captions()[3].text=="Clearance"&&card.captions()[3].rightAligned,"A renamed Authority label shows on the card");
+        input.language=Language::simplifiedChinese;card.update(input);check(card.captions()[3].text=="Clearance"&&card.captions()[4].text=="满级","A custom label stays in every language");
+        p.permissionLevelLabel=std::string(20,'W');card.update(input);check(card.captions()[3].fontSize<14,"A long custom label steps down like the other captions");
+        input.language=Language::english;p.permissionLevelLabel.reset();check(card.update(input)&&card.captions()[3].text=="Authority","Clearing it brings Authority back");
         input.language=Language::simplifiedChinese;card.update(input);check(card.captions()[3].text=="权限等级"&&card.captions()[4].text=="满级","Language change refreshes Authority/MAX");
         input.language=Language::japanese;card.update(input);check(card.captions()[3].text==endfield::core::localized("Authority","权限等级",Language::japanese),"Catalog languages");
         const auto hover=card.hoverRevision(),background=card.backgroundRevision(),avatar=card.avatarRevision();

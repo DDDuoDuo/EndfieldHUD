@@ -110,6 +110,8 @@ std::optional<std::string>profileCleanLabel(std::string_view raw,const ProfileTe
     auto clean=r.trim(r.removeControl(r.removeNewlines(raw)),false);
     return clean.empty()?std::nullopt:std::optional(std::move(clean));
 }
+std::string profileDefaultAuthorityCaption(core::Language language){return L("Authority","权限等级",language);}
+std::string profileAuthorityCaption(const PersonalProfile&p,core::Language language){return p.permissionLevelLabel.value_or(profileDefaultAuthorityCaption(language));}
 bool profileGeometryField(ProfileField f)noexcept{return f>=ProfileField::backgroundWidth&&f<=ProfileField::avatarOffsetY;}
 bool profileNumericField(ProfileField f)noexcept{return f>=ProfileField::permissionLevel&&f<=ProfileField::archivesCount;}
 std::optional<std::size_t>profileTextLimit(ProfileField f)noexcept{

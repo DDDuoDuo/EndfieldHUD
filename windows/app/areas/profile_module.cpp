@@ -7,6 +7,7 @@
 #include "core/data/file_io.hpp"
 #include "core/data/json.hpp"
 #include "modules/hypergryph_account_identity_sync.hpp"
+#include "modules/profile_state.hpp"
 #include "native/hud_design_text_metrics.hpp"
 #include "native/id_card_presenter.hpp"
 #include "native/layer_scene.hpp"
@@ -718,9 +719,9 @@ void ProfileArea::coverageCard(app::ModuleCoverage& step) {
     const auto before = feed_.revision();
     const auto host = appearance_;
     setAppearance(other, now);
-    step.check(feed_.revision() > before && owner_->card()->captions()[3].text == core::localized("Authority", "权限等级", other.language), "A language change republishes the localized card");
+    step.check(feed_.revision() > before && owner_->card()->captions()[3].text == modules::profileDefaultAuthorityCaption(other.language), "A language change republishes the localized card");
     setAppearance(host, now);
-    step.check(owner_->card()->captions()[3].text == core::localized("Authority", "权限等级", resolved(appearance_.language)), "The host language returns");
+    step.check(owner_->card()->captions()[3].text == modules::profileDefaultAuthorityCaption(resolved(appearance_.language)), "The host language returns");
     const auto fixture = fixture_ ? fixture_("profile.idCardCaptions") : fs::path{};
     step.check(!fixture.empty(), "The exported caption fixture is declared");
     const auto bytes = ehud::data::detail::readFile(fixture, 8 * 1024 * 1024);

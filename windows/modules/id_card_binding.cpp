@@ -72,7 +72,7 @@ bool IdCardBinding::update(const Input&input){
     for(const auto c:input.hudAccent)need(std::isfinite(c)&&c>=0&&c<=1,"Invalid HUD accent");
     need(input.language!=core::Language::system,"Resolve the card language once in the application owner");
     const auto accent=profileAccent(p,input.hudAccent);
-    const auto authority=core::localized("Authority","权限等级",input.language),maximum=core::localized("MAX","满级",input.language);
+    const auto authority=profileAuthorityCaption(p,input.language),maximum=core::localized("MAX","满级",input.language);
     // The profile key drops the UID while redacted (Mac 1.3.0), so the card
     // re-renders on the toggle; the bar's label takes the HUD's yellow.
     // The shown name (the Windows account's while the card follows it, issue #17).
