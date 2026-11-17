@@ -2,6 +2,13 @@ import AppKit
 import QuartzCore
 import UniformTypeIdentifiers
 
+/// The short Authority caption on the desktop identity card and the
+/// watch's profile card: the custom label when there is one (GitHub #29).
+extension UserProfile {
+    static var defaultAuthorityCaption: String { L10n.text("Authority", "权限等级") }
+    var authorityCaption: String { permissionLevelLabel ?? Self.defaultAuthorityCaption }
+}
+
 /// The personal card's editable values and its background / portrait geometry.
 enum PersonalProfileField: String, CaseIterable {
     case name, tag, playerID, introduction, awakeningDate, birthday, permissionLevel, explorationLevel, operatorsCount, weaponsCount, archivesCount
