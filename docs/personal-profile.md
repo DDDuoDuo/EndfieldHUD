@@ -8,6 +8,6 @@ Choose or restore a card background, then adjust its width and position. The car
 
 Names allow 20 characters and the number after # allows 10. Authority level is 1–60; exploration level is 1–7. Collection counts accept nonnegative numbers. Your introduction allows 150 characters.
 
-Click any of the five labels (Authority level, Exploration level, Operators, Weapons and Archives) to rename it. A new name can be as long as fits in that label's space, in any language. Clear it to bring back the default name, which follows the app language
+Click any of the five labels (Authority level, Exploration level, Operators, Weapons and Archives) to rename it. A new name can be as long as fits in that label's space, in any language. Clear it to bring back the default name, which follows the app language. A new Authority level name also shows on the desktop identity card and the watch's profile card
 
 Click the date box to switch between awakening date and birthday, then edit the date. Work Mode hours appear in the construction overview. Account linking can sync selected game fields while keeping manual editing available.

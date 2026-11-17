@@ -166,7 +166,7 @@ enum AppShortcutHUDVerification {
                       "Language changes update visible navigation captions without recreating the HUD")
                 check(source.desktopAccessibilityLabelsForVerification.contains(HUDModule.profile.title)
                     && source.desktopAccessibilityLabelsForVerification.contains(L10n.text("Quit EndfieldHUD", "退出 EndfieldHUD"))
-                    && source.desktopProfileCaptionsForVerification.contains(L10n.text("Authority", "权限等级")),
+                    && source.desktopProfileCaptionsForVerification.contains(UserProfile.defaultAuthorityCaption),
                       "Profile text and accessibility action labels follow the new language immediately")
                 reveal(.module(.fileShelf))
                 let shelf = source.desktopPresentationForVerification(target: .module(.fileShelf))

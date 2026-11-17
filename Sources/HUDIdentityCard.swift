@@ -193,7 +193,7 @@ final class HUDIdentityCard {
         let capsuleMask = CAShapeLayer()
         capsuleMask.path = CGPath(roundedRect: capsule.bounds, cornerWidth: 15, cornerHeight: 15, transform: nil)
         capsule.mask = capsuleMask; foreground.addSublayer(capsule)
-        text(L10n.text("Authority", "权限等级"), in: foreground,
+        text(details?.authorityCaption ?? UserProfile.defaultAuthorityCaption, in: foreground,
              rect: CGRect(x: 147, y: 41, width: 50, height: 12), size: 8.2,
              color: NSColor(white: 0.98, alpha: 0.94), weight: .medium, alignment: .right)
         if level == 60 {
