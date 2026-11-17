@@ -12,7 +12,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 [[ ! -e "$1/reference.json" ]] || { echo 'Refusing to overwrite an existing oracle run' >&2; exit 1; }
 mkdir -p "$1/.compiler"
 OUT="$(cd "$1" && pwd)"
-PIN='6579014b4ba243e339f06d9ab0aa3704bb5ebe8d'
+PIN='5bca47c83e9dc226bc6e17f8f667be28dce63b2d'
 (cd "$ROOT" && git diff --quiet "$PIN" -- Sources Resources) || { echo 'Mac Sources/Resources differ from the pinned authority' >&2; exit 1; }
 SDK="$(bash "$ROOT/windows/tools/mac_sdk.sh")"
 SOURCES=()

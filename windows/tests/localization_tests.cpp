@@ -25,7 +25,7 @@ int main(){try{
     check(!renderTranslation("{999999999999999999999999999}",args),"Reject overflowing placeholder index");
     check(renderTranslation("{x} {01}",args)==std::nullopt,"Missing zero index stays an error");
     check(renderTranslation("{x} {} {-1}",{})=="{x} {} {-1}","Non-numeric braces remain literal");
-    // Mac 1.3.2 (6579014): 819 core + 486 redesign rows (LocalizationCatalog.swift + LocalizationCatalogRedesign.swift); no
+    // Mac 1.3.2 (5bca47c): 819 core + 486 redesign rows (LocalizationCatalog.swift + LocalizationCatalogRedesign.swift); no
     // Windows-kept v1.2.0 pair is left (tools/localization_windows_kept.json). Adding a kept row changes this count.
     const auto catalog=translationCatalog();check(catalog.size()==1305,"Full pinned five-language catalog");
     using Row=std::array<std::string_view,5>;

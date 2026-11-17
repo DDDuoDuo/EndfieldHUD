@@ -4,10 +4,10 @@
   "release": "v1.3.2",
   "build": 21,
   "windowsBuild": 22,
-  "commit": "6579014b4ba243e339f06d9ab0aa3704bb5ebe8d",
+  "commit": "5bca47c83e9dc226bc6e17f8f667be28dce63b2d",
   "trees": {
-    "Sources": "41387fd7415ea3e1569bce45e5ccce8f79c75239",
+    "Sources": "1e0d548c04ca93f639c755c1d25bc09d3b7dd28d",
     "Resources": "f264f60e4eb98fa4634f43119e3b07a3adb99186"
   },
-  "policy": "Port the desktop macOS application. The rejected Windows preview and raw game-only scene are not an application reference. Shared game assets are permitted only as used by this macOS source. Mac 1.3.2 (build 21) is commit 6579014b4ba243e339f06d9ab0aa3704bb5ebe8d (Mac 1.3.1 build 20, commit 3a095f3ee3b7e69a3e56bee9075298787e6e49ee, plus: the leaving page of a sub-page swap kept as drawn, re-renders held until the swap's page lands, the leaving Storage page kept on the old disk's readings during a disk switch, input and Now Playing readings kept off the leaving page, a dragged module row or TODO card put back when its page leaves mid-drag, and the 1.3.2 version on top of 1.3.1, then the 1.3.2 quick fixes: no NVK Metal driver crash at launch, module icons sized by their painted share, renamable Personal ID labels and the SKPORT sign-in without a device ID); the pinned commit's Sources and Resources trees are that release's, and the shared Resources/Fonts/manifest.json carries the windows platform for HarmonyOS Sans (the Mac reads the macos platform only)."
+  "policy": "Port the desktop macOS application. The rejected Windows preview and raw game-only scene are not an application reference. Shared game assets are permitted only as used by this macOS source. Mac 1.3.2 (build 21) is commit 5bca47c83e9dc226bc6e17f8f667be28dce63b2d (Mac 1.3.1 build 20, commit 3a095f3ee3b7e69a3e56bee9075298787e6e49ee, plus: the leaving page of a sub-page swap kept as drawn, re-renders held until the swap's page lands, the leaving Storage page kept on the old disk's readings during a disk switch, input and Now Playing readings kept off the leaving page, a dragged module row or TODO card put back when its page leaves mid-drag, and the 1.3.2 version on top of 1.3.1, then the 1.3.2 quick fixes: no NVK Metal driver crash at launch, module icons sized by their painted share, renamable Personal ID labels, the SKPORT sign-in without a device ID, and a renamed Authority label on the identity card and watch); the pinned commit's Sources and Resources trees are that release's, and the shared Resources/Fonts/manifest.json carries the windows platform for HarmonyOS Sans (the Mac reads the macos platform only)."
 }

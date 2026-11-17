@@ -1,7 +1,7 @@
 // Generated from the authoritative macOS LocalizationCatalog.swift + LocalizationCatalogRedesign.swift (merged as
 // the Mac merges them) and the Windows-kept v1.2.0 pairs of tools/localization_windows_kept.json; do not edit
 // translations here. Rows: 1305 Mac + 0 Windows-kept.
-// Commit: 6579014b4ba243e339f06d9ab0aa3704bb5ebe8d (Windows-kept rows: ca04f142185c7de40acd8523bdb563195d90a1d1)
+// Commit: 5bca47c83e9dc226bc6e17f8f667be28dce63b2d (Windows-kept rows: ca04f142185c7de40acd8523bdb563195d90a1d1)
 // SHA256: 58886467146d83521a5371b52f83c45fdcf41c629977530563005b59101ee90e f2985e91f83f6fdf171e736c787282929300b518d50658c4628bda1f0a1cf511
     {" (disconnected)","（未连接）","（未連接）","（未接続）"," (연결 해제됨)"},
     {" Return to 100% to retry cleanup"," 回到 100% 可重试清理"," 回到 100% 可重試清理"," 100%に戻すと後処理を再試行します"," 100%로 되돌려 정리를 다시 시도하세요"},
