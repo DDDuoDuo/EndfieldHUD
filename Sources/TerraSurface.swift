@@ -12,7 +12,8 @@ import QuartzCore
 /// world layer, the ground's names and the marks' plane) and, on a zoom, a shared scale set on
 /// every label, each shown dot and the player; nothing is painted on the
 /// main thread. Nothing drawn over the map fades a name: only the disc's
-/// edge does (`fade`, the centre backdrop's mask). The outlines are one retained
+/// edge does (the centre backdrop's mask, which the canvas sets once on the
+/// disc that holds both maps, `WorldMapCanvas`). The outlines are one retained
 /// raster painted on the maps' paint worker (`WorldMapPaintScheduler`) when
 /// the camera settles, and at a lower scale during a gesture; a raised block
 /// is painted there on demand and kept only for the hovered and home sectors.
@@ -196,7 +197,6 @@ final class TerraSurface {
     private let labelTilt = CATransformLayer(), labelPlane = CATransformLayer()
     private let pinTilt = CATransformLayer(), pinPlane = CATransformLayer()
     private var planes: [CALayer] { [labelPlane, pinPlane] }
-    private let fade = HUDLayer.plain("terra.fade")
     private let scrim = HUDLayer.plain("terra.scrim")
     private let cover = HUDLayer.plain("terra.intro")
     private var labels: [Label] = []
@@ -326,8 +326,6 @@ final class TerraSurface {
         let side = TerraProjection.side
         HUDMotion.perform {
             layer.name = "terra.surface"; layer.bounds = CGRect(x: 0, y: 0, width: side, height: side); layer.masksToBounds = true
-            fade.frame = layer.bounds; fade.contentsGravity = .resize
-            layer.mask = fade
             for host in hosts {
                 host.bounds = layer.bounds
                 host.anchorPoint = CGPoint(x: TerraProjection.perspectiveOrigin.x / side, y: TerraProjection.perspectiveOrigin.y / side)
@@ -431,7 +429,6 @@ final class TerraSurface {
     /// after `releaseImages`, the relief comes back and the text is drawn for the camera.
     func prepareForPresentation() {
         endHeldIntro()
-        if fade.contents == nil { HUDMotion.perform { fade.contents = HUDCentreBackdrop.mask } }
         if imagesReleased {
             imagesReleased = false
             HUDMotion.perform { relief.contents = reliefImage; fog.restoreContents(); forEachText { $0.setNeedsDisplay() }; renderLabels() }

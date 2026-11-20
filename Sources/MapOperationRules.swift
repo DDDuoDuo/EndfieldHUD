@@ -614,7 +614,7 @@ extension MapOperationMetric {
         static let editWidth: CGFloat = 84
         /// The forms: a field is `fieldHeight` box px tall (the small
         /// `HUDDropdown`'s, so fields and dropdowns line up), `fieldGap` apart,
-        /// under its label; side by side `pairGap` apart; the note under the operations.
+        /// under its label; side by side `pairGap` apart.
         static var fieldHeight: CGFloat { HUDDropdown.Size.small.height }
         static let fieldGap: CGFloat = 7
         static let fieldLabelSize: CGFloat = 7.5
@@ -622,10 +622,6 @@ extension MapOperationMetric {
         static let fieldLabelGap: CGFloat = 4
         static let operationFieldGap: CGFloat = 3
         static let pairGap: CGFloat = 6
-        static let noteSize: CGFloat = 8
-        static let noteLineHeight: CGFloat = 1.3
-        static let noteTracking: CGFloat = 0.04
-        static let noteLines = 3
         /// The checklist's `HUDTaskCard` side block at the panel's width (box
         /// px): room for its state pill and the × beside it.
         static let checklistSide: CGFloat = 140
@@ -947,7 +943,7 @@ extension MapOperationMetric {
     /// `midHeight` tall, `midBottom` above the rule): two skewed marks
     /// (`mark`, skewed `markSkew` degrees, ring `markRing`, `markGap`
     /// apart), the digits (`digitsSize`, at least `digitsWidth` wide), the
-    /// progress bar `midGap` after them. The bottom row (`bottomTop` below
+    /// voice waveform `midGap` after them. The bottom row (`bottomTop` below
     /// the rule, `bottomBottom` above the edge): the step key and text
     /// (`stepKeySize`, `stepSize` on a line `stepLineHeight` times its size,
     /// `stepGap` apart), STEP COMPLETE and END `bottomGap` apart. The rule
@@ -991,6 +987,31 @@ extension MapOperationMetric {
         static let shadowOffset = CGSize(width: 0, height: 8)
         static let shadowRadius: CGFloat = 10
         static let listDim: CGFloat = 0.25
+        /// The voice waveform beside the digits (the demo's `#wave`, a 700 x
+        /// 68 canvas drawn at the track's size, in its units): a bar every
+        /// `waveStep`, `waveBar` wide, centred on the middle line and at
+        /// least `waveFloor` tall. A bar's height is the carrier (half
+        /// `waveCarrier` high) plus noise, times `wavePeak`, plus the noise
+        /// times `waveNoise`; the hump that scales it has the spread
+        /// `waveSpread` and sways `waveSway` either side of the middle. The
+        /// carrier's phase steps `waveColumnPhase` from one bar to the next
+        /// (the demo's x × 0.12) and runs `waveCycles` times in one bar's
+        /// loop of `waveFrames` heights; the hump's outline is drawn through
+        /// `waveHumpSamples` points; `waveSeed` seeds the noise.
+        static let waveCanvas = CGSize(width: 700, height: 68)
+        static let waveStep: CGFloat = 3
+        static let waveBar: CGFloat = 1.6
+        static let waveFloor: CGFloat = 1
+        static let waveCarrier: CGFloat = 0.5
+        static let wavePeak: CGFloat = 50
+        static let waveNoise: CGFloat = 4
+        static let waveSpread: CGFloat = 70
+        static let waveSway: CGFloat = 150
+        static let waveColumnPhase: CGFloat = 0.36
+        static let waveCycles = 7
+        static let waveFrames = 122
+        static let waveHumpSamples = 160
+        static let waveSeed: UInt32 = 0x46_4C_4B_31
     }
 }
 
@@ -1053,6 +1074,12 @@ enum MapOperationDuration {
     static let panelFade: TimeInterval = 0.3
     static let panelFrame: TimeInterval = 0.7
     static let rowStep: TimeInterval = 0.04
+    /// The focus bar's waveform (D77): one height every `waveFrame` (the
+    /// demo's 30 Hz readout), and the hump's sway there and back over
+    /// `waveSway` (the demo's sin(ph × 0.4) at ph += 0.12 a frame). It never
+    /// plays under Reduce Motion.
+    static let waveFrame: TimeInterval = 1.0 / 30
+    static let waveSway: TimeInterval = 2 * .pi / (0.4 * 0.12 / waveFrame)
 
     static func resolved(_ value: TimeInterval, reduceMotion: Bool) -> TimeInterval { reduceMotion ? 0 : value }
 }
@@ -1083,6 +1110,10 @@ enum MapOperationPalette {
     /// The focus bar's plate and its shadow (the demo's `#focus`).
     static let focusPlate = HUDColor.nearBlack.copy(alpha: 0.93)!
     static let focusShadow = HUDColor.black(0.6)
+    /// The waveform's bars: white beyond the session's progress, the theme
+    /// colour up to it (the demo's `hud('white', .75)` and `hud('yellow', .85)`).
+    static let focusWave = HUDColor.white(0.75)
+    static var focusWaveLit: CGColor { HUDColor.yellow.copy(alpha: 0.85)! }
     static let introPlateBorder = HUDColor.white(0.7)
     static let introStripes = HUDColor.white(0.85)
     static let introTicks = HUDColor.white(0.55)

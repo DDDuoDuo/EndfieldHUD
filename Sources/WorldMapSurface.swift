@@ -3,7 +3,8 @@ import QuartzCore
 
 /// The world map of the Map module, in map px (content-box px from the
 /// square's corner). It fills the whole centre backdrop (HUDCentreBackdrop,
-/// the disc Personal ID's art fills) and fades out with its ramp; the camera
+/// the disc Personal ID's art fills) and fades out with its ramp (the
+/// canvas's disc mask over both maps, `WorldMapCanvas`); the camera
 /// centre is the disc's centre. The v1.2.0 viewport (WorldMapGeometry, 440
 /// units, a 216-unit circle) keeps its scale `unitScale`: its circle, at the
 /// shell's inner rim, is where presses, the wheel and pins count, and the pins
@@ -73,7 +74,6 @@ final class WorldMapSurface {
     /// The clocks' plates, under every marker: a plate never covers a pin,
     /// though plates may overlap each other (the selected pin's on top).
     private let plateLayer = CALayer()
-    private let fade = CALayer()
     /// Day and night (`setNight`): the bands and the terminator in map px for
     /// `nightCamera`, and the sun's mark, moved like a pin.
     private let nightHost = CALayer()
@@ -117,8 +117,6 @@ final class WorldMapSurface {
         camera = Self.constrained(store?.viewport ?? WorldMapViewport())
         withoutActions {
             layer.name = "map.surface"; layer.bounds = CGRect(origin: .zero, size: Self.size); layer.masksToBounds = true
-            fade.name = "map.fade"; fade.frame = layer.bounds; fade.contentsGravity = .resize
-            layer.mask = fade
             rasterHost.name = "map.raster.host"; rasterHost.bounds = CGRect(origin: .zero, size: WorldMapGeometry.size)
             scrim.name = "map.scrim"; scrim.contentsGravity = .resize; scrim.isHidden = true
             pinLayer.name = "map.pins"; pinLayer.frame = layer.bounds
@@ -252,7 +250,6 @@ final class WorldMapSurface {
 
     /// Starts the bounded painter (and the one-time data load) before input is enabled.
     func prepareForPresentation() {
-        if fade.contents == nil { withoutActions { fade.contents = HUDCentreBackdrop.mask } }
         raster.activate()
         requestData()
     }

@@ -8,7 +8,9 @@ import QuartzCore
 /// of the Map module (`WorldMapCanvas` builds it with the Terra page, on the
 /// wider map and in a country view, where it lists that country's
 /// assignments). Its layers stand in box px under `layer`, which covers the
-/// content box from its origin.
+/// content box from its origin. A tab switch changes the cards in place with
+/// the app's sub-page motion (`switchTab`); the fold takes the tabs and
+/// their Q / E keycaps away with the cards (`setFolded`).
 ///
 /// Edits change the cards in place (`update`): a card whose look changed is
 /// built again alone, the others move. The window builds the cards it shows
@@ -145,13 +147,14 @@ final class MapOperationListColumn {
     /// Hidden behind an open panel: no control takes input (DESIGN §5 "Side panels").
     private(set) var isConcealed = false
     /// A card was pressed, its × pressed, hovered (its sector, nil when
-    /// left), the fold button pressed, a tab picked; and controls were added
-    /// or removed outside the page's build (the canvas refreshes its router).
+    /// left), the fold button pressed, a tab picked (with `HUDTabs`'
+    /// direction: +1 forward); and controls were added or removed outside the
+    /// page's build (the canvas refreshes its router).
     var onOpen: ((UUID) -> Void)?
     var onDelete: ((UUID) -> Void)?
     var onHover: ((String?) -> Void)?
     var onFold: (() -> Void)?
-    var onTab: ((Tab) -> Void)?
+    var onTab: ((Tab, CGFloat) -> Void)?
     var onControlsChanged: (() -> Void)?
 
     private static var ds: CGFloat { MapOperationMetric.demoScale }
@@ -190,10 +193,10 @@ final class MapOperationListColumn {
         return (HUDCentreBackdrop.frame.minX + L.columnX * ds, L.columnWidth * ds)
     }
 
-    /// Builds the column into `page`. `tabFrom` is the tab shown before a
-    /// switch (its fill wipes in, as `HUDTabs` does); `countryView` drops
-    /// the empty line's shadow on the light well (`setCountryView`).
-    init(page: HUDDesignPage, env: HUDDesignEnvironment, cards: [Card], tab: Tab, tabFrom: Tab?, folded: Bool, scrollID: String,
+    /// Builds the column into `page`. Built folded, the tabs are hidden too
+    /// and Q / E do nothing; `countryView` drops the empty line's shadow on
+    /// the light well (`setCountryView`).
+    init(page: HUDDesignPage, env: HUDDesignEnvironment, cards: [Card], tab: Tab, folded: Bool, scrollID: String,
          selected: UUID?, redacted: Bool, editable: Bool, countryView: Bool, emblem: @escaping (String) -> CGImage?) {
         typealias L = MapOperationMetric.List
         self.page = page; self.env = env; self.selected = selected; self.redacted = redacted; self.editable = editable; self.emblem = emblem
@@ -205,7 +208,7 @@ final class MapOperationListColumn {
         let title = HUDTextLayer(L10n.text("ASSIGNMENTS", "作战委托"), style: Self.titleStyle)
         countText = HUDTextLayer(style: Self.countStyle)
         tabs = HUDTabs(id: "map.list.tab", titles: [(L10n.text("ACTIVE", "进行中"), nil), (L10n.text("CLEARED", "已完成"), nil)],
-                       selectedIndex: (tabFrom ?? tab).rawValue, width: column.width, compact: true, env: env)
+                       selectedIndex: tab.rawValue, width: column.width, compact: true, env: env)
         let tabsTop = top + row + L.headerGap * ds
         windowFrame = CGRect(x: column.x, y: tabsTop + tabs.layer.bounds.height + L.headerGap * ds, width: column.width, height: L.windowHeight * ds)
         area = page.scrollArea(id: scrollID, frame: windowFrame, in: layer)
@@ -222,6 +225,7 @@ final class MapOperationListColumn {
             Self.placeHeader(title: title, count: countText, leading: row + L.titleGap * ds)
             [fold.layer, title, countText].forEach(header.addSublayer)
             tabs.layer.frame.origin = CGPoint(x: column.x, y: tabsTop)
+            tabs.layer.opacity = folded ? 0 : 1
             // The window's edges fade (the demo's mask), set once.
             let height = windowFrame.height
             mask.frame = CGRect(origin: .zero, size: windowFrame.size)
@@ -233,10 +237,12 @@ final class MapOperationListColumn {
             layer.addSublayer(header); layer.addSublayer(tabs.layer)
         }
         fold.onActivate = { [weak self] in self?.onFold?() }
-        tabs.onSelect = { [weak self] index, _ in self?.onTab?(Tab(rawValue: index) ?? .active) }
+        tabs.onSelect = { [weak self] index, direction in self?.onTab?(Tab(rawValue: index) ?? .active, direction) }
         page.add(fold)
-        page.add(tabs.controls)
-        page.tabs = tabs
+        if !folded {
+            page.add(tabs.controls)
+            page.tabs = tabs
+        }
         page.stagger(header)
         page.stagger(tabs.layer)
         page.stagger(emptyText)
@@ -245,7 +251,6 @@ final class MapOperationListColumn {
         page.restoreOffset(of: area)
         buildNear()
         for card in shownCards { page.stagger(card.layer) }
-        if let tabFrom, tabFrom != tab { tabs.select(tab.rawValue, notify: false) }
         env.applyScale(to: layer)
     }
 
@@ -446,6 +451,71 @@ final class MapOperationListColumn {
         }
     }
 
+    /// ACTIVE / CLEARED in place, as the app's tab bars switch their pages
+    /// (Notes, the sub-page swap): the tabs' fill wipes in (`HUDTabs`), the
+    /// shown cards (or the empty line) leave toward the switch's direction
+    /// over `HUDDuration.leave`, and the other list's cards come in from the
+    /// window's top on the list stagger from the other side once they have
+    /// gone (D75). Only the cards the window shows are built (the canvas asks
+    /// for `buildAhead` next turn). Under Reduce Motion it changes at once.
+    func switchTab(_ tab: Tab, cards next: [Card], direction: CGFloat) {
+        tabs.select(tab.rawValue, notify: false)
+        let offset = HUDShellPosition.subpageOffset(dx: direction)
+        let shown = shownCards
+        var leaving: [CALayer] = []
+        for card in builtInOrder.map(\.card) {
+            leave(card)
+            if shown.contains(where: { $0 === card }) { leaving.append(card.layer) } else { HUDMotion.perform { card.layer.removeFromSuperlayer() } }
+        }
+        built = [:]
+        selection = nil
+        let emptyLeaves = !emptyText.isHidden
+        if emptyLeaves { leaving.append(emptyText) }
+        playLeave(leaving, toward: offset)
+        cards = next
+        // The window goes back to its top at once: the cards still leaving
+        // move by the old offset so they keep their spot on screen.
+        let scrolled = area.offset
+        if scrolled != 0 { HUDMotion.perform { for layer in leaving where layer !== emptyText { layer.position.y -= scrolled } } }
+        area.setOffset(0)
+        layOut()
+        // The empty line still leaving stays shown until it has gone (`playLeave`).
+        if emptyLeaves, !cards.isEmpty, !env.reducesMotion { HUDMotion.perform { emptyText.isHidden = false } }
+        buildNear(ahead: false)
+        let arriving = cards.isEmpty ? (emptyText.isHidden ? [] : [emptyText]) : shownCards.map(\.layer)
+        for (step, layer) in arriving.enumerated() {
+            // The empty line that leaves and comes back drops its leave first.
+            if layer === emptyText { layer.removeAnimation(forKey: Self.tabLeaveKey) }
+            HUDMotion.enter(layer, from: offset, delay: HUDDuration.leave + HUDMotion.staggerDelay(step), env: env)
+        }
+        onControlsChanged?()
+    }
+
+    /// The page leave's key, so the HUD's close lets a leave already
+    /// playing finish (`HUDMotion.exitKeys`) instead of showing the cards again.
+    private static let tabLeaveKey = "hud.page.leave"
+
+    /// The layers a tab switch takes away leave, then go: the cards are
+    /// removed, the empty line hidden unless the new list shows it again.
+    private func playLeave(_ layers: [CALayer], toward offset: CGPoint) {
+        let cards = layers.filter { $0 !== emptyText }
+        guard !env.reducesMotion, !layers.isEmpty else {
+            HUDMotion.perform { cards.forEach { $0.removeFromSuperlayer() } }
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            HUDMotion.perform { cards.forEach { $0.removeFromSuperlayer() } }
+            // An empty line the next list shows again dropped this leave already.
+            guard let self, layers.contains(where: { $0 === self.emptyText }),
+                  self.emptyText.animation(forKey: Self.tabLeaveKey) != nil else { return }
+            self.emptyText.removeAnimation(forKey: Self.tabLeaveKey)
+            HUDMotion.perform { self.emptyText.isHidden = !self.cards.isEmpty || self.isFolded }
+        }
+        for layer in layers { HUDMotion.leave(layer, toward: offset, env: env, key: Self.tabLeaveKey) }
+        CATransaction.commit()
+    }
+
     /// The store took or stopped taking edits (read-only, Archive saving a
     /// cycle): the built and parked cards' × buttons turn on or off in place.
     func setEditable(_ on: Bool) {
@@ -460,9 +530,12 @@ final class MapOperationListColumn {
         for entry in parked.values { entry.card.setThumbnail(emblem(entry.look.sector)) }
     }
 
-    /// Folds the cards out to the left one after another, or back in (the
-    /// demo's `toggleList`). Folded cards leave the router at once, while
-    /// they fade; the model values land at once (no timer).
+    /// Folds the tabs with their Q / E keycaps and then the cards out to the
+    /// left one after another, or back in (the demo's `toggleList`; the demo
+    /// keeps its tabs, your Phase 6 test folds them too, D76). Folded, the
+    /// tabs and cards leave the router at once, while they fade, and Q / E
+    /// do nothing (the page has no tabs, as Notes when it folds); the model
+    /// values land at once (no timer).
     func setFolded(_ folded: Bool) {
         typealias L = MapOperationMetric.List
         typealias D = MapOperationDuration
@@ -472,15 +545,32 @@ final class MapOperationListColumn {
         // Parked cards keep the fold they were parked with: they are built afresh.
         parked.removeAll()
         if !folded { buildNear() }
+        page?.tabs = folded ? nil : tabs
+        if folded {
+            for control in tabs.controls { control.clearInteractionState(); page?.remove(control) }
+            let from = Self.dropEntrance(tabs.layer)
+            HUDMotion.animate(tabs.layer, "opacity", to: Float(0), duration: D.cardOut, env: env, shown: from.opacity)
+            HUDMotion.animate(tabs.layer, "transform.translation.x", to: -L.cardOutShift * Self.ds, duration: D.cardOut, env: env,
+                              shown: from.shift)
+        } else {
+            if !isConcealed { page?.add(tabs.controls) }
+            HUDMotion.perform { tabs.layer.opacity = 1; tabs.layer.setValue(0, forKeyPath: "transform.translation.x") }
+            tabs.layer.removeAnimation(forKey: "hud.opacity")
+            tabs.layer.removeAnimation(forKey: "hud.transform.translation.x")
+            HUDMotion.enter(tabs.layer, from: CGPoint(x: -L.cardInShift * Self.ds, y: 0), duration: D.cardIn, env: env)
+        }
         let shown = shownCards
         for card in builtInOrder.map(\.card) {
-            let step = shown.firstIndex { $0 === card }
+            // The tabs go first: the shown cards follow one step after them.
+            let step = shown.firstIndex { $0 === card }.map { $0 + 1 }
             if folded {
                 leave(card)
+                let from = Self.dropEntrance(card.layer)
                 guard let step else { HUDMotion.perform { card.layer.opacity = 0 }; continue }
                 let delay = Double(step) * D.cardOutStep
-                HUDMotion.animate(card.layer, "opacity", to: Float(0), duration: D.cardOut, delay: delay, env: env)
-                HUDMotion.animate(card.layer, "transform.translation.x", to: -L.cardOutShift * Self.ds, duration: D.cardOut, delay: delay, env: env)
+                HUDMotion.animate(card.layer, "opacity", to: Float(0), duration: D.cardOut, delay: delay, env: env, shown: from.opacity)
+                HUDMotion.animate(card.layer, "transform.translation.x", to: -L.cardOutShift * Self.ds, duration: D.cardOut, delay: delay, env: env,
+                                  shown: from.shift)
             } else {
                 // Cards built just now are in the page already.
                 if page?.controls.contains(where: { $0 === card }) == false { page?.add(card.controls) }
@@ -496,8 +586,20 @@ final class MapOperationListColumn {
         onControlsChanged?()
     }
 
-    /// The column's controls: the fold button, the tabs and the built cards with their delete buttons.
-    private var allControls: [HUDControl] { [fold] + tabs.controls + (isFolded ? [] : builtInOrder.flatMap(\.card.controls)) }
+    /// A layer folding out drops an entrance still playing (a tab switch's
+    /// cards, an unfold just before), held where it shows now: otherwise the
+    /// entrance takes over again when the shorter fold-out ends, and the
+    /// folded card or tabs flash back until it finishes.
+    /// Returns where the layer shows (opacity, shift) for the fold-out to start from.
+    private static func dropEntrance(_ layer: CALayer) -> (opacity: Any?, shift: Any?) {
+        let shown = layer.presentation() ?? layer
+        let from = (shown.value(forKeyPath: "opacity"), shown.value(forKeyPath: "transform.translation.x"))
+        layer.removeAnimation(forKey: "hud.enter")
+        return from
+    }
+
+    /// The column's controls: the fold button, and unfolded the tabs and the built cards with their delete buttons.
+    private var allControls: [HUDControl] { [fold] + (isFolded ? [] : tabs.controls + builtInOrder.flatMap(\.card.controls)) }
 
     /// A card and its delete button leave the page's controls.
     private func leave(_ card: HUDListCard) {
@@ -564,10 +666,10 @@ final class MapOperationListColumn {
         return CGRect(x: windowFrame.minX + line.minX, y: windowFrame.minY + line.minY - area.offset, width: ceil(emptyText.preferredWidth), height: line.height)
     }
 
-    /// Over a control of the column: the fold button, the tabs or a shown card. Box px.
+    /// Over a control of the column: the fold button, the tabs (unfolded) or a shown card. Box px.
     func covers(_ point: CGPoint) -> Bool {
         guard !isConcealed else { return false }
-        return fold.layer.convert(fold.layer.bounds, to: layer).contains(point) || tabs.layer.frame.contains(point) || coversCard(point)
+        return fold.layer.convert(fold.layer.bounds, to: layer).contains(point) || !isFolded && tabs.layer.frame.contains(point) || coversCard(point)
     }
 
     /// Over a card the window shows, worked out from the offset (the cards'
@@ -607,6 +709,8 @@ final class MapOperationListColumn {
     }
 
     var builtCardCount: Int { built.count }
+    /// The ACTIVE / CLEARED tabs with their keycaps (tests).
+    var tabsLayer: CALayer { tabs.layer }
     /// The parked cards' layers (detached from the column), for the memory rows.
     var parkedCardLayers: [CALayer] { parked.values.map(\.card.layer) }
     func builtCard(_ id: UUID) -> HUDListCard? { built[id] }

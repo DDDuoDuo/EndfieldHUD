@@ -525,6 +525,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                 self.notesInteraction?.finishEditing()
                 self.notesInteraction?.mouseUp()
                 self.workCanvas.refreshMotionPreference()
+                self.mapCanvas.refreshMotionPreference()
                 self.motion.stop(freezePresentation: false)
                 if HUDRuntimeAppearance.reduceMotion {
                     self.moduleContent?.settle()

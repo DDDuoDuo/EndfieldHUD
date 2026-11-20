@@ -73,8 +73,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private var builtMode: MapOperationMode?
     /// The saved mode was taken over once the file was read.
     private var followedSavedMode: Bool
-    /// Each map sits in its own host in the well: the TERRA / EARTH wipe
-    /// masks the host, never the map's own disc fade (its layer's mask).
+    /// Each map sits in its own host on one disc in the well. The TERRA /
+    /// EARTH wipe masks the arriving host; the disc carries the only rim fade
+    /// (`HUDCentreBackdrop.mask`), applied once over both hosts, so the map
+    /// under the wipe never shows through the arriving map's rim and the rim
+    /// stays as dark during the wipe as after it.
+    private let disc = HUDLayer.plain("map.disc"), discFade = HUDLayer.plain("map.disc.fade")
     private let earthHost = HUDLayer.plain("map.earth"), terraHost = HUDLayer.plain("map.terra")
     /// What the Terra page shows of the progress (the pick, the points
     /// button, the counter): an edit that leaves it alone rebuilds no page.
@@ -98,11 +102,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// Terra's assignment list and LOCATION block (page content, DESIGN §2
     /// item 1), while a sector is held and no pick is open. The tab and the
     /// fold live here, so they survive a page's rebuild and the HUD's close
-    /// (they are not saved); `listTabFrom` is the tab a switch left.
+    /// (they are not saved).
     private var column: MapOperationListColumn?
     private var location: MapOperationLocation?
     private var listTab = MapOperationListColumn.Tab.active
-    private var listTabFrom: MapOperationListColumn.Tab?
     private var listFolded = false
     /// The assignments the shown cards were made from: an edit that left
     /// them alone (a new home) skips the cards (the array's shared storage
@@ -222,8 +225,11 @@ final class WorldMapCanvas: HUDDesignCanvas {
         operations.onError = { [weak self] in self?.showOperationsNotice() }
         focus.onChange = { [weak self] finished in self?.focusChanged(finished: finished) }
         HUDMotion.perform {
+            disc.frame = Self.mapFrame
+            discFade.frame = disc.bounds; discFade.contentsGravity = .resize
+            disc.mask = discFade
             for (host, map) in [(earthHost, surface.layer), (terraHost, terra.layer)] {
-                host.frame = Self.mapFrame; map.frame = host.bounds; host.addSublayer(map)
+                host.frame = disc.bounds; map.frame = host.bounds; host.addSublayer(map); disc.addSublayer(host)
             }
             host(of: shownMode == .earth ? .terra : .earth).isHidden = true
         }
@@ -256,8 +262,11 @@ final class WorldMapCanvas: HUDDesignCanvas {
     var newButtonForVerification: HUDButton? { newButton }
     var pointsButtonForVerification: HUDButton? { pointsButton }
     var focusBarForVerification: MapOperationFocusBar? { focusBar }
+    /// The disc's rim fade over both maps (tests).
+    var discFadeForVerification: CALayer { discFade }
     /// Starts the shown map's data (and Earth's bounded painter) while the shell deploys, before input is enabled.
     func prepareForPresentation() {
+        if discFade.contents == nil { HUDMotion.perform { discFade.contents = HUDCentreBackdrop.mask } }
         if shownMode == .earth { surface.prepareForPresentation() } else { terra.prepareForPresentation() }
     }
     /// Module input stopped (the host calls this for every module switch and
@@ -460,7 +469,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
             // v1.2.0's dark well; it fades out with the map (the disc's mask).
             surface.layer.backgroundColor = Self.well
             plate.backgroundColor = HUDColor.counterBackground; plate.addSublayer(text)
-            [terraHost, earthHost, plate].forEach(well.addSublayer)
+            [disc, plate].forEach(well.addSublayer)
             page.layer.addSublayer(well)
         }
         // The header is drawn over the map's top: a dark veil keeps it legible on light terrain.
@@ -534,7 +543,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         let well = HUDLayer.plain("map.well")
         HUDMotion.perform {
             well.frame = CGRect(origin: .zero, size: HUDMetric.box)
-            [earthHost, terraHost].forEach(well.addSublayer)
+            well.addSublayer(disc)
             page.layer.addSublayer(well)
         }
         terra.setWell(Self.well)
@@ -606,8 +615,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// map): the header's path and Back, the list's cards and the LOCATION
     /// block change in place, so the page is not built again (the 2 ms
     /// budget of entering or leaving a country). When anything else the page
-    /// shows changed with it (the pick, the points button's kind, the
-    /// counter, the tab, the day), the page is built again instead.
+    /// shows changed with it (the pick, whether the points button shows,
+    /// the counter, the day), the page is built again instead. The list's
+    /// ACTIVE / CLEARED tab changes in place too (`switchListTab`).
     private func showLevel() {
         guard !isTransitioning, builtMode == .terra else { return }
         levelsShown += 1
@@ -651,17 +661,16 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// The assignment list (the open country's assignments in a country
     /// view) and the LOCATION block (DESIGN §2 item 1).
     private func buildList(_ page: HUDDesignPage, well: CALayer, progress: MapOperationProgress) {
-        // One window per tab: a level change keeps it and starts it at the top (`showLevel`).
-        let made = MapOperationListColumn(page: page, env: env, cards: listCards(progress, today: HUDCalendarDay(Date())), tab: listTab, tabFrom: listTabFrom, folded: listFolded,
-                                          scrollID: "map.list:\(listTab.rawValue)", selected: openAssignment,
+        // One window: a tab switch and a level change keep it and start it at the top (`switchListTab`, `showLevel`).
+        let made = MapOperationListColumn(page: page, env: env, cards: listCards(progress, today: HUDCalendarDay(Date())), tab: listTab, folded: listFolded,
+                                          scrollID: "map.list", selected: openAssignment,
                                           redacted: context.recordingMode, editable: canEdit, countryView: openCountry != nil,
                                           emblem: { [weak self] in self?.terra.smallEmblem($0, dark: false) })
-        listTabFrom = nil
         made.onOpen = { [weak self] id in self?.openAssignmentFromList(id) }
         made.onDelete = { [weak self] id in self?.askDelete(.assignment(id), fromList: true) }
         made.onHover = { [weak self] sector in self?.listHoverChanged(sector) }
         made.onFold = { [weak self] in self?.toggleList() }
-        made.onTab = { [weak self] tab in self?.switchListTab(to: tab) }
+        made.onTab = { [weak self] tab, direction in self?.switchListTab(to: tab, direction: direction) }
         made.onControlsChanged = { [weak self] in self?.refreshRouter() }
         let block = makeLocation(on: page, progress)
         HUDMotion.perform { well.addSublayer(made.layer); well.addSublayer(block.layer) }
@@ -753,14 +762,14 @@ final class WorldMapCanvas: HUDDesignCanvas {
         return (title, ready)
     }
 
-    /// Everything of the progress the Terra page draws, the level shown,
-    /// the list's tab and today (the cards' DUE texts count days to it);
-    /// the points button's title and NEW's state change in place.
+    /// Everything of the progress the Terra page draws, the level shown
+    /// and today (the cards' DUE texts count days to it); the points
+    /// button's title, NEW's state and the list's tab change in place.
     private var terraPageState: TerraPageState {
         // The points button changes in place, its title and its kind (`updatePointsButton`); only whether it shows rebuilds the header.
         let pick = currentPick.map { "\($0)" } ?? "", points = pointsButtonState == nil ? "" : "points"
         let level = (openCountry.map(String.init) ?? "") + "/" + (openAssignment?.uuidString ?? "")
-        return TerraPageState(base: pick + "|" + points + "|" + counterText + "|\(listTab.rawValue)|" + HUDCalendarDay(Date()).string, level: level)
+        return TerraPageState(base: pick + "|" + points + "|" + counterText + "|" + HUDCalendarDay(Date()).string, level: level)
     }
 
     /// What the Terra page was built for: `base` needs a new page, the level changes in place (`showLevel`).
@@ -1590,12 +1599,17 @@ final class WorldMapCanvas: HUDDesignCanvas {
         column.setFolded(listFolded)
     }
 
-    /// ACTIVE / CLEARED: the page is built again with the other list, from its top.
-    private func switchListTab(to tab: MapOperationListColumn.Tab) {
-        guard !isTransitioning, tab != listTab else { return }
-        listTabFrom = listTab
+    /// ACTIVE / CLEARED: the other list's cards in place, from the window's
+    /// top, with the tab switch's motion (D75); the window below them is built
+    /// on the next run-loop turn, as after a level change (`showList`).
+    private func switchListTab(to tab: MapOperationListColumn.Tab, direction: CGFloat) {
+        guard !isTransitioning, tab != listTab, let column, let progress = operations.progress else { return }
         listTab = tab
-        rerender()
+        column.switchTab(tab, cards: listCards(progress, today: HUDCalendarDay(Date())), direction: direction)
+        DispatchQueue.main.async { [weak self, weak column] in
+            guard let self, let column, column === self.column, !self.isTransitioning, self.isActive, !column.isConcealed else { return }
+            column.buildAhead()
+        }
     }
 
     /// A pin or tag dragged in the country levels is saved once, where the
@@ -1747,7 +1761,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// The shared session changed: a countdown that ran out shows SESSION
     /// COMPLETE (whatever module shows, while the HUD is on screen, as Work
     /// Mode's toast does); on the built Terra page a tick changes the
-    /// digits and the fill, and a start, pause, resume or end changes the
+    /// digits and the waveform's lit part, and a start, pause, resume or end changes the
     /// page in place. Nothing is written during a sub-page swap or while the
     /// module is not active: `didActivate` and the next page read it afresh.
     private func focusChanged(finished: WorkModeOwner?) {
@@ -1831,7 +1845,17 @@ final class WorldMapCanvas: HUDDesignCanvas {
         setFocusViewing(isActive && focusBar.map { !$0.isConcealed } == true && focus.snapshot.phase == .running)
     }
 
+    /// Reduce Motion changed: the bar's waveform plays or stands still as
+    /// the countdown on screen allows.
+    func refreshMotionPreference() {
+        focusBar?.setWaving(viewingFocus && HUDRuntimeAppearance.ambientEnabled)
+    }
+
+    /// The countdown runs on screen: Work Mode's ticks, and the bar's
+    /// waveform with ambient motion on (D77); a bar built afresh while
+    /// viewing (a page's rebuild) starts its waveform here too.
     private func setFocusViewing(_ viewing: Bool) {
+        focusBar?.setWaving(viewing && HUDRuntimeAppearance.ambientEnabled)
         guard viewing != viewingFocus else { return }
         viewingFocus = viewing
         focus.setViewing(viewing, by: self)
@@ -2179,8 +2203,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
         // Q / E: in a country view they switch countries (the list's tabs
         // stay), also with an assignment or operation panel open, which the
         // switch closes (the demo's `quickSwitch`); on the wider map the
-        // page's tabs cycle them. During a sub-page swap they do nothing, so
-        // the leaving page's tabs never cycle.
+        // page's tabs cycle them, except while the list is folded with its
+        // tabs (the page has none then, D76). During a sub-page swap they do
+        // nothing, so the leaving page's tabs never cycle.
         if shownMode == .terra, let key = event.charactersIgnoringModifiers?.lowercased(), key == "q" || key == "e" {
             if isTransitioning { return true }
             if openCountry != nil, panelContent?.isForm != true, panel?.isDraggingRow != true {

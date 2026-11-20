@@ -85,8 +85,8 @@ final class MapOperationPanel {
     }
 
     /// A progress bar: a track in `track` with a theme-colour fill from its
-    /// left (anchored at the origin: its width is the share). The assignment
-    /// panel's PROGRESS bar and the Map's focus bar.
+    /// left (anchored at the origin: its width is the share): the assignment
+    /// panel's PROGRESS bar.
     static func progressBar(frame: CGRect, track color: CGColor) -> (track: CALayer, fill: CALayer) {
         let track = HUDLayer.plain("map.progress"), fill = HUDLayer.plain("map.progress.fill")
         HUDMotion.perform {
@@ -1593,8 +1593,7 @@ final class MapOperationForm {
     private(set) var sectorDropdown: HUDDropdown?
     private(set) var deadlineDropdown: HUDDropdown?
     private(set) var operationFields: [HUDDesignTextField] = []
-    private var operationArea: (scroll: HUDScrollArea, note: HUDTextLayer)?
-    var operationScroll: HUDScrollArea? { operationArea?.scroll }
+    private(set) var operationScroll: HUDScrollArea?
     private var keyLine: HUDTextLayer?
     private(set) var focus: MapOperationFocusPicker?
     private(set) var code = ""
@@ -1699,18 +1698,13 @@ final class MapOperationForm {
             y += labelStep + fieldHeight + P.fieldGap * ds
         }
         if content == .newAssignment {
-            // OPERATIONS: one field per operation and an empty one while there is room, then the note.
+            // OPERATIONS: one field per operation and an empty one while there is room.
             label(L10n.text("OPERATIONS (ONE PER LINE, UP TO \(MapOperationRules.maximumOperations))",
                             "作战（每行一项，最多\(MapOperationRules.maximumOperations)项）"), at: CGPoint(x: x, y: y), width: width)
             y += labelStep
             let scroll = HUDScrollArea(frame: CGRect(x: x, y: y, width: width, height: bottom - P.fieldGap * ds - y))
-            let noteSize = P.noteSize * ds
-            let note = HUDTextLayer(L10n.text("Operations follow one another. Drag them in the assignment list to reorder them or make branches",
-                                              "作战按顺序连接。可在委托列表中拖动作战来调整顺序或设为分支"),
-                                    style: HUDTextStyle(size: noteSize, weight: .regular, color: HUDColor.steel, lineHeight: P.noteLineHeight, tracking: P.noteTracking))
-            note.maximumLines = P.noteLines
-            HUDMotion.perform { scroll.content.addSublayer(note); layer.addSublayer(scroll.layer) }
-            operationArea = (scroll, note)
+            HUDMotion.perform { layer.addSublayer(scroll.layer) }
+            operationScroll = scroll
             rowLayers.append(scroll.layer)
             layOutOperations()
         } else if case .editOperation = content {
@@ -1764,10 +1758,10 @@ final class MapOperationForm {
         HUDMotion.perform { keyLine?.runs = Self.runs(key: L10n.text("ASSIGNMENT", "作战委托"), code: next) }
     }
 
-    /// The operation fields from the draft, and an empty one while there is room; the note under them.
+    /// The operation fields from the draft, and an empty one while there is room.
     private func layOutOperations() {
         typealias P = MapOperationMetric.Panel
-        guard let area = operationArea else { return }
+        guard let scroll = operationScroll else { return }
         let ds = MapOperationMetric.demoScale, height = P.fieldHeight, gap = P.operationFieldGap * ds
         let removed = operationFields
         HUDMotion.perform { removed.forEach { $0.layer.removeFromSuperlayer() } }
@@ -1785,15 +1779,13 @@ final class MapOperationForm {
             register(field)
             field.onCommit = { [weak self] value in self?.operationCommitted(index, value) }
             field.onReturn = { [weak self] in self?.operationReturned(index) }
-            HUDMotion.perform { field.layer.frame.origin = CGPoint(x: 0, y: y); area.scroll.content.addSublayer(field.layer) }
+            HUDMotion.perform { field.layer.frame.origin = CGPoint(x: 0, y: y); scroll.content.addSublayer(field.layer) }
             fields.append(field)
             y += height + gap
         }
-        let noteHeight = P.noteSize * ds * P.noteLineHeight * CGFloat(P.noteLines)
-        HUDMotion.perform { area.note.lineFrame = CGRect(x: 0, y: y, width: width, height: noteHeight) }
-        area.scroll.setContentHeight(y + noteHeight)
+        scroll.setContentHeight(y - gap)
         operationFields = fields
-        env.applyScale(to: area.scroll.layer)
+        env.applyScale(to: scroll.layer)
         swap(removed, fields)
     }
 
