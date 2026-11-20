@@ -4108,15 +4108,17 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     override func rightMouseDown(with event: NSEvent) {
         guard !accountGauge.isPopoverOpen, overlayEditor == nil else { return }
         let location = convert(event.locationInWindow, from: nil), design = designPoint(location)
+        // A canvas that takes every press (the map's briefing, through its
+        // fade too) takes a right press anywhere, a pinned note over it too, as
+        // a left one (mouseDown, where the confirm bar still comes first); other
+        // right presses route as before.
+        if !designContext.overlay.capturesInput, let canvas = activeDesignCanvas, canvas.takesEveryPress {
+            _ = canvas.rightPointerDown(at: designBoxPoint(location) ?? Self.outsideBox); return
+        }
         if notesWorkspaceIsInteractive, let point = notesWorkspacePoint(location), notesCanvas.containsWorkspacePoint(point) {
             _ = notesInteraction?.rightMouseDown(at: point); return
         }
         if designContext.overlay.capturesInput { return }
-        // A canvas whose page is covered (the map's briefing) takes a right
-        // press anywhere, as a left one (mouseDown); other right presses route as before.
-        if let canvas = activeDesignCanvas, canvas.capturesPointer, canvas.coversPage {
-            _ = canvas.rightPointerDown(at: designBoxPoint(location) ?? Self.outsideBox); return
-        }
         if let canvas = activeDesignCanvas, navigationTargetAtDesignPoint(design) == nil, let point = designBoxPoint(location),
            canvas.rightPointerDown(at: point) { return }
         super.rightMouseDown(with: event)

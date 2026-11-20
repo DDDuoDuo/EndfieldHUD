@@ -154,6 +154,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// The session the bar shows (its owner and whether it is paused): any
     /// other change of the shared session is a tick.
     private var shownFocus: (owner: WorkModeOwner, paused: Bool)?
+    /// The session the Terra model (pins and tags held still) was last made
+    /// for. Under the briefing the map does not follow the session, and a
+    /// page rebuilt meanwhile reads the new one: `reconcileFocus` refreshes
+    /// the map when it differs from the session, even if no bar came or went
+    /// (a session that ended before the hand-over).
+    private var modelFocus: UUID?
     /// The canvas is a viewer of the session: one-second ticks, only while the bar is on screen.
     private var viewingFocus = false
     /// `endFocusInEdit` runs: the edit's pass refreshes the map and the panel.
@@ -170,7 +176,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// DEPLOY's briefing (DESIGN §4, MAC-PLAN Phase 7): over the disc, under
     /// menus and the shared overlay; while it is preparing or playing it
     /// takes every press and key (each one skips it) and holds the focus
-    /// bar back until its hand-over.
+    /// bar back until its hand-over; through its fade it still takes every
+    /// press, which then does nothing.
     private var briefing: MapOperationBriefing?
     /// Tests inject the briefing's clock, timer, executors and programs' state.
     var briefingHooks = MapOperationBriefing.Hooks()
@@ -182,6 +189,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         didSet { if holdsSystemFocus != oldValue { onSystemFocusHold?(holdsSystemFocus) } }
     }
     private var briefingHoldsInput: Bool { briefing?.holdsInput == true }
+    /// Presses go to the briefing while it plays and through its fade.
+    private var briefingTakesPresses: Bool { briefing?.takesPresses == true }
     /// The briefing covers the page and the header (D108): they are hidden
     /// under it, so the compositor stops drawing the masked map and the list
     /// under every frame, and Terra's idle loops stop. From DEPLOY to the
@@ -300,10 +309,14 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     override var isDragging: Bool { super.isDragging || surface.isDragging || terra.isDragging }
     override var isInputLocked: Bool { super.isInputLocked || gestureHeld }
-    /// The briefing takes every press, also outside the ring (it skips instead of closing the HUD, D84).
-    override var capturesPointer: Bool { super.capturesPointer || (isActive && briefingHoldsInput) }
+    /// The briefing takes every press, also outside the ring (it skips instead
+    /// of closing the HUD, D84), and through its fade, so the second press of
+    /// a double-click that skipped it never closes the HUD or reaches the map or the bar.
+    override var capturesPointer: Bool { super.capturesPointer || (isActive && briefingTakesPresses) }
     /// The briefing covers the whole disc: nothing under it takes hover.
     override var coversPage: Bool { isActive && briefingHoldsInput }
+    /// Right presses as left ones: taken through the fade as well (D84).
+    override var takesEveryPress: Bool { isActive && briefingTakesPresses }
     /// The input circle, for both maps; it overflows the content box.
     override var hitBounds: CGRect { super.hitBounds.union(Self.circleFrame) }
 
@@ -434,8 +447,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// page's rebuild, and the pins' plates drop their titles. An EDIT form
     /// shows the saved title, so it goes back to its panel (EDIT is off there).
     override func recordingModeChanged() {
-        // A briefing built with the text shown ends (its atlas holds it).
-        if context.recordingMode, briefingHoldsInput { briefing?.finish() }
+        // A briefing built with the text shown ends, its frames gone at once (its atlas holds the text).
+        if context.recordingMode, briefingHoldsInput { briefing?.finish(hidingText: true) }
         if context.recordingMode, let content = panelContent, content.isForm, content != .newAssignment {
             panelContent = content.parent; panelDraft = nil
             panelGeneration += 1
@@ -477,8 +490,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// header control already shown and the shell around the disc act as usual.
     @discardableResult
     override func pointerDown(at point: CGPoint, event: NSEvent? = nil) -> Bool {
-        // Any press skips the briefing and does nothing else.
-        if isActive, briefingHoldsInput { briefing?.finish(); return true }
+        // Any press skips the briefing and does nothing else; one during its
+        // fade (a double-click's second press) does nothing at all.
+        if isActive, briefingTakesPresses { briefing?.finish(); return true }
         guard isActive, !isTransitioning, shownMode == .terra, terra.isIntroPlaying else { return super.pointerDown(at: point, event: event) }
         let held = terra.introHoldsEntrance, onControl = containsControl(atBox: point)
         skipIntro()
@@ -502,7 +516,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
                                              options: [L10n.text("TERRA", "泰拉"), L10n.text("EARTH", "地球")],
                                              selectedIndex: shownMode == .terra ? 0 : 1, width: MapOperationMetric.modeSwitchWidth,
                                              staysOnDark: true, env: env)
-        modeSwitch.onChange = { [weak self] index in self?.switchMode(to: index == 0 ? .terra : .earth) }
+        modeSwitch.onChange = { [weak self, weak modeSwitch] index in
+            guard let self else { return }
+            self.switchMode(to: index == 0 ? .terra : .earth)
+            // A press the switch ignores leaves the segment on the map that shows.
+            modeSwitch?.select(self.shownMode == .terra ? 0 : 1, notify: false)
+        }
         // The header holds the group; its segments take the presses.
         page.add(modeSwitch.segments)
         builtMode = shownMode
@@ -844,11 +863,16 @@ final class WorldMapCanvas: HUDDesignCanvas {
     // MARK: TERRA / EARTH
 
     /// The other map shows at once and is revealed with the title's wipe; the
-    /// map it covers is hidden when the wipe ends, and lets go of its images.
+    /// map it covers keeps only the part the wipe has not reached (the
+    /// arriving map's well is translucent, so it would show through it), is
+    /// hidden when the wipe ends, and lets go of its images.
     /// A page built meanwhile (the Terra data arriving) leaves the hosts'
     /// visibility alone: only the switch, `adoptMode` and `init` set it. The mode is saved.
+    /// A press while a wipe still runs (the map it covers not hidden yet) is
+    /// ignored: a switch back would put a whole map back over the half-wiped
+    /// one at once, and take the half-left one away at once.
     private func switchMode(to mode: MapOperationMode) {
-        guard mode != shownMode, !isTransitioning else { return }
+        guard mode != shownMode, !isTransitioning, host(of: mode).isHidden else { return }
         // The user's choice wins over a file still being read.
         followedSavedMode = true
         releaseGesture(commit: true)
@@ -872,6 +896,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in self?.hideMap(left) }
         HUDMotion.wipe(shown, from: .left, duration: HUDDuration.titleWipe, timing: HUDEasing.standard, fadeFrom: 0, env: env)
+        HUDMotion.wipeAway(leaving, from: .left, duration: HUDDuration.titleWipe, timing: HUDEasing.standard, env: env)
         CATransaction.commit()
         if env.reducesMotion { hideMap(left) }
         if mode == .earth { cameraChanged(animated: false) }
@@ -881,12 +906,13 @@ final class WorldMapCanvas: HUDDesignCanvas {
     private func host(of mode: MapOperationMode) -> CALayer { mode == .earth ? earthHost : terraHost }
 
     /// The map behind the other one is hidden (unless a later switch showed
-    /// it again). Terra lets go of its relief, outlines and blocks
+    /// it again), and the mask its wipe left goes. Terra lets go of its relief, outlines and blocks
     /// (FEASIBILITY 2.8); Earth keeps its raster image, so a switch back
     /// shows the map at once (D56), and lets go of its night and plates.
     private func hideMap(_ mode: MapOperationMode) {
         guard mode != shownMode else { return }
         HUDMotion.perform { host(of: mode).isHidden = true; host(of: mode).zPosition = 0 }
+        HUDMotion.removeWipe(host(of: mode))
         if mode == .terra { terra.releaseImages() } else { earth.leave() }
     }
 
@@ -1055,6 +1081,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         model.cycle = progress.state.progress.cycle
         // Pins and tags hold still during a focus session (D29); a press still opens them.
         model.editable = canEdit && focus.session == nil
+        modelFocus = focus.session?.id
         model.selectedTag = selectedTag
         if let country = openCountry {
             // In place, as the dots below: no assignment is copied.
@@ -1932,7 +1959,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         }
         let headerWas = headerConcealed
         applyFocusChrome(animated: animated)
-        guard before?.id != shownFocus?.owner.id else { return }
+        guard before?.id != shownFocus?.owner.id || modelFocus != focus.session?.id else { return }
         // Pins and tags hold still while a session runs; DEPLOY follows the
         // session. A session an edit ended has both done by the edit's own pass next.
         if !endingFocusInEdit {
@@ -2250,9 +2277,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     /// A right press skips the briefing too and does nothing else (the
-    /// canvas's capture would only close its popups).
+    /// canvas's capture would only close its popups); during its fade it does nothing.
     override func rightPointerDown(at point: CGPoint) -> Bool {
-        if isActive, briefingHoldsInput { briefing?.finish(); return true }
+        if isActive, briefingTakesPresses { briefing?.finish(); return true }
         return super.rightPointerDown(at: point)
     }
 

@@ -85,6 +85,8 @@ final class MapOperationBriefingScript {
     let code: Run?
     let label: Run?
     let timer: Timer?
+    /// Per shot: FOCUS TIME would block its view (it fades out for that shot).
+    let timerBlocks: [Bool]
     let placements: [Placement]
     /// Per shot: its tag's short text (none under Recording mode), its number, the frame's number and micro codes.
     let shorts: [Run?]
@@ -93,12 +95,12 @@ final class MapOperationBriefingScript {
     let glyphs: [Glyph]
     private let pools: [Face: (latin: [Int32], han: [Int32])]
     private let digits: [Character: Int32]
-    private let solid: SIMD2<Float>
     private let sites: [(centre: SIMD2<Double>, radius: Double, base: Double, top: Double)]
     private let size: Double
     private let colours: Colours
-    /// The atlas (R8, top row first), uploaded with the scene.
-    let atlas: (pixels: [UInt8], side: Int)
+    /// The atlas's side (R8, square). Its pixels come with the script from
+    /// `make` once, for the scene's upload; the script does not keep them.
+    let atlasSide: Int
     /// The world text's em, and the sides tried (the harness reports them).
     let worldEm: CGFloat
 
@@ -109,8 +111,13 @@ final class MapOperationBriefingScript {
 
     // MARK: Building (worker)
 
-    /// The script for `layout`; nil without words, or when its glyphs pass the atlas's limit.
-    static func make(_ layout: MapOperationBriefingLayout, input: MapOperationBriefingInput) -> MapOperationBriefingScript? {
+    /// The script for `layout` with its atlas's pixels (R8, top row first,
+    /// `atlasSide` a side), which the builder uploads and lets go; nil
+    /// without words, when its glyphs pass the atlas's limit, or once
+    /// `isCancelled` (asked after the title's fit, the timer's spot and each
+    /// task's placement).
+    static func make(_ layout: MapOperationBriefingLayout, input: MapOperationBriefingInput,
+                     isCancelled: () -> Bool = { false }) -> (script: MapOperationBriefingScript, atlas: [UInt8])? {
         let words = input.words
         guard !words.isEmpty else { return nil }
         let ppd = CGFloat(input.side) / MapOperationMetric.demoDisc
@@ -118,13 +125,18 @@ final class MapOperationBriefingScript {
         let titleEm = max(1, (CGFloat(lines.map(\.size).max() ?? M.titleCJKCap) * ppd).rounded())
         for worldEm in M.worldEms {
             let type = Typesetter(language: words.language, ems: [.title: titleEm, .world: worldEm, .label: worldEm, .digits: M.digitEm, .light: worldEm])
-            if let script = MapOperationBriefingScript(layout, input: input, lines: lines, type: type, worldEm: worldEm) { return script }
+            var atlas: [UInt8] = []
+            if let script = MapOperationBriefingScript(layout, input: input, lines: lines, type: type, worldEm: worldEm, atlas: &atlas,
+                                                       isCancelled: isCancelled) {
+                return (script, atlas)
+            }
+            guard !isCancelled() else { return nil }
         }
         return nil
     }
 
     private init?(_ layout: MapOperationBriefingLayout, input: MapOperationBriefingInput, lines: [(text: String, size: Double, latin: Bool, x: Double, y: Double)],
-                  type: Typesetter, worldEm: CGFloat) {
+                  type: Typesetter, worldEm: CGFloat, atlas: inout [UInt8], isCancelled: () -> Bool) {
         let words = input.words, tile = layout.tile
         self.worldEm = worldEm
         size = tile.size
@@ -133,6 +145,7 @@ final class MapOperationBriefingScript {
         let titleRuns = lines.map { type.run($0.text, .title) }
         let titleWidths = zip(lines, titleRuns).map { Double($1.width) * $0.size * ($0.latin ? M.titleLatinScale : 1) }
         let fit = Self.titleFit(layout, lines: lines, widths: titleWidths, spans: titleRuns.map(Self.characterSpans))
+        guard !isCancelled() else { return nil }
         wide = fit.wide
         title = zip(fit.lines, titleRuns).map { TitleLine(run: $1, size: $0.size, latin: $0.latin, x: $0.x, y: $0.y) }
         titleBoxes = fit.boxes
@@ -141,9 +154,11 @@ final class MapOperationBriefingScript {
         code = words.code.isEmpty ? nil : type.run("[" + words.code + "]", .label)
         label = type.run(words.focusTime, .label)
         timer = Self.timerSpot(layout, wide: wide, avoid: fit.boxes, time: words.time)
+        timerBlocks = Self.timerBlocks(layout, timer: timer, wide: wide, time: words.time)
         // The tasks: lying or standing, all round their sites.
         var placed: [Placement] = []
         for (k, shot) in layout.shots.enumerated() {
+            guard !isCancelled() else { return nil }
             let lit = MapOperationBriefingTileCover(layout, camera: shot.camera, walls: MapOperationBriefingTileCover.lit)
             placed.append(Self.placement(shot, k: k, tile: tile, lit: lit, earlier: Array(layout.shots[..<k]), previous: placed.last,
                                          offset: Int(layout.textOffset * Double(M.textDirections)), type: type, language: words.language))
@@ -166,8 +181,8 @@ final class MapOperationBriefingScript {
         _ = type.run("0123456789:", .digits)
         guard let packed = type.pack() else { return nil }
         glyphs = packed.glyphs
-        atlas = (packed.pixels, packed.side)
-        solid = packed.solid
+        atlas = packed.pixels
+        atlasSide = packed.side
         var pools: [Face: (latin: [Int32], han: [Int32])] = [:]
         for pool in pooled {
             let indices = (pool.han ? M.hanPool : M.latinPool).map { type.index(of: $0, pool.face) }
@@ -266,42 +281,58 @@ final class MapOperationBriefingScript {
         return spans
     }
 
-    /// How much of the title (its lines' `boxes`) the tile's `cover` hides:
-    /// the most covered line (sampled on `titleSamples`) and the most covered
-    /// character of any line (its own stretch, sampled on `titleGlyphSamples`).
-    static func titleCovers(_ cover: MapOperationBriefingTileCover, boxes: [CGRect], spans: [[ClosedRange<Double>]]) -> (line: Double, character: Double) {
-        func covered(_ b: CGRect, samples: (across: Int, down: Int)) -> Double {
-            var hit = 0
-            for a in 0...samples.across { for c in 0...samples.down {
-                let p = CGPoint(x: b.minX + b.width * CGFloat(a) / CGFloat(samples.across), y: b.minY + b.height * CGFloat(c) / CGFloat(samples.down))
-                if cover.covers(p) { hit += 1 }
-            } }
-            return Double(hit) / Double((samples.across + 1) * (samples.down + 1))
-        }
-        var line = 0.0, character = 0.0
-        for (b, spans) in zip(boxes, spans) {
-            line = max(line, covered(b, samples: M.titleSamples))
-            for span in spans {
-                let slice = CGRect(x: b.minX + b.width * CGFloat(span.lowerBound), y: b.minY, width: b.width * CGFloat(span.upperBound - span.lowerBound), height: b.height)
-                character = max(character, covered(slice, samples: M.titleGlyphSamples))
-            }
-        }
-        return (line, character)
+    /// How much of `rect` the tile's `cover` hides, sampled on `samples`:
+    /// the share of all samples, and of the most hidden inner sample row or
+    /// column (the outer ones lie on the box's edges: a cover that only
+    /// grazes a character's top, foot or sides takes no stroke).
+    static func covered(_ rect: CGRect, by cover: MapOperationBriefingTileCover, samples: (across: Int, down: Int)) -> (share: Double, band: Double) {
+        var rows = [Int](repeating: 0, count: samples.down + 1), columns = [Int](repeating: 0, count: samples.across + 1)
+        for a in 0...samples.across { for c in 0...samples.down {
+            let p = CGPoint(x: rect.minX + rect.width * CGFloat(a) / CGFloat(samples.across), y: rect.minY + rect.height * CGFloat(c) / CGFloat(samples.down))
+            if cover.covers(p) { rows[c] += 1; columns[a] += 1 }
+        } }
+        let row = Double(rows.dropFirst().dropLast().max() ?? 0) / Double(samples.across + 1)
+        let column = Double(columns.dropFirst().dropLast().max() ?? 0) / Double(samples.down + 1)
+        return (Double(rows.reduce(0, +)) / Double((samples.across + 1) * (samples.down + 1)), max(row, column))
     }
 
-    /// The moments the title is judged at: `titleMoments` of the way from its
-    /// first line to the opening's end, as the opening orbit turns.
+    /// How much of the title (its lines' `boxes`) the tile's `cover` hides:
+    /// the most covered line (sampled on `titleSamples`), and the most covered
+    /// character of any line and its most covered band (its own stretch,
+    /// sampled on `titleGlyphSamples`).
+    static func titleCovers(_ cover: MapOperationBriefingTileCover, boxes: [CGRect], spans: [[ClosedRange<Double>]]) -> (line: Double, character: Double, band: Double) {
+        var line = 0.0, character = 0.0, band = 0.0
+        for (b, spans) in zip(boxes, spans) {
+            line = max(line, covered(b, by: cover, samples: M.titleSamples).share)
+            for span in spans {
+                let slice = CGRect(x: b.minX + b.width * CGFloat(span.lowerBound), y: b.minY, width: b.width * CGFloat(span.upperBound - span.lowerBound), height: b.height)
+                let hidden = covered(slice, by: cover, samples: M.titleGlyphSamples)
+                character = max(character, hidden.share); band = max(band, hidden.band)
+            }
+        }
+        return (line, character, band)
+    }
+
+    /// Whether the title card is on screen at `t`: from the start through the
+    /// opening orbit, fading over its last `titleFade` (the opening's end
+    /// itself counts, as the fit judges it).
+    static func titleShows(at t: TimeInterval) -> Bool { t <= D.opening }
+
+    /// The moments the title is judged at: every `titleJudgeStep` from its
+    /// first line, and the opening's end, as the opening orbit turns (the
+    /// whole time it shows).
     static func titleCameras(_ wide: MapOperationBriefingCamera) -> [MapOperationBriefingCamera] {
-        M.titleMoments.map { share in
+        (Array(stride(from: D.titleLineDelay, to: D.opening, by: D.titleJudgeStep)) + [D.opening]).map { t in
             var camera = wide
-            camera.yaw += M.openingYaw * (D.titleLineDelay + (D.opening - D.titleLineDelay) * share) / D.opening
+            camera.yaw += M.openingYaw * t / D.opening
             return camera
         }
     }
 
     /// While the title shows, the tile may cover at most a quarter of each
     /// line (a short codename line is never half hidden behind a clear
-    /// OPERATION) and at most `titleGlyphCoverLimit` of any one character
+    /// OPERATION) and at most `titleGlyphCoverLimit` of any one character,
+    /// nor `titleGlyphBandLimit` of any one inner sample row or column of it
     /// (no letter loses a stroke): it makes room first (the halves move apart,
     /// or the lines spread, each while it stays inside the disc and above the
     /// HUD's plates, so the codename may go on down after OPERATION stops), then the wide
@@ -329,9 +360,12 @@ final class MapOperationBriefingScript {
         // Each line moves as far as the spread asks while it may (the halves,
         // or OPERATION, stop at the disc; the codename may go on down).
         let limits = lines.indices.map { index in M.titleSpreads.last { moved(index, $0) != nil } ?? 0 }
-        // A fit is judged by the worse of its line share and its character
-        // share, each against its own limit (1 = at the limit), at its most covered moment.
-        var best: (badness: Double, cover: Double, pullBack: Double, lines: [Line])?
+        // A fit is judged by its line share, its character share and its
+        // character band, each against its own limit (1 = at the limit), at its
+        // most covered moment: it passes when none is past 1. Fits that fail
+        // are ranked by the sum (a band hidden whole reads the same however
+        // much more of the character goes, so the worst alone cannot rank them).
+        var best: (total: Double, cover: Double, pullBack: Double, lines: [Line])?
         search: for pullBack in M.titlePullBacks {
             var camera = layout.wide
             camera.distance *= pullBack
@@ -339,14 +373,17 @@ final class MapOperationBriefingScript {
             for spread in M.titleSpreads {
                 let candidate = lines.indices.compactMap { moved($0, min(spread, limits[$0])) }
                 let boxes = candidate.enumerated().map { index, line in box(x: line.x, y: line.y, size: line.size, latin: line.latin, width: widths[index]) }
-                var share = 0.0, glyph = 0.0
+                var share = 0.0, glyph = 0.0, band = 0.0
+                var ratios: [Double] { [share / M.titleCoverLimit, glyph / M.titleGlyphCoverLimit, band / M.titleGlyphBandLimit] }
                 for cover in covers {
                     let hidden = titleCovers(cover, boxes: boxes, spans: spans)
-                    share = max(share, hidden.line); glyph = max(glyph, hidden.character)
+                    share = max(share, hidden.line); glyph = max(glyph, hidden.character); band = max(band, hidden.band)
+                    // A fit that already fails and can no longer beat the best so far needs no more moments.
+                    if let best, ratios.contains(where: { $0 > 1 }), ratios.reduce(0, +) >= best.total - M.titleCoverGain / M.titleCoverLimit { break }
                 }
-                let badness = max(share / M.titleCoverLimit, glyph / M.titleGlyphCoverLimit)
-                if badness <= 1 { best = (badness, share, pullBack, candidate); break search }
-                if best == nil || badness < best!.badness - M.titleCoverGain / M.titleCoverLimit { best = (badness, share, pullBack, candidate) }
+                let total = ratios.reduce(0, +)
+                if ratios.allSatisfy({ $0 <= 1 }) { best = (total, share, pullBack, candidate); break search }
+                if best == nil || total < best!.total - M.titleCoverGain / M.titleCoverLimit { best = (total, share, pullBack, candidate) }
             }
         }
         let chosen = best.map { (cover: $0.cover, pullBack: $0.pullBack, lines: $0.lines) } ?? (cover: 0, pullBack: 1, lines: lines)
@@ -366,13 +403,35 @@ final class MapOperationBriefingScript {
         time.reduce(0) { $0 + ($1 == ":" ? M.timerAdvance * M.timerColon : M.timerAdvance) }
     }
 
+    /// Whether a point on screen lies outside FOCUS TIME's view: past
+    /// `timerViewRadius` from the centre or below `timerViewBottom`.
+    static func outsideTimerView(_ p: CGPoint) -> Bool {
+        hypot(Double(p.x - M.centre.x), Double(p.y - M.centre.y)) > M.timerViewRadius || Double(p.y) > M.timerViewBottom
+    }
+
+    /// Where FOCUS TIME's shadow falls from a point `drop` above the ground:
+    /// along the light, down onto the ground.
+    static func timerShadowOffset(drop: Double) -> SIMD3<Double> {
+        let light = MapOperationBriefingBuilder.light
+        return SIMD3(-light.x / light.z * drop, -light.y / light.z * drop, -drop)
+    }
+
+    /// How strong FOCUS TIME's shadow is: whole while its plane hovers at
+    /// most `timerDropLimit` of the size over the surface under it, fading
+    /// out over `timerShadowFade` further up (a shadow cast from higher up
+    /// is softer, so it never reads as a second time on the ground).
+    static func timerShadowStrength(_ timer: Timer) -> Double {
+        1 - clamp(((timer.origin.z - timer.ground) / timer.size - M.timerDropLimit) / M.timerShadowFade)
+    }
+
     /// The flat plane FOCUS TIME hovers on, scored at the moments it shows
     /// in the opening (once its digits have slid in, and the opening's end)
     /// and in the overview (once the camera has arrived, and the end):
     /// inside the view and above the HUD's plates, clear of the title while
     /// it shows (its shadow too, where the tile does not hide the title), on
-    /// the lit model where possible; lifted over the ground and any building
-    /// under it. Its digits are dark only when they lie on the lit model at
+    /// the lit model where possible; lifted over the model's surface and any
+    /// building under it, and low over that surface where possible (past
+    /// `timerDropLimit` its shadow lies far off: `timerScores.drop`). Its digits are dark only when they lie on the lit model at
     /// every moment (but `timerDarkMisses` samples), light when they lie off
     /// it at every moment; a spot that is neither scores `timerScores.mixed`.
     static func timerSpot(_ layout: MapOperationBriefingLayout, wide: MapOperationBriefingCamera, avoid: [CGRect], time: String) -> Timer? {
@@ -383,39 +442,47 @@ final class MapOperationBriefingScript {
         let views = moments.map { t -> (camera: MapOperationBriefingProjection, lit: MapOperationBriefingTileCover, title: MapOperationBriefingTileCover?) in
             let camera = timeline.camera(at: t)
             return (camera.projection, MapOperationBriefingTileCover(layout, camera: camera, walls: MapOperationBriefingTileCover.lit),
-                    t < D.opening + D.titleFade ? MapOperationBriefingTileCover(layout, camera: camera) : nil)
+                    titleShows(at: t) ? MapOperationBriefingTileCover(layout, camera: camera) : nil)
         }
         let right = simd_normalize(SIMD2(Double(view.right.x), Double(view.right.y)))
         let flat = SIMD2(Double(view.forward.x), Double(view.forward.y))
         let back = simd_length(flat) > 0 ? -simd_normalize(flat) : SIMD2(0, 1)
-        func ground(_ p: SIMD2<Double>) -> Double {
+        /// The model's surface at `p`, nil over the floor.
+        func ground(_ p: SIMD2<Double>) -> Double? {
             let i = Int(((p.x - tile.origin.x) / tile.step).rounded()), j = Int(((p.y - tile.origin.y) / tile.step).rounded())
-            guard i >= 0, j >= 0, i < tile.columns, j < tile.rows, tile.inside[j * tile.columns + i] else { return tile.floor }
+            guard i >= 0, j >= 0, i < tile.columns, j < tile.rows, tile.inside[j * tile.columns + i] else { return nil }
             return tile.height(p)
         }
-        let scores = M.timerScores, centre = Double(M.centre.x), middle = Double(M.centre.y)
+        let scores = M.timerScores
         let samples = (M.timerView.across + 1) * (M.timerView.down + 1)
         var best: (score: Int, timer: Timer)?
         for attempt in 0..<M.timerTries {
             let fs = s * M.timerSize * pow(M.timerShrink, Double(attempt)), w = fs * timerWidth(time)
             for b in M.timerAcross { for a in M.timerAlong {
                 let o = tile.centre + right * s * a + back * s * b
+                // The model's surface under the plane (the floor where none of it is): its highest point and its average.
                 var top = -Double.greatestFiniteMagnitude, sum = 0.0, n = 0.0
                 for iu in 0...M.timerGround.across { for iv in 0...M.timerGround.down {
                     let u = w * Double(iu) / Double(M.timerGround.across)
                     let v = -fs * M.timerTop + fs * (M.timerTop + M.timerFoot) * Double(iv) / Double(M.timerGround.down)
-                    let h = ground(o + right * u + back * v)
+                    guard let h = ground(o + right * u + back * v) else { continue }
                     top = max(top, h); sum += h; n += 1
                 } }
-                let middlePoint = o + right * w / 2 - back * fs * M.timerCentreBack
+                if n == 0 { top = tile.floor; sum = tile.floor; n = 1 }
+                // Above any building under it: a site whose ground reaches the plane's footprint (widened by `timerBuildingReach` of the size).
+                let reach = fs * M.timerBuildingReach, foot = (min: -fs * M.timerTop - reach, max: fs * M.timerFoot + reach)
                 var z = top + s * M.timerLift
-                for site in layout.shots where simd_distance(site.centre, middlePoint) < site.radius + w * M.timerBuildingReach {
-                    z = max(z, site.base + site.top + s * M.timerBuildingLift)
+                for site in layout.shots {
+                    let d = site.centre - o, u = simd_dot(d, right), v = simd_dot(d, back)
+                    let gap = hypot(max(0, -reach - u, u - w - reach), max(0, foot.min - v, v - foot.max))
+                    if gap < site.radius { z = max(z, site.base + site.top + s * M.timerBuildingLift) }
                 }
-                // The shadow lies on the ground under the light (as `composeTimer` draws it).
-                let groundBelow = sum / n, drop = z - groundBelow, light = MapOperationBriefingBuilder.light
-                let shadowShift = SIMD2(-light.x / light.z * drop, -light.y / light.z * drop)
+                // The shadow lies on that surface under the light (`timerShadowOffset`, as `composeTimer` draws it).
+                let groundBelow = sum / n, offset = Self.timerShadowOffset(drop: z - groundBelow), shadowShift = SIMD2(offset.x, offset.y)
                 var score = attempt * scores.tryStep, onModel: [Int] = []
+                // A plane high over the surface under it (over a building) casts its shadow far from its digits.
+                let excess = (z - groundBelow) / fs - M.timerDropLimit
+                if excess > 0 { score += Int((excess / M.timerDropStep).rounded(.up)) * scores.drop }
                 for (camera, lit, title) in views {
                     var on = 0
                     for iu in 0...M.timerView.across { for iv in 0...M.timerView.down {
@@ -425,7 +492,7 @@ final class MapOperationBriefingScript {
                         guard let p = camera.project(SIMD3(q.x, q.y, z)) else { score += scores.unseen; continue }
                         let over = lit.covers(p)
                         if over { on += 1 }
-                        if hypot(Double(p.x) - centre, Double(p.y) - middle) > M.timerViewRadius || Double(p.y) > M.timerViewBottom { score += scores.outside }
+                        if Self.outsideTimerView(p) { score += scores.outside }
                         else if title != nil && avoid.contains(where: { $0.contains(p) }) { score += scores.onTitle }
                         else if !over { score += scores.offTile }
                     } }
@@ -452,6 +519,48 @@ final class MapOperationBriefingScript {
             } }
         }
         return best?.timer
+    }
+
+    /// Per shot, whether FOCUS TIME would block its view, seen from the
+    /// shot's camera when it arrives and when it has drifted to its end: the
+    /// digits' plane or their shadow meets the site's box (with its tag and
+    /// frame number), or the plane reaches past `timerViewRadius` or below
+    /// `timerViewBottom`. The spot is chosen for the opening and the overview,
+    /// so a close shot may come right up to it; it fades out for such a shot.
+    static func timerBlocks(_ layout: MapOperationBriefingLayout, timer: Timer?, wide: MapOperationBriefingCamera, time: String) -> [Bool] {
+        guard let timer else { return layout.shots.map { _ in false } }
+        let timeline = MapOperationBriefingTimeline(wide: wide, shots: layout.shots.map(\.camera))
+        let w = timer.size * timerWidth(time), top = -timer.size * M.timerTop, foot = timer.size * M.timerFoot
+        let across = SIMD3(timer.across.x, timer.across.y, 0), toward = SIMD3(timer.toward.x, timer.toward.y, 0)
+        let plane = [(0.0, top), (w, top), (w, foot), (0.0, foot)].map { timer.origin + across * $0.0 + toward * $0.1 }
+        // The shadow on the ground under the light (`timerShadowOffset`, as `composeTimer` draws it once slid in).
+        let offset = timerShadowOffset(drop: timer.origin.z - timer.ground), shadow = plane.map { $0 + offset }
+        return layout.shots.indices.map { k in
+            [timeline.shots[k], timeline.settled(k)].contains { camera in
+                let projection = camera.projection, site = siteBox(layout.shots[k], camera: camera, tile: layout.tile)
+                let seen = plane.compactMap(projection.project), shade = shadow.compactMap(projection.project)
+                guard seen.count == plane.count else { return true }
+                return seen.contains(where: outsideTimerView) || !site.isNull && (meets(seen, site) || shade.count == shadow.count && meets(shade, site))
+            }
+        }
+    }
+
+    /// Whether a convex polygon on screen meets `rect`: no axis (the rect's,
+    /// or one across an edge of the polygon) separates them.
+    static func meets(_ polygon: [CGPoint], _ rect: CGRect) -> Bool {
+        let corners = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
+        var axes = [CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1)]
+        for (i, a) in polygon.enumerated() {
+            let b = polygon[(i + 1) % polygon.count]
+            axes.append(CGPoint(x: a.y - b.y, y: b.x - a.x))
+        }
+        return axes.allSatisfy { axis in
+            func span(_ points: [CGPoint]) -> ClosedRange<CGFloat> {
+                let along = points.map { $0.x * axis.x + $0.y * axis.y }
+                return along.min()!...along.max()!
+            }
+            return span(polygon).overlaps(span(corners))
+        }
     }
 
     // MARK: Task text (the demo's `textLayouts`)
@@ -668,14 +777,13 @@ final class MapOperationBriefingScript {
             out += [a, b, c, c, b, d]
         }
     }
-    /// A solid bar on a plane (the atlas's solid cell).
-    private func bar(origin: SIMD3<Double>, across: SIMD3<Double>, down: SIMD3<Double>, rect: CGRect, colour: UInt32, into out: inout [Shaders.GlyphVertex]) {
-        func vertex(_ u: CGFloat, _ v: CGFloat) -> Shaders.GlyphVertex {
-            let p = origin + across * Double(u) + down * Double(v)
-            return Shaders.GlyphVertex(x: Float(p.x), y: Float(p.y), z: Float(p.z), u: solid.x, v: solid.y, colour: colour)
-        }
-        let a = vertex(rect.minX, rect.minY), b = vertex(rect.maxX, rect.minY), c = vertex(rect.minX, rect.maxY), d = vertex(rect.maxX, rect.maxY)
-        out += [a, b, c, c, b, d]
+    /// A world line over the models (`overlayRuns`), `width` demo px wide,
+    /// through the line shader's coverage (smooth however thin).
+    private func overlayLine(_ points: [SIMD3<Double>], colour: UInt32, width: Float, pairs: Bool = false, into frame: inout MapOperationBriefingFrame) {
+        let first = frame.overlayPoints.count
+        for p in points { frame.overlayPoints.append(Shaders.LinePoint(x: Float(p.x), y: Float(p.y), z: Float(p.z), along: 0)) }
+        frame.overlayRuns.append(Shaders.LineRun(start: UInt32(first), count: UInt32(points.count), closed: 0, colour: colour, width: width,
+                                                 dashOn: 0, dashOff: 0, pairs: pairs ? 1 : 0))
     }
     private func rect(_ r: CGRect, colour: UInt32, into out: inout [Shaders.ShapeVertex]) {
         func vertex(_ x: CGFloat, _ y: CGFloat) -> Shaders.ShapeVertex { Shaders.ShapeVertex(x: Float(x), y: Float(y), colour: colour) }
@@ -691,10 +799,11 @@ final class MapOperationBriefingScript {
     }
 
     /// The title card behind the models, its lines decoding from noise, the
-    /// code above; it fades after the opening.
+    /// code above; it has faded by the opening's end, before the camera
+    /// glides to the first shot (the fit judges it only while the orbit turns).
     private func composeTitle(at t: TimeInterval, into frame: inout MapOperationBriefingFrame) {
-        guard t < D.opening + D.titleFade, !title.isEmpty else { return }
-        let alpha = Self.clamp((D.opening + D.titleFade - t) / D.titleFade)
+        guard Self.titleShows(at: t), !title.isEmpty else { return }
+        let alpha = Self.clamp((D.opening - t) / D.titleFade)
         let colour = Shaders.faded(colours.title, by: Float(alpha))
         for (i, line) in title.enumerated() {
             let start = D.titleLineDelay + Double(i) * D.titleLineStep
@@ -709,25 +818,51 @@ final class MapOperationBriefingScript {
         }
     }
 
-    /// FOCUS TIME: from `timerIn`, big digits slide forward and fade in on
-    /// their plane over the terrain, each flickering through numbers before
-    /// it settles; the label decodes and its underline grows; the shadow lies
-    /// on the ground under the light. They fade when seen from behind, from
-    /// below, edge-on or so close they would block the view.
-    private func composeTimer(at t: TimeInterval, time: String, camera: MapOperationBriefingCamera, into frame: inout MapOperationBriefingFrame) {
-        guard let timer, t > D.timerIn else { return }
-        let ti = t - D.timerIn, e = HUDSourceScalarCurve.ease(Self.clamp(ti / D.timerSlide), HUDEasing.standard), fs = timer.size
+    /// How far FOCUS TIME has slid in at `t` (0 before `timerIn`, eased to 1).
+    private static func timerSlid(at t: TimeInterval) -> Double {
+        HUDSourceScalarCurve.ease(clamp((t - D.timerIn) / D.timerSlide), HUDEasing.standard)
+    }
+
+    /// How much a shot FOCUS TIME would block hides it at `t`: 1 through
+    /// such a shot, eased with the camera's glide into it and out of it (into
+    /// the next shot or the overview), 0 in the opening and the overview.
+    func timerBlock(at t: TimeInterval) -> Double {
+        let count = timerBlocks.count
+        guard count > 0, t > D.opening else { return 0 }
+        func blocked(_ k: Int) -> Double { k >= 0 && k < count && timerBlocks[k] ? 1 : 0 }
+        let glide = MapOperationBriefingTimeline.glide(at: t, count: count), k = glide.index
+        return blocked(k - 1) + (blocked(k) - blocked(k - 1)) * glide.progress
+    }
+
+    /// FOCUS TIME's opacity at `t` from `camera`: it fades in as it slides
+    /// in, and fades when seen from behind, from below, edge-on, so close it
+    /// would block the view, or through a shot whose view it would block
+    /// (`timerBlock`).
+    func timerAlpha(at t: TimeInterval, camera: MapOperationBriefingCamera) -> Double {
+        guard let timer, t > D.timerIn else { return 0 }
+        let e = Self.timerSlid(at: t), fs = timer.size
         let across = SIMD3(timer.across.x, timer.across.y, 0), toward = SIMD3(timer.toward.x, timer.toward.y, 0)
         let origin = timer.origin + toward * (1 - e) * fs * M.timerSlide
-        guard let o0 = camera.project(origin), let oX = camera.project(origin + across), let oY = camera.project(origin + toward) else { return }
+        guard let o0 = camera.project(origin), let oX = camera.project(origin + across), let oY = camera.project(origin + toward) else { return 0 }
         let ux = Double(oX.x - o0.x), uy = Double(oX.y - o0.y), vx = Double(oY.x - o0.x), vy = Double(oY.y - o0.y)
         let ul = max(hypot(ux, uy), 1e-9), vl = max(hypot(vx, vy), 1e-9)
         let facing = Self.clamp((ux / ul - M.timerFacing.start) / M.timerFacing.span)
         let square = Self.clamp((ux * vy - uy * vx) / (ul * vl) / M.timerEdge)
         let tall = Self.clamp((M.timerTall.start - vl * fs * M.timerTallShare) / M.timerTall.span)
-        let face = facing * square * tall
-        guard face > 0 else { return }
-        let alpha = Float(e * face), advance = fs * M.timerAdvance
+        return e * facing * square * tall * (1 - timerBlock(at: t))
+    }
+
+    /// FOCUS TIME: from `timerIn`, big digits slide forward and fade in on
+    /// their plane over the terrain, each flickering through numbers before
+    /// it settles; the label decodes and its underline grows; the shadow lies
+    /// on the ground under the light. Its opacity is `timerAlpha`'s.
+    private func composeTimer(at t: TimeInterval, time: String, camera: MapOperationBriefingCamera, into frame: inout MapOperationBriefingFrame) {
+        let opacity = timerAlpha(at: t, camera: camera)
+        guard let timer, opacity > 0 else { return }
+        let ti = t - D.timerIn, e = Self.timerSlid(at: t), fs = timer.size
+        let across = SIMD3(timer.across.x, timer.across.y, 0), toward = SIMD3(timer.toward.x, timer.toward.y, 0)
+        let origin = timer.origin + toward * (1 - e) * fs * M.timerSlide
+        let alpha = Float(opacity), advance = fs * M.timerAdvance
         // Each digit flickers through numbers, then settles.
         var shown: [Int32] = [], centres: [Float] = [], x = 0.0
         for (i, character) in time.enumerated() {
@@ -744,10 +879,11 @@ final class MapOperationBriefingScript {
         }
         let run = Run(face: .digits, glyphs: shown, centres: centres, width: Float(x / fs), han: false)
         // Its shadow on the ground under the light.
-        let drop = (timer.origin.z - timer.ground) * e, light = MapOperationBriefingBuilder.light
-        let shadow = SIMD3(origin.x - light.x / light.z * drop, origin.y - light.y / light.z * drop, origin.z - drop)
-        quads(run, glyphs: shown, origin: shadow, across: across, down: toward, start: 0, baseline: 0, size: fs,
-              colour: Shaders.faded(timer.dark ? colours.shadowDark : colours.shadowLight, by: alpha), into: &frame.worldGlyphs)
+        let shadow = origin + Self.timerShadowOffset(drop: (timer.origin.z - timer.ground) * e), strength = Float(Self.timerShadowStrength(timer))
+        if strength > 0 {
+            quads(run, glyphs: shown, origin: shadow, across: across, down: toward, start: 0, baseline: 0, size: fs,
+                  colour: Shaders.faded(timer.dark ? colours.shadowDark : colours.shadowLight, by: alpha * strength), into: &frame.worldGlyphs)
+        }
         quads(run, glyphs: shown, origin: origin, across: across, down: toward, start: 0, baseline: 0, size: fs,
               colour: Shaders.faded(timer.dark ? colours.darkDigits : colours.lightDigits, by: alpha), into: &frame.worldGlyphs)
         let labelColour = Shaders.faded(timer.dark ? colours.labelDark : colours.labelLight, by: alpha), labelSize = fs * M.timerLabel.size
@@ -755,10 +891,14 @@ final class MapOperationBriefingScript {
             quads(label, glyphs: decoded(label, since: ti, over: D.labelDecode), origin: origin, across: across, down: toward,
                   start: fs * M.timerLabel.inset, baseline: -fs * M.timerLabel.lift, size: labelSize, colour: labelColour, into: &frame.worldGlyphs)
         }
-        let inset = fs * M.timerLabel.inset
-        bar(origin: origin, across: across, down: toward,
-            rect: CGRect(x: inset, y: fs * M.timerUnderline.top, width: max(0, (x - 2 * inset) * e), height: fs * M.timerUnderline.height),
-            colour: labelColour, into: &frame.worldGlyphs)
+        // The underline: a line along its middle, as thick on screen as its height on the plane.
+        let inset = fs * M.timerLabel.inset, length = max(0, (x - 2 * inset) * e), height = fs * M.timerUnderline.height
+        let start = origin + across * inset + toward * (fs * M.timerUnderline.top + height / 2), end = start + across * length
+        if length > 0, let a = camera.project(start), let b = camera.project(end), let c = camera.project(start + toward * height) {
+            let along = SIMD2(Double(b.x - a.x), Double(b.y - a.y)), down = SIMD2(Double(c.x - a.x), Double(c.y - a.y))
+            let width = abs(along.x * down.y - along.y * down.x) / max(simd_length(along), .ulpOfOne)
+            overlayLine([start, end], colour: labelColour, width: Float(width), into: &frame)
+        }
     }
 
     /// A shot's marks: the glowing marker, the wireframe frame with its
@@ -773,14 +913,8 @@ final class MapOperationBriefingScript {
         let marker = a * (1 - (1 - Double(P.markerDimmed)) * Self.clamp((t - end) / D.markerDim)), framing = Float(a * (1 - leaving))
         let site = sites[k], base = SIMD3(site.centre.x, site.centre.y, site.base), top = base + SIMD3(0, 0, size * M.markerHeight)
         // The marker: a glowing stick with a white tip.
-        func line(_ points: [SIMD3<Double>], colour: UInt32, width: Float, pairs: Bool = false) {
-            let first = frame.overlayPoints.count
-            for p in points { frame.overlayPoints.append(Shaders.LinePoint(x: Float(p.x), y: Float(p.y), z: Float(p.z), along: 0)) }
-            frame.overlayRuns.append(Shaders.LineRun(start: UInt32(first), count: UInt32(points.count), closed: 0, colour: colour, width: width,
-                                                     dashOn: 0, dashOff: 0, pairs: pairs ? 1 : 0))
-        }
-        line([base, top], colour: Shaders.faded(colours.glow, by: Float(marker)), width: M.markerGlow)
-        line([base, top], colour: Shaders.faded(colours.stick, by: Float(marker)), width: M.markerStick)
+        overlayLine([base, top], colour: Shaders.faded(colours.glow, by: Float(marker)), width: M.markerGlow, into: &frame)
+        overlayLine([base, top], colour: Shaders.faded(colours.stick, by: Float(marker)), width: M.markerStick, into: &frame)
         let tipPoint = camera.project(top)
         if let tip = tipPoint {
             let half = M.markerTip / 2
@@ -797,7 +931,7 @@ final class MapOperationBriefingScript {
                 let j = (i + 1) % 4
                 edges += [low[i], low[j], high[i], high[j], low[i], high[i]]
             }
-            line(edges, colour: Shaders.faded(colours.frame, by: framing), width: M.frameLine, pairs: true)
+            overlayLine(edges, colour: Shaders.faded(colours.frame, by: framing), width: M.frameLine, pairs: true, into: &frame)
             let projected = high.compactMap(camera.project)
             if projected.count == 4, let corner = projected.min(by: { $0.y < $1.y }) {
                 let number = M.frameNumber, small = M.frameMicro, colour = Shaders.faded(colours.frameText, by: framing)
@@ -904,9 +1038,8 @@ extension MapOperationBriefingScript {
         }
 
         /// Every glyph drawn into a square R8 atlas (shelf-packed, padded so
-        /// mip levels never bleed) with one solid cell; nil when it would
-        /// pass `atlasLimit` a side.
-        func pack() -> (pixels: [UInt8], side: Int, glyphs: [Glyph], solid: SIMD2<Float>)? {
+        /// mip levels never bleed); nil when it would pass `atlasLimit` a side.
+        func pack() -> (pixels: [UInt8], side: Int, glyphs: [Glyph])? {
             let pad = CGFloat(M.atlasPad)
             struct Cell { let line: CTLine; let bounds: CGRect; let size: CGSize; let advance: CGFloat; let em: CGFloat }
             let cells = keys.map { key -> Cell in
@@ -916,13 +1049,12 @@ extension MapOperationBriefingScript {
                 let size = CGSize(width: (bounds.width + 2 * pad).rounded(.up), height: (bounds.height + 2 * pad).rounded(.up))
                 return Cell(line: made, bounds: bounds, size: size, advance: CGFloat(CTLineGetTypographicBounds(made, nil, nil, nil)), em: em)
             }
-            let solidSide = CGFloat(M.solidCell) + 2 * pad
             let order = cells.indices.sorted { cells[$0].size.height > cells[$1].size.height }
             var side = M.atlasStart
             while side <= M.atlasLimit {
-                // Shelves left to right, top to bottom (memory rows, top first); the solid cell first.
+                // Shelves left to right, top to bottom (memory rows, top first).
                 var origins = [CGPoint](repeating: .zero, count: cells.count)
-                var x = solidSide, y: CGFloat = 0, shelf = solidSide, fits = true
+                var x: CGFloat = 0, y: CGFloat = 0, shelf: CGFloat = 0, fits = true
                 for index in order {
                     let size = cells[index].size
                     if x + size.width > CGFloat(side) { x = 0; y += shelf; shelf = 0 }
@@ -937,7 +1069,6 @@ extension MapOperationBriefingScript {
                     guard let context = CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
                                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
                     context.setFillColor(gray: 1, alpha: 1)
-                    context.fill(CGRect(x: pad, y: full - pad - CGFloat(M.solidCell), width: CGFloat(M.solidCell), height: CGFloat(M.solidCell)))
                     for (index, cell) in cells.enumerated() {
                         // Memory rows run top first; Core Graphics' y runs up.
                         let origin = origins[index]
@@ -952,8 +1083,7 @@ extension MapOperationBriefingScript {
                     let quad = SIMD4(Float(left), Float(top), Float(left + cell.size.width / cell.em), Float(top + cell.size.height / cell.em))
                     return Glyph(uv: uv, quad: quad, advance: Float(cell.advance / cell.em))
                 }
-                let centre = (pad + CGFloat(M.solidCell) / 2) / full
-                return (pixels, side, glyphs, SIMD2(Float(centre), Float(centre)))
+                return (pixels, side, glyphs)
             }
             return nil
         }

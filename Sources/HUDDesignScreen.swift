@@ -197,6 +197,10 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
     /// Something with no controls covers the whole page (the map's
     /// briefing): the host highlights nothing in the content under it.
     var coversPage: Bool { false }
+    /// Every press, right ones too, goes to the canvas before a pinned note
+    /// over it (the map's briefing, also through its fade). An open menu only
+    /// captures the pointer: a right press on a note still reaches the note.
+    var takesEveryPress: Bool { coversPage }
     var isDragging: Bool { router.isTracking }
     var isEditingText: Bool { textFields.contains { $0.isEditing } }
     /// The host freezes parallax while this is true.

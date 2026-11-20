@@ -459,6 +459,7 @@ final class MapOperationListColumn {
     /// gone (D75). Only the cards the window shows are built (the canvas asks
     /// for `buildAhead` next turn). Under Reduce Motion it changes at once.
     func switchTab(_ tab: Tab, cards next: [Card], direction: CGFloat) {
+        tabSwitches += 1
         tabs.select(tab.rawValue, notify: false)
         let offset = HUDShellPosition.subpageOffset(dx: direction)
         let shown = shownCards
@@ -482,10 +483,9 @@ final class MapOperationListColumn {
         // The empty line still leaving stays shown until it has gone (`playLeave`).
         if emptyLeaves, !cards.isEmpty, !env.reducesMotion { HUDMotion.perform { emptyText.isHidden = false } }
         buildNear(ahead: false)
-        let arriving = cards.isEmpty ? (emptyText.isHidden ? [] : [emptyText]) : shownCards.map(\.layer)
+        // The empty line that leaves and comes back enters once its leave has ended (`playLeave`).
+        let arriving = cards.isEmpty ? (emptyText.isHidden || emptyLeaves ? [] : [emptyText]) : shownCards.map(\.layer)
         for (step, layer) in arriving.enumerated() {
-            // The empty line that leaves and comes back drops its leave first.
-            if layer === emptyText { layer.removeAnimation(forKey: Self.tabLeaveKey) }
             HUDMotion.enter(layer, from: offset, delay: HUDDuration.leave + HUDMotion.staggerDelay(step), env: env)
         }
         onControlsChanged?()
@@ -495,22 +495,30 @@ final class MapOperationListColumn {
     /// playing finish (`HUDMotion.exitKeys`) instead of showing the cards again.
     private static let tabLeaveKey = "hud.page.leave"
 
+    /// Tab switches so far: a leave's end acts only for the latest one.
+    private var tabSwitches = 0
+
     /// The layers a tab switch takes away leave, then go: the cards are
-    /// removed, the empty line hidden unless the new list shows it again.
+    /// removed, the empty line hidden, or, when the new list is empty too,
+    /// it comes in again once it has gone (an entrance that waited during
+    /// the leave would hold it transparent from the switch on).
     private func playLeave(_ layers: [CALayer], toward offset: CGPoint) {
         let cards = layers.filter { $0 !== emptyText }
         guard !env.reducesMotion, !layers.isEmpty else {
             HUDMotion.perform { cards.forEach { $0.removeFromSuperlayer() } }
             return
         }
+        let switchNumber = tabSwitches
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in
             HUDMotion.perform { cards.forEach { $0.removeFromSuperlayer() } }
-            // An empty line the next list shows again dropped this leave already.
-            guard let self, layers.contains(where: { $0 === self.emptyText }),
+            // A later switch took over the empty line.
+            guard let self, switchNumber == self.tabSwitches, layers.contains(where: { $0 === self.emptyText }),
                   self.emptyText.animation(forKey: Self.tabLeaveKey) != nil else { return }
             self.emptyText.removeAnimation(forKey: Self.tabLeaveKey)
-            HUDMotion.perform { self.emptyText.isHidden = !self.cards.isEmpty || self.isFolded }
+            let returns = self.cards.isEmpty && !self.isFolded
+            HUDMotion.perform { self.emptyText.isHidden = !returns }
+            if returns { HUDMotion.enter(self.emptyText, from: offset, delay: HUDMotion.staggerDelay(0), env: self.env) }
         }
         for layer in layers { HUDMotion.leave(layer, toward: offset, env: env, key: Self.tabLeaveKey) }
         CATransaction.commit()
@@ -653,6 +661,9 @@ final class MapOperationListColumn {
         guard emptyText.hardShadow != look.shadow else { return }
         HUDMotion.perform { emptyText.hardShadow = look.shadow; emptyText.textStyle = emptyText.textStyle.colored(look.ink) }
     }
+
+    /// The empty line's layer (tests read its motion).
+    var emptyLineLayerForVerification: CALayer { emptyText }
 
     /// The empty line's hard shadow (the LOCATION name's on the wider map) and its ink.
     var emptyLineShadow: HUDTextLayer.HardShadow? { emptyText.hardShadow }

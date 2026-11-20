@@ -993,18 +993,21 @@ enum MapOperationBriefingBuilder {
         let box = MapOperationBriefingScene.Box(minimum: SIMD3(Float(tile.origin.x - reach), Float(tile.origin.y - reach), Float(floor)),
                                                 maximum: SIMD3(Float(tile.origin.x + tile.extent.x + reach), Float(tile.origin.y + tile.extent.y + reach),
                                                                Float(top)))
-        guard !isCancelled(), let targets = MapOperationBriefingTargets(device: device, side: input.side),
-              let mask = revealMask(side: input.side, device: device) else { return nil }
         // The text (part C): its layouts and the glyph atlas, mipmapped on the GPU; a briefing always has its words.
-        guard let script = MapOperationBriefingScript.make(layout, input: input), !isCancelled(),
-              let atlas = MapOperationBriefingPicture.texture(script.atlas.pixels, width: script.atlas.side, height: script.atlas.side, mipmapped: true,
-                                                              device: device, queue: programs.queue) else { return nil }
+        // It is the longest step and comes before the targets and the mask: a skip or a close during it stops
+        // the build at its next check (after the title, the timer or a task), and a dropped scene never makes them.
+        // The atlas's pixels are uploaded and let go here; the scene keeps only the texture.
+        guard !isCancelled(), let made = MapOperationBriefingScript.make(layout, input: input, isCancelled: isCancelled), !isCancelled(),
+              let atlas = MapOperationBriefingPicture.texture(made.atlas, width: made.script.atlasSide, height: made.script.atlasSide, mipmapped: true,
+                                                              device: device, queue: programs.queue),
+              !isCancelled(), let targets = MapOperationBriefingTargets(device: device, side: input.side),
+              let mask = revealMask(side: input.side, device: device) else { return nil }
         return MapOperationBriefingScene(targets: targets, box: box, models: [terrainDraw, wallDraw],
                                          floorLines: floorLines,
                                          tileLines: MapOperationBriefingScene.Lines(points: tileLinePoints, runs: runs),
                                          dots: MapOperationBriefingScene.Dots(centres: MapOperationBriefingScene.Draw(buffer: dotBuffer, count: dots.count / 3),
                                                                              style: dotStyle),
-                                         atlas: atlas, layout: layout, sites: sites, reveal: mask, script: script)
+                                         atlas: atlas, layout: layout, sites: sites, reveal: mask, script: made.script)
     }
 
     /// A site's GPU pieces: its buildings, window bands, tinted pad with its

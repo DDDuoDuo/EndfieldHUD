@@ -69,12 +69,17 @@ final class MapOperationBriefing {
 
     /// Input is taken and the bar held back: preparing or playing.
     var holdsInput: Bool { state == .preparing || state == .playing }
+    /// Presses are taken while it holds input and through its fade, so the
+    /// second press of a double-click that skipped it does nothing (D84).
+    var takesPresses: Bool { holdsInput || state == .fading }
     var isStopped: Bool { state == .stopped }
     /// The moment shown, while it plays.
     var elapsed: TimeInterval? { start.map { hooks.now() - $0 } }
     var end: TimeInterval? { timeline?.end }
     var isTicking: Bool { timer != nil }
     var hasScene: Bool { scene != nil }
+    /// Whether its frames are on screen (tests read it).
+    var showsFramesForVerification: Bool { !metal.isHidden }
     var inputForVerification: MapOperationBriefingInput { input }
 
     init(input: MapOperationBriefingInput, operation: UUID, summary: String, hooks: Hooks, interval: TimeInterval,
@@ -102,7 +107,6 @@ final class MapOperationBriefing {
         HUDMotion.perform {
             metal.pixelFormat = MapOperationBriefingTargets.colourFormat
             metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-            metal.maximumDrawableCount = MapOperationMetric.Briefing.drawableCount
             metal.framebufferOnly = true
             metal.isOpaque = true
             metal.drawableSize = CGSize(width: side, height: side)
@@ -140,7 +144,11 @@ final class MapOperationBriefing {
         presenter = MapOperationBriefingPresenter(renderer: renderer, render: hooks.render)
         timeline = MapOperationBriefingTimeline(layout, script: script)
         offscreen = hooks.target?(programs.device, scene.targets.side)
-        HUDMotion.perform { metal.device = programs.device; metal.isHidden = false }
+        HUDMotion.perform {
+            metal.device = programs.device
+            metal.maximumDrawableCount = MapOperationBriefingTargets.drawableCount(programs.device)
+            metal.isHidden = false
+        }
         state = .playing
         timer = hooks.schedule(interval, true, 0) { [weak self] in self?.tick() }
         tick()
@@ -172,11 +180,14 @@ final class MapOperationBriefing {
 
     /// The end of the overview, a skip, the session ending, Recording mode
     /// or Reduce Motion turned on: the timer stops, the host fades out over
-    /// `fade` and `onFinish` hands over to the focus bar under it.
-    func finish() {
+    /// `fade` and `onFinish` hands over to the focus bar under it. With
+    /// `hidingText` (Recording mode turned on) the scene, which holds the
+    /// user's text, goes at once and only the bare floor fades.
+    func finish(hidingText: Bool = false) {
         guard holdsInput else { return }
         state = .fading
         halt()
+        if hidingText { HUDMotion.perform { metal.isHidden = true } }
         // Under Reduce Motion (turned on while it played) it goes at once.
         HUDMotion.animate(host, "opacity", to: Float(0), duration: MapOperationDuration.Briefing.fade, timing: HUDEasing.standard, env: env)
         hooks.later(MapOperationDuration.Briefing.fade) { [weak self] in self?.remove() }

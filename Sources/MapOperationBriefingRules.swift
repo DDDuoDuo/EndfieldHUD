@@ -20,12 +20,15 @@ extension MapOperationMetric {
         static let sampleCount = 4
         /// At most this many device px per demo px (D83: sharpness against memory).
         static let density: CGFloat = 1.15
-        /// Drawables of the briefing's layer (three: one on screen, one queued
-        /// for the next refresh, one to draw into, so waiting for a drawable
-        /// never makes the render queue skip a tick, D107), and command buffers
-        /// in flight at once (D92); the per-frame ring has one slot more than
-        /// may be in flight, each `frameRingBytes` (uniforms and glyph quads).
-        static let drawableCount = 3
+        /// Drawables of the briefing's layer: where the multisampled colour
+        /// lives in tile memory, three (one on screen, one queued for the next
+        /// refresh, one to draw into, so waiting for a drawable never makes the
+        /// render queue skip a tick, D107); where it stays in video memory
+        /// (Intel and AMD GPUs), two, which keeps the briefing inside its
+        /// memory budget. Command buffers in flight at once (D92); the
+        /// per-frame ring has one slot more than may be in flight, each
+        /// `frameRingBytes` (uniforms and glyph quads).
+        static let drawableCounts = (tileMemory: 3, videoMemory: 2)
         static let framesInFlight = 2
         static let frameRingSlots = framesInFlight + 1
         static let frameRingBytes = 256 * 1024
@@ -323,16 +326,18 @@ extension MapOperationMetric.Briefing {
     /// further out (up to `titleSplitSpreadLimit` spreads), a stacked line
     /// `titleSpreadStep` up or down, per spread, while it stays inside the
     /// disc and above `timerViewBottom`; then the wide camera pulls back. The tile may cover at most `titleCoverLimit` of each line
-    /// (sampled on a `titleSamples` grid per line, judged at `titleMoments` of
-    /// the way from the title's first line to the opening's end); a fit
+    /// (sampled on a `titleSamples` grid per line, judged every
+    /// `titleJudgeStep` from the title's first line to the opening's end); a fit
     /// replaces the best so far only when it is `titleCoverGain` better.
     static let titleSpreads = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5], titlePullBacks = [1.0, 1.1, 1.2, 1.32]
     static let titleSplitStep = 55.0, titleSpreadStep = 30.0, titleSplitSpreadLimit = 1.0
-    static let titleCoverLimit = 0.25, titleCoverGain = 0.02, titleSamples = (across: 14, down: 4), titleMoments = [0.0, 0.5, 1.0]
+    static let titleCoverLimit = 0.25, titleCoverGain = 0.02, titleSamples = (across: 14, down: 4)
     /// Each character stays readable too: the tile may cover at most
-    /// `titleGlyphCoverLimit` of any one (no letter loses a stroke), sampled
-    /// on `titleGlyphSamples` over its own stretch of the line.
-    static let titleGlyphCoverLimit = 0.15, titleGlyphSamples = (across: 6, down: 8)
+    /// `titleGlyphCoverLimit` of any one, and at most `titleGlyphBandLimit`
+    /// of any one inner sample row or column of it (a thin bar, such as a
+    /// T's, is about one row: no letter loses a stroke), sampled on
+    /// `titleGlyphSamples` over its own stretch of the line.
+    static let titleGlyphCoverLimit = 0.15, titleGlyphBandLimit = 0.3, titleGlyphSamples = (across: 6, down: 12)
     /// A title line's box: its top `titleTop` of the size above the baseline
     /// (Latin, CJK), its foot `titleFoot` below; kept clear by `titleClear`.
     static let titleTop = (latin: 0.72, cjk: 0.86), titleFoot = 0.04, titleClear = 8.0
@@ -341,18 +346,18 @@ extension MapOperationMetric.Briefing {
 
     /// FOCUS TIME: digits `timerSize` of `s` tall (shrunk by `timerShrink`
     /// over `timerTries`), each `timerAdvance` of the size wide (a colon
-    /// `timerColon` of that), hovering `timerLift` of `s` over the ground
-    /// (`timerBuildingLift` over a building within `timerBuildingReach` of
-    /// its width); the plane spans `timerTop` above the baseline to
-    /// `timerFoot` under it. Spots are tried `timerAcross` x `timerAlong` of
+    /// `timerColon` of that), hovering `timerLift` of `s` over the model's
+    /// surface under it (`timerBuildingLift` over a building whose site
+    /// reaches within `timerBuildingReach` of the size of its footprint);
+    /// the plane spans `timerTop` above the baseline to `timerFoot` under it. Spots are tried `timerAcross` x `timerAlong` of
     /// `s` from the tile's centre; the ground is sampled on `timerGround`, the
     /// views on `timerView`, the shadow on `timerShadowView` (its edge must
     /// clear the title too); dark digits when all but at most
     /// `timerDarkMisses` of them lie on the lit model at every moment it is
     /// judged at, light ones when at most that many do.
     static let timerSize = 0.13, timerShrink = 0.85, timerTries = 3
-    static let timerAdvance = 0.6, timerColon = 0.45, timerLift = 0.035, timerBuildingLift = 0.02, timerBuildingReach = 0.6
-    static let timerTop = 0.95, timerFoot = 0.15, timerCentreBack = 0.4
+    static let timerAdvance = 0.6, timerColon = 0.45, timerLift = 0.035, timerBuildingLift = 0.02, timerBuildingReach = 0.25
+    static let timerTop = 0.95, timerFoot = 0.15
     static let timerAcross = [0.15, 0.0, 0.3, -0.15, 0.45], timerAlong = [-0.2, -0.35, -0.05, -0.5, 0.1]
     static let timerGround = (across: 4, down: 2), timerView = (across: 12, down: 4), timerShadowView = (across: 12, down: 6), timerDarkMisses = 1
     /// A spot's score: per try, a point off the view, outside the disc's
@@ -360,7 +365,13 @@ extension MapOperationMetric.Briefing {
     /// model (at any moment), a shadow point on the title where the tile does
     /// not hide it; and once for digits partly on the model and partly off it
     /// (more than every off-model point of a spot wholly over the floor).
-    static let timerScores = (tryStep: 5, unseen: 50, outside: 3, onTitle: 4, offTile: 1, shadowOnTitle: 12, mixed: 300)
+    static let timerScores = (tryStep: 5, unseen: 50, outside: 3, onTitle: 4, offTile: 1, shadowOnTitle: 12, mixed: 300, drop: 10)
+    /// The shadow stays close to its digits: a plane hovering more than
+    /// `timerDropLimit` of the size over the surface under it (on average)
+    /// scores `timerScores.drop` per `timerDropStep` past it, and its shadow,
+    /// softer from further up, fades out over `timerShadowFade` of the size
+    /// past the limit.
+    static let timerDropLimit = 0.6, timerDropStep = 0.1, timerShadowFade = 0.8
     static let timerViewRadius = 360.0, timerViewBottom = 655.0
     /// The digits slide in from `timerSlide` of their size toward the camera.
     static let timerSlide = 0.7
@@ -428,9 +439,8 @@ extension MapOperationMetric.Briefing {
 
     /// The glyph atlas: square, a power of two up to `atlasLimit`; glyphs
     /// `atlasPad` px apart (their mip levels never bleed); world text drawn
-    /// at the first em of `worldEms` that fits, the digits at `digitEm`; one
-    /// solid cell for bars and plates.
-    static let atlasLimit = 2048, atlasStart = 512, atlasPad = 8, worldEms: [CGFloat] = [64, 48, 40], digitEm: CGFloat = 256, solidCell = 16
+    /// at the first em of `worldEms` that fits, the digits at `digitEm`.
+    static let atlasLimit = 2048, atlasStart = 512, atlasPad = 8, worldEms: [CGFloat] = [64, 48, 40], digitEm: CGFloat = 256
     /// Decoding characters change every `decodeStep` seconds; scrambling out
     /// takes `scrambleSteps` noise draws over its run and at most
     /// `scrambleShare` of the text turns to noise.
@@ -442,10 +452,13 @@ extension MapOperationMetric.Briefing {
 
 extension MapOperationDuration.Briefing {
     /// The title's lines start `titleLineDelay` in, `titleLineStep` apart,
-    /// each decoding over `titleDecode`; the card fades over `titleFade`
-    /// after the opening.
+    /// each decoding over `titleDecode`; the card fades over the opening's
+    /// last `titleFade`, so it is gone before the first glide.
     static let titleLineDelay: TimeInterval = 0.5, titleLineStep: TimeInterval = 0.22, titleDecode: TimeInterval = 0.38
     static let titleFade: TimeInterval = 0.45
+    /// The tile's cover of the title is judged every `titleJudgeStep` while
+    /// the opening orbit turns (and at the opening's end).
+    static let titleJudgeStep: TimeInterval = 0.4
     /// FOCUS TIME comes in once the codename has resolved and slides over
     /// `timerSlide`; its digits start `digitStep` apart and flicker for
     /// `digitFlicker`, changing every `digitFlickerStep`; its label decodes over `labelDecode`.

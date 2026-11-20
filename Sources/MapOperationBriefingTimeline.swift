@@ -82,10 +82,20 @@ struct MapOperationBriefingTimeline {
 
     private static func eased(_ value: Double) -> Double { HUDSourceScalarCurve.ease(value, HUDEasing.easeInOut) }
 
+    /// The camera's glide at `t` after the opening, for a briefing of
+    /// `count` shots: into shot `index` (`count`: into the overview), how far
+    /// along it (`along`, unclamped: past 1 the camera drifts) and that share
+    /// eased (`progress`). `camera(at:)` and FOCUS TIME's fade both read it.
+    static func glide(at t: TimeInterval, count: Int) -> (index: Int, along: Double, progress: Double) {
+        let index = min(count, Int((t - D.opening) / D.shot))
+        let along = (t - D.opening - Double(index) * D.shot) / (index < count ? D.cameraMove : D.overviewMove)
+        return (index, along, eased(along))
+    }
+
     /// Where shot `k` has drifted to at its end (`k` = -1: the opening's
     /// end). Each glide starts from there, so the path never jumps (the demo
     /// started each glide from the shot's undrifted camera, a small cut).
-    private func settled(_ k: Int) -> MapOperationBriefingCamera {
+    func settled(_ k: Int) -> MapOperationBriefingCamera {
         guard k >= 0 else { var camera = wide; camera.yaw += M.openingYaw; return camera }
         var camera = shots[k]
         camera.yaw += (D.shot / D.cameraMove - 1) * M.shotDrift
@@ -98,18 +108,17 @@ struct MapOperationBriefingTimeline {
             camera.yaw += max(0, t) / D.opening * M.openingYaw
             return camera
         }
-        if t < overview {
-            let k = Int((t - D.opening) / D.shot), u = (t - D.opening - Double(k) * D.shot) / D.cameraMove
-            var camera = settled(k - 1).blended(to: shots[k], Self.eased(u))
-            camera.yaw += max(0, u - 1) * M.shotDrift
+        let glide = Self.glide(at: t, count: shots.count)
+        if glide.index < shots.count {
+            var camera = settled(glide.index - 1).blended(to: shots[glide.index], glide.progress)
+            camera.yaw += max(0, glide.along - 1) * M.shotDrift
             return camera
         }
         var overview = wide
         overview.yaw += M.overviewYaw
         overview.distance *= M.overviewDistance
-        let since = t - self.overview
-        var camera = settled(shots.count - 1).blended(to: overview, Self.eased(since / D.overviewMove))
-        camera.yaw += max(0, since - D.overviewMove) * M.overviewDrift
+        var camera = settled(shots.count - 1).blended(to: overview, glide.progress)
+        camera.yaw += max(0, t - self.overview - D.overviewMove) * M.overviewDrift
         return camera
     }
 

@@ -30,6 +30,13 @@ final class MapOperationBriefingTargets {
         return .private
     }
 
+    /// The layer's drawables on `device`: a third one only where the
+    /// multisampled colour costs no video memory (D107).
+    static func drawableCount(_ device: MTLDevice) -> Int {
+        let counts = MapOperationMetric.Briefing.drawableCounts
+        return colourStorage(device) == .private ? counts.videoMemory : counts.tileMemory
+    }
+
     init?(device: MTLDevice, side: Int) {
         func texture(_ format: MTLPixelFormat, multisampled: Bool, storage: MTLStorageMode = .private, usage: MTLTextureUsage) -> MTLTexture? {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: side, height: side, mipmapped: false)

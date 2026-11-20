@@ -140,10 +140,12 @@ enum HUDMotion {
     /// What the HUD's close keeps under the module and the centre overlay:
     /// entrances and exits already playing, a pop, a cover or poster
     /// cross-fade, a module's own one-shot motions, and the finite fades and
-    /// rises of the dim, the confirm bar and a toast leaving. They all end
-    /// inside the close instead of jumping to their end state at its start.
+    /// rises of the dim, the confirm bar and a toast leaving, and the finite
+    /// fades and side slides of a list folding out (Map & Operation's tabs and
+    /// cards). They all end inside the close instead of jumping to their end
+    /// state at its start.
     static let closeKeys: Set<String> = entranceKeys.union(exitKeys).union(moduleMotionKeys).union([
-        "hud.pop", crossFadeKey, "hud.opacity", "hud.transform.translation.y",
+        "hud.pop", crossFadeKey, "hud.opacity", "hud.transform.translation.x", "hud.transform.translation.y",
         "hud.filters.confirmBlur.inputRadius", "hud.filters.confirmDim.inputEV"])
 
     /// The leave: .13 s to transparent while moving −0.6 × the new direction.
@@ -192,19 +194,16 @@ enum HUDMotion {
                      fadeFrom: Float? = nil, env: HUDDesignEnvironment, key: String = "hud.wipe") {
         removeWipe(layer, key: key)
         guard !env.reducesMotion else { return }
-        let mask = HUDLayer.plain("hud.wipe.mask")
-        mask.backgroundColor = HUDColor.black(1)
-        let bounds = layer.bounds
+        let anchor: CGPoint
         switch origin {
-        case .left: mask.anchorPoint = CGPoint(x: 0, y: 0.5)
-        case .top: mask.anchorPoint = CGPoint(x: 0.5, y: 0)
-        case .bottom: mask.anchorPoint = CGPoint(x: 0.5, y: 1)
-        case .centerX: mask.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        case .left: anchor = CGPoint(x: 0, y: 0.5)
+        case .top: anchor = CGPoint(x: 0.5, y: 0)
+        case .bottom: anchor = CGPoint(x: 0.5, y: 1)
+        case .centerX: anchor = CGPoint(x: 0.5, y: 0.5)
         }
-        mask.bounds = CGRect(origin: .zero, size: bounds.size)
-        mask.position = CGPoint(x: bounds.minX + bounds.width * mask.anchorPoint.x, y: bounds.minY + bounds.height * mask.anchorPoint.y)
+        let mask = wipeMask(over: layer, anchor: anchor)
         layer.mask = mask
-        let grow = CABasicAnimation(keyPath: origin == .top || origin == .bottom ? "transform.scale.y" : "transform.scale.x")
+        let grow = CABasicAnimation(keyPath: wipeAxis(origin))
         grow.fromValue = 0; grow.toValue = 1; grow.duration = duration; grow.timingFunction = timing
         let begin = delay != 0 ? layer.convertTime(CACurrentMediaTime(), from: nil) + delay : 0
         if delay != 0 { grow.beginTime = begin; grow.fillMode = .backwards }
@@ -230,6 +229,44 @@ enum HUDMotion {
         layer.removeAllAnimations()
         if let mask = layer.mask { removeAnimations(in: mask) }
         layer.sublayers?.forEach { removeAnimations(in: $0) }
+    }
+
+    /// The other side of a `wipe` from `origin` (not `.centerX`) over the
+    /// same bounds, `duration` and `timing`: `layer` keeps only the part the
+    /// wipe has not reached yet (its mask shrinks toward the far side), so a
+    /// layer under the wiped one never shows through it. The mask stays at
+    /// nothing when it ends: the caller hides the layer, and `removeWipe` or
+    /// the layer's next `wipe` takes it off.
+    static func wipeAway(_ layer: CALayer, from origin: WipeOrigin, duration: CFTimeInterval,
+                         timing: CAMediaTimingFunction = HUDEasing.standard, env: HUDDesignEnvironment, key: String = "hud.wipe") {
+        guard !env.reducesMotion else { return }
+        let anchor: CGPoint
+        switch origin {
+        case .left: anchor = CGPoint(x: 1, y: 0.5)
+        case .top: anchor = CGPoint(x: 0.5, y: 1)
+        case .bottom: anchor = CGPoint(x: 0.5, y: 0)
+        case .centerX: preconditionFailure("A wipe from the centre leaves two sides")
+        }
+        let mask = wipeMask(over: layer, anchor: anchor), axis = wipeAxis(origin)
+        perform { mask.setValue(0, forKeyPath: axis); layer.mask = mask }
+        let shrink = CABasicAnimation(keyPath: axis)
+        shrink.fromValue = 1; shrink.toValue = 0; shrink.duration = duration; shrink.timingFunction = timing
+        mask.add(shrink, forKey: key)
+    }
+
+    /// A wipe's mask: the layer's size, anchored at `anchor` (unit point).
+    private static func wipeMask(over layer: CALayer, anchor: CGPoint) -> CALayer {
+        let mask = HUDLayer.plain("hud.wipe.mask")
+        mask.backgroundColor = HUDColor.black(1)
+        let bounds = layer.bounds
+        mask.anchorPoint = anchor
+        mask.bounds = CGRect(origin: .zero, size: bounds.size)
+        mask.position = CGPoint(x: bounds.minX + bounds.width * anchor.x, y: bounds.minY + bounds.height * anchor.y)
+        return mask
+    }
+
+    private static func wipeAxis(_ origin: WipeOrigin) -> String {
+        origin == .top || origin == .bottom ? "transform.scale.y" : "transform.scale.x"
     }
 
     static func removeWipe(_ layer: CALayer, key: String = "hud.wipe") {
