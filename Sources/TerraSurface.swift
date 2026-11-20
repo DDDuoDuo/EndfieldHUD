@@ -274,7 +274,7 @@ final class TerraSurface {
     private var dataRequested = false
     /// The relief shown (the quarter-size one until the full one is decoded),
     /// kept while the layers let go of their images behind the other map.
-    private var reliefImage: CGImage?
+    private(set) var reliefImage: CGImage?
     private var imagesReleased = false
     /// The intro's start (media time) while it plays, and whether its build
     /// (which needs the data) was played.
@@ -2284,11 +2284,18 @@ final class TerraSurface {
         requestMarkPictures()
     }
 
+    /// The map's briefing covers the map: its idle loops stop under it and
+    /// start again at the hand-over.
+    var pulsesHeld = false {
+        didSet { if pulsesHeld != oldValue { HUDMotion.perform { updatePulses() } } }
+    }
+
     /// The idle loops: the player's rings first, then the hovered pin (with
     /// the selected pin's brighter ring), then the newest shown dots,
-    /// `WorldMapSurface.pulsingPinLimit` in all, under the Earth map's gate.
+    /// `WorldMapSurface.pulsingPinLimit` in all, under the Earth map's gate
+    /// and never under the briefing.
     private func updatePulses() {
-        let running = isActive && !env.reducesMotion && ambient()
+        let running = isActive && !pulsesHeld && !env.reducesMotion && ambient()
         var selected: UUID?
         if case .pin(let id)? = hoveredMark, shownDots.contains(id) { selected = id }
         let key = (dots: shownDots, running: running, player: player != nil, selected: selected)

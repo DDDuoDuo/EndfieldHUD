@@ -167,6 +167,26 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// A Terra page is being built: the session's changes reported meanwhile
     /// (a viewer joining publishes at once) wait for the page, which reads it.
     private var buildingTerra = false
+    /// DEPLOY's briefing (DESIGN §4, MAC-PLAN Phase 7): over the disc, under
+    /// menus and the shared overlay; while it is preparing or playing it
+    /// takes every press and key (each one skips it) and holds the focus
+    /// bar back until its hand-over.
+    private var briefing: MapOperationBriefing?
+    /// Tests inject the briefing's clock, timer, executors and programs' state.
+    var briefingHooks = MapOperationBriefing.Hooks()
+    var briefingForVerification: MapOperationBriefing? { briefing }
+    /// macOS Focus waits while the briefing plays (D81): Work Mode's
+    /// countdown runs from DEPLOY, System Focus starts at the hand-over.
+    var onSystemFocusHold: ((Bool) -> Void)?
+    private(set) var holdsSystemFocus = false {
+        didSet { if holdsSystemFocus != oldValue { onSystemFocusHold?(holdsSystemFocus) } }
+    }
+    private var briefingHoldsInput: Bool { briefing?.holdsInput == true }
+    /// The briefing covers the page and the header (D108): they are hidden
+    /// under it, so the compositor stops drawing the masked map and the list
+    /// under every frame, and Terra's idle loops stop. From DEPLOY to the
+    /// hand-over (or the briefing's removal after a stop).
+    private var pageCovered = false
 
     /// The camera centre in content-box px: the backdrop disc's centre.
     static let mapCenter = HUDCentreBackdrop.centre
@@ -280,6 +300,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     override var isDragging: Bool { super.isDragging || surface.isDragging || terra.isDragging }
     override var isInputLocked: Bool { super.isInputLocked || gestureHeld }
+    /// The briefing takes every press, also outside the ring (it skips instead of closing the HUD, D84).
+    override var capturesPointer: Bool { super.capturesPointer || (isActive && briefingHoldsInput) }
+    /// The briefing covers the whole disc: nothing under it takes hover.
+    override var coversPage: Bool { isActive && briefingHoldsInput }
     /// The input circle, for both maps; it overflows the content box.
     override var hitBounds: CGRect { super.hitBounds.union(Self.circleFrame) }
 
@@ -312,6 +336,12 @@ final class WorldMapCanvas: HUDDesignCanvas {
     override func didActivate() {
         // Shown again without makeContent (a cancelled module swap): the level the picture kept stays open.
         leftLevelClose?.cancel(); leftLevelClose = nil
+        // The briefing's programs compile on a worker at the first open (a
+        // DEPLOY never compiles), and not under Reduce Motion, where it never
+        // plays: a DEPLOY after it is turned off waits for them (`begin`).
+        if !env.reducesMotion { briefingHooks.prepare() }
+        // A briefing stopped by the close or leave is gone before the map shows again, never a frozen frame.
+        if briefing?.isStopped == true { briefing?.remove() }
         if builtMode == .terra, terraPageState != builtTerraPage { rerender() }
         prepareForPresentation()
         // D12: edits a failed write kept are written again.
@@ -335,6 +365,11 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     override func didDeactivate() {
+        // The briefing stops where it is (if the HUD's close has not stopped
+        // it already) and goes once the leave has gone; the session keeps
+        // running and the bar shows when the map comes back.
+        briefing?.stop(releasing: true)
+        holdsSystemFocus = false
         setFocusViewing(false)
         releaseGesture(commit: false)
         // The clocks stop before the leaving picture is kept, so nothing writes into it.
@@ -358,6 +393,14 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// the camera is, with no paint or label render while the page leaves. A
     /// map that stays shown (a sub-page swap) settles once the next page is in.
     override func suspendInput() {
+        // The HUD's close: the briefing stops where it is, its last frame
+        // leaving with the HUD, and hands nothing over to the leaving page
+        // (no bar, no ticks); macOS Focus waits no longer. The hidden HUD's
+        // deactivation lets go of it, a HUD shown again removes it.
+        if briefingHoldsInput {
+            briefing?.stop(releasing: false)
+            holdsSystemFocus = false
+        }
         // Each one is ended, so the results are read without short-circuiting.
         let ended = [releaseGesture(commit: false), surface.cancelDrag(), terra.cancelDrag()]
         listWheelDeadline = 0
@@ -391,6 +434,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// page's rebuild, and the pins' plates drop their titles. An EDIT form
     /// shows the saved title, so it goes back to its panel (EDIT is off there).
     override func recordingModeChanged() {
+        // A briefing built with the text shown ends (its atlas holds it).
+        if context.recordingMode, briefingHoldsInput { briefing?.finish() }
         if context.recordingMode, let content = panelContent, content.isForm, content != .newAssignment {
             panelContent = content.parent; panelDraft = nil
             panelGeneration += 1
@@ -432,6 +477,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// header control already shown and the shell around the disc act as usual.
     @discardableResult
     override func pointerDown(at point: CGPoint, event: NSEvent? = nil) -> Bool {
+        // Any press skips the briefing and does nothing else.
+        if isActive, briefingHoldsInput { briefing?.finish(); return true }
         guard isActive, !isTransitioning, shownMode == .terra, terra.isIntroPlaying else { return super.pointerDown(at: point, event: event) }
         let held = terra.introHoldsEntrance, onControl = containsControl(atBox: point)
         skipIntro()
@@ -446,6 +493,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     // MARK: Page
 
     override func buildPage(_ page: HUDDesignPage) {
+        // A page rebuilt under the briefing stays hidden until the hand-over.
+        page.layer.isHidden = pageCovered
         // Both maps stay dark in either Theme (D23): the header's text and the
         // TERRA / EARTH switch keep the dark Theme's colours (D64).
         header.staysOnDark = true
@@ -563,7 +612,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         }
         // A running or paused session brings its bar with the page (a HUD
         // reopened, a language or Theme change, a page built after a swap).
-        if focus.session != nil { installFocusBar(on: page, animated: false) }
+        // Not while the briefing holds it back: the bar wipes in at the hand-over.
+        if focus.session != nil, !briefingHoldsInput { installFocusBar(on: page, animated: false) }
         applyFocusChrome(animated: false, on: page)
         // Terra's relief is bright: its veil follows the demo's horizon, longer and denser than Earth's.
         let metric = MapOperationMetric.self
@@ -1589,7 +1639,9 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// A hovered card raises its sector on the wider map (the demo's `#ui`
     /// mouseover); in a country view it does nothing.
     private func listHoverChanged(_ sector: String?) {
-        guard shownMode == .terra, !isTransitioning, openCountry == nil, let map = operations.progress?.map else { return }
+        // Nothing is raised under the briefing (a hover that ends still lowers its sector).
+        guard shownMode == .terra, !isTransitioning, openCountry == nil, sector == nil || !briefingHoldsInput,
+              let map = operations.progress?.map else { return }
         terra.setHoveredSector(sector.flatMap(map.sectorIndex(id:)))
     }
 
@@ -1734,6 +1786,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         let code = MapOperationAssignments.label(of: id, in: found.assignment)
         guard focus.snapshot.isActive else {
             closePanel()
+            // Started first: Work Mode notifies the start at once, and both the bar and System Focus wait for the briefing.
+            startBriefing(found.operation, in: found.assignment, code: code)
             focus.replaceAndDeploy(found.operation, code: code, sector: found.assignment.sector)
             return
         }
@@ -1746,8 +1800,89 @@ final class WorldMapCanvas: HUDDesignCanvas {
                   let again = self.deployable(id, in: owner) else { return }
             let label = MapOperationAssignments.label(of: id, in: again.assignment)
             self.closePanel()
+            self.startBriefing(again.operation, in: again.assignment, code: label)
             self.focus.replaceAndDeploy(again.operation, code: label, sector: again.assignment.sector)
         }
+    }
+
+    static let briefingItem = "map.briefing"
+
+    /// DEPLOY's briefing, started before Work Mode's session (so the bar
+    /// and System Focus wait for it); not under Reduce Motion or when its
+    /// programs failed (D82), where DEPLOY goes straight to the bar. The
+    /// input is captured here: Recording mode hides the user's text (D85).
+    private func startBriefing(_ operation: MapOperation, in assignment: MapAssignment, code: String) {
+        briefing?.remove()
+        briefing = nil
+        guard !env.reducesMotion, !briefingHooks.failed(), let data = terra.data, let sector = data.map.sectorIndex(id: assignment.sector) else { return }
+        let recording = context.recordingMode, redacted = L10n.text("REDACTED", "已隐藏")
+        var items = operation.checklist.map(\.text)
+        if items.isEmpty { items = [operation.title] }
+        items = Array(items.prefix(MapOperationMetric.Briefing.maximumShots))
+        if recording { items = items.map { _ in "[ " + redacted + " ]" } }
+        var words = MapOperationBriefingWords()
+        words.operation = L10n.text("OPERATION", "OPERATION")
+        words.focusTime = L10n.text("FOCUS TIME", "专注时间")
+        words.code = code
+        words.codename = recording ? redacted : assignment.codename
+        words.title = recording ? redacted : assignment.title
+        words.time = HUDFormat.clock(seconds: Int(operation.focusSeconds))
+        words.chinese = [.simplifiedChinese, .traditionalChinese].contains(L10n.resolvedLanguage)
+        words.redacted = recording
+        words.language = HUDTextLanguage.tag()
+        let input = MapOperationBriefingInput(map: data.map, sector: sector, relief: terra.reliefImage, operationID: operation.id, items: items,
+                                              colour: data.sectors[sector].colour, contour: HUDColor.yellowLow,
+                                              side: MapOperationBriefingTargets.side(renderScale: env.renderScale), words: words)
+        let name = recording ? L10n.text("Redacted", "已隐藏") : assignment.codename.isEmpty ? assignment.title : assignment.codename
+        let summary = [words.operation, code, name].filter { !$0.isEmpty }.joined(separator: " ")
+        let made = MapOperationBriefing(input: input, operation: operation.id, summary: summary, hooks: briefingHooks,
+                                        interval: HUDRuntimeAppearance.currentFrameInterval,
+                                        time: { [weak self] in self.map { WorkModeCanvas.timeText($0.focus.snapshot) } ?? "" }, env: env)
+        made.onFinish = { [weak self, weak made] in
+            guard let self, let made, self.briefing === made else { return }
+            self.briefingFinished()
+        }
+        // Removed (after its fade, or after a stop), it is let go of with its layer and drawables.
+        made.onRemoved = { [weak self, weak made] in
+            guard let self, let made, self.briefing === made else { return }
+            self.briefing = nil
+            self.coverPage(false)
+        }
+        // A replaced session's bar goes at once under the briefing (no
+        // waveform or ticks under it); the new one wipes in at the hand-over.
+        if let bar = focusBar {
+            focusBar = nil; shownFocus = nil
+            bar.dismiss(animated: false)
+            applyFocusChrome(animated: false)
+        }
+        HUDMotion.perform { root.insertSublayer(made.host, below: top) }
+        briefing = made
+        coverPage(true)
+        holdsSystemFocus = true
+        made.begin()
+        context.onInputStateChange?()
+    }
+
+    /// The hand-over: the focus bar wipes in under the fading briefing (the
+    /// demo's `finishBriefing`, then `startFocus`), the header fades out, the
+    /// list dims; System Focus starts.
+    private func briefingFinished() {
+        coverPage(false)
+        holdsSystemFocus = false
+        reconcileFocus(animated: true)
+        context.onInputStateChange?()
+    }
+
+    /// Hides the page and the header under the briefing, or shows them again
+    /// under its fade (D108); Terra's idle loops follow.
+    private func coverPage(_ covered: Bool) {
+        guard covered != pageCovered else { return }
+        pageCovered = covered
+        HUDMotion.perform {
+            page.layer.isHidden = covered
+            header.layer.isHidden = covered || !showsHeader
+        }
+        terra.pulsesHeld = covered
     }
 
     /// The operation when it can be deployed now: open, in its assignment.
@@ -1766,6 +1901,11 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// module is not active: `didActivate` and the next page read it afresh.
     private func focusChanged(finished: WorkModeOwner?) {
         if let finished { showSessionComplete(finished) }
+        // During the briefing a session that ended or changed owner ends it (D86); a pause only stops its digits.
+        if let briefing, briefing.holdsInput {
+            if focus.session?.id != briefing.operation { briefing.finish() }
+            return
+        }
         guard isActive, !isTransitioning, !buildingTerra, builtMode == .terra else { return }
         let value = focus.snapshot
         if let bar = focusBar, let shown = shownFocus, let owner = focus.session, owner.id == shown.owner.id, (value.phase == .paused) == shown.paused {
@@ -1781,7 +1921,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// The bar, the header, the pick banner and the list follow the session:
     /// the bar comes in (or fades out) in place, without a page build.
     private func reconcileFocus(animated: Bool) {
-        guard builtMode == .terra, !isTransitioning, !buildingTerra else { return }
+        guard builtMode == .terra, !isTransitioning, !buildingTerra, !briefingHoldsInput else { return }
         let before = shownFocus?.owner
         if let owner = focus.session {
             if focusBar == nil { installFocusBar(on: page, animated: animated) }
@@ -1846,7 +1986,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     /// Reduce Motion changed: the bar's waveform plays or stands still as
-    /// the countdown on screen allows.
+    /// the countdown on screen allows (a briefing ends at its next tick).
     func refreshMotionPreference() {
         focusBar?.setWaving(viewingFocus && HUDRuntimeAppearance.ambientEnabled)
     }
@@ -2091,7 +2231,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// wheel, pinch or key gesture holds the camera, nor during the intro
     /// (the demo's loader takes the pointer; input only skips it).
     override func handlePointerMoved(at point: CGPoint?) {
-        guard shownMode == .terra, !isTransitioning, !gestureHeld else { return }
+        guard shownMode == .terra, !isTransitioning, !gestureHeld, !briefingHoldsInput else { return }
         if introTakesInput { terra.hover(at: nil); return }
         // A card keeps the sector it raised (its hover came first, from the host's highlight pass).
         if let point, column?.coversCard(point) == true { return }
@@ -2107,6 +2247,13 @@ final class WorldMapCanvas: HUDDesignCanvas {
         guard points != pointsAtSector else { return }
         pointsAtSector = points
         context.onInputStateChange?()
+    }
+
+    /// A right press skips the briefing too and does nothing else (the
+    /// canvas's capture would only close its popups).
+    override func rightPointerDown(at point: CGPoint) -> Bool {
+        if isActive, briefingHoldsInput { briefing?.finish(); return true }
+        return super.rightPointerDown(at: point)
     }
 
     /// Terra's sector menu; on Earth a right-click does nothing (pins come only from ADD CLOCK).
@@ -2144,6 +2291,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     /// ×1.12 per wheel notch (a trackpad's ten points count as one), at the pointer.
     override func handleScroll(at point: CGPoint, delta: CGPoint, event: NSEvent?) -> Bool {
+        // The wheel does nothing while the briefing plays.
+        if briefingHoldsInput { return true }
         // The new assignment form's operation fields scroll under the wheel.
         if shownMode == .terra, let panel, panel.scroll(at: point, by: delta.y) { return true }
         // The card window scrolls itself, never the map through a gap
@@ -2177,6 +2326,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     override func handleMagnify(at point: CGPoint, magnification: CGFloat) -> Bool {
+        if briefingHoldsInput { return true }
         guard shownMode == .earth ? Self.onMap(point) : onTerrain(point) else { return false }
         if introTakesInput { skipIntro(); return true }
         let amount = Double(magnification)
@@ -2192,6 +2342,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// pin goes only with its clock). Esc leaves the unlock pick through the back action.
     /// During the Terra intro every key only skips it (Esc does not close the HUD).
     override func handleKey(_ event: NSEvent) -> Bool {
+        // Any key skips the briefing and does nothing else.
+        if briefingHoldsInput { briefing?.finish(); return true }
         if introTakesInput { skipIntro(); return true }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         // Esc does nothing during a focus session (D6): no level change and
@@ -2296,6 +2448,10 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// On Terra, a sector whose name lies inside the input circle is a button
     /// while a click there does something (start, unlock or open it).
     override var accessibilityItems: [HUDAccessibilityItem] {
+        // The briefing is one item; its press skips it.
+        if isActive, let briefing, briefing.holdsInput {
+            return [HUDAccessibilityItem(id: Self.briefingItem, label: briefing.summary, role: .button, rect: Self.circleFrame)]
+        }
         var items = super.accessibilityItems
         guard isActive, !isTransitioning else { return items }
         let origin = Self.mapFrame.origin
@@ -2366,6 +2522,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     override func performAccessibilityAction(_ id: String) {
+        if id == Self.briefingItem { if briefingHoldsInput { briefing?.finish() }; return }
         if id.hasPrefix("map.pin:"), let uuid = UUID(uuidString: String(id.dropFirst(8))) { surface.activatePin(id: uuid); return }
         if id.hasPrefix("terra.sector:"), let sector = Int(id.dropFirst(13)) { activateSector(sector); return }
         if id.hasPrefix("terra.pin:"), let uuid = UUID(uuidString: String(id.dropFirst(10))) { openAssignmentLevel(uuid); return }

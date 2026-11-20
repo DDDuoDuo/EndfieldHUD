@@ -179,6 +179,11 @@ final class OverlayController: NSObject {
     }
     var isPresentingFocusSystemControls: (() -> Bool)?
     var onRequestFocusAccess: (() -> Void)?
+    /// The map's briefing plays: macOS Focus waits for its hand-over (D81).
+    private(set) var holdsSystemFocus = false {
+        didSet { if holdsSystemFocus != oldValue { onSystemFocusHoldChanged?(holdsSystemFocus) } }
+    }
+    var onSystemFocusHoldChanged: ((Bool) -> Void)?
 
     let eventLog: SystemEventLog
     let eventRecorder: SystemEventRecorder
@@ -920,6 +925,7 @@ final class OverlayController: NSObject {
                 self.afterSystemClose = self.onRequestFocusAccess
                 self.closeSystemOverlay()
             }
+            view.onSystemFocusHold = { [weak self] held in self?.holdsSystemFocus = held }
             let dragBoard = NSPasteboard(name: .drag)
             view.summonedDuringFileDrag = NSEvent.pressedMouseButtons & 1 != 0 && (
                 HUDFileShelfInteraction.acceptsFiles(dragBoard) ||

@@ -335,8 +335,9 @@ final class WorkModeController {
     private static func continuousTime() -> TimeInterval {
         Double(mach_continuous_time()) * Double(timebase.numer) / Double(timebase.denom) / 1_000_000_000
     }
-    private static func scheduleOnMainRunLoop(interval: TimeInterval, repeats: Bool, tolerance: TimeInterval,
-                                            action: @escaping () -> Void) -> WorkModeTimer {
+    /// The app's timer on the main run loop in the common modes (the Map briefing's frame timer uses it too).
+    static func scheduleOnMainRunLoop(interval: TimeInterval, repeats: Bool, tolerance: TimeInterval,
+                                      action: @escaping () -> Void) -> WorkModeTimer {
         let timer = Timer(timeInterval: interval, repeats: repeats) { _ in action() }
         timer.tolerance = tolerance
         RunLoop.main.add(timer, forMode: .common)

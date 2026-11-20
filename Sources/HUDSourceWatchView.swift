@@ -865,8 +865,7 @@ final class HUDSourceWatchView: NSView {
         // The low-power setting must reduce CPU-side scene preparation too,
         // not only suppress blur and ambient shaders. Normal mode retains its
         // existing 60 Hz motion / 30 Hz ambient sampling.
-        let interval = desktopMode && HUDRuntimeAppearance.configuration.lowPowerVisualMode
-            ? HUDRuntimeAppearance.lowPowerFrameInterval : HUDRuntimeAppearance.frameInterval
+        let interval = desktopMode ? HUDRuntimeAppearance.currentFrameInterval : HUDRuntimeAppearance.frameInterval
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
             guard self.isOnScreen || self.canAdvanceTransition, self.playback.phase != .concealed else { self.stopTimer(); return }

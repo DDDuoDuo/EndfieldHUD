@@ -140,6 +140,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     var workFocusStatusMessage: String? { didSet { updateFocusStatus() } }
     var workFocusNeedsAccessibilityPermission = false { didSet { updateFocusStatus() } }
     var onRequestFocusAccess: (() -> Void)?
+    /// The map's briefing holds macOS Focus back until its hand-over (D81).
+    var onSystemFocusHold: ((Bool) -> Void)?
     private func updateFocusStatus() {
         workCanvas.setFocusStatusMessage(workFocusStatusMessage, needsAccessibilityPermission: workFocusNeedsAccessibilityPermission)
         mapCanvas.setFocusStatusMessage(workFocusStatusMessage, needsAccessibilityPermission: workFocusNeedsAccessibilityPermission)
@@ -313,6 +315,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         guard allowsModuleInput, !moduleContent.isTransitioning else { return nil }
         return settingsInteractions[selectedModule]
     }
+    /// A content-box point no control or map lies under: a press outside the
+    /// box given to a canvas that captures the pointer, or an editor's release there.
+    private static let outsideBox = CGPoint(x: -10_000, y: -10_000)
     /// An open menu, pop-over or confirm bar takes the next press anywhere (spec §1.12).
     private var popupCapturesPointer: Bool {
         overlayEditor != nil || accountGauge.isPopoverOpen || (notesWorkspaceIsInteractive && notesInteraction?.capturesPointer == true)
@@ -1628,7 +1633,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         HUDControlHighlightLayer.update(in: designContext.overlay.layer,
             point: overlayOpen ? designBoxPoint(location) : nil, pressed: pressed)
         if let content = moduleContent.activeContentLayer {
-            HUDControlHighlightLayer.update(in: content, point: notesCoverPointer || overlayOpen ? nil : designBoxPoint(location), pressed: pressed)
+            let covered = notesCoverPointer || overlayOpen || activeDesignCanvas?.coversPage == true
+            HUDControlHighlightLayer.update(in: content, point: covered ? nil : designBoxPoint(location), pressed: pressed)
         }
     }
 
@@ -1718,7 +1724,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             return
         }
         if let canvas = activeDesignCanvas, canvas.capturesPointer {
-            canvas.pointerDown(at: designBoxPoint(location) ?? CGPoint(x: -10_000, y: -10_000), event: event)
+            canvas.pointerDown(at: designBoxPoint(location) ?? Self.outsideBox, event: event)
             window?.makeFirstResponder(self); return
         }
         if notesWorkspaceIsInteractive, notesInteraction?.dismissMenuIfOutside(at: location) == true { return }
@@ -3420,7 +3426,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
 
     private func overlayPointerDown(_ location: CGPoint) {
         guard let editor = overlayEditor, let draft = overlayDraft else { return }
-        let far = CGPoint(x: -10_000, y: -10_000)
+        let far = Self.outsideBox
         let box = designBoxPoint(location) ?? far, core = coreDesignPoint(designPoint(location))
         if editor.stripContains(box, in: overlayEditorHost) {
             editor.pointerDown(at: box, in: overlayEditorHost, pointer: core ?? far, anchor: .zero)
@@ -3435,7 +3441,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
 
     private func overlayPointerDragged(_ location: CGPoint) {
         guard let editor = overlayEditor else { return }
-        let box = designBoxPoint(location) ?? CGPoint(x: -10_000, y: -10_000), core = coreDesignPoint(designPoint(location))
+        let box = designBoxPoint(location) ?? Self.outsideBox, core = coreDesignPoint(designPoint(location))
         guard let proposed = editor.pointerDragged(to: box, in: overlayEditorHost, pointer: core ?? .zero),
               core != nil, let element = overlayDragged, var placement = overlayDraft?[element] else { return }
         placement.x = Double(proposed.x); placement.y = Double(proposed.y)
@@ -3445,7 +3451,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
 
     private func overlayPointerUp(_ location: CGPoint) {
         guard let editor = overlayEditor else { return }
-        editor.pointerUp(at: designBoxPoint(location) ?? CGPoint(x: -10_000, y: -10_000), in: overlayEditorHost)
+        editor.pointerUp(at: designBoxPoint(location) ?? Self.outsideBox, in: overlayEditorHost)
         overlayDragged = nil
         // The strip settles beside the element again.
         layoutOverlayEditor()
@@ -3894,6 +3900,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         batteryCanvas.onOpenBatteryAlert = { [weak self] in self?.openBatterySettings() }
         workCanvas.onRequestFocusAccess = { [weak self] in self?.onRequestFocusAccess?() }
         mapCanvas.onRequestFocusAccess = { [weak self] in self?.onRequestFocusAccess?() }
+        mapCanvas.onSystemFocusHold = { [weak self] held in self?.onSystemFocusHold?(held) }
         appShortcutCanvas.onLaunch = { [weak self] id in self?.onLaunchAppShortcut?(id) }
         appShortcutCanvas.onSaved = { [weak self] _ in self?.refreshAppNavigation(animated: true) }
         appShortcutCanvas.onRemoved = { [weak self] _ in self?.refreshAppNavigation(animated: true) }
@@ -4074,7 +4081,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
 
     override func mouseUp(with event: NSEvent) {
         summonedDuringFileDrag = false
-        let releaseLocation = convert(event.locationInWindow, from: nil), far = CGPoint(x: -10_000, y: -10_000)
+        let releaseLocation = convert(event.locationInWindow, from: nil), far = Self.outsideBox
         if swallowsArrangePress { swallowsArrangePress = false; refreshArrangeCursor(); return }
         if overlayEditor != nil { if allowsModuleInput { overlayPointerUp(releaseLocation) }; return }
         if arrangeDrag != nil {
@@ -4105,6 +4112,11 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             _ = notesInteraction?.rightMouseDown(at: point); return
         }
         if designContext.overlay.capturesInput { return }
+        // A canvas whose page is covered (the map's briefing) takes a right
+        // press anywhere, as a left one (mouseDown); other right presses route as before.
+        if let canvas = activeDesignCanvas, canvas.capturesPointer, canvas.coversPage {
+            _ = canvas.rightPointerDown(at: designBoxPoint(location) ?? Self.outsideBox); return
+        }
         if let canvas = activeDesignCanvas, navigationTargetAtDesignPoint(design) == nil, let point = designBoxPoint(location),
            canvas.rightPointerDown(at: point) { return }
         super.rightMouseDown(with: event)

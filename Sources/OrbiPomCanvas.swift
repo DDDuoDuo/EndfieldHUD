@@ -118,8 +118,7 @@ final class OrbiPomCanvas: HUDDesignCanvas {
     private func reconcileClock() {
         let run = shouldRun
         if session.runtime != nil && session.snapshot.paused == run { session.pause(!run) }
-        let interval = HUDRuntimeAppearance.configuration.lowPowerVisualMode
-            ? HUDRuntimeAppearance.lowPowerFrameInterval : HUDRuntimeAppearance.frameInterval
+        let interval = HUDRuntimeAppearance.currentFrameInterval
         let wantsTimer = run && session.snapshot.isPlaying && automaticallySchedulesFrames
         if !wantsTimer || timer.map({ abs($0.timeInterval - interval) > 0.001 }) == true { stopClock() }
         if wantsTimer && timer == nil {

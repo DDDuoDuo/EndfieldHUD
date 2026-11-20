@@ -835,7 +835,7 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
         let catalog = try desktopMetadata(root: root)
         let document = try HUDSourceWatchDocument.desktop(resourceRoot: root.appendingPathComponent("Scene"))
         let keys = try desktopProgramShaderKeys(catalog: catalog, document: document, root: root)
-        guard let device = MTLCreateSystemDefaultDevice() else { throw Failure.message("Metal device unavailable") }
+        guard let device = HUDMetalDevice.shared?.device else { throw Failure.message("Metal device unavailable") }
         let cache = try programs(root: root, device: device)
         let shouldPrepare = cache.access { cache -> Bool in
             guard !cache.prewarmStarted else { return false }
@@ -1205,9 +1205,10 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
             guard recordStartupTimings else { return }
             let current = CACurrentMediaTime(); timings[name] = (current - previous) * 1000; previous = current
         }
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+        guard let shared = HUDMetalDevice.shared else {
             throw Failure.message("Metal device or command queue unavailable")
         }
+        let device = shared.device, queue = shared.queue
         guard let root = resourceRoot ?? HUDResources.url(for: "WatchSource") else {
             throw Failure.message("WatchSource resource directory unavailable")
         }

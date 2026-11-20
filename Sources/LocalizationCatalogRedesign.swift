@@ -650,6 +650,7 @@ extension LocalizationCatalog {
         R("Add a checklist item", "添加检查项", "新增檢查項", "チェック項目を追加", "체크 항목 추가"),
         R("Mark as cleared", "标记为完成", "標記為完成", "完了にする", "완료로 표시"),
         R("FOCUS BLOCK", "专注时长", "專注時長", "集中時間", "집중 시간"),
+        R("FOCUS TIME", "专注时间", "專注時間", "集中時間", "집중 시간"),
         R("Custom focus length: minutes and seconds", "自定义专注时长：分和秒", "自訂專注時長：分和秒", "カスタム集中時間：分と秒", "사용자 지정 집중 시간: 분과 초"),
         R("CLEAR FIRST", "需先完成", "需先完成", "先に完了", "먼저 완료"),
         R("ADD OPERATION", "添加作战", "新增作戰", "作戦を追加", "작전 추가"),

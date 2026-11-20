@@ -194,6 +194,9 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
     var isPopoverOpen: Bool { popoverState != nil }
     /// A pointer press on the canvas should not reach the shell beneath it.
     var capturesPointer: Bool { menuState != nil || popoverState != nil }
+    /// Something with no controls covers the whole page (the map's
+    /// briefing): the host highlights nothing in the content under it.
+    var coversPage: Bool { false }
     var isDragging: Bool { router.isTracking }
     var isEditingText: Bool { textFields.contains { $0.isEditing } }
     /// The host freezes parallax while this is true.

@@ -205,10 +205,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             focus.receive(overlay.workMode.snapshot)
         }
+        // While the map's briefing plays, macOS Focus waits; it follows the session at the hand-over (D81).
+        overlay.onSystemFocusHoldChanged = { [weak self] held in
+            guard let self, !held else { return }
+            self.workFocus?.receive(self.overlay.workMode.snapshot)
+        }
         workObserver = overlay.workMode.observe { [weak self] in
             guard let self else { return }
             self.updateWorkMenu()
-            self.workFocus?.receive(self.overlay.workMode.snapshot)
+            if !self.overlay.holdsSystemFocus { self.workFocus?.receive(self.overlay.workMode.snapshot) }
             self.appUpdater?.environmentDidChange()
         }
         appliedConfiguration = store.configuration
