@@ -15,7 +15,7 @@ struct MapOperationBriefingView {
     /// with near and far fitted to `box`, as one clip-space matrix.
     func viewProjection(box: MapOperationBriefingScene.Box) -> simd_float4x4 {
         let metric = MapOperationMetric.Briefing.self, canvas = Float(MapOperationMetric.demoDisc)
-        let (near, far) = box.depthRange(from: eye)
+        let (near, far) = box.depthRange(from: self)
         let scale = 2 * Float(metric.focal) / canvas
         let shiftX = 2 * Float(metric.centre.x) / canvas - 1, shiftY = 1 - 2 * Float(metric.centre.y) / canvas
         let depth = far / (far - near)

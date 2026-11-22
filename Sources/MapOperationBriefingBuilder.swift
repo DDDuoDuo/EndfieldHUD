@@ -69,20 +69,20 @@ struct MapOperationBriefingTile {
     let triangles: [Int32]
     let walls: [MapOperationBriefingWall]
     let subdivision: Int
-    /// Each levelled site: centre, radius, pad height and the group of
-    /// sites sharing one level, in levelling order.
-    private(set) var pads: [(centre: SIMD2<Double>, radius: Double, height: Double, group: Int)] = []
+    /// Each levelled site: centre, radius and pad height, in levelling order.
+    private(set) var pads: [(centre: SIMD2<Double>, radius: Double, height: Double)] = []
 
     var centre: SIMD2<Double> { origin + extent / 2 }
     var thickness: Double { size * M.thickness }
+    /// The building unit of a site at `scale` of the usual size.
+    func unit(scale: Double) -> Double { size * scale * M.unit }
     /// The floor's height (under the tile's walls).
     var floor: Double { -thickness * M.floorDrop }
 
     /// The ground at a world point: the grid's heights read bilinearly, then
     /// each site's levelling in order (flat at its pad height within its
     /// radius, blending back out to `levelReach` radii). At grid points it
-    /// equals the demo's levelled grid (but for sites close enough to share
-    /// a level); between them the pads stay flat.
+    /// equals the demo's levelled grid; between them the pads stay flat.
     func height(_ p: SIMD2<Double>) -> Double {
         let fi = min(max((p.x - origin.x) / step, 0), Double(columns) - M.gridEdgeGuard)
         let fj = min(max((p.y - origin.y) / step, 0), Double(rows) - M.gridEdgeGuard)
@@ -108,29 +108,18 @@ struct MapOperationBriefingTile {
         return max(0, depth[j * columns + i])
     }
 
-    /// Levels the ground under a site (the demo's `levelSite`): the pad's
-    /// height is the mean of the land's grid points within `radius`. Sites
-    /// so close that one's levelling reaches the other's pad share one level
-    /// (the earliest one's), so every pad stays flat; read the final heights
-    /// from `pads` once every site is levelled.
-    mutating func level(_ centre: SIMD2<Double>, radius: Double) {
+    /// Levels the ground under a site (the demo's `levelSite`) and returns
+    /// the pad's height: the mean of the land's grid points within
+    /// `radius`. Sites stand `siteGap` radii apart, so no levelling reaches
+    /// another site's pad and every pad keeps its own level.
+    mutating func level(_ centre: SIMD2<Double>, radius: Double) -> Double {
         var sum = 0.0, count = 0
         for k in grid.indices where inside[k] && simd_distance(gridPoint(k), centre) < radius {
             sum += height(gridPoint(k)); count += 1
         }
-        let near = pads.indices.filter {
-            simd_distance(pads[$0].centre, centre) < max(pads[$0].radius * M.levelReach + radius, pads[$0].radius + radius * M.levelReach)
-        }
-        guard let first = near.first else {
-            pads.append((centre, radius, count > 0 ? sum / Double(count) : height(centre), pads.count))
-            return
-        }
-        let shared = pads[first], joined = Set(near.map { pads[$0].group })
-        for index in pads.indices where joined.contains(pads[index].group) {
-            pads[index].height = shared.height
-            pads[index].group = shared.group
-        }
-        pads.append((centre, radius, shared.height, shared.group))
+        let height = count > 0 ? sum / Double(count) : height(centre)
+        pads.append((centre, radius, height))
+        return height
     }
 
     // MARK: Building the tile
@@ -438,7 +427,7 @@ struct MapOperationBriefingPart {
     enum Kind { case box, cylinder, gable }
     let kind: Kind
     let centre: SIMD2<Double>
-    var base: Double
+    let base: Double
     let rotation: Double
     let lift: Double
     let width: Double, depth: Double, height: Double, radius: Double
@@ -451,11 +440,16 @@ struct MapOperationBriefingShot {
     let text: String
     let centre: SIMD2<Double>
     let radius: Double
+    /// The operation's site size against the usual one (below 1 where the
+    /// land is too narrow for every pad at full size): the buildings, the
+    /// camera's distance, the marker with its tag and the task's text scale
+    /// with it, so the close shot looks the same.
+    let scale: Double
     /// The pad's height and the tallest part's top above it.
-    var base: Double
+    let base: Double
     let top: Double
-    var parts: [MapOperationBriefingPart]
-    var camera: MapOperationBriefingCamera
+    let parts: [MapOperationBriefingPart]
+    let camera: MapOperationBriefingCamera
 }
 
 /// The border loops round one rim: its `loops` closed lines, outermost
@@ -492,54 +486,22 @@ enum MapOperationBriefingBuilder {
     typealias Shaders = MapOperationBriefingShaders
 
     static func layout(_ input: MapOperationBriefingInput) -> MapOperationBriefingLayout {
-        var tile = MapOperationBriefingTile(map: input.map, sector: input.sector, relief: input.relief)
-        var random = SeededRandom(seed: SeededRandom.hash(input.operationID.uuidString + "brief"))
+        let land = MapOperationBriefingTile(map: input.map, sector: input.sector, relief: input.relief)
+        let seed = SeededRandom(seed: SeededRandom.hash(input.operationID.uuidString + "brief"))
         let items = Array(input.items.prefix(M.maximumShots))
-        let deepest = tile.depth.max() ?? 0, wanted = min(M.siteDepth, max(1, deepest - 1))
-        // Sites as deep as the demo asks, and (where the land allows) with
-        // their whole pad on the land, so no pad hangs over the tile's edge.
-        let deep = tile.quads.filter { tile.depth[$0] >= wanted }.map { tile.gridPoint($0) + SIMD2(repeating: tile.step / 2) }
-        let padRadius = tile.size * M.siteRadius
-        let clear = deep.filter { p in tile.walls.allSatisfy { distance(p, toSegment: $0.a, $0.b) >= padRadius } }
-        let spots = clear.isEmpty ? deep : clear
-        var used: [SIMD2<Double>] = [], shots: [MapOperationBriefingShot] = []
-        for text in items {
-            var best: (distance: Double, point: SIMD2<Double>)?
-            for _ in 0..<M.siteTries {
-                let pick = Int(random.next() * Double(spots.count))
-                guard pick < spots.count else { break }
-                let p = spots[pick], d = used.map { simd_distance($0, p) }.min() ?? .greatestFiniteMagnitude
-                if best == nil || d > best!.distance { best = (d, p) }
-            }
-            let centre = best?.point ?? tile.centre
-            used.append(centre)
-            let radius = tile.size * M.siteRadius
-            tile.level(centre, radius: radius)
-            // The pad's final height is set once every site is levelled.
-            let base = 0.0
-            let parts = facilities(on: tile, at: centre, base: base, random: &random)
-            // Look from over the land, not from beyond the edge.
-            let distance = tile.size * (M.shotDistance + random.next() * M.shotDistanceRandom)
-            let pitch = M.shotPitch + random.next() * M.shotPitchRandom
-            var yaw = 0.0, bestScore = -1.0
-            for n in 0..<M.yawCandidates {
-                let y = Double(n) / Double(M.yawCandidates) * 2 * .pi
-                let ground = centre + SIMD2(sin(y), cos(y)) * distance * cos(pitch) * M.yawGroundReach
-                let front = abs((y + .pi).truncatingRemainder(dividingBy: 2 * .pi) - .pi) < M.yawFront ? 1.0 : 0
-                let score = Double(tile.depth(at: ground)) + random.next() * M.yawRandom + front
-                if score > bestScore { bestScore = score; yaw = y > .pi ? y - 2 * .pi : y }
-            }
-            let top = parts.map(\.top).max() ?? 0
-            shots.append(MapOperationBriefingShot(text: text, centre: centre, radius: radius, base: base, top: top, parts: parts,
-                                                  camera: MapOperationBriefingCamera(target: SIMD3(centre.x, centre.y, base), distance: distance,
-                                                                                     yaw: yaw, pitch: pitch)))
+        // Each grid square's centre, its distance to the edge (grid steps) and to the nearest wall.
+        let squares = land.quads.map { (point: land.gridPoint($0) + SIMD2(repeating: land.step / 2), depth: land.depth[$0]) }
+        let clearance = squares.map { square in land.walls.reduce(Double.infinity) { min($0, distance(square.point, toSegment: $1.a, $1.b)) } }
+        // Full-size sites first; smaller ones only where the land cannot hold
+        // every item's pad apart (each size starts again from the same draws).
+        // The smallest size fits every country of the bundled map (the scene
+        // tests build every one), so no item ever goes without its own site.
+        var tile = land, random = seed, placed: [MapOperationBriefingShot]?
+        for shrink in 0...M.siteShrinks where placed == nil {
+            tile = land; random = seed
+            placed = sites(items, scale: 1 - Double(shrink) * M.siteShrink, squares: squares, clearance: clearance, tile: &tile, random: &random)
         }
-        for k in shots.indices {
-            let base = tile.pads[k].height
-            shots[k].base = base
-            shots[k].camera.target.z = base
-            for p in shots[k].parts.indices { shots[k].parts[p].base = base }
-        }
+        guard let shots = placed else { preconditionFailure("Sector \(input.sector) cannot hold \(items.count) separate sites even at the smallest size") }
         let textOffset = random.next()
         let contours = floorContours(tile, random: &random)
         let wide = MapOperationBriefingCamera(target: SIMD3(tile.centre.x, tile.centre.y, 0), distance: tile.size * M.wideDistance,
@@ -547,6 +509,110 @@ enum MapOperationBriefingBuilder {
         let chained = chain(tile.walls)
         return MapOperationBriefingLayout(tile: tile, heights: tile.points.map { tile.height($0) }, shots: shots, wide: wide, loops: chained.map { loop(tile, $0, cellRadius: Double(input.map.cellRadius)) },
                                           rims: chained, contours: contours, textOffset: textOffset)
+    }
+
+    /// One site per checklist item at `scale` of the usual size, levelled,
+    /// with its facilities and its close shot's camera; nil when an item
+    /// finds no spot. A site's whole pad lies on the land, at least
+    /// `siteGap` radii from the earlier sites, leaving room for the later
+    /// ones (from it, each next one farthest from those before it still
+    /// keeps the gap), as deep as the demo asks where the land allows (one
+    /// grid step less at a time where it does not). At each depth, of
+    /// `siteTries` random picks (the demo's draws) the one farthest from the
+    /// earlier sites that will do wins; when none will, the spot farthest
+    /// from them (for the first item, from the tile's centre), if it will.
+    /// The room left is judged by that one greedy spread, so a size can fail
+    /// where another start would have fitted every pad (a known limit: the
+    /// sites are then a step smaller than they need be).
+    private static func sites(_ items: [String], scale: Double, squares: [(point: SIMD2<Double>, depth: Int)], clearance: [Double],
+                              tile: inout MapOperationBriefingTile, random: inout SeededRandom) -> [MapOperationBriefingShot]? {
+        let radius = tile.size * M.siteRadius * scale, gap = radius * M.siteGap
+        let deepest = tile.depth.max() ?? 0, wanted = min(M.siteDepth, max(1, deepest - 1))
+        let clear = squares.indices.filter { clearance[$0] >= radius }
+        var used: [SIMD2<Double>] = [], shots: [MapOperationBriefingShot] = []
+        func nearest(_ p: SIMD2<Double>, to sites: [SIMD2<Double>]) -> Double { sites.map { simd_distance($0, p) }.min() ?? .greatestFiniteMagnitude }
+        func farthest(_ spots: [SIMD2<Double>], from sites: [SIMD2<Double>]) -> (distance: Double, point: SIMD2<Double>)? {
+            spots.map { (nearest($0, to: sites), $0) }.max { $0.0 < $1.0 }
+        }
+        /// Whether the items after `placed` still find spots `gap` apart, each farthest from those before it.
+        func room(after placed: [SIMD2<Double>], in spots: [SIMD2<Double>]) -> Bool {
+            var placed = placed
+            while placed.count < items.count {
+                guard let far = farthest(spots, from: placed), far.distance >= gap else { return false }
+                placed.append(far.point)
+            }
+            return true
+        }
+        for text in items {
+            var centre: SIMD2<Double>?
+            for depth in stride(from: wanted, through: 1, by: -1) {
+                let spots = clear.filter { squares[$0].depth >= depth }.map { squares[$0].point }
+                guard !spots.isEmpty else { continue }
+                var best: (distance: Double, point: SIMD2<Double>)?
+                for _ in 0..<M.siteTries {
+                    let p = spots[Int(random.next() * Double(spots.count))], d = nearest(p, to: used)
+                    if d >= gap && (best == nil || d > best!.distance) && room(after: used + [p], in: spots) { best = (d, p) }
+                }
+                if best == nil, let far = used.isEmpty ? spots.max(by: { simd_distance($0, tile.centre) < simd_distance($1, tile.centre) }) : farthest(spots, from: used)?.point,
+                   nearest(far, to: used) >= gap, room(after: used + [far], in: spots) {
+                    best = (nearest(far, to: used), far)
+                }
+                guard let best else { continue }
+                centre = best.point
+                break
+            }
+            guard let centre else { return nil }
+            used.append(centre)
+            let base = tile.level(centre, radius: radius)
+            let parts = facilities(on: tile, at: centre, base: base, scale: scale, random: &random)
+            // Look from over the land, not from beyond the edge.
+            let distance = tile.size * scale * (M.shotDistance + random.next() * M.shotDistanceRandom)
+            let pitch = M.shotPitch + random.next() * M.shotPitchRandom
+            // Never across an earlier site: one in the middle of the lower half of the view, between the target and the
+            // viewer, fills the foreground, and one anywhere in the lower half, nearer the camera than the subject,
+            // outweighs it once it looks as big (at a lower corner it may show, smaller than the subject).
+            let top = parts.map(\.top).max() ?? 0
+            func shot(yaw: Double) -> MapOperationBriefingShot {
+                MapOperationBriefingShot(text: text, centre: centre, radius: radius, scale: scale, base: base, top: top, parts: parts,
+                                         camera: MapOperationBriefingCamera(target: SIMD3(centre.x, centre.y, base), distance: distance, yaw: yaw, pitch: pitch))
+            }
+            func area(_ rect: CGRect) -> Double { rect.isNull ? 0 : Double(rect.width * rect.height) }
+            let view = M.textViewRadius, half = view * M.yawForegroundWidth, middle = Double(M.centre.y)
+            let lower = CGRect(x: Double(M.centre.x) - half, y: middle, width: 2 * half, height: view)
+            /// A footprint's area below the view's middle where any of it shows, past the frame's edges too (a site cut by
+            /// them looks no smaller; one wholly out of view does not count).
+            let canvas = CGRect(x: 0, y: 0, width: MapOperationMetric.demoDisc, height: MapOperationMetric.demoDisc)
+            func below(_ rect: CGRect) -> Double {
+                rect.isNull || !rect.intersects(canvas) ? 0 : Double(rect.width) * max(0, Double(rect.maxY) - max(Double(rect.minY), middle))
+            }
+            var yaw = 0.0, bestScore = -Double.greatestFiniteMagnitude
+            for n in 0..<M.yawCandidates {
+                let y = Double(n) / Double(M.yawCandidates) * 2 * .pi, toward = SIMD2(sin(y), cos(y))
+                let ground = centre + toward * distance * cos(pitch) * M.yawGroundReach
+                let front = abs((y + .pi).truncatingRemainder(dividingBy: 2 * .pi) - .pi) < M.yawFront ? 1.0 : 0
+                // Room for the task's text on the land in front of the pad, about the pad's level.
+                let subject = shot(yaw: y), side = SIMD2(toward.y, -toward.x)
+                let room = M.textDistances.reduce(0) { sum, along in
+                    sum + M.yawRoom.across.filter { across in
+                        let p = centre + (toward * along + side * across) * radius
+                        return tile.depth(at: p) > 0 && abs(tile.height(p) - base) <= radius * M.yawRoom.rise
+                    }.count
+                }
+                // The earlier sites in the lower view against the subject's own size, arriving and settled, each share
+                // against its limit.
+                let foreground = [subject.camera, MapOperationBriefingTimeline.settled(subject.camera)].map { camera in
+                    let footprints = shots.map { MapOperationBriefingScript.siteFootprint($0, camera: camera, tile: tile) }
+                    let own = max(area(MapOperationBriefingScript.siteFootprint(subject, camera: camera, tile: tile)), 1)
+                    return max(footprints.reduce(0.0) { $0 + area($1.intersection(lower)) } / own / M.yawForeground,
+                               footprints.reduce(0.0) { $0 + below($1) } / own / M.yawForegroundWhole)
+                }.max() ?? 0
+                let crowd = foreground > 1 ? foreground : 0
+                let score = Double(tile.depth(at: ground) + room) + random.next() * M.yawRandom + front - crowd * M.yawSiteWeight
+                if score > bestScore { bestScore = score; yaw = y > .pi ? y - 2 * .pi : y }
+            }
+            shots.append(shot(yaw: yaw))
+        }
+        return shots
     }
 
     /// The scene: the layout's GPU buffers, shadow pictures and targets.
@@ -563,11 +629,12 @@ enum MapOperationBriefingBuilder {
     /// White-model facilities around a site (the demo's `facilities`):
     /// blocks with window bands and roof clutter, gable-roof halls, silo rows
     /// with a catwalk, stepped towers, terraced blocks, tank farms and pipe
-    /// bridges. Random draws in the demo's order.
-    static func facilities(on tile: MapOperationBriefingTile, at centre: SIMD2<Double>, base: Double,
+    /// bridges, sized and spread at `scale` of the usual site. Random draws
+    /// in the demo's order.
+    static func facilities(on tile: MapOperationBriefingTile, at centre: SIMD2<Double>, base: Double, scale: Double,
                            random: inout SeededRandom) -> [MapOperationBriefingPart] {
         typealias F = M.Facility
-        let u = tile.size * M.unit
+        let u = tile.unit(scale: scale)
         var parts: [MapOperationBriefingPart] = [], spots: [SIMD2<Double>] = []
         let count = M.facilityCount + Int(random.next() * Double(M.facilityRandom)), turn = random.next() * .pi / 2
         func part(_ kind: MapOperationBriefingPart.Kind, _ at: SIMD2<Double>, _ rotation: Double, width: Double = 0, depth: Double = 0,
@@ -578,10 +645,10 @@ enum MapOperationBriefingBuilder {
         var tries = 0
         while tries < M.facilityTries && spots.count < count {
             tries += 1
-            let a = random.next() * 2 * .pi, reach = random.next().squareRoot() * tile.size * M.facilitySpread
+            let a = random.next() * 2 * .pi, reach = random.next().squareRoot() * tile.size * scale * M.facilitySpread
             let p = centre + SIMD2(cos(a), sin(a)) * reach
             // Far enough inside that no part hangs over the tile's edge (the demo asked only for land under the centre).
-            if spots.contains(where: { simd_distance($0, p) < M.facilitySpacing * u }) || tile.depth(at: p) < M.facilityDepth { continue }
+            if spots.contains(where: { simd_distance($0, p) < M.facilitySpacing * u }) || Double(tile.depth(at: p)) < M.facilityDepth * scale { continue }
             spots.append(p)
             let rotation = turn + (random.next() < 0.5 ? 0 : .pi / 2), kind = Int(random.next() * Double(M.facilityKinds))
             let c = cos(rotation), s = sin(rotation)
@@ -872,8 +939,30 @@ enum MapOperationBriefingBuilder {
         return rgb(v, min(255, v + tint.green), min(255, v + tint.blue), alpha)
     }
     static func darkGrey(_ value: Double) -> UInt32 {
-        let v = Int(Double(Int(min(max(value, 0), 255))) * P.wallDark.share)
+        let v = Int(darkValue(value))
         return rgb(v, v, v + P.wallDark.blue, 1)
+    }
+    /// A land triangle's grey value: lit by its slope, with a faint stripe
+    /// on every other height band, in steps of four.
+    static func landValue(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, tile: MapOperationBriefingTile) -> Double {
+        var normal = simd_cross(b - a, c - a)
+        if normal.z < 0 { normal = -normal }
+        let lit = max(0, simd_dot(normal, light) / max(simd_length(normal), 1e-12))
+        let stripe = Int(floor((a.z + b.z + c.z) / 3 / (tile.size * M.band))) % 2 != 0 ? P.landBand : 0
+        let value = min(max(P.landBase + P.landLight * lit + stripe, 0), P.landMaximum).rounded()
+        return Double(Int(value) & ~3)
+    }
+    /// The grey value of a wall's dark stop under a rim of `value`.
+    static func darkValue(_ value: Double) -> Double { Double(Int(Double(Int(min(max(value, 0), 255))) * P.wallDark.share)) }
+    /// A wall's grey value at its rim, lit by the way it faces.
+    static func wallValue(_ normal: SIMD2<Double>) -> Double {
+        let light = self.light
+        return (P.wallBase + P.wallLight * max(0, normal.x * light.x + normal.y * light.y + P.wallLift)).rounded()
+    }
+    /// A wall cut as its hexagon's side is (`pieces` of it), so its top meets the land's edge exactly.
+    static func pieces(_ wall: MapOperationBriefingWall, _ pieces: Int) -> [MapOperationBriefingWall] {
+        let along = (0...pieces).map { wall.a + (wall.b - wall.a) * (Double($0) / Double(pieces)) }
+        return (0..<pieces).map { MapOperationBriefingWall(a: along[$0], b: along[$0 + 1], normal: wall.normal) }
     }
     private static func rgb(_ r: Int, _ g: Int, _ b: Int, _ alpha: CGFloat) -> UInt32 {
         Shaders.packed(HUDColor.rgb(UInt32(r) << 16 | UInt32(g) << 8 | UInt32(b), alpha))
@@ -886,7 +975,7 @@ enum MapOperationBriefingBuilder {
 
     private static func scene(_ layout: MapOperationBriefingLayout, input: MapOperationBriefingInput, programs: MapOperationBriefingPrograms,
                               isCancelled: () -> Bool) -> MapOperationBriefingScene? {
-        let device = programs.device, tile = layout.tile, light = self.light
+        let device = programs.device, tile = layout.tile
         func vertex(_ p: SIMD3<Double>, _ colour: UInt32) -> Shaders.ModelVertex {
             Shaders.ModelVertex(x: Float(p.x), y: Float(p.y), z: Float(p.z), colour: colour)
         }
@@ -896,31 +985,18 @@ enum MapOperationBriefingBuilder {
         // Land: flat triangles lit by their slope, with faint height stripes.
         var terrain: [Shaders.ModelVertex] = []
         terrain.reserveCapacity(tile.triangles.count)
-        let band = tile.size * M.band
         for t in stride(from: 0, to: tile.triangles.count, by: 3) {
             let a = lifted(tile.triangles[t]), b = lifted(tile.triangles[t + 1]), c = lifted(tile.triangles[t + 2])
-            var normal = simd_cross(b - a, c - a)
-            if normal.z < 0 { normal = -normal }
-            let lit = max(0, simd_dot(normal, light) / max(simd_length(normal), 1e-12))
-            let stripe = Int(floor((a.z + b.z + c.z) / 3 / band)) % 2 != 0 ? P.landBand : 0
-            let value = min(max(P.landBase + P.landLight * lit + stripe, 0), P.landMaximum).rounded()
-            let shade = grey(Double(Int(value) & ~3))
+            let shade = grey(landValue(a, b, c, tile: tile))
             terrain += [vertex(a, shade), vertex(b, shade), vertex(c, shade)]
         }
         // Walls: white at the rim, fading through their dark stop into the floor.
         var walls: [Shaders.ModelVertex] = []
         let floor = tile.floor, stop = Double(P.wallDarkStop)
-        // Each wall is cut as its hexagon's side is, so its top meets the land's edge exactly.
-        let pieces = max(1, tile.subdivision)
-        func cut(_ wall: MapOperationBriefingWall) -> [SIMD2<Double>] {
-            (0...pieces).map { wall.a + (wall.b - wall.a) * (Double($0) / Double(pieces)) }
-        }
-        for wall in tile.walls {
-            let along = cut(wall)
-            for piece in 0..<pieces {
-                let wall = MapOperationBriefingWall(a: along[piece], b: along[piece + 1], normal: wall.normal)
-                let lit = max(0, wall.normal.x * light.x + wall.normal.y * light.y + P.wallLift)
-                let value = (P.wallBase + P.wallLight * lit).rounded()
+        let cuts = max(1, tile.subdivision)
+        for whole in tile.walls {
+            for wall in pieces(whole, cuts) {
+                let value = wallValue(wall.normal)
                 let top = grey(value), dark = darkGrey(value), bottom = Shaders.packed(P.floor)
                 let za = tile.height(wall.a), zb = tile.height(wall.b)
                 let a0 = SIMD3(wall.a.x, wall.a.y, za), b0 = SIMD3(wall.b.x, wall.b.y, zb)
@@ -948,7 +1024,7 @@ enum MapOperationBriefingBuilder {
                                         colour: Shaders.packed(colour), width: width, dashOn: 0, dashOff: 0))
         }
         for rim in layout.rims {
-            run(rim.flatMap { cut(tile.walls[$0]).dropLast().map { SIMD3($0.x, $0.y, tile.height($0)) } }, colour: P.rim, width: M.rimWidth)
+            run(rim.flatMap { pieces(tile.walls[$0], cuts).map { SIMD3($0.a.x, $0.a.y, tile.height($0.a)) } }, colour: P.rim, width: M.rimWidth)
         }
         for index in 0..<M.loops {
             let i = Double(index), t = tile.thickness
@@ -990,9 +1066,6 @@ enum MapOperationBriefingBuilder {
         }
 
         let reach = tile.thickness * M.loopOffset
-        let box = MapOperationBriefingScene.Box(minimum: SIMD3(Float(tile.origin.x - reach), Float(tile.origin.y - reach), Float(floor)),
-                                                maximum: SIMD3(Float(tile.origin.x + tile.extent.x + reach), Float(tile.origin.y + tile.extent.y + reach),
-                                                               Float(top)))
         // The text (part C): its layouts and the glyph atlas, mipmapped on the GPU; a briefing always has its words.
         // It is the longest step and comes before the targets and the mask: a skip or a close during it stops
         // the build at its next check (after the title, the timer or a task), and a dropped scene never makes them.
@@ -1002,6 +1075,9 @@ enum MapOperationBriefingBuilder {
                                                               device: device, queue: programs.queue),
               !isCancelled(), let targets = MapOperationBriefingTargets(device: device, side: input.side),
               let mask = revealMask(side: input.side, device: device) else { return nil }
+        let box = MapOperationBriefingScene.Box(minimum: SIMD3(Float(tile.origin.x - reach), Float(tile.origin.y - reach), Float(floor)),
+                                                maximum: SIMD3(Float(tile.origin.x + tile.extent.x + reach), Float(tile.origin.y + tile.extent.y + reach),
+                                                               Float(top))).including(made.script.reach)
         return MapOperationBriefingScene(targets: targets, box: box, models: [terrainDraw, wallDraw],
                                          floorLines: floorLines,
                                          tileLines: MapOperationBriefingScene.Lines(points: tileLinePoints, runs: runs),

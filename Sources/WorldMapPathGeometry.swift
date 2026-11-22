@@ -150,7 +150,10 @@ final class WorldMapPathGeometry {
         flush()
     }
 
-    private static func clipSegment(_ a: CGPoint, _ b: CGPoint, to r: CGRect) -> (CGPoint, CGPoint)? {
+    /// The part of the segment from `a` to `b` inside `r` (Liang and Barsky's
+    /// clipping), or nil where none of it is. Also measures how far a frame
+    /// line runs through a briefing task text's box.
+    static func clipSegment(_ a: CGPoint, _ b: CGPoint, to r: CGRect) -> (CGPoint, CGPoint)? {
         if r.contains(a), r.contains(b) { return (a,b) }
         let dx = b.x - a.x, dy = b.y - a.y
         var low: CGFloat = 0, high: CGFloat = 1

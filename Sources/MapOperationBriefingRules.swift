@@ -111,6 +111,18 @@ extension MapOperationMetric {
         static let siteTries = 40
         static let siteDepth = 4
         static let levelReach = 1.5
+        /// Sites stand at least `siteGap` site radii apart (centre to centre),
+        /// so no levelling (`levelReach` radii) reaches another site's pad or
+        /// buildings (which stand out to about 1.1 radii), and no two sites'
+        /// levels merge. Where none of the spots tried for an item (the
+        /// random picks and the farthest spot) leaves room for every later
+        /// item's pad that far apart and wholly on the land, judged by a
+        /// greedy spread from it, the operation's sites (pads, buildings and
+        /// close shots alike) shrink by `siteShrink` at a time, at most
+        /// `siteShrinks` times.
+        static let siteGap = 3.0
+        static let siteShrink = 0.1
+        static let siteShrinks = 5
         /// The opening's wide camera: distance (share of `s`), yaw and pitch (radians).
         static let wideDistance = 1.5
         static let wideYaw = -0.5
@@ -119,7 +131,25 @@ extension MapOperationMetric {
         /// (share of `s`), pitch likewise; the yaw that keeps the most land
         /// under the camera of `yawCandidates`, sampled `yawGroundReach` of the
         /// way to the camera, with up to `yawRandom` of noise and a bonus for
-        /// looking from within `yawFront` radians of the south.
+        /// looking from within `yawFront` radians of the south, and a point
+        /// for each spot in front of the pad, toward the camera, where the
+        /// task's text can lie: `textDistances` radii out and `yawRoom.across`
+        /// radii to either side, on the land within `yawRoom.rise` radii of
+        /// the pad's level (a camera across the land, not toward a cliff, so
+        /// the text has room; it can still shrink where pillars or the frame
+        /// leave no clean spot). A yaw whose earlier sites (pads and buildings)
+        /// cover more of the middle of the lower half of the view
+        /// (`yawForegroundWidth` of `textViewRadius` either side of the
+        /// centre: between the target and the viewer) than `yawForeground` of
+        /// the subject's own on screen, or more of the whole lower half (past
+        /// the frame's edges too, so a site cut by them counts whole; one
+        /// wholly out of view not at all) than
+        /// `yawForegroundWhole` of it (a site at a lower corner may show
+        /// beside the subject, but never outweigh it), arriving or settled,
+        /// costs `yawSiteWeight` times the worse share against its limit,
+        /// more than any land or bonus can make up: a yaw that keeps them out
+        /// of the foreground always wins where one exists, and with none, the
+        /// one that shows the least of them.
         static let shotDistance = 0.44
         static let shotDistanceRandom = 0.1
         static let shotPitch = 0.58
@@ -128,6 +158,9 @@ extension MapOperationMetric {
         static let yawGroundReach = 0.7
         static let yawRandom = 0.8
         static let yawFront = 1.2
+        static let yawForeground = 0.5, yawForegroundWidth = 0.5, yawForegroundWhole = 0.75
+        static let yawRoom = (across: [-0.8, 0.0, 0.8], rise: 0.25)
+        static let yawSiteWeight = 100.0
 
         /// Facilities: the building unit (share of `s`), spread around the
         /// site centre (share of `s`), `facilityCount` plus up to
@@ -140,8 +173,10 @@ extension MapOperationMetric {
         static let facilityRandom = 3
         static let facilitySpacing = 4.8
         static let facilityTries = 90
-        /// A facility stands at least this many grid steps from the tile's edge (its parts never hang over it).
-        static let facilityDepth = 3
+        /// A facility stands at least this many grid steps from the tile's edge
+        /// (its parts never hang over it), times the site's scale (smaller
+        /// sites have smaller parts).
+        static let facilityDepth = 3.0
         static let facilityKinds = 6
         static let pipes = 2
         static let pipeReach = 9.0
@@ -350,7 +385,8 @@ extension MapOperationMetric.Briefing {
     /// surface under it (`timerBuildingLift` over a building whose site
     /// reaches within `timerBuildingReach` of the size of its footprint);
     /// the plane spans `timerTop` above the baseline to `timerFoot` under it. Spots are tried `timerAcross` x `timerAlong` of
-    /// `s` from the tile's centre; the ground is sampled on `timerGround`, the
+    /// `s` from the tile's centre (the last two columns, right and far left
+    /// of it, for a land whose middle its sites and their tags fill); the ground is sampled on `timerGround`, the
     /// views on `timerView`, the shadow on `timerShadowView` (its edge must
     /// clear the title too); dark digits when all but at most
     /// `timerDarkMisses` of them lie on the lit model at every moment it is
@@ -358,14 +394,28 @@ extension MapOperationMetric.Briefing {
     static let timerSize = 0.13, timerShrink = 0.85, timerTries = 3
     static let timerAdvance = 0.6, timerColon = 0.45, timerLift = 0.035, timerBuildingLift = 0.02, timerBuildingReach = 0.25
     static let timerTop = 0.95, timerFoot = 0.15
-    static let timerAcross = [0.15, 0.0, 0.3, -0.15, 0.45], timerAlong = [-0.2, -0.35, -0.05, -0.5, 0.1]
+    static let timerAcross = [0.15, 0.0, 0.3, -0.15, 0.45], timerAlong = [-0.2, -0.35, -0.05, -0.5, 0.1, 0.25, -0.65]
     static let timerGround = (across: 4, down: 2), timerView = (across: 12, down: 4), timerShadowView = (across: 12, down: 6), timerDarkMisses = 1
     /// A spot's score: per try, a point off the view, outside the disc's
-    /// `timerViewRadius` or below `timerViewBottom`, on the title, off the lit
+    /// `timerViewRadius` or below `timerViewBottom`, on the title, on a site's
+    /// tag or on its pad and buildings while its marks show, off the lit
     /// model (at any moment), a shadow point on the title where the tile does
-    /// not hide it; and once for digits partly on the model and partly off it
-    /// (more than every off-model point of a spot wholly over the floor).
-    static let timerScores = (tryStep: 5, unseen: 50, outside: 3, onTitle: 4, offTile: 1, shadowOnTitle: 12, mixed: 300, drop: 10)
+    /// not hide it or on a site (digits off the view, or digits or shadow on
+    /// the title, count more than on a site: the timer and the title must
+    /// always read; a shadow point on a site counts as much as a digit's
+    /// there, so a grey copy of the time never lies across a tag; light
+    /// digits cast none); and once
+    /// for digits partly on the model and partly off it (more than all the
+    /// points a spot can score on sites and off the model together, so such
+    /// a spot is taken only where no other exists). A smaller type
+    /// (`tryStep`) and each `timerDropStep` of hover past `timerDropLimit`
+    /// (`drop`) were raised with the points off the view and on the title,
+    /// so they still cost what they did against those (about one and a
+    /// quarter and two and a half points off the view) and about two and
+    /// three points on a site: the timer does not shrink or climb over a
+    /// building to move a point or two off a site.
+    static let timerScores = (tryStep: 50, unseen: 50, outside: 40, onTitle: 40, onTag: 30, onSite: 30, offTile: 1, shadowOnTitle: 40, shadowOnSite: 30,
+                              mixed: 10000, drop: 100)
     /// The shadow stays close to its digits: a plane hovering more than
     /// `timerDropLimit` of the size over the surface under it (on average)
     /// scores `timerScores.drop` per `timerDropStep` past it, and its shadow,
@@ -383,7 +433,7 @@ extension MapOperationMetric.Briefing {
     /// FOCUS TIME's label (share of the size): its type, inset and lift; its underline's top and height.
     static let timerLabel = (size: 0.17, inset: 0.03, lift: 0.84), timerUnderline = (top: 0.12, height: 0.03)
 
-    /// Task text: `textSize` of `s` (shrunk by `textShrink` over `textTries`),
+    /// Task text: `textSize` of `s` times the site's scale (shrunk by `textShrink` over `textTries`),
     /// two lines past `textWrap` sizes wide (each `textLineHeight` apart),
     /// never narrower than `textMinimum` sizes; its box runs `textTop` above
     /// the baseline to `textFoot` under the last one. Spots: `textDistances`
@@ -391,10 +441,27 @@ extension MapOperationMetric.Briefing {
     /// lying text `textLyingLift` world units over the pad; standing text
     /// never `textFront` toward the camera; aligned away from the site past
     /// `textAlign`. Inside `textViewRadius` of the centre, at most
-    /// `textLargest` demo px. A spot's box is sampled on `textSamples`
-    /// against the lit model: lying text must lie wholly on it, standing text
-    /// at most `textStraddle` of it on the other side of its edge.
-    static let textSamples = (across: 24, down: 4), textStraddle = 0.2
+    /// `textLargest` demo px. A spot's box is sampled against the model as
+    /// drawn on `textSamples` (columns across it; rows down from its top to its
+    /// last baseline, then on at that spacing to its foot). It counts as the
+    /// lit model where the nearest surface is land, or a wall that shows a
+    /// grey of at least `textLitGrey` (the top of a wall turned to the light):
+    /// lying text must lie wholly on it, standing text at most `textStraddle`
+    /// of it on the other side of its edge. Dark type (lying text, a frame's
+    /// dark number and micro codes) reads only over a grey of at least
+    /// `textLitGrey`, land or wall (on a shaded slope or a shaded wall face
+    /// it turns grey on grey, and standing text, which inverts what is
+    /// behind it, turns mid grey there): lying text's glyphs, from its top
+    /// to its last baseline, all over it; standing text's glyphs all over
+    /// it or all where light type reads. A clean spot's box leans at most
+    /// `textShear` (radians off square) on screen.
+    static let textSamples = (across: 36, down: 6), textStraddle = 0.2, textShear = 0.35
+    static let textLitGrey = 170.0
+    /// Light type (standing text inverted over the floor, a frame's light
+    /// number and micro codes) reads only over the floor or a grey of at
+    /// most this (a wall's near-black foot), as far from black as
+    /// `textLitGrey` is from white.
+    static let textDarkGrey = 85.0
     static let textSize = 0.03, textShrink = 0.84, textTries = 5, textWrap = 8.5, textMinimum = 2.4, textLineHeight = 1.05
     /// Japanese and Korean particles and auxiliaries a wrapped line never starts with.
     static let wrapParticles: Set<String> = ["を", "の", "に", "は", "が", "へ", "と", "で", "も", "や", "から", "まで", "より",
@@ -404,19 +471,41 @@ extension MapOperationMetric.Briefing {
     static let textDistances = [1.3, 1.7, 2.2, 2.8], textDirections = 8, textTwists = [0.0, -0.35, 0.35]
     static let textLyingLift = 0.2, textFront = 0.75, textAlign = 0.3
     static let textViewRadius = 340.0, textLargest = CGSize(width: 460, height: 240)
-    /// A spot's score: outside the view x2, overlap with the site and the earlier sites x0.05,
-    /// oversize, per smaller type, per distance; per sample of lying text off
-    /// the model and of standing text across its edge past `textStraddle`.
-    static let textScores = (outside: 2.0, overlap: 0.05, tryStep: 20.0, distance: 4.0, offModel: 200.0, straddle: 40.0)
+    /// A task text keeps this many demo px clear of a site's marks (its pad
+    /// and buildings, marker and tag: `siteMarks`).
+    static let textMarkGap = 12.0
+    /// A frame line through a text's box counts as overlap over a strip this
+    /// many demo px wide along it (about a glyph's height in small type).
+    static let textFrameStrip = 20.0
+    /// A spot's score: outside the view x2, overlap with the site, its frame's number and lines and the earlier sites' marks x0.05,
+    /// oversize, per square radian of lean past `textShear`, per smaller
+    /// type, per distance, once for a box whose middle lies nearer on screen
+    /// to an earlier site's pad outline than to its own (`stray`: it would
+    /// read as that site's label; as much as three steps smaller type); per
+    /// sample of lying text off the model (`offModel`); per sample (`straddle`)
+    /// of standing text across its edge past `textStraddle`, of its glyphs
+    /// on the other side of it, and of either kind's glyphs over mid grey
+    /// (lying text's over shaded land reads grey on grey, poorly, but not
+    /// gone as over the floor). A lean costs by its
+    /// square: a few degrees past `textShear` next to nothing, a tenth of a
+    /// radian five steps smaller type, 0.15 radians (steeply sheared text
+    /// squeezed between cliffs, which read worse than smaller text lying flat
+    /// on the land) eleven; and more than running about 50 px further out of
+    /// the view (Rim's long first task, cramped at its smallest size, leant
+    /// 0.53 radians to keep a little more of itself in view once its glyphs
+    /// could read over a cliff's near-black foot).
+    static let textScores = (outside: 2.0, overlap: 0.05, shear: 10000.0, tryStep: 20.0, distance: 4.0, stray: 60.0, offModel: 200.0, straddle: 40.0)
     /// The site's box on screen: `siteSamples` round it, `siteHeight` of its
-    /// tallest part (at least `siteMinimumHeight` of `s`), widened by
-    /// `siteMargins` (left, top, right, bottom) for its tag and frame number.
+    /// tallest part (at least `siteMinimumHeight` of `s` times the site's scale), widened by
+    /// `siteMargins` (left, top, right, bottom) for its tag and frame number
+    /// (and further where its marker and tag reach past that): the room the
+    /// frame's number may take, which FOCUS TIME keeps clear in its close shot.
     static let siteSamples = 16, siteHeight = 1.15, siteMinimumHeight = 0.05
     static let siteMargins = (left: 14.0, top: 34.0, right: 140.0, bottom: 12.0)
     /// Tag text longer than `shortLimit` characters is cut to `shortKeep` plus an ellipsis.
     static let shortLimit = 18, shortKeep = 17
 
-    /// The marks: the marker's height (share of `s`), its stick, glow and tip
+    /// The marks: the marker's height (share of `s` times the site's scale), its stick, glow and tip
     /// (demo px); the wireframe at `frameReach` of the radius and
     /// `siteHeight` of the tallest part; its number and micro codes; the
     /// numbered tag and its connector (demo px from the marker's top).
@@ -429,6 +518,9 @@ extension MapOperationMetric.Briefing {
     static let microRadiusScale = 10.0, microRadiusSuffix = "R", microMark = "RM"
     static let tag = (x: 8.0, y: -22.0, height: 16.0, box: 18.0, size: 9.0, number: 3.0, text: 22.0, baseline: 11.0, end: 4.0)
     static let tagConnector = (x: 8.0, y: -14.0, width: 0.8)
+    /// A tag that would cover another site or its tag on either side in the
+    /// overview stands a row higher (demo px), its connector that much longer.
+    static let tagRaise = 20.0
 
     /// The vignette's centre (share of the canvas), clear to `inner` and full
     /// at `outer` of the distance to the farthest corner; the scan line's
@@ -480,7 +572,9 @@ extension MapOperationDuration.Briefing {
 }
 
 extension MapOperationPalette.Briefing {
-    /// The marker dims to `markerDimmed` once the camera moves on; its stick
+    /// The marker and its tag dim to `markerDimmed` once the camera moves on
+    /// (the tag's plate stays as it is, so the dimmed words keep a solid
+    /// backing over the white model); its stick
     /// is the country's colour `markerTint` toward white at `markerAlpha`,
     /// its glow `markerGlowTint` at `markerGlowAlpha`.
     static let markerDimmed: CGFloat = 0.45, markerTint: CGFloat = 0.25, markerAlpha: CGFloat = 0.95
@@ -491,10 +585,10 @@ extension MapOperationPalette.Briefing {
     static let plateAlpha: CGFloat = 0.92, tagTint: CGFloat = 0.1
     /// Lying task text in charcoal at `lyingAlpha`; standing text inverts what is behind it.
     static let lyingAlpha: CGFloat = 0.94
-    /// FOCUS TIME: its shadow's alpha over the model and over the floor; the
-    /// label's colour over the model (the country's colour darkened by
-    /// `labelDark`) and over the floor (`labelLight` toward white).
-    static let timerShadow = (dark: 0.26 as CGFloat, light: 0.5 as CGFloat), labelDark: CGFloat = 0.38, labelLight: CGFloat = 0.25
+    /// FOCUS TIME: its shadow's alpha (dark digits over the model only; light
+    /// ones cast none); the label's colour over the model (the country's
+    /// colour darkened by `labelDark`) and over the floor (`labelLight` toward white).
+    static let timerShadow: CGFloat = 0.26, labelDark: CGFloat = 0.38, labelLight: CGFloat = 0.25
     /// The vignette's black and the scan line's white.
     static let vignette = HUDColor.black(0.72)
     static let scan = HUDColor.white(0.65)

@@ -80,27 +80,64 @@ final class MapOperationBriefingScene {
     /// its block size and blocks per row, in device px.
     struct RevealMask { let values: MTLBuffer; let count: Int; let columns: Int; let block: Int }
     /// The tile's bounds (terrain, walls down to the floor, buildings,
-    /// loops), which fit each frame's near and far planes.
+    /// loops) and the script's marks off it (`MapOperationBriefingScript.reach`:
+    /// FOCUS TIME can hover off the tile toward the camera), which fit each
+    /// frame's near and far planes.
     struct Box {
         var minimum: SIMD3<Float>, maximum: SIMD3<Float>
 
-        /// Near and far planes for a camera at `eye`: no point of the box
-        /// that shows on the canvas lies nearer than `near` along the view
-        /// (its distance times the cosine of the canvas's widest corner
-        /// angle), none farther than its farthest corner. Never nearer than
-        /// the demo's clip.
-        func depthRange(from eye: SIMD3<Float>) -> (near: Float, far: Float) {
-            let metric = MapOperationMetric.Briefing.self
-            let closest = simd_clamp(eye, minimum, maximum)
+        /// The box widened to take in `points`.
+        func including(_ points: [SIMD3<Double>]) -> Box {
+            points.reduce(self) { box, p in
+                let q = SIMD3<Float>(p)
+                return Box(minimum: simd_min(box.minimum, q), maximum: simd_max(box.maximum, q))
+            }
+        }
+
+        /// Near and far planes for `view`: the nearest and farthest depth
+        /// along the view of the part of the box that shows on the canvas
+        /// (the box's faces cut to the four planes through the eye and the
+        /// canvas's edges; the least and the most of a depth over that part
+        /// lie at the corners of the cut faces, or at the eye when it is
+        /// inside the box). A close shot's eye comes near the box's top, but
+        /// what lies under it is out of the view, so the near plane stays
+        /// with what shows. Never nearer than the demo's clip.
+        func depthRange(from view: MapOperationBriefingView) -> (near: Float, far: Float) {
+            let metric = MapOperationMetric.Briefing.self, eye = view.eye
+            let canvas = Float(MapOperationMetric.demoDisc), focal = Float(metric.focal)
+            let centre = SIMD2(Float(metric.centre.x), Float(metric.centre.y))
+            func ray(_ x: Float, _ y: Float) -> SIMD3<Float> { view.forward * focal + view.right * (x - centre.x) - view.up * (y - centre.y) }
+            let rays = [ray(0, 0), ray(canvas, 0), ray(canvas, canvas), ray(0, canvas)]
+            // Each edge's plane through the eye, its normal toward the canvas's middle.
+            let edges = (0..<4).map { k -> SIMD3<Float> in
+                let normal = simd_cross(rays[k], rays[(k + 1) % 4])
+                return simd_dot(normal, view.forward) < 0 ? -normal : normal
+            }
             let corners = (0..<8).map { index -> SIMD3<Float> in
                 SIMD3(index & 1 == 0 ? minimum.x : maximum.x, index & 2 == 0 ? minimum.y : maximum.y, index & 4 == 0 ? minimum.z : maximum.z)
             }
-            let far = corners.map { simd_distance($0, eye) }.max() ?? 0
-            let centre = metric.centre, canvas = MapOperationMetric.demoDisc, focal = metric.focal
-            let corner = hypot(max(centre.x, canvas - centre.x), max(centre.y, canvas - centre.y))
-            let cosine = Float(focal / hypot(focal, corner))
-            let near = max(simd_distance(closest, eye) * cosine, metric.minimumNear)
-            return (near, max(far, near + metric.minimumNear))
+            // The box's six faces, each a loop of its corners' indices.
+            let faces = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]]
+            var nearest = Float.greatestFiniteMagnitude, farthest = -Float.greatestFiniteMagnitude
+            for face in faces {
+                var polygon = face.map { corners[$0] }
+                for normal in edges where !polygon.isEmpty {
+                    var kept: [SIMD3<Float>] = []
+                    for (k, p) in polygon.enumerated() {
+                        let q = polygon[(k + 1) % polygon.count], sp = simd_dot(normal, p - eye), sq = simd_dot(normal, q - eye)
+                        if sp >= 0 { kept.append(p) }
+                        if (sp >= 0) != (sq >= 0) { kept.append(p + (q - p) * (sp / (sp - sq))) }
+                    }
+                    polygon = kept
+                }
+                for p in polygon {
+                    let depth = simd_dot(p - eye, view.forward)
+                    nearest = min(nearest, depth); farthest = max(farthest, depth)
+                }
+            }
+            let inside = all(eye .>= minimum) && all(eye .<= maximum)
+            let near = inside || farthest < nearest ? metric.minimumNear : max(nearest, metric.minimumNear)
+            return (near, max(farthest, near + metric.minimumNear))
         }
     }
 
