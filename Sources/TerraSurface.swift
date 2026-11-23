@@ -19,7 +19,8 @@ import QuartzCore
 /// is painted there on demand and kept only for the hovered and home sectors.
 /// The clouds are one image built there when the held sectors change (the
 /// first with the data, on the loader queue), and their dissolve is played
-/// by Core Animation from mask frames built with it.
+/// by Core Animation from mask frames built with it. The map edge
+/// (`TerraEdge`) is one picture painted there once, when the data lands.
 /// Labels are scaled by the GPU while the camera moves and drawn again, sharp,
 /// once it settles (a fly-to's landing too); only those on the disc are drawn
 /// at their on-screen size. The surface's layer sets its own text scales
@@ -174,6 +175,13 @@ final class TerraSurface {
     private let mist = HUDLayer.plain("terra.mist")
     private let decoration = HUDLayer.plain("terra.decoration")
     private let slab = HUDLayer.plain("terra.slab")
+    /// The map edge (`TerraEdge`, the demo's `#rim`): its picture, painted
+    /// once on the paint worker and kept until the surface goes, in a layer
+    /// whose border is the plain floor beyond it, out to the widest view.
+    private let edge = HUDLayer.plain("terra.edge")
+    private let edgePicture = HUDLayer.plain("terra.edge.picture")
+    private var edgeImage: TerraWorldImage?
+    private var edgeRequested = false
     /// The open country's limits for the camera.
     private var countryLimit: TerraProjection.CountryLimit?
     private let countryCache = TerraCountryCache()
@@ -343,6 +351,10 @@ final class TerraSurface {
             for item in worldLayers { item.anchorPoint = .zero; item.position = .zero }
             relief.anchorPoint = .zero; relief.contentsGravity = .resize
             relief.minificationFilter = .trilinear; relief.magnificationFilter = .linear
+            edgePicture.anchorPoint = .zero; edgePicture.contentsGravity = .resize
+            edgePicture.minificationFilter = .trilinear; edgePicture.magnificationFilter = .linear
+            edge.anchorPoint = .zero; edge.borderColor = MapOperationPalette.edgeFloor; edge.isHidden = true
+            edge.addSublayer(edgePicture)
             for raster in [outlines, pickOutlines, mist, decoration, slab] {
                 raster.anchorPoint = .zero; raster.contentsGravity = .resize
                 raster.minificationFilter = .linear; raster.magnificationFilter = .linear
@@ -351,9 +363,9 @@ final class TerraSurface {
             scan.isHidden = true
             // The demo's order: relief, held sectors, clouds, the country
             // view's mist and decoration, then the pick outlines and blocks,
-            // the slab and the scan line; the ground's names stand over them
-            // in their own host, above the header veil.
-            [relief, outlines, fog.layer, mist, decoration, pickOutlines, slab, route.layer, scan].forEach(world.addSublayer)
+            // the slab, the route, the map edge and the scan line; the
+            // ground's names stand over them in their own host, above the header veil.
+            [relief, outlines, fog.layer, mist, decoration, pickOutlines, slab, route.layer, edge, scan].forEach(world.addSublayer)
             ground.addSublayer(world)
             placesGround.addSublayer(places)
             for (plane, tilted, name) in [(labelPlane, labelTilt, "terra.labelPlane"), (pinPlane, pinTilt, "terra.pinPlane")] {
@@ -431,7 +443,10 @@ final class TerraSurface {
         endHeldIntro()
         if imagesReleased {
             imagesReleased = false
-            HUDMotion.perform { relief.contents = reliefImage; fog.restoreContents(); forEachText { $0.setNeedsDisplay() }; renderLabels() }
+            HUDMotion.perform {
+                relief.contents = reliefImage; edgePicture.contents = edgeImage?.image; fog.restoreContents()
+                forEachText { $0.setNeedsDisplay() }; renderLabels()
+            }
         }
         requestData()
     }
@@ -499,9 +514,9 @@ final class TerraSurface {
     }
 
     /// The map is hidden behind the other one (the TERRA / EARTH wipe ended):
-    /// the layers let go of the relief, the clouds, the outline raster, the
+    /// the layers let go of the relief, the map edge, the clouds, the outline raster, the
     /// raised blocks, the text's glyph buffers, the pins' plates, the labels'
-    /// emblem pictures and the country view's art. The relief and the clouds
+    /// emblem pictures and the country view's art. The relief, the edge and the clouds
     /// come back from the images the surface keeps (the loader's cache holds
     /// the relief until the HUD closes), the text is drawn again when the map
     /// is shown, and the rest is painted again on the paint worker when it is
@@ -514,7 +529,7 @@ final class TerraSurface {
         fog.releaseContents()
         releaseCountryArt(keepingShown: false)
         HUDMotion.perform {
-            relief.contents = nil; outlines.contents = nil; pickOutlines.contents = nil
+            relief.contents = nil; edgePicture.contents = nil; outlines.contents = nil; pickOutlines.contents = nil
             blocks.values.forEach { $0.layer.removeFromSuperlayer() }
             forEachText { $0.contents = nil }
         }
@@ -604,7 +619,7 @@ final class TerraSurface {
         reliefImage = image
         fogPlaceholder = !modelSeen || field.held != model.held
         // The names are built for the camera the map opens at.
-        camera = TerraProjection.constrained(camera, bounds: data.bounds, country: countryLimit)
+        camera = TerraProjection.constrained(camera, edge: data.edge, country: countryLimit)
         HUDMotion.perform {
             world.bounds = CGRect(origin: .zero, size: data.map.worldSize)
             relief.frame = world.bounds
@@ -620,7 +635,33 @@ final class TerraSurface {
         if modelSeen { updateFog(data) }
         onData?(data)
         painter.invalidate()
+        requestEdge(data.edge)
         playIntroBuild()
+    }
+
+    /// The map edge's picture, painted once on the paint worker; it lands on
+    /// a run-loop turn of its own (a commit prepares a new image on the main
+    /// thread). Behind the other map it waits for the next show.
+    private func requestEdge(_ edgeData: TerraEdge) {
+        guard !edgeRequested else { return }
+        edgeRequested = true
+        painter.queue.async { [weak self] in
+            let painted = autoreleasepool { edgeData.paint() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let painted else { return }
+                self.edgeImage = painted
+                // The border reaches from just inside the picture's plain floor out to the widest view.
+                let q = MapOperationMetric.Edge.square
+                let beyond = max(0, TerraProjection.widestReach - CGFloat(MapOperationMetric.Edge.pictureSquares) * q)
+                HUDMotion.perform {
+                    self.edge.frame = painted.rect.insetBy(dx: -beyond, dy: -beyond)
+                    self.edge.borderWidth = beyond + MapOperationMetric.Edge.borderOverlap * q
+                    self.edgePicture.frame = CGRect(origin: CGPoint(x: beyond, y: beyond), size: painted.rect.size)
+                    self.edgePicture.contents = self.imagesReleased ? nil : painted.image
+                    self.edge.isHidden = false
+                }
+            }
+        }
     }
 
     // MARK: Model
@@ -678,7 +719,7 @@ final class TerraSurface {
     func setCamera(_ next: TerraCamera, animated: Bool = false, duration: TimeInterval = MapOperationDuration.flyTo) {
         let flies = animated && !env.reducesMotion
         if !flies { settleFlight() }
-        let constrained = data.map { TerraProjection.constrained(next, bounds: $0.bounds, country: countryLimit) } ?? next
+        let constrained = data.map { TerraProjection.constrained(next, edge: $0.edge, country: countryLimit) } ?? next
         guard constrained != camera else { return }
         camera = constrained
         applyCamera(animated: flies, interacting: false, duration: duration)
@@ -733,6 +774,11 @@ final class TerraSurface {
         current.moved = true; drag = current
         guard let moved = TerraProjection.camera(keeping: current.world, at: point, zoom: current.camera.zoom, flat: current.camera.isFlat) else { return }
         move(to: moved)
+        // On the wider map the press then holds the point under the pointer
+        // where the camera stopped, so a move along the cut slides only as
+        // far as the pointer went and a move back takes the map back at once
+        // (D118; the country view keeps the demo's hold from the press).
+        if model.country == nil, let held = TerraProjection.world(at: point, camera: camera) { drag?.world = held }
     }
 
     /// Ends a press: a click on the map (its start point), a click on a pin
@@ -785,7 +831,7 @@ final class TerraSurface {
     }
 
     private func move(to next: TerraCamera) {
-        let constrained = data.map { TerraProjection.constrained(next, bounds: $0.bounds, country: countryLimit) } ?? next
+        let constrained = data.map { TerraProjection.constrained(next, edge: $0.edge, country: countryLimit, from: camera) } ?? next
         guard constrained != camera else { return }
         camera = constrained
         applyCamera(animated: false, interacting: true)
@@ -829,7 +875,7 @@ final class TerraSurface {
         if current.tilt.from == current.tilt.to, let shown = world.presentation()?.affineTransform() {
             var read = TerraProjection.camera(showing: shown)
             read.isFlat = camera.isFlat
-            camera = data.map { TerraProjection.constrained(read, bounds: $0.bounds, country: countryLimit) } ?? read
+            camera = data.map { TerraProjection.constrained(read, edge: $0.edge, country: countryLimit) } ?? read
         }
         HUDMotion.perform {
             for item in worldLayers + planes + tiltedLayers + allMarks { item.removeAnimation(forKey: Self.flyKey) }
@@ -1404,8 +1450,8 @@ final class TerraSurface {
     /// The open country changed (`setModel`): entering, the camera flies in
     /// and untilts over `countryFly`; the outlines, the ground's names and
     /// the labels fade out while the mist, the decoration and the light well
-    /// fade in, and the country's art is installed (from the cache, or once
-    /// painted). Leaving, the camera flies out to the sector's centre at
+    /// fade in and the map edge fades out with them (`countryFade`), and the
+    /// country's art is installed (from the cache, or once painted). Leaving, the camera flies out to the sector's centre at
     /// `CountryView.leaveZoom`, tilted, and the rest fades back. Only an
     /// active surface animates; otherwise (and under Reduce Motion) all of
     /// it lands at once. The fog stays.
@@ -1469,6 +1515,8 @@ final class TerraSurface {
         for item in [mist, decoration] {
             HUDMotion.animate(item, "opacity", to: Float(shown ? 1 : 0), duration: fade, env: env, key: Self.countryKey)
         }
+        // The map edge fades out under the mist, as the demo's `body.country #rim`.
+        HUDMotion.animate(edge, "opacity", to: Float(shown ? 0 : 1), duration: fade, env: env, key: Self.countryKey)
         if let well {
             HUDMotion.animate(layer, "backgroundColor", to: shown ? MapOperationPalette.countryWell : well, duration: fade, env: env, key: Self.countryKey)
         }
@@ -2394,11 +2442,11 @@ final class TerraSurface {
         return count(layer)
     }
 
-    /// Bytes of the images the surface shows: the relief, the outline
+    /// Bytes of the images the surface shows: the relief, the map edge, the outline
     /// rasters, the blocks and the clouds (with a dissolve's pictures and masks).
     var retainedImageBytes: Int {
         let bytes = TerraWorldImage.bytes(of:)
-        return bytes(relief.contents) + bytes(outlines.contents) + bytes(pickOutlines.contents)
+        return bytes(relief.contents) + bytes(edgePicture.contents) + bytes(outlines.contents) + bytes(pickOutlines.contents)
             + blocks.values.reduce(0) { $0 + bytes($1.layer.contents) } + fog.retainedImageBytes
             + bytes(slab.contents) + bytes(decoration.contents) + bytes(mist.contents)
             + dots.values.reduce(0) { $0 + bytes($1.plate.contents) } + tags.values.reduce(0) { $0 + $1.pictureBytes }
@@ -2456,6 +2504,8 @@ final class TerraSurface {
     var worldLayerForVerification: CALayer { world }
     var fogForVerification: TerraFogLayer { fog }
     var reliefLayerForVerification: CALayer { relief }
+    /// The map edge's layer (its border the plain floor) and its picture's layer.
+    var edgeLayersForVerification: (edge: CALayer, picture: CALayer) { (edge, edgePicture) }
     var countryLayersForVerification: (outlines: CALayer, places: CALayer, labels: CALayer, mist: CALayer, decoration: CALayer, slab: CALayer) {
         (outlines, places, labelHost, mist, decoration, slab)
     }

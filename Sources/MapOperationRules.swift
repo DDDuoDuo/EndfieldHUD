@@ -151,8 +151,6 @@ extension MapOperationMetric {
         /// of its tilted half-height, over the map.
         static let panFit = CGSize(width: 0.8, height: 0.72)
         static let minimumTiltCosine: CGFloat = 0.6
-        /// World units of the floor that may show beyond the land and Aegir.
-        static let edgeMargin: CGFloat = 54
         /// A sector is framed to this size (demo px) after a start or unlock,
         /// and on a held sector's open, within `sectorZoom`.
         static let sectorFit = CGSize(width: 380, height: 300)
@@ -163,6 +161,76 @@ extension MapOperationMetric {
         static let flightScaleSteps = 6
         /// A tilt share this close to another is the same tilt (read back from a transform).
         static let tiltTolerance: CGFloat = 0.001
+    }
+
+    /// The map edge (the demo's `buildRim`, DESIGN §5 "Map edge"): beyond the
+    /// surveyed world the floor is a grid of `square` world units, and the map
+    /// is cut along it in steps. Grid squares count from `gridPadding` squares
+    /// before the world's corner; a square stays open (on the map) when its
+    /// centre lies within `reach` squares of a cell (`reachBase` plus up to
+    /// `reachNoise` of value noise sampled every `noiseScale` squares), or of
+    /// Aegir's oval grown by `seaReach`, so the open sea between the coast
+    /// and Aegir stays on the map; holes inside are filled.
+    enum Edge {
+        static let square: CGFloat = 34
+        static let gridPadding = 9
+        static let reachBase = 1.1
+        static let reachNoise = 1.5
+        static let noiseScale = 3.2
+        static let seaReach: CGFloat = 135
+        /// Squares searched around each cell (more around Aegir, by its radius).
+        static let searchSquares = 4
+        /// Open squares one square in from the cut turn black below
+        /// `firstBlack` of their random draw and grey below `firstGrey`; two
+        /// in, below `secondBlack` and `secondGrey`. Outside squares touching
+        /// the open map turn grey below `outsideGrey`. Each draw is the demo's
+        /// hash of the square's index and its seed.
+        static let firstBlack = 0.34, firstGrey = 0.44
+        static let secondBlack = 0.07, secondGrey = 0.11
+        static let outsideGrey = 0.2
+        static let stepSeed: Int32 = 911, outsideSeed: Int32 = 377
+        /// A grey square shows the floor at this share over the map.
+        static let greyFloor: CGFloat = 0.6
+        /// Grid lines (world units wide): on a black square at `blackLine`,
+        /// on a grey one at `greyLine`, and beyond the cut from `outsideLine`
+        /// fading out over `fadeSquares` squares (eased by `fadePower`); a
+        /// line takes the brighter of its two squares, in `lineSteps` steps of
+        /// alpha, and none below `lineFloor`.
+        static let lineWidth: CGFloat = 1.3
+        static let blackLine = 0.3, greyLine = 0.24, outsideLine = 0.3
+        static let fadeSquares = 6.5, fadePower = 1.4
+        static let lineSteps = 30
+        static let lineFloor = 0.01
+        /// The picture covers the open map's box and this many squares
+        /// around it (the demo's, just past the grid's fade). Beyond it the
+        /// floor is a plain border out to the widest view
+        /// (`TerraProjection.widestReach`), reaching `borderOverlap` squares
+        /// in over the picture's plain floor, so no seam shows between them.
+        static let pictureSquares = 7
+        static let borderOverlap: CGFloat = 0.5
+        /// Px per world unit of the picture (the demo's 0.75), at most
+        /// `WorldMapRasterPainter.maximumPixelDimension` on its longer side.
+        static let density: CGFloat = 0.75
+        /// The room asked for stays this far (one square) under the reach
+        /// of each place the camera must get to (`TerraEdge.places`), so no
+        /// place is right at the limit and the way to it is never a knife
+        /// edge a drag cannot follow.
+        static let placeSlack: CGFloat = square
+        /// The camera's climb on the cut (`TerraEdge.roomyCentre`): at most
+        /// `climbSteps` Newton steps up the reach's slope (zooming out, no
+        /// farther in all than the view widened), each at most `climbReach`
+        /// squares long and halved up to `climbHalvings` times until it gains
+        /// reach, aiming `roomOvershoot` world units past the room needed; no
+        /// slope flatter than `flatSlope` is climbed or slid along.
+        static let climbSteps = 24, climbReach: CGFloat = 1, climbHalvings = 6
+        static let roomOvershoot: CGFloat = 0.5
+        static let flatSlope: CGFloat = 0.01
+        /// A gesture's slide along the cut: it tests the move in steps of
+        /// `slideStep` squares, finds the cut in `slideBisections` halvings,
+        /// and turns along it at most `slideTurns` times; a move left shorter
+        /// than `slideMinimum` world units ends the slide.
+        static let slideStep: CGFloat = 0.25, slideBisections = 8, slideTurns = 3
+        static let slideMinimum: CGFloat = 0.5
     }
 
     /// Nation, city and geography labels (demo px at their zoom-1 size).
@@ -1044,8 +1112,9 @@ enum MapOperationDuration {
     /// The clouds break apart over a newly held sector, or grow back for a new cycle.
     static let fogDissolve: TimeInterval = 2
     /// The country view: the camera flies in (and untilts) over `countryFly`;
-    /// the mist, the decoration and the light well fade over `countryFade`;
-    /// the outlines, the ground's names and the labels over `countryOutlineFade`.
+    /// the mist, the decoration and the light well fade in, and the map edge
+    /// out, over `countryFade` (and back on the way out); the outlines, the
+    /// ground's names and the labels over `countryOutlineFade`.
     static let countryFly: TimeInterval = 1
     static let countryFade: TimeInterval = 0.7
     static let countryOutlineFade: TimeInterval = 0.5
@@ -1136,6 +1205,14 @@ enum MapOperationPalette {
 
     /// The light well beyond the country view's mist (the demo's `--map-well-light`).
     static let countryWell = HUDColor.rgb(0xDFE1E3)
+
+    /// The map edge's floor: the demo's near-black `--map-well`, solid, so a
+    /// black step hides the relief and reads darker than its deepest sea (the
+    /// HUD's own well, `WorldMapCanvas.well`, is a lighter grey than that sea);
+    /// and its grid lines (the demo's rgba(225, 230, 235)), whose alpha comes
+    /// from `MapOperationMetric.Edge`.
+    static let edgeFloor = HUDColor.rgb(0x070808)
+    static let edgeGrid = HUDColor.rgb(0xE1E6EB)
 
     /// The mist's fixed greys, as `Cloud` (the demo's `mistPx`).
     enum Mist {

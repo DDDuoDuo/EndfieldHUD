@@ -125,6 +125,15 @@ enum TerraProjection {
         return corners.compactMap { world(at: $0, camera: camera) }.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
     }
 
+    /// How far from its centre (world units) the widest camera shows: the
+    /// disc's square at the lowest zoom, through the tilt. The centre stays
+    /// in the camera's limit (`constrained`), so every view the wider map
+    /// allows lies within that box grown by this.
+    static let widestReach: CGFloat = {
+        let shown = visibleWorld(TerraCamera(center: .zero, zoom: Metric.zoomRange.lowerBound))
+        return max(-shown.minX, shown.maxX, -shown.minY, shown.maxY)
+    }()
+
     /// The open country's limits: its enlarged box, the zoom it may reach
     /// (its landing, when that is closer than `Camera.zoomRange` allows), and
     /// the floor the flat disc must stay on (the fog grid, which the mist covers).
@@ -148,13 +157,31 @@ enum TerraProjection {
         return min(upper, max(Metric.zoomRange.lowerBound, spanning))...upper
     }
 
-    /// Zoom within range; the centre keeps the disc over the map, so only a
-    /// thin band of floor beyond `bounds` (the land and Aegir with the edge
-    /// margin) can come into view (the demo's `clampCam`). In the country
-    /// view the mist hides the edge: the centre stays within the enlarged
+    /// The share of the disc the camera keeps over the map, in world units
+    /// at `zoom`: `Camera.panFit` of the disc's half-width, and of its
+    /// half-height through the tilt.
+    static func panMargins(zoom: CGFloat) -> CGSize {
+        let halfWidth = MapOperationMetric.demoDisc / 2 / zoom
+        let halfHeight = halfWidth / max(Metric.minimumTiltCosine, cos(tilt))
+        return CGSize(width: halfWidth * Metric.panFit.width, height: halfHeight * Metric.panFit.height)
+    }
+
+    /// `panMargins`' height over its width (the same at every zoom): the
+    /// map edge measures its room with y divided by this (`TerraEdge.reach`).
+    static var panAspect: CGFloat { let margins = panMargins(zoom: 1); return margins.height / margins.width }
+
+    /// Zoom within range. On the wider map the centre first stays within the
+    /// open map's box less the pan margins (the demo's `clampCam` on its
+    /// `RIM.b`), then on the open map itself: a gesture passes the camera it
+    /// moves from (`previous`), and the centre slides along the cut where the
+    /// pan margins would leave the open map (`TerraEdge.roomyCentre`, D118),
+    /// so only a band of floor beyond the cut can come into view, never so
+    /// wide that a sector's frame is out of reach; a target on the open map
+    /// without one (a fly-to) is kept. In the country view
+    /// the mist hides the edge: the centre stays within the enlarged
     /// sector's box and `CountryView.panMargin`, and the flat disc on the
     /// country's floor, so the mist's edge never comes into view (the floor wins).
-    static func constrained(_ camera: TerraCamera, bounds: CGRect, country: CountryLimit? = nil) -> TerraCamera {
+    static func constrained(_ camera: TerraCamera, edge: TerraEdge, country: CountryLimit? = nil, from previous: TerraCamera? = nil) -> TerraCamera {
         var next = camera
         guard next.center.x.isFinite, next.center.y.isFinite, next.zoom.isFinite else { return .overview }
         let range = zoomRange(country: country)
@@ -171,12 +198,19 @@ enum TerraProjection {
             next.center.y = clamp(next.center.y, box.minY, box.maxY, floor: floor.minY, floor.maxY)
             return next
         }
+        let bounds = edge.openBounds
         guard !bounds.isNull, !bounds.isEmpty else { return next }
-        let halfWidth = MapOperationMetric.demoDisc / 2 / next.zoom
-        let halfHeight = halfWidth / max(Metric.minimumTiltCosine, cos(tilt))
-        let mx = min(bounds.width / 2, halfWidth * Metric.panFit.width), my = min(bounds.height / 2, halfHeight * Metric.panFit.height)
-        next.center.x = min(bounds.maxX - mx, max(bounds.minX + mx, next.center.x))
-        next.center.y = min(bounds.maxY - my, max(bounds.minY + my, next.center.y))
+        func margins(_ zoom: CGFloat) -> CGSize {
+            let margins = panMargins(zoom: zoom)
+            return CGSize(width: min(bounds.width / 2, margins.width), height: min(bounds.height / 2, margins.height))
+        }
+        func room(_ margins: CGSize) -> CGFloat { min(margins.width, margins.height / panAspect) }
+        let shown = margins(next.zoom), wanted = room(shown)
+        let allowed = CGRect(x: bounds.minX + shown.width, y: bounds.minY + shown.height,
+                             width: max(0, bounds.width - 2 * shown.width), height: max(0, bounds.height - 2 * shown.height))
+        // Zooming out, the room wanted grows by as much as the view widens.
+        let widened = previous.map { max(0, wanted - room(margins($0.zoom))) } ?? 0
+        next.center = edge.roomyCentre(for: next.center, from: previous?.center, room: wanted, widened: widened, within: allowed)
         return next
     }
 
@@ -493,8 +527,10 @@ final class TerraSurfaceData {
     let fog: TerraFogNoise
     /// The sectors' and cities' emblems.
     let emblems: TerraEmblems
-    /// The land and Aegir with the edge margin: the camera's limit.
-    let bounds: CGRect
+    /// The map edge: the stepped cut along the floor's grid (`TerraEdge`).
+    let edge: TerraEdge
+    /// The open map's box (`TerraEdge.openBounds`): the camera's limit.
+    var bounds: CGRect { edge.openBounds }
     /// The initial-letter tables a new assignment's code is made from (its form's live code).
     let codes: MapOperationCodeTable
 
@@ -505,11 +541,7 @@ final class TerraSurfaceData {
         self.codes = codes
         sectors = TerraSectorGeometry.build(map)
         hover = TerraHoverGrid(map: map)
-        var land = map.cells.reduce(CGRect.null) { $0.union(CGRect(origin: $1.position, size: .zero)) }
-        for geometry in sectors { land = land.union(geometry.bounds) }
-        bounds = land.insetBy(dx: -MapOperationMetric.Camera.edgeMargin, dy: -MapOperationMetric.Camera.edgeMargin)
-            .intersection(CGRect(origin: .zero, size: map.worldSize).insetBy(dx: -MapOperationMetric.Camera.edgeMargin,
-                                                                             dy: -MapOperationMetric.Camera.edgeMargin))
+        edge = TerraEdge(map: map)
     }
 
     /// Reads and builds everything; call off the main thread.
