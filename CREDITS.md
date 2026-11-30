@@ -14,7 +14,7 @@ EndfieldHUD's Swift app and desktop renderer are independently implemented. No s
 
 *Arknights*, *Arknights: Endfield*, character portraits, faction logos, branding and extracted game resources belong to HYPERGRYPH and their respective owners. This project is not affiliated with or endorsed by them.
 
-The app includes selected Watch scene resources and translated shader programs, UI icons, the Endfield cursor, Photo Mode stickers and filters, the Terra nation emblems, and the original *OrbiPom! MERGE!* rules and artwork. Game audio is not bundled. These materials are excluded from EndfieldHUD's MIT license.
+The app includes selected Watch scene resources and translated shader programs, UI icons, the Endfield cursor, Photo Mode stickers and filters, the Terra nation emblems, and the original *OrbiPom! MERGE!* rules and artwork. Game audio is not bundled. These materials are excluded from EndfieldHUD's license.
 
 Asset sources and checksums are recorded in the resource manifests:
 
@@ -26,6 +26,12 @@ Asset sources and checksums are recorded in the resource manifests:
 - [Center logo presets](Resources/AppIconSources/CenterLogos/SOURCE.json). The Windows build ships byte-identical copies in `windows/resources/center-logos`.
 
 User-supplied portraits, logos and reference recordings retain their owners' rights. The wiki's page-content license does not relicense the game artwork.
+
+## Open Endfield Map
+
+The OEM module shows data from [Open Endfield Map](https://opendfieldmap.org/) by the Terra-Online team ([Atlos](https://github.com/Terra-Online/Atlos), AGPL-3.0): map and satellite images, points, point types, place names, marker icons and OEM's marker look, read from OEM's SDK data channel at `data.opendfieldmap.org`. On 2026-11-30 the OEM team gave DDDuoDuo permission to use the data channel, to keep its images, icons and point data on users' disks, and to use OEM's name and marker look
+
+The map images and icons are game imagery that belongs to HYPERGRYPH and are excluded from EndfieldHUD's license
 
 ## Libraries and services
 

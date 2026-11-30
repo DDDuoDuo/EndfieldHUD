@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/tag/v1.3.1"><img src="docs/media/readme/panels/button-release.png" alt="最新版本 v1.3.1" height="36"></a>
-  <a href="LICENSE"><img src="docs/media/readme/panels/button-license.png" alt="授權：MIT" height="36"></a>
+  <a href="LICENSE"><img src="docs/media/readme/panels/button-license.png" alt="授權：AGPL-3.0" height="36"></a>
   <a href="#installation"><img src="docs/media/readme/panels/button-platform.png" alt="平台：macOS / Windows" height="36"></a>
   <a href="https://docs.google.com/forms/d/e/1FAIpQLSeDwB4CzTp5kdT5ArjwIcQlvRS9UlVkQnMpGF3OHbYJ1_uBCg/viewform?usp=sharing"><img src="docs/media/readme/panels/button-feedback.zh-tw.png" alt="回報問題或提出建議" height="36"></a>
   <a href="https://space.bilibili.com/223936961"><img src="docs/media/readme/panels/button-bilibili.png" alt="DDDuoDuo 的嗶哩嗶哩主頁" height="36"></a>
@@ -236,7 +236,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-license.zh-tw.png" alt="授權" width="112"></td>
-<td>原創程式碼採用 <a href="LICENSE">MIT 授權</a>，第三方素材和函式庫保留各自的授權條款。<a href="CREDITS.md">完整致謝</a></td>
+<td>原創程式碼採用 <a href="LICENSE">GNU AGPL-3.0 授權</a>，加入 OEM 模組之前發布的版本仍適用 MIT 授權。第三方素材和函式庫保留各自的授權條款。<a href="CREDITS.md">完整致謝</a></td>
 </tr>
 </table>
 

@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/tag/v1.3.1"><img src="docs/media/readme/panels/button-release.png" alt="Latest release v1.3.1" height="36"></a>
-  <a href="LICENSE"><img src="docs/media/readme/panels/button-license.png" alt="License: MIT" height="36"></a>
+  <a href="LICENSE"><img src="docs/media/readme/panels/button-license.png" alt="License: AGPL-3.0" height="36"></a>
   <a href="#installation"><img src="docs/media/readme/panels/button-platform.png" alt="Platform: macOS / Windows" height="36"></a>
   <a href="https://docs.google.com/forms/d/e/1FAIpQLSeDwB4CzTp5kdT5ArjwIcQlvRS9UlVkQnMpGF3OHbYJ1_uBCg/viewform?usp=sharing"><img src="docs/media/readme/panels/button-feedback.png" alt="Report bugs or give suggestions" height="36"></a>
   <a href="https://space.bilibili.com/223936961"><img src="docs/media/readme/panels/button-bilibili.png" alt="DDDuoDuo on Bilibili" height="36"></a>
@@ -236,7 +236,7 @@ Allow permissions when you use the features that need them:
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-license.png" alt="License" width="112"></td>
-<td>Original code is <a href="LICENSE">MIT licensed</a>; third-party assets and libraries keep their own terms. <a href="CREDITS.md">Full credits</a></td>
+<td>Original code is licensed under the <a href="LICENSE">GNU AGPL-3.0</a>; versions released before the OEM module keep their MIT license. Third-party assets and libraries keep their own terms. <a href="CREDITS.md">Full credits</a></td>
 </tr>
 </table>
 

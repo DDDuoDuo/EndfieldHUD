@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/tag/v1.3.1"><img src="docs/media/readme/panels/button-release.png" alt="最新リリース v1.3.1" height="36"></a>
-  <a href="LICENSE"><img src="docs/media/readme/panels/button-license.png" alt="ライセンス：MIT" height="36"></a>
+  <a href="LICENSE"><img src="docs/media/readme/panels/button-license.png" alt="ライセンス：AGPL-3.0" height="36"></a>
   <a href="#installation"><img src="docs/media/readme/panels/button-platform.png" alt="プラットフォーム：macOS / Windows" height="36"></a>
   <a href="https://docs.google.com/forms/d/e/1FAIpQLSeDwB4CzTp5kdT5ArjwIcQlvRS9UlVkQnMpGF3OHbYJ1_uBCg/viewform?usp=sharing"><img src="docs/media/readme/panels/button-feedback.ja.png" alt="不具合の報告・ご意見" height="36"></a>
   <a href="https://space.bilibili.com/223936961"><img src="docs/media/readme/panels/button-bilibili.png" alt="Bilibili の DDDuoDuo" height="36"></a>
@@ -236,7 +236,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-license.ja.png" alt="ライセンス" width="112"></td>
-<td>オリジナルのコードは <a href="LICENSE">MIT ライセンス</a>で公開しています。第三者の素材やライブラリには、それぞれの利用条件が適用されます。<a href="CREDITS.md">クレジット一覧</a></td>
+<td>オリジナルのコードは <a href="LICENSE">GNU AGPL-3.0</a> で公開しています。OEM モジュールより前にリリースしたバージョンは引き続き MIT ライセンスです。第三者の素材やライブラリには、それぞれの利用条件が適用されます。<a href="CREDITS.md">クレジット一覧</a></td>
 </tr>
 </table>
 

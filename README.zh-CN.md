@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/tag/v1.3.1"><img src="docs/media/readme/panels/button-release.png" alt="最新版本 v1.3.1" height="36"></a>
-  <a href="LICENSE"><img src="docs/media/readme/panels/button-license.png" alt="许可证：MIT" height="36"></a>
+  <a href="LICENSE"><img src="docs/media/readme/panels/button-license.png" alt="许可证：AGPL-3.0" height="36"></a>
   <a href="#installation"><img src="docs/media/readme/panels/button-platform.png" alt="平台：macOS / Windows" height="36"></a>
   <a href="https://wj.qq.com/s2/28548057/ejeu/"><img src="docs/media/readme/panels/button-feedback.zh-cn.png" alt="反馈问题或提出建议" height="36"></a>
   <a href="https://space.bilibili.com/223936961"><img src="docs/media/readme/panels/button-bilibili.png" alt="DDDuoDuo 的哔哩哔哩主页" height="36"></a>
@@ -236,7 +236,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-license.zh-cn.png" alt="许可证" width="112"></td>
-<td>原创代码采用 <a href="LICENSE">MIT 许可证</a>，第三方素材和库保留各自的许可条款。<a href="CREDITS.md">完整鸣谢</a></td>
+<td>原创代码采用 <a href="LICENSE">GNU AGPL-3.0 许可证</a>，加入 OEM 模块之前发布的版本仍适用 MIT 许可证。第三方素材和库保留各自的许可条款。<a href="CREDITS.md">完整鸣谢</a></td>
 </tr>
 </table>
 

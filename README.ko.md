@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/tag/v1.3.1"><img src="docs/media/readme/panels/button-release.png" alt="최신 릴리스 v1.3.1" height="36"></a>
-  <a href="LICENSE"><img src="docs/media/readme/panels/button-license.png" alt="라이선스: MIT" height="36"></a>
+  <a href="LICENSE"><img src="docs/media/readme/panels/button-license.png" alt="라이선스: AGPL-3.0" height="36"></a>
   <a href="#installation"><img src="docs/media/readme/panels/button-platform.png" alt="플랫폼: macOS / Windows" height="36"></a>
   <a href="https://docs.google.com/forms/d/e/1FAIpQLSeDwB4CzTp5kdT5ArjwIcQlvRS9UlVkQnMpGF3OHbYJ1_uBCg/viewform?usp=sharing"><img src="docs/media/readme/panels/button-feedback.ko.png" alt="버그 제보 또는 제안" height="36"></a>
   <a href="https://space.bilibili.com/223936961"><img src="docs/media/readme/panels/button-bilibili.png" alt="Bilibili의 DDDuoDuo" height="36"></a>
@@ -236,7 +236,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-license.ko.png" alt="라이선스" width="112"></td>
-<td>직접 작성한 코드는 <a href="LICENSE">MIT 라이선스</a>를 따르며, 타사 에셋과 라이브러리에는 각각의 이용 조건이 적용돼요. <a href="CREDITS.md">전체 크레딧</a></td>
+<td>직접 작성한 코드는 <a href="LICENSE">GNU AGPL-3.0</a>을 따르고, OEM 모듈 이전에 출시된 버전은 계속 MIT 라이선스를 따라요. 또한 타사 에셋과 라이브러리에는 각각의 이용 조건이 적용돼요. <a href="CREDITS.md">전체 크레딧</a></td>
 </tr>
 </table>
 
