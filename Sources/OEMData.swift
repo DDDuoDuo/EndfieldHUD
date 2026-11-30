@@ -1004,16 +1004,93 @@ enum OEMLabels {
     }
 }
 
+// MARK: - Type names
+
+/// Type and category names from Atlos, built into the app
+/// (`Resources/OEM/OEMTypeNames.json`, written by the local refresh script
+/// from the Atlos commit the release was built from); OEM's data channel
+/// publishes none. The raw text is kept and shown through `OEMText.display`
+/// (D11). Columns are OEM locales (zh-HK holds Atlos's zh-TW text, as Atlos
+/// reads it); another locale reads its closest column (`OEMLocale.resolve`),
+/// else en-US.
+struct OEMTypeNames: Equatable {
+    let locales: [String]
+    private let ranks: [String: Int]
+    private let names: [String: [String]]
+    private let categories: [String: [String]]
+
+    /// The app's table, read wherever the loader runs (`HUDResources`), or
+    /// nil when it is missing or unreadable.
+    static func builtIn() -> OEMTypeNames? {
+        guard let url = HUDResources.url(for: OEMRules.Bundle.folder + "/" + OEMRules.Bundle.namesFile),
+              let data = try? WorldMapBinaryReader.data(at: url, bytes: 1...OEMRules.Network.jsonMaximumBytes) else { return nil }
+        return try? decode(data)
+    }
+
+    /// `{"locales": [...], "order": [keys], "names": {key: [text per locale]},
+    /// "categories": {sub: [text per locale]}}`; rows of another width are left out.
+    static func decode(_ data: Data) throws -> OEMTypeNames {
+        struct Raw: Decodable {
+            let locales: [String]
+            let order: [String]?
+            let names: [String: [String]]?
+            let categories: [String: [String]]?
+        }
+        guard let raw = try? JSONDecoder().decode(Raw.self, from: data), !raw.locales.isEmpty else { throw OEMLoadError.invalidData }
+        var ranks: [String: Int] = [:]
+        for (index, key) in (raw.order ?? []).enumerated() where ranks[key] == nil { ranks[key] = index }
+        let width = raw.locales.count
+        return OEMTypeNames(locales: raw.locales, ranks: ranks, names: (raw.names ?? [:]).filter { $0.value.count == width },
+                            categories: (raw.categories ?? [:]).filter { $0.value.count == width })
+    }
+
+    /// The type's own name, or nil (Archives and NPC points have none: OEM's
+    /// data merges each into one type).
+    func type(_ key: String, locale: String) -> String? { text(names[key], locale: locale) }
+
+    /// A sub-category's name in OEM's words.
+    func category(_ sub: String, locale: String) -> String? { text(categories[sub], locale: locale) }
+
+    /// The type's place in Atlos's type list (the filter panel's order inside a card).
+    func rank(_ key: String) -> Int? { ranks[key] }
+
+    private func text(_ row: [String]?, locale: String) -> String? {
+        guard let row, let column = locales.firstIndex(of: OEMLocale.resolve(locale, available: locales, fallback: OEMRules.Channel.fallbackLocale)) else {
+            return nil
+        }
+        let text = OEMText.display(row[column])
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+    }
+}
+
 // MARK: - Loaded content
 
-/// A loaded release: its manifest, types and one locale's place names.
+/// A loaded release: its manifest, types, one locale's place names and the type names.
 struct OEMRelease {
     let manifest: OEMManifest
     let types: OEMTypes
     let places: OEMPlaces?
+    /// The built-in type names, or nil when the table cannot be read.
+    let names: OEMTypeNames?
     /// OEM published a manifest this build cannot read; this is the last
     /// release it can (kept or built in), shown with "Map data needs an app update" (Q19).
     var updateNeeded = false
+
+    /// The same release with another locale's place names (the app language changed).
+    func with(places: OEMPlaces?) -> OEMRelease {
+        OEMRelease(manifest: manifest, types: types, places: places, names: names, updateNeeded: updateNeeded)
+    }
+
+    /// A type's shown name: its own, else its category's, else its key as text
+    /// (only when the table cannot be read or OEM adds a category after this build).
+    func typeName(_ key: String, locale: String) -> String {
+        names?.type(key, locale: locale) ?? types[key].flatMap { names?.category($0.sub, locale: locale) } ?? OEMText.display(key)
+    }
+
+    /// A sub-category's shown title: OEM's words, else its key as text.
+    func categoryName(_ sub: String, locale: String) -> String {
+        names?.category(sub, locale: locale) ?? OEMText.display(sub)
+    }
 
     /// Release, region and floor IDs used as folder names and keys: 1 to 64
     /// letters, digits, "_", "-" or ".", never "." or "..".

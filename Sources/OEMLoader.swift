@@ -238,8 +238,9 @@ final class OEMLoader {
 
     /// The current release: the channel (revalidated with its ETag, at most
     /// once per `OEMRules.Channel.checkInterval`), its manifest (checked
-    /// against the channel's SHA-256 and size), the types and the place names
-    /// for `locale` (an OEM locale, `OEMLocale.requested`). Offline, or between
+    /// against the channel's SHA-256 and size), the types, the place names
+    /// for `locale` (an OEM locale, `OEMLocale.requested`) and the built-in
+    /// type names (`OEMTypeNames`). Offline, or between
     /// checks, the last release on disk, else the built-in one, is used; with
     /// neither the result is `unavailable`. A manifest of another schema keeps
     /// the last release this build reads, marked `updateNeeded` (Q19), or is
@@ -255,14 +256,17 @@ final class OEMLoader {
             case .failure(let error): finishRelease(.failure(error))
             case .success(let found):
                 let manifest = found.manifest
-                var types: Result<OEMTypes, OEMLoadError>?, places: Result<OEMPlaces, OEMLoadError>?
+                var types: Result<(OEMTypes, OEMTypeNames?), OEMLoadError>?, places: Result<OEMPlaces, OEMLoadError>?
                 let resolved = manifest.locale(for: locale)
                 func combine() {
                     guard let types, places != nil || manifest.locales[resolved] == nil else { return }
                     // Place names that fail leave the labels on their IDs' last segments.
-                    finishRelease(types.map { OEMRelease(manifest: manifest, types: $0, places: try? places?.get(), updateNeeded: found.updateNeeded) })
+                    finishRelease(types.map {
+                        OEMRelease(manifest: manifest, types: $0.0, places: try? places?.get(), names: $0.1, updateNeeded: found.updateNeeded)
+                    })
                 }
-                file(manifest.types, parse: OEMTypes.decode) { types = $0; combine() }
+                // The built-in type names are read with the types, on `io`.
+                file(manifest.types, parse: { (try OEMTypes.decode($0), OEMTypeNames.builtIn()) }) { types = $0; combine() }
                 if let asset = manifest.locales[resolved] {
                     file(asset, parse: { try OEMPlaces.decode($0, locale: resolved) }) { places = $0; combine() }
                 }

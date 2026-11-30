@@ -320,7 +320,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             guard let self, case .success(let places) = result, let shown = self.release,
                   shown.manifest.releaseId == release.manifest.releaseId else { return }
             // Kept always; drawn only on a page that is not leaving (the next showing draws it).
-            self.release = OEMRelease(manifest: shown.manifest, types: shown.types, places: places)
+            self.release = shown.with(places: places)
             guard !self.inputSuspended, !self.isTransitioning, self.isActive else { return }
             self.applyPlaces()
         }
