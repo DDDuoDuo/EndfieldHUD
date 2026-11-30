@@ -55,9 +55,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// `earth` once the Earth page made it: a Terra-only session makes no clocks (no formatter, no zone observer).
     private var earthIfMade: EarthClockController?
     private var readoutWidths: [Int: CGFloat] = [:]
-    private var gestureHeld = false
-    private var gestureDeadline: TimeInterval = 0
-    private var gestureEnd: DispatchWorkItem?
+    /// A wheel, pinch or key gesture held until input pauses.
+    private let gesture = HUDMapGestures.Hold()
     /// `suspendInput` ended a press or a gesture before the camera came to rest.
     private var cameraUnsettled = false
     /// The map on screen; it follows the saved mode once the file is read.
@@ -217,10 +216,6 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
     /// v1.2.0's dark well under both maps (the Terra map stays dark too).
     static let well = HUDColor.rgb(0x1F1F1F, 0.89)
-    /// Zoom per wheel notch, per zoom button or key step, and the arrow keys' pan.
-    static let wheelZoomStep: Double = 1.12
-    static let buttonZoomStep: Double = 1.5
-    static let keyPanStep: CGFloat = 40
     private static var readoutStyle: HUDTextStyle { HUDTextStyle(size: 11, weight: .bold, color: HUDColor.yellow, tabular: true) }
 
     init(context: HUDDesignContext, store: WorldMapStore?, error: String? = nil, terrain: WorldMapTerrain? = nil,
@@ -253,6 +248,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         operations.onChange = { [weak self] in self?.operationsChanged() }
         operations.onError = { [weak self] in self?.showOperationsNotice() }
         focus.onChange = { [weak self] finished in self?.focusChanged(finished: finished) }
+        gesture.onBegin = { [weak self] in self?.context.onLockParallax?() }
+        gesture.onEnd = { [weak self] commit in self?.gestureEnded(commit: commit) }
         HUDMotion.perform {
             disc.frame = Self.mapFrame
             discFade.frame = disc.bounds; discFade.contentsGravity = .resize
@@ -270,7 +267,6 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     deinit {
-        gestureEnd?.cancel()
         if viewingFocus { focus.setViewing(false, by: self) }
     }
 
@@ -308,7 +304,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     override var isDragging: Bool { super.isDragging || surface.isDragging || terra.isDragging }
-    override var isInputLocked: Bool { super.isInputLocked || gestureHeld }
+    override var isInputLocked: Bool { super.isInputLocked || gesture.isHeld }
     /// The briefing takes every press, also outside the ring (it skips instead
     /// of closing the HUD, D84), and through its fade, so the second press of
     /// a double-click that skipped it never closes the HUD or reaches the map or the bar.
@@ -384,7 +380,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         briefing?.stop(releasing: true)
         holdsSystemFocus = false
         setFocusViewing(false)
-        releaseGesture(commit: false)
+        gesture.release(commit: false)
         // The clocks stop before the leaving picture is kept, so nothing writes into it.
         earthIfMade?.setActive(false)
         surface.deactivate()
@@ -415,7 +411,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
             holdsSystemFocus = false
         }
         // Each one is ended, so the results are read without short-circuiting.
-        let ended = [releaseGesture(commit: false), surface.cancelDrag(), terra.cancelDrag()]
+        let ended = [gesture.release(commit: false), surface.cancelDrag(), terra.cancelDrag()]
         listWheelDeadline = 0
         earthIfMade?.suspendInput()
         if ended.contains(true) { cameraUnsettled = true }
@@ -550,8 +546,8 @@ final class WorldMapCanvas: HUDDesignCanvas {
         let anchor = MapOperationMetric.Earth.zoomColumn, column = Self.v1(anchor.x, anchor.y), pitch: CGFloat = 34
         let buttons: [(String, String, HUDIcon, CGPoint, () -> Void)] = [
             ("map.zoomIn", L10n.text("Zoom in", "放大"), .plus, CGPoint(x: column.x, y: column.y - pitch),
-             { [weak self] in self?.zoomStep(Self.buttonZoomStep) }),
-            ("map.zoomOut", L10n.text("Zoom out", "缩小"), .minus, column, { [weak self] in self?.zoomStep(1 / Self.buttonZoomStep) }),
+             { [weak self] in self?.zoomStep(HUDMapGestures.buttonZoomStep) }),
+            ("map.zoomOut", L10n.text("Zoom out", "缩小"), .minus, column, { [weak self] in self?.zoomStep(1 / HUDMapGestures.buttonZoomStep) }),
             ("map.reset", L10n.text("Reset view", "重置视图"), .reset, CGPoint(x: column.x, y: column.y + pitch), { [weak self] in self?.resetView() })
         ]
         let controls = buttons.map { item -> HUDIconButton in
@@ -875,7 +871,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         guard mode != shownMode, !isTransitioning, host(of: mode).isHidden else { return }
         // The user's choice wins over a file still being read.
         followedSavedMode = true
-        releaseGesture(commit: true)
+        gesture.release(commit: true)
         let leaving = host(of: shownMode)
         // The header and the page enter now, not after Terra's intro, whose
         // frame holds on the leaving map until the wipe hides it.
@@ -2180,7 +2176,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     // MARK: Actions
 
     private func zoomStep(_ factor: Double) {
-        releaseGesture(commit: true)
+        gesture.release(commit: true)
         if shownMode == .earth {
             surface.zoom(at: WorldMapSurface.center, factor: factor, animated: true)
             surface.endGesture()
@@ -2191,7 +2187,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     }
 
     private func resetView() {
-        releaseGesture(commit: false)
+        gesture.release(commit: false)
         surface.reset()
     }
 
@@ -2203,7 +2199,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
 
     override func handlePointerDown(at point: CGPoint, event: NSEvent?) -> Bool {
         guard onTerrain(point) else { return false }
-        releaseGesture(commit: true)
+        gesture.release(commit: true)
         // A double-click on empty map goes up a level from the country view
         // (the demo's `dblclick`). One whose first click opened a level (a
         // country, or a pin's assignment) does nothing more: the fly-in plays on.
@@ -2258,7 +2254,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
     /// wheel, pinch or key gesture holds the camera, nor during the intro
     /// (the demo's loader takes the pointer; input only skips it).
     override func handlePointerMoved(at point: CGPoint?) {
-        guard shownMode == .terra, !isTransitioning, !gestureHeld, !briefingHoldsInput else { return }
+        guard shownMode == .terra, !isTransitioning, !gesture.isHeld, !briefingHoldsInput else { return }
         if introTakesInput { terra.hover(at: nil); return }
         // A card keeps the sector it raised (its hover came first, from the host's highlight pass).
         if let point, column?.coversCard(point) == true { return }
@@ -2316,7 +2312,7 @@ final class WorldMapCanvas: HUDDesignCanvas {
         }
     }
 
-    /// ×1.12 per wheel notch (a trackpad's ten points count as one), at the pointer.
+    /// The wheel zooms at the pointer (`HUDMapGestures.wheelFactor`).
     override func handleScroll(at point: CGPoint, delta: CGPoint, event: NSEvent?) -> Bool {
         // The wheel does nothing while the briefing plays.
         if briefingHoldsInput { return true }
@@ -2325,30 +2321,24 @@ final class WorldMapCanvas: HUDDesignCanvas {
         // The card window scrolls itself, never the map through a gap
         // between cards; a wheel gesture stays with the list or the map that
         // took its first event until it ends.
-        if shownMode == .terra, !gestureHeld, !introTakesInput, let column {
+        if shownMode == .terra, !gesture.isHeld, !introTakesInput, let column {
             let now = ProcessInfo.processInfo.systemUptime
-            let ends = event.map { !$0.phase.isDisjoint(with: [.ended, .cancelled]) || !$0.momentumPhase.isDisjoint(with: [.ended, .cancelled]) } ?? false
+            let ends = HUDMapGestures.endsGesture(event)
             // A list hidden behind a panel or folded mid-gesture lets the rest of the gesture go to the map.
             if column.isConcealed || column.isFolded { listWheelDeadline = 0 }
             if now < listWheelDeadline || column.windowTakes(point) {
                 column.scroll(by: delta.y)
-                listWheelDeadline = ends ? 0 : now + MapOperationDuration.gesturePause
+                listWheelDeadline = ends ? 0 : now + HUDMapGestures.pause
                 return true
             }
         }
-        guard shownMode == .earth ? Self.onMap(point) : (gestureHeld ? Self.onMap(point) : onTerrain(point)) else { return false }
+        guard shownMode == .earth ? Self.onMap(point) : (gesture.isHeld ? Self.onMap(point) : onTerrain(point)) else { return false }
         if introTakesInput { skipIntro(); return true }
-        let notches: Double
-        if let event { notches = Double(event.scrollingDeltaY) / (event.hasPreciseScrollingDeltas ? 10 : 1) }
-        else { notches = Double(-delta.y) / 12 }
-        if notches.isFinite, notches != 0 {
-            let factor = pow(Self.wheelZoomStep, min(6, max(-6, notches)))
+        if let factor = HUDMapGestures.wheelFactor(event, delta: delta) {
             if shownMode == .earth { surface.zoom(at: local(point), factor: factor) } else { terra.zoom(at: local(point), factor: CGFloat(factor)) }
-            holdGesture()
+            gesture.hold()
         }
-        if let event, !event.phase.isDisjoint(with: [.ended, .cancelled]) || !event.momentumPhase.isDisjoint(with: [.ended, .cancelled]) {
-            releaseGesture(commit: true)
-        }
+        if HUDMapGestures.endsGesture(event) { gesture.release(commit: true) }
         return true
     }
 
@@ -2356,17 +2346,16 @@ final class WorldMapCanvas: HUDDesignCanvas {
         if briefingHoldsInput { return true }
         guard shownMode == .earth ? Self.onMap(point) : onTerrain(point) else { return false }
         if introTakesInput { skipIntro(); return true }
-        let amount = Double(magnification)
-        if amount.isFinite, amount != 0 {
-            let factor = min(2, max(0.5, 1 + amount))
+        if let factor = HUDMapGestures.pinchFactor(magnification) {
             if shownMode == .earth { surface.zoom(at: local(point), factor: factor) } else { terra.zoom(at: local(point), factor: CGFloat(factor)) }
-            holdGesture()
+            gesture.hold()
         }
         return true
     }
 
-    /// Arrows pan, + / − zoom; on Earth, Esc deselects the selected pin (a
-    /// pin goes only with its clock). Esc leaves the unlock pick through the back action.
+    /// Arrows pan, + / − zoom (`HUDMapGestures.keyStep`); on Earth, Esc
+    /// deselects the selected pin (a pin goes only with its clock). Esc
+    /// leaves the unlock pick through the back action.
     /// During the Terra intro every key only skips it (Esc does not close the HUD).
     override func handleKey(_ event: NSEvent) -> Bool {
         // Any key skips the briefing and does nothing else.
@@ -2395,62 +2384,26 @@ final class WorldMapCanvas: HUDDesignCanvas {
             // map's panel hiding the list's tabs: nothing.
             return panelContent != nil
         }
-        let step = Self.keyPanStep
-        let pan: CGPoint?
-        switch event.keyCode {
-        case 123: pan = CGPoint(x: step, y: 0)
-        case 124: pan = CGPoint(x: -step, y: 0)
-        case 125: pan = CGPoint(x: 0, y: -step)
-        case 126: pan = CGPoint(x: 0, y: step)
-        default: pan = nil
-        }
-        if let pan {
+        switch HUDMapGestures.keyStep(event.keyCode) {
+        case .pan(let pan)?:
             if shownMode == .earth { surface.pan(by: pan) } else { terra.pan(by: pan) }
-            holdGesture()
-            return true
-        }
-        switch event.keyCode {
-        case 24, 69: zoomStep(Self.buttonZoomStep)
-        case 27, 78: zoomStep(1 / Self.buttonZoomStep)
-        case 53:
-            guard shownMode == .earth, surface.selectedPinID != nil else { return false }
+            gesture.hold()
+        case .zoom(let factor)?:
+            zoomStep(factor)
+        case nil:
+            guard event.keyCode == 53, shownMode == .earth, surface.selectedPinID != nil else { return false }
             surface.deselect()
-        default: return false
         }
         return true
     }
 
-    /// Wheel, pinch and key steps send no end event: the camera is committed
-    /// (one archive write, final detail) once input pauses
-    /// (`MapOperationDuration.gesturePause`). One
-    /// bounded task is re-armed instead of allocating one per event.
-    private func holdGesture() {
-        if !gestureHeld { gestureHeld = true; context.onLockParallax?() }
-        gestureDeadline = ProcessInfo.processInfo.systemUptime + MapOperationDuration.gesturePause
-        scheduleGestureEnd()
-    }
-
-    private func scheduleGestureEnd() {
-        guard gestureEnd == nil, gestureHeld else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.gestureEnd = nil
-            if ProcessInfo.processInfo.systemUptime < self.gestureDeadline { self.scheduleGestureEnd() }
-            else { self.releaseGesture(commit: true) }
-        }
-        gestureEnd = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, gestureDeadline - ProcessInfo.processInfo.systemUptime), execute: work)
-    }
-
-    /// Returns whether a gesture was held.
-    @discardableResult
-    private func releaseGesture(commit: Bool) -> Bool {
-        gestureEnd?.cancel(); gestureEnd = nil
-        guard gestureHeld else { return false }
-        gestureHeld = false
+    /// A wheel, pinch or key gesture ended (`gesture`): a pause, the wheel's
+    /// end, a press, a zoom step or the TERRA / EARTH switch commits the
+    /// camera (one archive write, final detail); the HUD's close, a module
+    /// leave, a sub-page swap and a reset leave it where it is.
+    private func gestureEnded(commit: Bool) {
         if commit { if shownMode == .earth { surface.endGesture() } else { terra.endGesture() } }
         context.onInputStateChange?()
-        return true
     }
 
     /// The map's pointer (spec: grab, grabbing while panning; a pointing hand

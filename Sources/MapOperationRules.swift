@@ -1127,10 +1127,6 @@ enum MapOperationDuration {
     static let cardOutStep: TimeInterval = 0.045
     static let cardIn: TimeInterval = 0.4
     static let cardInStep: TimeInterval = 0.06
-    /// Wheel, pinch and key steps send no end event: a gesture ends once
-    /// input pauses this long (the map's camera is then committed, and a
-    /// wheel gesture that began over the card window stops scrolling it).
-    static let gesturePause: TimeInterval = 0.18
     /// The list column and the LOCATION block fade over `listFade` and slide
     /// over `listSlide` as a panel opens or closes (the demo's `#left` transition).
     static let listFade: TimeInterval = 0.3
