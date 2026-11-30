@@ -38,6 +38,9 @@ final class HUDDropdown: HUDControl, HUDMenuAnchor {
         /// The field's height (Map & Operation's form fields match the small one).
         var height: CGFloat { self == .small ? 26 : 30 }
     }
+    /// The yellow caret's width and height (the OEM filter panel's card
+    /// headers use it too).
+    static let caretSize = CGSize(width: 9, height: 6)
     private let size: Size
     private let value = HUDTextLayer(style: HUDType.dropdownValue)
     private let accentBar = HUDLayer.plain("dropdown.bar")
@@ -50,10 +53,10 @@ final class HUDDropdown: HUDControl, HUDMenuAnchor {
         self.size = size; valueText = text
         let style = size == .small ? HUDType.dropdownValue.sized(12) : HUDType.dropdownValue
         let height = size.height
-        let natural = 12 + HUDText.width(text, style, language: valueLanguage ?? HUDTextLanguage.tag()) + 14 + 9 + 10
+        let natural = 12 + HUDText.width(text, style, language: valueLanguage ?? HUDTextLanguage.tag()) + 14 + Self.caretSize.width + 10
         let fieldWidth = width ?? (size == .small ? max(96, natural) : 178)
         let bounds = CGRect(x: 0, y: 0, width: fieldWidth, height: height)
-        caret = Self.caretLayer("dropdown.caret", size: CGSize(width: 9, height: 6), position: CGPoint(x: fieldWidth - 10 - 4.5, y: height / 2))
+        caret = Self.caretLayer("dropdown.caret", size: Self.caretSize, position: CGPoint(x: fieldWidth - 10 - Self.caretSize.width / 2, y: height / 2))
         super.init(id: id, label: label, env: env)
         HUDMotion.perform {
             layer.bounds = bounds
@@ -74,7 +77,7 @@ final class HUDDropdown: HUDControl, HUDMenuAnchor {
         HUDMotion.perform {
             value.text = text; value.language = language
             let height = layer.bounds.height, size = value.textStyle.size
-            value.lineFrame = CGRect(x: 12, y: (height - size) / 2, width: layer.bounds.width - 12 - 14 - 9 - 10, height: size)
+            value.lineFrame = CGRect(x: 12, y: (height - size) / 2, width: layer.bounds.width - 12 - 14 - Self.caretSize.width - 10, height: size)
         }
         env.applyScale(to: value)
     }
@@ -89,7 +92,7 @@ final class HUDDropdown: HUDControl, HUDMenuAnchor {
             if artwork.superlayer == nil { layer.insertSublayer(artwork, below: caret) }
             let size = image.map { CGSize(width: height * CGFloat($0.width) / CGFloat(max(1, $0.height)), height: height) } ?? .zero
             artwork.frame = CGRect(x: 12, y: (layer.bounds.height - size.height) / 2,
-                                   width: min(size.width, layer.bounds.width - 12 - 14 - 9 - 10), height: size.height)
+                                   width: min(size.width, layer.bounds.width - 12 - 14 - Self.caretSize.width - 10), height: size.height)
             artwork.contents = image; artwork.contentsGravity = .resizeAspect
             artwork.isHidden = image == nil; value.isHidden = image != nil
         }
