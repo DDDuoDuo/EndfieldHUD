@@ -319,6 +319,41 @@ enum OEMRules {
         static let creditCentreY: CGFloat = 528
     }
 
+    /// The filter panel, rebuilt like OEM's website: one card per category in
+    /// OEM's order, each a header and a grid of the region's types (icon,
+    /// name, collected / total). Over the disc's left and centre, from the
+    /// card top down to just above the Filter button; the card gaps, padding,
+    /// column gap and icon-to-text gap are `HUDMetric.rowGap`, the cell icon
+    /// `Layout.cardIcon`.
+    enum Panel {
+        /// OEM's default sidebar width, for three columns.
+        static let width: CGFloat = 500
+        static let frame = CGRect(x: Layout.filterButton.x, y: Layout.cardTop, width: width,
+                                  height: Layout.filterButton.y - HUDMetric.rowGap - Layout.cardTop)
+        static let inset: CGFloat = 12
+        static let separator: CGFloat = 14
+        static let columns = 3
+        /// The eye button's 30 plus `HUDMetric.rowGap`.
+        static let headerHeight: CGFloat = 36
+        static let categoryIcon: CGFloat = 16
+        static let cellHeight: CGFloat = 48
+        static let cellPadding: CGFloat = 4
+        /// The light bar down a shown cell's left edge.
+        static let barWidth: CGFloat = 3
+        /// The collected share's yellow fill (OEM uses 0.8; lower keeps the
+        /// light name readable without OEM's text shadow), and a complete type's orange.
+        static let progressAlpha: CGFloat = 0.5
+        static let completeAlpha: CGFloat = 0.7
+        /// Rows built past the visible ones on each side while scrolling.
+        static let prefetchRows = 2
+        /// OEM's card order (Atlos `markFilter` sections); a category OEM adds later goes after, by key.
+        static let sectionOrder = ["collection", "archives", "exploration", "natural", "valuable", "combat", "npc", "facility", "mob", "boss"]
+        /// The first open shows every type of these (D8 kept, Q10).
+        static let firstOpenSections: Set<String> = ["collection", "exploration", "combat", "archives"]
+        /// The Archives card's OEM Intel Hub button opens `Channel.pointLinkBase` + this.
+        static let intelHubPath = "intel"
+    }
+
     /// Main-thread budgets (seconds) checked by the OEM benchmark rows.
     enum Budget {
         /// Pan, wheel, pinch, hover, a position update and a Follow step.
@@ -332,7 +367,7 @@ enum OEMRules {
         static let installFrame: TimeInterval = 1.0 / 60
     }
 
-    /// `OEM/progress.json`: Collected ticks, filters and agreed roles.
+    /// `OEM/progress.json`: Collected ticks, filters, open panel cards and agreed roles.
     enum Progress {
         static let fileName = "progress.json"
         static let fileVersion = 1
@@ -340,7 +375,9 @@ enum OEMRules {
         /// Far above OEM's 12,536 points today.
         static let maximumCollected = 100_000
         static let maximumRoles = 32
-        static let maximumFilters = 64
+        /// Shown type keys (221 types today, 614 in Atlos).
+        static let maximumFilters = 1024
+        static let maximumOpenSections = 16
         static let saveMergeWindow = MapOperationRules.saveMergeWindow
     }
 }

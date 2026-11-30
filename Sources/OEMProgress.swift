@@ -29,6 +29,12 @@ struct OEMProgressState: Equatable, Codable {
     /// them (then `OEMFilterGroup.firstOpen` shows, D8). Values this build
     /// does not know are kept for the build that wrote them.
     var filters: [String]?
+    /// The shown types' keys, nil until the user first changes them (then
+    /// every type of `OEMRules.Panel.firstOpenSections` shows, D8). Keys the
+    /// shown release does not know are kept: a later release may bring them back.
+    var shownTypes: [String]?
+    /// The filter panel's open cards (sub-categories), remembered between launches (Q13).
+    var openSections: [String]?
     var hidesCollected = false
     /// The filter panel's "Share live location" switch.
     var sharesLiveLocation = false
@@ -46,6 +52,29 @@ struct OEMProgressState: Equatable, Codable {
         filters = OEMFilterGroup.allCases.filter(groups.contains).map(\.rawValue) + unknown
     }
 
+    /// The shown types among `types`.
+    func shown(in types: OEMTypes) -> Set<String> {
+        guard let shownTypes else {
+            return Set(types.all.values.filter { OEMRules.Panel.firstOpenSections.contains($0.sub) }.map(\.key))
+        }
+        return Set(shownTypes.filter { types[$0] != nil })
+    }
+
+    /// Shows `shown` among `types` (sorted, so equal sets save equal files),
+    /// keeping the keys `types` does not know.
+    mutating func setShown(_ shown: Set<String>, in types: OEMTypes) {
+        let unknown = (shownTypes ?? []).filter { types[$0] == nil }
+        shownTypes = shown.filter { types[$0] != nil && Self.isValidTag($0) }.sorted() + unknown
+    }
+
+    func isOpen(_ section: String) -> Bool { openSections?.contains(section) ?? false }
+
+    mutating func setOpen(_ section: String, _ open: Bool) {
+        var sections = (openSections ?? []).filter { $0 != section }
+        if open { sections.append(section) }
+        openSections = sections
+    }
+
     mutating func setCollected(_ id: String, _ collected: Bool) {
         if collected { self.collected.insert(id) } else { self.collected.remove(id) }
     }
@@ -61,6 +90,8 @@ struct OEMProgressState: Equatable, Codable {
     var isValid: Bool {
         collected.count <= OEMRules.Progress.maximumCollected && collected.allSatisfy(Self.isValidTag)
             && (filters?.count ?? 0) <= OEMRules.Progress.maximumFilters && (filters ?? []).allSatisfy(Self.isValidTag)
+            && (shownTypes?.count ?? 0) <= OEMRules.Progress.maximumFilters && (shownTypes ?? []).allSatisfy(Self.isValidTag)
+            && (openSections?.count ?? 0) <= OEMRules.Progress.maximumOpenSections && (openSections ?? []).allSatisfy(Self.isValidTag)
             && agreedRoles.count <= OEMRules.Progress.maximumRoles && agreedRoles.allSatisfy(\.isValid)
             && Set(agreedRoles).count == agreedRoles.count
     }
@@ -69,7 +100,9 @@ struct OEMProgressState: Equatable, Codable {
         (1...64).contains(value.utf8.count) && value.unicodeScalars.allSatisfy { $0.value > 0x20 && $0.value < 0x7F }
     }
 
-    private enum CodingKeys: String, CodingKey { case version, collected, filters, hidesCollected, sharesLiveLocation, agreedRoles }
+    private enum CodingKeys: String, CodingKey {
+        case version, collected, filters, shownTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
+    }
 
     /// Fields a file lacks keep their defaults and unknown fields are ignored,
     /// so a later version-1 build can add optional fields.
@@ -77,6 +110,8 @@ struct OEMProgressState: Equatable, Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         collected = Set(try container.decodeIfPresent([String].self, forKey: .collected) ?? [])
         filters = try container.decodeIfPresent([String].self, forKey: .filters)
+        shownTypes = try container.decodeIfPresent([String].self, forKey: .shownTypes)
+        openSections = try container.decodeIfPresent([String].self, forKey: .openSections)
         hidesCollected = try container.decodeIfPresent(Bool.self, forKey: .hidesCollected) ?? false
         sharesLiveLocation = try container.decodeIfPresent(Bool.self, forKey: .sharesLiveLocation) ?? false
         agreedRoles = try container.decodeIfPresent([OEMAgreedRole].self, forKey: .agreedRoles) ?? []
@@ -87,6 +122,8 @@ struct OEMProgressState: Equatable, Codable {
         try container.encode(OEMRules.Progress.fileVersion, forKey: .version)
         try container.encode(collected.sorted(), forKey: .collected)
         try container.encodeIfPresent(filters, forKey: .filters)
+        try container.encodeIfPresent(shownTypes, forKey: .shownTypes)
+        try container.encodeIfPresent(openSections, forKey: .openSections)
         try container.encode(hidesCollected, forKey: .hidesCollected)
         try container.encode(sharesLiveLocation, forKey: .sharesLiveLocation)
         try container.encode(agreedRoles, forKey: .agreedRoles)
