@@ -18,24 +18,34 @@ enum HUDIcon: String, CaseIterable {
         var dash: [CGFloat]? = nil
     }
 
+    /// The square every HUD icon is drawn in.
+    static let standardViewBox = CGSize(width: 24, height: 24)
+
+    /// The units the parts are drawn in: `size` px covers the longer side.
+    var viewBox: CGSize { Self.standardViewBox }
+
+    /// SVG path data of a rectangle.
+    static func rectPath(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> String { "M\(x) \(y)h\(w)v\(h)h\(-w)z" }
+
+    /// SVG path data of a circle (two half arcs).
+    static func circlePath(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat) -> String {
+        "M\(cx - r) \(cy)a\(r) \(r) 0 1 0 \(2 * r) 0a\(r) \(r) 0 1 0 \(-2 * r) 0z"
+    }
+
     var parts: [Part] {
         func s(_ d: String, _ width: CGFloat = 2.6, square: Bool = false) -> Part { Part(svg: d, mode: .stroke(width, square: square)) }
         func f(_ d: String) -> Part { Part(svg: d, mode: .fill) }
-        func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> String { "M\(x) \(y)h\(w)v\(h)h\(-w)z" }
-        func circle(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat) -> String {
-            "M\(cx - r) \(cy)a\(r) \(r) 0 1 0 \(2 * r) 0a\(r) \(r) 0 1 0 \(-2 * r) 0z"
-        }
         switch self {
         case .check: return [s("M4 12.5l5 5L20 6.5", 3, square: true)]
         case .x: return [s("M5.5 5.5l13 13M18.5 5.5l-13 13", 3, square: true)]
         case .power: return [s("M12 3v8", 3, square: true), s("M6.6 6.8a8 8 0 1 0 10.8 0", 3)]
         case .plus: return [s("M12 4v16M4 12h16", 3)]
         case .minus: return [s("M4 12h16", 3)]
-        case .copy: return [s(rect(8, 8, 12, 12)), s("M4 16V4h12")]
+        case .copy: return [s(Self.rectPath(8, 8, 12, 12)), s("M4 16V4h12")]
         case .text: return [s("M4 5h16M12 5v15M8 20h8", 3)]
         case .link: return [s("M10 14l4-4M8.5 11.5l-2 2a3.5 3.5 0 0 0 5 5l2-2M15.5 12.5l2-2a3.5 3.5 0 0 0-5-5l-2 2")]
         case .link2: return [s("M9 15l6-6M7 12l-2 2a3.5 3.5 0 0 0 5 5l2-2M17 12l2-2a3.5 3.5 0 0 0-5-5l-2 2")]
-        case .image: return [s(rect(3, 4, 18, 16)), f("M5 18l5-6 4 4 2-2 3 4z"), f(rect(14, 7, 3, 3))]
+        case .image: return [s(Self.rectPath(3, 4, 18, 16)), f("M5 18l5-6 4 4 2-2 3 4z"), f(Self.rectPath(14, 7, 3, 3))]
         case .file: return [s("M5 3h9l5 5v13H5zM14 3v5h5")]
         case .refresh: return [s("M19 12a7 7 0 1 1-2-4.9", 2.8), f("M19 3v5h-5z")]
         case .reset: return [s("M5 12a7 7 0 1 0 2-4.9", 2.8), f("M5 3v5h5z")]
@@ -51,30 +61,30 @@ enum HUDIcon: String, CaseIterable {
         case .open: return [s("M3 6h7l2 2h9v11H3z"), s("M12 11v6M9 14l3-3 3 3", 2.4)]
         case .ext: return [s("M14 4h6v6M20 4l-9 9M18 14v6H4V6h6")]
         case .export: return [s("M12 15V3M7 8l5-5 5 5M4 14v7h16v-7")]
-        case .todo: return [s(rect(3, 3, 18, 18) + "M7 12l3 3 7-7")]
+        case .todo: return [s(Self.rectPath(3, 3, 18, 18) + "M7 12l3 3 7-7")]
         case .pen: return [s("M4 20l1-5L16 4l4 4L9 19z")]
         case .eraser: return [s("M3 17l9-11 8 7-7 8H6zM8 11l7 6")]
-        case .timer: return [s(circle(12, 13, 8) + "M12 9v4l3 2M9 2h6")]
-        case .watch: return [s(circle(12, 13, 8) + "M12 13V8")]
-        case .devices: return [s(rect(2, 5, 14, 10) + "M5 19h8", 2.4), f(rect(18, 8, 4, 11))]
-        case .apps: return [f(rect(3, 3, 7, 7) + rect(14, 3, 7, 7) + rect(3, 14, 7, 7)), s(rect(14, 14, 7, 7), 2.4)]
+        case .timer: return [s(Self.circlePath(12, 13, 8) + "M12 9v4l3 2M9 2h6")]
+        case .watch: return [s(Self.circlePath(12, 13, 8) + "M12 13V8")]
+        case .devices: return [s(Self.rectPath(2, 5, 14, 10) + "M5 19h8", 2.4), f(Self.rectPath(18, 8, 4, 11))]
+        case .apps: return [f(Self.rectPath(3, 3, 7, 7) + Self.rectPath(14, 3, 7, 7) + Self.rectPath(3, 14, 7, 7)), s(Self.rectPath(14, 14, 7, 7), 2.4)]
         case .bolt: return [f("M13 2L4 14h7l-1 8 9-12h-7z")]
         case .back: return [s("M15 4l-8 8 8 8", 3.2, square: true)]
         case .left: return [s("M15 4l-8 8 8 8", 3, square: true)]
         case .right: return [s("M9 4l8 8-8 8", 3, square: true)]
         case .mirror: return [Part(svg: "M12 3v18", mode: .stroke(2, square: false), dash: [2, 2]), f("M10 6L3 18h7zM14 6l7 12h-7z")]
-        case .lyric: return [s("M4 6h12M4 11h12M4 16h7M19 9v9"), f(circle(17, 18, 2.6))]
+        case .lyric: return [s("M4 6h12M4 11h12M4 16h7M19 9v9"), f(Self.circlePath(17, 18, 2.6))]
         case .bookmark: return [s("M6 3h12v18l-6-5-6 5z")]
-        case .gear: return [s(circle(12, 12, 3.4) + "M12 2v4M12 18v4M2 12h4M18 12h4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8")]
-        case .eye: return [s("M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", 2.4), f(circle(12, 12, 3))]
-        case .eyeoff: return [s("M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", 2.4), f(circle(12, 12, 3)), s("M4 21L20 3")]
-        case .user: return [f(circle(12, 8, 4.5)), f("M3 21c1-5 5-7 9-7s8 2 9 7z")]
-        case .help: return [s(circle(12, 12, 9) + "M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7V14M12 17v1")]
+        case .gear: return [s(Self.circlePath(12, 12, 3.4) + "M12 2v4M12 18v4M2 12h4M18 12h4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8")]
+        case .eye: return [s("M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", 2.4), f(Self.circlePath(12, 12, 3))]
+        case .eyeoff: return [s("M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", 2.4), f(Self.circlePath(12, 12, 3)), s("M4 21L20 3")]
+        case .user: return [f(Self.circlePath(12, 8, 4.5)), f("M3 21c1-5 5-7 9-7s8 2 9 7z")]
+        case .help: return [s(Self.circlePath(12, 12, 9) + "M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7V14M12 17v1")]
         case .grid: return [s("M3 3h18v18H3zM3 9h18M3 15h18M9 3v18M15 3v18", 2)]
-        case .lock: return [s(rect(4, 10, 16, 11) + "M8 10V7a4 4 0 0 1 8 0v3")]
-        case .unlock: return [s(rect(4, 10, 16, 11) + "M8 10V7a4 4 0 0 1 7.5-2")]
+        case .lock: return [s(Self.rectPath(4, 10, 16, 11) + "M8 10V7a4 4 0 0 1 8 0v3")]
+        case .unlock: return [s(Self.rectPath(4, 10, 16, 11) + "M8 10V7a4 4 0 0 1 7.5-2")]
         case .warn: return [f("M12 2L23 21H1Z"), Part(svg: "M12 9v6M12 17.5v1", mode: .stroke(2.6, square: false), color: HUDColor.nearBlack)]
-        case .rec: return [f(circle(12, 12, 6))]
+        case .rec: return [f(Self.circlePath(12, 12, 6))]
         case .pin: return [s("M7 3h10M9.5 3v6.5L6 14h12l-3.5-4.5V3M12 14v7", 2.4)]
         }
     }
@@ -82,7 +92,7 @@ enum HUDIcon: String, CaseIterable {
     private static var pathCache: [String: CGPath] = [:]
     private static let pathLock = NSLock()
 
-    /// The 24-unit path of one part, parsed once.
+    /// The view-box path of one part, parsed once.
     static func path(_ svg: String) -> CGPath {
         pathLock.lock(); defer { pathLock.unlock() }
         if let cached = pathCache[svg] { return cached }
@@ -114,7 +124,10 @@ final class HUDIconLayer: CALayer {
         self.icon = icon
         parts.forEach { $0.0.removeFromSuperlayer() }
         bounds = CGRect(x: 0, y: 0, width: size, height: size)
-        var scale = CGAffineTransform(scaleX: size / 24, y: size / 24)
+        // The longer side of the view box fills `size`; the shorter is centred.
+        let box = icon.viewBox, factor = size / max(box.width, box.height)
+        var scale = CGAffineTransform(a: factor, b: 0, c: 0, d: factor,
+                                      tx: (size - box.width * factor) / 2, ty: (size - box.height * factor) / 2)
         parts = icon.parts.map { part in
             let shape = HUDLayer.shape()
             shape.frame = bounds
@@ -122,9 +135,9 @@ final class HUDIconLayer: CALayer {
             switch part.mode {
             case .fill: shape.strokeColor = nil
             case .stroke(let width, let square):
-                shape.fillColor = nil; shape.lineWidth = width * size / 24
+                shape.fillColor = nil; shape.lineWidth = width * factor
                 shape.lineCap = square ? .square : .butt; shape.lineJoin = .miter
-                shape.lineDashPattern = part.dash.map { $0.map { NSNumber(value: Double($0 * size / 24)) } }
+                shape.lineDashPattern = part.dash.map { $0.map { NSNumber(value: Double($0 * factor)) } }
             }
             addSublayer(shape)
             return (shape, part)
