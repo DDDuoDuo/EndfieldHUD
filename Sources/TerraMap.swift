@@ -1,6 +1,5 @@
 import Foundation
 import CoreGraphics
-import ImageIO
 
 enum TerraSectorKind: UInt8 {
     case land = 0
@@ -400,24 +399,12 @@ enum TerraRelief {
         try decode(fullPath, worldSize: worldSize, scale: fullScale)
     }
 
-    /// Checks the declared size before decoding, since the byte cap does not
-    /// bound the decoded size of a damaged or swapped file. After the property
-    /// read, `CGImageSourceCreateImageAtIndex` returns a lazy image that
-    /// decodes on first draw; a full-size thumbnail with
-    /// `kCGImageSourceShouldCacheImmediately` decodes here, as in
-    /// `ClipboardStore` and `HypergryphAvatarLoader`.
+    /// The image must declare and decode at exactly the world size × `scale`
+    /// (`HUDImageDecoder`, which checks the declared size before decoding).
     private static func decode(_ path: String, worldSize: CGSize, scale: CGFloat) throws -> CGImage {
         let data = try WorldMapBinaryReader.bundledData(path, bytes: 1...maximumBytes)
         let width = Int((worldSize.width * scale).rounded()), height = Int((worldSize.height * scale).rounded())
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              properties[kCGImagePropertyPixelWidth] as? Int == width, properties[kCGImagePropertyPixelHeight] as? Int == height,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: max(width, height),
-                kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary),
-              image.width == width, image.height == height else {
+        guard let image = HUDImageDecoder.decode(data, width: width, height: height) else {
             throw WorldMapResourceError.invalidData
         }
         return image

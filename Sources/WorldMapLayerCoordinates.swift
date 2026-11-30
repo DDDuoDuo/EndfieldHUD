@@ -6,6 +6,10 @@ import QuartzCore
 /// new zoom interrupts an earlier one. An implicit action would instead read
 /// the old, unrebased presentation position after a bounds replacement.
 enum WorldMapLayerCoordinates {
+    /// An animated camera move's length and pace (Map's moves); a caller
+    /// may pass its own length (OEM's Follow glides with its player marker).
+    static let moveDuration: TimeInterval = 0.18
+    static let moveTiming = CAMediaTimingFunctionName.easeInEaseOut
     struct Presentation {
         let position: CGPoint
         let bounds: CGRect
@@ -24,7 +28,7 @@ enum WorldMapLayerCoordinates {
         layer.bounds = bounds
     }
     static func apply(_ layer: CALayer, position: CGPoint, transform: CGAffineTransform,
-                      from start: Presentation?) {
+                      from start: Presentation?, duration: TimeInterval = moveDuration) {
         // Pointer updates already run inside a disabled-action transaction.
         // Avoid nesting transactions or rewriting stable scale on every plate.
         let needsTransaction = !CATransaction.disableActions()
@@ -42,13 +46,13 @@ enum WorldMapLayerCoordinates {
         if previousPosition != position {
             let motion = CABasicAnimation(keyPath: "position")
             motion.fromValue = NSValue(point: previousPosition); motion.toValue = NSValue(point: position)
-            add(motion, to: layer)
+            add(motion, to: layer, duration: duration)
         }
         if start.transform != transform {
             let motion = CABasicAnimation(keyPath: "transform")
             motion.fromValue = NSValue(caTransform3D: CATransform3DMakeAffineTransform(start.transform))
             motion.toValue = NSValue(caTransform3D: CATransform3DMakeAffineTransform(transform))
-            add(motion, to: layer)
+            add(motion, to: layer, duration: duration)
         }
     }
     private static func rebasedPosition(_ start: Presentation, bounds: CGRect, anchorPoint: CGPoint) -> CGPoint {
@@ -57,9 +61,9 @@ enum WorldMapLayerCoordinates {
         return CGPoint(x: start.position.x + dx*start.transform.a + dy*start.transform.c,
                        y: start.position.y + dx*start.transform.b + dy*start.transform.d)
     }
-    private static func add(_ animation: CABasicAnimation, to layer: CALayer) {
-        animation.duration = 0.18
-        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    private static func add(_ animation: CABasicAnimation, to layer: CALayer, duration: TimeInterval) {
+        animation.duration = duration
+        animation.timingFunction = CAMediaTimingFunction(name: moveTiming)
         layer.add(animation, forKey: animation.keyPath)
     }
 }

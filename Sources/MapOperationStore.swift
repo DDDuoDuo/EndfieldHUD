@@ -42,6 +42,17 @@ final class MapOperationStore {
     }
 }
 
+/// A fixture controller's temporary folder ("EndfieldHUD-<name>-Fixture-<UUID>"),
+/// held by the controller's `loadStore`, so it lives as long as the controller
+/// and is removed with it (`MapOperationController.fixture`, `OEMProgressController.fixture`).
+final class HUDFixtureFolder {
+    let url: URL
+    init(_ name: String) {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("EndfieldHUD-\(name)-Fixture-" + UUID().uuidString)
+    }
+    deinit { try? FileManager.default.removeItem(at: url) }
+}
+
 /// Owns the module's state on the main thread and saves it off it, in the
 /// manner of `HUDCalendarController` and `ArchiveController`: one serial
 /// utility queue creates and uses the store; results return through
@@ -127,14 +138,8 @@ final class MapOperationController {
     /// the app's own (the HUD's tests and previews), as `HUDCalendarController.fixture`.
     /// The store creates the folder when it opens; it is removed once the controller is released.
     static func fixture() -> MapOperationController {
-        let folder = FixtureFolder()
+        let folder = HUDFixtureFolder("MapOperation")
         return MapOperationController(loadStore: { try MapOperationStore(directory: folder.url) }, directory: folder.url)
-    }
-
-    /// The fixture's folder, held by its `loadStore`, so it lives as long as the controller.
-    private final class FixtureFolder {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("EndfieldHUD-MapOperation-Fixture-" + UUID().uuidString)
-        deinit { try? FileManager.default.removeItem(at: url) }
     }
 
     /// Injected executors keep tests deterministic; a supplied worker must keep FIFO order.
@@ -301,8 +306,9 @@ final class MapOperationController {
         onError?()
     }
 
-    /// A write failure other than the file changing on disk or an invalid record.
-    private static func isRetryable(_ failure: Error) -> Bool {
+    /// A write failure other than the file changing on disk or an invalid
+    /// record (OEM's progress file uses the same rule).
+    static func isRetryable(_ failure: Error) -> Bool {
         guard let failure = failure as? WorldMapStoreError else { return true }
         if case .persistence = failure { return true }
         return false
