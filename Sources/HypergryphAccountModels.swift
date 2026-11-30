@@ -74,6 +74,9 @@ struct HypergryphProfileSnapshot: Codable, Equatable {
     var weaponCount: Int? = nil
     var documentCount: Int? = nil
     var stamina: HypergryphStamina? = nil
+    /// Endfield's per-region counts (`detail.domain[]`), for OEM's region
+    /// progress. Optional, so caches saved before it still decode.
+    var domains: [HypergryphDomain]? = nil
 
     /// Endfield publishes the discriminator as a suffix of its display name.
     /// Older cached cards may contain that combined name, so split it only when
@@ -132,6 +135,51 @@ struct HypergryphProfileSnapshot: Codable, Equatable {
     }
 }
 
+/// One region of the Endfield card's `detail.domain[]`. Only its ID, name
+/// and collection counts are kept, within the API's caps: the account cache
+/// that stores snapshots is read only while it is at most 1 MB.
+struct HypergryphDomain: Codable, Equatable {
+    let domainID: String
+    var name: String? = nil
+    var collections: [HypergryphCollectionCount] = []
+}
+
+/// One level's counts from `domain[].collections[]`. The card names them
+/// puzzleCount, trchestCount, pieceCount and blackboxCount; whether they are
+/// collected-only or totals is unverified. Missing or invalid counts are nil.
+struct HypergryphCollectionCount: Codable, Equatable {
+    let levelID: String
+    var puzzleCount: Int? = nil
+    var chestCount: Int? = nil
+    var pieceCount: Int? = nil
+    var blackboxCount: Int? = nil
+}
+
+/// A game role's live map location from SKPORT / Skland. It lives in memory
+/// only: it is not Codable, and is never cached, logged or put in
+/// diagnostics. Its descriptions and mirror hide the values.
+struct HypergryphMapPosition: Equatable {
+    /// The `HypergryphRole.id` the reading belongs to.
+    let roleID: String
+    let x: Double
+    let y: Double
+    let z: Double
+    /// The game's level and map IDs (for example map02_lv010 and map02);
+    /// nil when the reading has none.
+    let levelID: String?
+    let mapID: String?
+    /// False while the player is not in the game; the reading is then the
+    /// last place the game reported.
+    let isOnline: Bool
+    let observedAt: Date
+}
+
+extension HypergryphMapPosition: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var description: String { "HypergryphMapPosition(redacted)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
 enum HypergryphAPIError: Error, Equatable {
     case invalidCredentials
     case invalidRole
@@ -151,6 +199,7 @@ struct HypergryphAPIDiagnostic: Equatable {
     enum Endpoint: String {
         case refresh, bindings, communityUser = "community_user"
         case endfieldProfile = "endfield_profile", arknightsProfile = "arknights_profile"
+        case mapPolicy = "map_policy", mapPosition = "map_position"
     }
     enum Reason: String {
         case device, parameters, role, permission, identity, authentication, signature, other
@@ -184,6 +233,13 @@ protocol HypergryphAccountServing: AnyObject {
         completion: @escaping (Result<[HypergryphRole], HypergryphAPIError>) -> Void) -> HypergryphAccountRequest?
     @discardableResult func profile(role: HypergryphRole, credentials: HypergryphCredentials,
         completion: @escaping (Result<HypergryphProfileSnapshot, HypergryphAPIError>) -> Void) -> HypergryphAccountRequest?
+    /// Accepts the map's location policy for an Endfield role. Sent once per
+    /// explicit user confirm; never resent automatically.
+    @discardableResult func agreeMapPolicy(role: HypergryphRole, credentials: HypergryphCredentials,
+        completion: @escaping (Result<Void, HypergryphAPIError>) -> Void) -> HypergryphAccountRequest?
+    /// Reads an Endfield role's live map location (memory only).
+    @discardableResult func mapPosition(role: HypergryphRole, credentials: HypergryphCredentials,
+        completion: @escaping (Result<HypergryphMapPosition, HypergryphAPIError>) -> Void) -> HypergryphAccountRequest?
 }
 
 extension HypergryphAccountServing {

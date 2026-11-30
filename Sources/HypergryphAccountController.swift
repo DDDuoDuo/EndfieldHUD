@@ -6,6 +6,15 @@ final class HypergryphAccountController {
     /// Application policy, not a claimed provider limit. Visible HUD ticks
     /// project recovery locally between ten-minute network samples.
     static let automaticRefreshInterval: TimeInterval = 600
+    /// OEM's live location (D5): read every 2 s, every 5 s while the player
+    /// is not in the game or after a failed read, and stopped after 5
+    /// failures in a row until OEM opens again. Application policy, paced by
+    /// the same visible clock; a due time within half a tick counts as
+    /// reached, so the 1 s clock's jitter cannot stretch 2 s into 3 s.
+    static let positionInterval: TimeInterval = 2
+    static let offlinePositionInterval: TimeInterval = 5
+    static let positionFailureLimit = 5
+    private static let positionTickSlack: TimeInterval = 0.5
     struct RegionRecord: Codable {
         var linked = false
         var requiresReconnect = false
@@ -105,6 +114,21 @@ final class HypergryphAccountController {
     private var knownAvatarFilename: String?
     private var applyingGameAvatar = false
     private var now: () -> Date
+    // OEM's live location slot: its own request, generation and observers.
+    // A reading never calls changed(), so the Account page, the gauge and the
+    // busy/refreshing state stay untouched. Readings live in memory only.
+    private var oemVisible = false
+    private var recording = false
+    private var livePositionRoleIDs = Set<String>()
+    private var positionRequest: HypergryphAccountRequest?
+    private var positionGeneration = 0
+    private var positionPending = false
+    private var positionRoleID: String?
+    private var nextPosition = Date.distantPast
+    private var positionFailures = 0
+    private var positionObservers: [UUID: () -> Void] = [:]
+    /// The OEM role's last live location; nil while none is read or shown.
+    private(set) var mapPosition: HypergryphMapPosition?
     var isPresentingLogin: Bool { login?.isPresenting == true }
     var isPresentingAccountPanel: Bool { isPresentingLogin || pendingCredentialCommits > 0 }
     var region: HypergryphAccountRegion { cache.region }
@@ -142,6 +166,20 @@ final class HypergryphAccountController {
     var gameSyncActive: Bool { cache.syncProfile && record.linked && selectedRole?.game == .endfield }
     var selectedRole: HypergryphRole? { record.roles.first { $0.id == record.selectedRoleID } }
     var selectedSnapshot: HypergryphProfileSnapshot? { record.selectedRoleID.flatMap { record.snapshots[$0] } }
+    /// The role the HUD shows for `game`: the selected role when it plays that
+    /// game, else the first available one.
+    private func presentedRole(for game: HypergryphGame) -> HypergryphRole? {
+        selectedRole?.game == game ? selectedRole : record.roles.first { $0.game == game && $0.isAvailable }
+    }
+    /// The Endfield role OEM shows: its card's region counts and its live location.
+    var oemRole: HypergryphRole? { presentedRole(for: .endfield) }
+    var oemSnapshot: HypergryphProfileSnapshot? { oemRole.flatMap { record.snapshots[$0.id] } }
+    /// Whether live location reads run now: HUD shown, OEM open, not recording,
+    /// linked without a pending sign-in, and the OEM role sharing its location.
+    var readsLivePosition: Bool { livePositionRole != nil }
+    /// Whether live location reads stopped after five failures in a row; they
+    /// restart when OEM or the HUD opens again, or the role changes (D5).
+    var livePositionStopped: Bool { positionFailures >= Self.positionFailureLimit }
     /// The personal-card fields an enabled Endfield sync writes.
     var syncFields: Set<HUDAccountPresentation.SyncField> {
         Set(HUDAccountPresentation.SyncField.allCases).subtracting((cache.unsyncedFields ?? []).compactMap { .init(rawValue: $0) })
@@ -180,9 +218,18 @@ final class HypergryphAccountController {
         // Reuse its cached snapshot without a startup API or credential read.
         applyProfile()
     }
-    deinit { request?.cancel(); avatar?.cancel(); if let profileObserver { profile?.removeObserver(profileObserver) } }
+    deinit {
+        request?.cancel(); positionRequest?.cancel(); avatar?.cancel()
+        if let profileObserver { profile?.removeObserver(profileObserver) }
+    }
     @discardableResult func observe(_ callback: @escaping () -> Void) -> UUID { let id = UUID(); observers[id] = callback; return id }
     func removeObserver(_ id: UUID) { observers.removeValue(forKey: id) }
+    /// Called when `mapPosition` or `livePositionStopped` changes; never for
+    /// account changes, which go to `observe`.
+    @discardableResult func observePosition(_ callback: @escaping () -> Void) -> UUID {
+        let id = UUID(); positionObservers[id] = callback; return id
+    }
+    func removePositionObserver(_ id: UUID) { positionObservers.removeValue(forKey: id) }
     private func changed(save: Bool = false) {
         if save, cacheWritesAllowed, let fileURL {
             do {
@@ -200,11 +247,37 @@ final class HypergryphAccountController {
         if !value {
             generation += 1; request?.cancel(); request = nil; avatar?.cancel(); avatar = nil
             busy = false; login?.cancel(); login = nil
+            cancelPosition(resetFailures: true)
         }
     }
+    /// OEM's demand, set while OEM is the open module. It counts as demand for
+    /// the OEM role's card (region counts) and allows live location reads.
+    /// Turning it off ends the reads; on again restarts them after a stop.
+    func setOEMVisible(_ value: Bool) {
+        guard oemVisible != value else { return }
+        oemVisible = value
+        guard value else { cancelPosition(resetFailures: true); return }
+        // As turning the gauge on: the next tick fetches a missing or aged OEM
+        // card (refresh() skips fresh ones), but never inside a failure backoff.
+        if failures == 0 { nextRefresh = .distantPast }
+    }
+    /// Recording mode stops live location reads and drops the last reading, so
+    /// the marker hides; reads resume when recording ends.
+    func setRecordingMode(_ on: Bool) {
+        guard recording != on else { return }
+        recording = on
+        if on { cancelPosition(resetFailures: false) }
+    }
+    /// Whether `role` shares its live location: agreed and switched on in OEM.
+    /// OEM's progress file remembers that consent; this is a memory-only copy.
+    func setLivePosition(role: HypergryphRole, enabled: Bool) {
+        let updated = enabled ? livePositionRoleIDs.insert(role.id).inserted : livePositionRoleIDs.remove(role.id) != nil
+        if updated, !enabled, positionRoleID == role.id { cancelPosition(resetFailures: true) }
+    }
     func tick() {
+        tickPosition()
         guard visible, record.linked, !record.requiresReconnect, !busy,
-              moduleVisible || headerGame != nil,
+              moduleVisible || headerGame != nil || oemVisible,
               now() >= nextRefresh else { return }
         refresh()
     }
@@ -229,8 +302,7 @@ final class HypergryphAccountController {
     private static let dateFormatter: DateFormatter = { let f = DateFormatter(); f.dateFormat = "MM/dd HH:mm:ss"; return f }()
     func sanityPresentation(at date: Date? = nil) -> HypergryphSanityPresentation? {
         guard record.linked, let game = headerGame else { return nil }
-        let role = selectedRole?.game == game ? selectedRole : record.roles.first { $0.game == game && $0.isAvailable }
-        guard let role, let snapshot = record.snapshots[role.id] else { return nil }
+        guard let role = presentedRole(for: game), let snapshot = record.snapshots[role.id] else { return nil }
         let date = date ?? now()
         return snapshot.sanityPresentation(at: date, isRefreshing: hasActiveRequest,
             refreshAvailable: visible && !busy && !record.requiresReconnect && pendingDisconnects[region] == nil
@@ -259,6 +331,7 @@ final class HypergryphAccountController {
         case .selectRole(let id):
             guard record.roles.contains(where: { $0.id == id }), !busy else { return }
             cache.records[region.rawValue, default: RegionRecord()].selectedRoleID = id
+            dropPositionOfAnotherRole()
             avatarURL = nil; applyProfile(); onEvent?("settings"); changed(save: true); nextRefresh = .distantPast; tick()
         case .selectHeaderMode(let mode): cache.header = mode.rawValue; onEvent?("settings"); changed(save: true); nextRefresh = .distantPast; tick()
         case .setSyncProfile(let enabled): cache.syncProfile = enabled; if enabled { applyProfile() }; onEvent?("settings"); changed(save: true)
@@ -366,7 +439,10 @@ final class HypergryphAccountController {
             }
         }
     }
-    private func cancelRequests() { manualRefreshPending = false; generation += 1; request?.cancel(); request = nil; avatar?.cancel(); avatar = nil; busy = false }
+    private func cancelRequests() {
+        manualRefreshPending = false; generation += 1; request?.cancel(); request = nil; avatar?.cancel(); avatar = nil; busy = false
+        cancelPosition(resetFailures: true)
+    }
     func disconnect() {
         let region = region
         guard pendingDisconnects[region] == nil else { return }
@@ -413,14 +489,27 @@ final class HypergryphAccountController {
         manualRefreshPending = manual
         lastAttempt = now(); busy = true; statusMessage = ""; let token = generation, region = region
         changed()
-        if let credentials = credentials[region] { refreshSigningIfNeeded(credentials, token: token); return }
+        loadCredentials(region, isCurrent: { [weak self] in self?.generation == token }) { [weak self] value in
+            guard let self else { return }
+            guard let value else { self.fail(.authenticationExpired); return }
+            self.refreshSigningIfNeeded(value, token: token)
+        }
+    }
+    /// The region's credentials: from memory, else read from the vault on its
+    /// queue and kept only while `isCurrent` still holds back on the main
+    /// queue. Nil means none could be read (sign in again). A stale read is
+    /// dropped and reported to `stale`.
+    private func loadCredentials(_ region: HypergryphAccountRegion, isCurrent: @escaping () -> Bool,
+                                 stale: @escaping () -> Void = {}, completion: @escaping (HypergryphCredentials?) -> Void) {
+        if let value = credentials[region] { completion(value); return }
         let vault = vault
         vaultQueue.async { [weak self] in
             let result = Result { try vault.load(region: region) }
             DispatchQueue.main.async {
-                guard let self, self.generation == token else { return }
-                guard case .success(let value?) = result else { self.fail(.authenticationExpired); return }
-                self.credentials[region] = value; self.refreshSigningIfNeeded(value, token: token)
+                guard let self else { return }
+                guard isCurrent() else { stale(); return }
+                guard case .success(let value?) = result else { completion(nil); return }
+                self.credentials[region] = value; completion(value)
             }
         }
     }
@@ -475,6 +564,8 @@ final class HypergryphAccountController {
     private var rolesNeededForPresentation: [HypergryphRole] {
         var roles = selectedRole.map { [$0] } ?? []
         if let game = headerGame, !roles.contains(where: { $0.game == game }), let role = record.roles.first(where: { $0.game == game }) { roles.append(role) }
+        // OEM's region counts come from its Endfield role's card.
+        if oemVisible, let role = oemRole, !roles.contains(where: { $0.id == role.id }) { roles.append(role) }
         return roles
     }
     private func fetchProfiles(_ credentials: HypergryphCredentials, token: Int) {
@@ -504,11 +595,99 @@ final class HypergryphAccountController {
         manualRefreshPending = false
         busy = false; request = nil; failures = min(5, failures + 1)
         nextRefresh = now().addingTimeInterval(min(900, 60 * pow(2, Double(failures - 1))))
-        if error == .authenticationExpired || error == .invalidCredentials {
-            cache.records[region.rawValue, default: RegionRecord()].requiresReconnect = true
-            statusMessage = L10n.text("Sign in again to continue syncing", "请重新登录以继续同步")
-        } else { statusMessage = L10n.text("Sync unavailable. Saved data is preserved", "暂时无法同步，已保留上次数据") }
+        if Self.needsSignIn(error) { requireReconnect(); return }
+        statusMessage = L10n.text("Sync unavailable. Saved data is preserved", "暂时无法同步，已保留上次数据")
         changed(save: true)
+    }
+    private static func needsSignIn(_ error: HypergryphAPIError) -> Bool {
+        error == .authenticationExpired || error == .invalidCredentials
+    }
+    /// An expired or unusable community credential: the account asks to sign
+    /// in again and stops automatic reads until then.
+    private func requireReconnect() {
+        cache.records[region.rawValue, default: RegionRecord()].requiresReconnect = true
+        statusMessage = L10n.text("Sign in again to continue syncing", "请重新登录以继续同步")
+        changed(save: true)
+    }
+
+    // MARK: OEM live location and map policy
+
+    /// The role whose live location is read now, or nil while reads must not run.
+    private var livePositionRole: HypergryphRole? {
+        guard visible, oemVisible, !recording, record.linked, !record.requiresReconnect,
+              pendingDisconnects[region] == nil, let role = oemRole, livePositionRoleIDs.contains(role.id) else { return nil }
+        return role
+    }
+    private func tickPosition() {
+        dropPositionOfAnotherRole()
+        guard let role = livePositionRole, !positionPending, !livePositionStopped,
+              now().addingTimeInterval(Self.positionTickSlack) >= nextPosition else { return }
+        let token = positionGeneration, region = region, started = now()
+        positionRoleID = role.id; positionPending = true
+        loadCredentials(region, isCurrent: { [weak self] in self?.positionGeneration == token }) { [weak self] value in
+            guard let self else { return }
+            guard let value else { self.cancelPosition(resetFailures: true); self.requireReconnect(); return }
+            self.positionRequest = self.api.mapPosition(role: role, credentials: value) { [weak self] result in
+                guard let self, self.positionGeneration == token else { return }
+                self.positionRequest = nil; self.positionPending = false
+                self.finishPosition(result, role: role, started: started)
+            }
+        }
+    }
+    private func finishPosition(_ result: Result<HypergryphMapPosition, HypergryphAPIError>, role: HypergryphRole, started: Date) {
+        guard livePositionRole?.id == role.id else { cancelPosition(resetFailures: true); return }
+        switch result {
+        case .success(let position) where position.roleID == role.id:
+            positionFailures = 0
+            nextPosition = started.addingTimeInterval(position.isOnline ? Self.positionInterval : Self.offlinePositionInterval)
+            mapPosition = position; positionChanged()
+        case .failure(.cancelled): break
+        case .failure(let error) where Self.needsSignIn(error):
+            // Like a card read: an expired credential asks to sign in again.
+            // Every other failure stays out of the Account page and its status.
+            cancelPosition(resetFailures: true); requireReconnect()
+        default:
+            positionFailures = min(Self.positionFailureLimit, positionFailures + 1)
+            nextPosition = started.addingTimeInterval(Self.offlinePositionInterval)
+            if livePositionStopped { positionChanged() }
+        }
+    }
+    /// Ends the slot's read and drops its reading. Hiding, OEM closing, a
+    /// role, region or account change also clear the failure stop (D5).
+    private func cancelPosition(resetFailures: Bool) {
+        let hadReading = mapPosition != nil, wasStopped = livePositionStopped
+        positionGeneration += 1; positionRequest?.cancel(); positionRequest = nil; positionPending = false
+        positionRoleID = nil; nextPosition = .distantPast; mapPosition = nil
+        if resetFailures { positionFailures = 0 }
+        if hadReading || wasStopped != livePositionStopped { positionChanged() }
+    }
+    private func dropPositionOfAnotherRole() {
+        if let id = positionRoleID, id != livePositionRole?.id { cancelPosition(resetFailures: true) }
+    }
+    private func positionChanged() { Array(positionObservers.values).forEach { $0() } }
+
+    /// Accepts SKPORT's / Skland's map location policy for `role`, only from
+    /// OEM's consent confirm. The POST is sent once and never retried. Like a
+    /// Keychain write it outlives closing the HUD, and `completion` runs
+    /// exactly once on the main queue. Only an expired credential changes the
+    /// account (sign in again); OEM's progress file remembers the consent.
+    func agreeMapPolicy(role: HypergryphRole, completion: @escaping (Result<Void, HypergryphAPIError>) -> Void) {
+        let reply: (HypergryphAPIError) -> Void = { error in DispatchQueue.main.async { completion(.failure(error)) } }
+        guard visible, record.linked, pendingDisconnects[region] == nil else { reply(.cancelled); return }
+        guard !record.requiresReconnect else { reply(.authenticationExpired); return }
+        guard role.game == .endfield, role.region == region, record.roles.contains(where: { $0.id == role.id }) else {
+            reply(.invalidRole); return
+        }
+        let region = region, mutation = accountRevisions[region]
+        let current: () -> Bool = { [weak self] in self?.region == region && self?.accountRevisions[region] == mutation }
+        loadCredentials(region, isCurrent: current, stale: { reply(.cancelled) }) { [weak self] value in
+            guard let self else { return }
+            guard let value else { self.requireReconnect(); reply(.authenticationExpired); return }
+            self.api.agreeMapPolicy(role: role, credentials: value) { [weak self] result in
+                if case .failure(let error) = result, Self.needsSignIn(error), current() { self?.requireReconnect() }
+                completion(result)
+            }
+        }
     }
     private func applyProfile() {
         guard cache.syncProfile, record.linked, let snapshot = selectedSnapshot, snapshot.role.game == .endfield, let profile else { return }

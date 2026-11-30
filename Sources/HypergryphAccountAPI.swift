@@ -2,8 +2,13 @@ import Foundation
 import CryptoKit
 import CoreFoundation
 
-/// A read-only adapter for the public community clients' observed endpoints. No polling,
-/// account-token access, check-in, or game/account mutation lives in this client.
+/// An adapter for the public community clients' observed endpoints. It reads
+/// roles and cards and, only for OEM after the user shares a role's live
+/// location, that role's map position; the controller paces those reads from
+/// the visible HUD clock, as this client has no timer. Its one write is the
+/// map's location policy (agree-policy), sent once per explicit user confirm
+/// and never resent automatically. No account-token access, check-in, or
+/// other game/account mutation lives in this client.
 final class HypergryphAccountAPI: HypergryphAccountServing {
     /// The HUD reads the authenticated owner's profile. Web/app variants are
     /// explicit diagnostic contracts; errors never switch routes automatically.
@@ -35,6 +40,38 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
     }
     private var signingStates: [HypergryphAccountRegion: SigningState] = [:]
     static let maximumResponseBytes = 8 * 1_024 * 1_024
+    /// Card-domain caps keep each snapshot under about 32 KB in the account
+    /// cache, which is read only while it is at most 1 MB. The game has a
+    /// handful of regions with a few dozen levels in all.
+    static let maximumDomains = 16, maximumDomainCollections = 64, maximumCardCollections = 128
+    static let maximumDomainIDBytes = 64, maximumDomainNameBytes = 128
+    static let mapPolicyPath = "/web/v1/game/endfield/map/agree-policy"
+    static let mapPositionPath = "/web/v1/game/endfield/map/me/position"
+    /// Endfield's game ID in the official map client's sk-game-role header.
+    private static let endfieldGameID = "3"
+
+    private enum Method: String { case get = "GET", post = "POST" }
+    /// The only reachable endpoints: fixed internal paths, each with its one
+    /// method and diagnostic name. Arbitrary caller URLs are never accepted.
+    private static let endpoints: [String: (method: Method, diagnostic: HypergryphAPIDiagnostic.Endpoint)] = [
+        "/web/v1/auth/refresh": (.get, .refresh),
+        "/api/v1/game/player/binding": (.get, .bindings),
+        "/web/v1/user": (.get, .communityUser),
+        "/web/v1/game/endfield/card/detail": (.get, .endfieldProfile),
+        "/api/v1/game/endfield/card/detail": (.get, .endfieldProfile),
+        "/api/v1/game/player/info": (.get, .arknightsProfile),
+        mapPolicyPath: (.post, .mapPolicy),
+        mapPositionPath: (.get, .mapPosition)
+    ]
+    /// One signed call. A POST signs its exact body bytes where a GET signs
+    /// its query; `headers` are sent but never signed.
+    private struct Call {
+        let path: String
+        var method: Method = .get
+        var query: [(String, String)] = []
+        var body: String? = nil
+        var headers: [String: String] = [:]
+    }
 
     init(configuration: URLSessionConfiguration = .ephemeral, now: @escaping () -> Date = Date.init,
          endfieldCardRoute: EndfieldCardRoute = .authenticatedSelf) {
@@ -77,7 +114,7 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
         mayCorrectClock: Bool, chain: HypergryphRequestChain,
         completion: @escaping (Result<HypergryphCredentials, HypergryphAPIError>) -> Void) {
         guard !chain.isCancelled else { return }
-        let request = makeRequest(region: region, path: "/web/v1/auth/refresh", cred: cred, credentials: credentials)
+        let request = makeRequest(region: region, call: Call(path: "/web/v1/auth/refresh"), cred: cred, credentials: credentials)
         chain.replace(fetch(request, redacting: [cred, credentials?.signingToken ?? "", credentials?.deviceID ?? ""]) { [self, chain] result in
             guard !chain.isCancelled else { return }
             if mayCorrectClock, credentials != nil, case .success(let envelope) = result,
@@ -100,12 +137,12 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
         completion: @escaping (Result<[HypergryphRole], HypergryphAPIError>) -> Void) -> HypergryphAccountRequest? {
         guard valid(credentials) else { Self.deliver(.failure(.invalidCredentials), completion); return nil }
         let chain = HypergryphRequestChain { completion(.failure(.cancelled)) }
-        chain.replace(fetchSigned(region: region, path: "/api/v1/game/player/binding", credentials: credentials) { [self, chain] result in
+        chain.replace(fetchSigned(region: region, call: Call(path: "/api/v1/game/player/binding"), credentials: credentials) { [self, chain] result in
             guard !chain.isCancelled else { return }
             do {
                 let roles = try Self.decodeBindings(try Self.payload(result.get()), region: region)
                 guard endfieldCardRoute.requiresCommunityUser, roles.contains(where: { $0.game == .endfield }) else { chain.finish { completion(.success(roles)) }; return }
-                chain.replace(self.fetchSigned(region: region, path: "/web/v1/user", credentials: credentials) { result in
+                chain.replace(self.fetchSigned(region: region, call: Call(path: "/web/v1/user"), credentials: credentials) { result in
                     guard !chain.isCancelled else { return }
                     do {
                         let data = try Self.payload(result.get()), user = data["user"] as? [String: Any]
@@ -140,10 +177,47 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
             path = "/api/v1/game/player/info"
             query = [("uid", role.roleID)] + (role.serverID.map { [("channelMasterId", $0)] } ?? [])
         }
-        return fetchSigned(region: role.region, path: path, query: query, credentials: credentials) { [now] result in
+        return fetchSigned(region: role.region, call: Call(path: path, query: query), credentials: credentials) { [now] result in
             do { completion(.success(try Self.decodeProfile(try Self.payload(result.get()), role: role, observedAt: now()))) }
             catch { completion(.failure(Self.apiError(error))) }
         }
+    }
+
+    @discardableResult
+    func agreeMapPolicy(role: HypergryphRole, credentials: HypergryphCredentials,
+        completion: @escaping (Result<Void, HypergryphAPIError>) -> Void) -> HypergryphAccountRequest? {
+        guard valid(credentials) else { Self.deliver(.failure(.invalidCredentials), completion); return nil }
+        guard let identity = Self.mapIdentity(role) else { Self.deliver(.failure(.invalidRole), completion); return nil }
+        // The official map's body: these two keys in this order, serverId as a
+        // string. Identifiers hold only letters, digits and -_. (no escaping).
+        let body = "{\"roleId\":\"\(identity.roleID)\",\"serverId\":\"\(identity.serverID)\"}"
+        let call = Call(path: Self.mapPolicyPath, method: .post, body: body, headers: identity.headers)
+        return fetchSigned(region: role.region, call: call, credentials: credentials) { result in
+            do { try Self.acknowledge(result.get()); completion(.success(())) }
+            catch { completion(.failure(Self.apiError(error))) }
+        }
+    }
+
+    @discardableResult
+    func mapPosition(role: HypergryphRole, credentials: HypergryphCredentials,
+        completion: @escaping (Result<HypergryphMapPosition, HypergryphAPIError>) -> Void) -> HypergryphAccountRequest? {
+        guard valid(credentials) else { Self.deliver(.failure(.invalidCredentials), completion); return nil }
+        guard let identity = Self.mapIdentity(role) else { Self.deliver(.failure(.invalidRole), completion); return nil }
+        let call = Call(path: Self.mapPositionPath, query: [("roleId", identity.roleID), ("serverId", identity.serverID)],
+                        headers: identity.headers)
+        return fetchSigned(region: role.region, call: call, credentials: credentials) { [now] result in
+            do { completion(.success(try Self.decodePosition(try Self.payload(result.get()), role: role, observedAt: now()))) }
+            catch { completion(.failure(Self.apiError(error))) }
+        }
+    }
+
+    /// An Endfield role's identity on map calls: roleId and serverId (query or
+    /// body), plus the official map client's sk-game-role header, which is
+    /// sent but not signed. Nil for any role these calls cannot carry.
+    private static func mapIdentity(_ role: HypergryphRole) -> (roleID: String, serverID: String, headers: [String: String])? {
+        guard role.game == .endfield, role.isAvailable, identifier(role.roleID) == role.roleID,
+              let serverID = role.serverID, identifier(serverID) == serverID else { return nil }
+        return (role.roleID, serverID, ["sk-game-role": "\(endfieldGameID)_\(role.roleID)_\(serverID)"])
     }
 
     private func valid(_ credentials: HypergryphCredentials) -> Bool {
@@ -183,20 +257,19 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
         return true
     }
 
-    private func fetchSigned(region: HypergryphAccountRegion, path: String, query: [(String, String)] = [],
-        credentials: HypergryphCredentials,
+    private func fetchSigned(region: HypergryphAccountRegion, call: Call, credentials: HypergryphCredentials,
         completion: @escaping (Result<[String: Any], HypergryphAPIError>) -> Void) -> HypergryphAccountRequest {
         let chain = HypergryphRequestChain { completion(.failure(.cancelled)) }
-        performSigned(region: region, path: path, query: query, credentials: effectiveCredentials(credentials, region: region),
+        performSigned(region: region, call: call, credentials: effectiveCredentials(credentials, region: region),
             mayRecover: true, chain: chain, completion: completion)
         return chain
     }
 
-    private func performSigned(region: HypergryphAccountRegion, path: String, query: [(String, String)],
+    private func performSigned(region: HypergryphAccountRegion, call: Call,
         credentials: HypergryphCredentials, mayRecover: Bool, chain: HypergryphRequestChain,
         completion: @escaping (Result<[String: Any], HypergryphAPIError>) -> Void) {
         guard !chain.isCancelled else { return }
-        chain.replace(fetch(makeRequest(region: region, path: path, query: query, credentials: credentials),
+        chain.replace(fetch(makeRequest(region: region, call: call, credentials: credentials),
                             redacting: [credentials.cred, credentials.signingToken, credentials.deviceID ?? ""]) { [self, chain] result in
             guard !chain.isCancelled else { return }
             guard mayRecover, case .success(let envelope) = result,
@@ -208,9 +281,12 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
             // Exactly one retry is allowed, including when the retry fails in a
             // different way. A missing timestamp cannot fabricate a clock fix.
             let clockUpdated = calibrateClock(envelope, region: region)
+            // A POST changes the account, so it is sent once and never resent.
+            // Its clock fix and signing refresh serve only the user's next try.
+            let resend = call.method == .get
             if code == 10003 {
-                guard clockUpdated else { chain.finish { completion(result) }; return }
-                performSigned(region: region, path: path, query: query, credentials: credentials,
+                guard clockUpdated, resend else { chain.finish { completion(result) }; return }
+                performSigned(region: region, call: call, credentials: credentials,
                     mayRecover: false, chain: chain, completion: completion)
                 return
             }
@@ -229,7 +305,8 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
                         state.activeToken = value.signingToken; signingStates[region] = state
                     }
                     lock.unlock()
-                    performSigned(region: region, path: path, query: query, credentials: value,
+                    guard resend else { chain.finish { completion(result) }; return }
+                    performSigned(region: region, call: call, credentials: value,
                         mayRecover: false, chain: chain, completion: completion)
                 }
             })
@@ -237,14 +314,18 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
         })
     }
 
-    private func makeRequest(region: HypergryphAccountRegion, path: String, query: [(String, String)] = [],
+    private func makeRequest(region: HypergryphAccountRegion, call: Call,
         cred: String? = nil, credentials: HypergryphCredentials? = nil) -> URLRequest {
-        // Only these internal, fixed read endpoints are reachable; arbitrary caller URLs are never accepted.
-        precondition(["/web/v1/auth/refresh", "/api/v1/game/player/binding", "/web/v1/user",
-            "/web/v1/game/endfield/card/detail", "/api/v1/game/endfield/card/detail", "/api/v1/game/player/info"].contains(path))
+        let path = call.path
+        precondition(Self.endpoints[path]?.method == call.method && (call.body == nil || call.method == .post))
         var components = URLComponents(); components.scheme = "https"; components.host = region.apiHost; components.path = path
-        if !query.isEmpty { components.percentEncodedQuery = query.map { Self.queryEscape($0.0) + "=" + Self.queryEscape($0.1) }.joined(separator: "&") }
-        var request = URLRequest(url: components.url!); request.httpMethod = "GET"
+        if !call.query.isEmpty {
+            components.percentEncodedQuery = call.query.map { Self.queryEscape($0.0) + "=" + Self.queryEscape($0.1) }.joined(separator: "&")
+        }
+        var request = URLRequest(url: components.url!); request.httpMethod = call.method.rawValue
+        if let body = call.body { request.httpBody = Data(body.utf8) }
+        // Unsigned extras first, so none can replace a header set below.
+        for (name, value) in call.headers { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(cred ?? credentials?.cred, forHTTPHeaderField: "cred")
@@ -261,12 +342,17 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
             let timestamp = String(Int64(now().timeIntervalSince1970 + offset))
             request.setValue(timestamp, forHTTPHeaderField: "timestamp")
             request.setValue(credentials.deviceID, forHTTPHeaderField: "dId")
-            request.setValue(Self.signature(path: path, query: components.percentEncodedQuery ?? "", timestamp: timestamp,
-                signingToken: credentials.signingToken, deviceID: credentials.deviceID), forHTTPHeaderField: "sign")
+            // The official signer hashes path + query + body: a GET's query
+            // without "?", or a POST's exact body bytes.
+            request.setValue(Self.signature(path: path, query: (components.percentEncodedQuery ?? "") + (call.body ?? ""),
+                timestamp: timestamp, signingToken: credentials.signingToken, deviceID: credentials.deviceID),
+                forHTTPHeaderField: "sign")
         }
         return request
     }
 
+    /// `query` is the signed request data: a GET's query without "?", or a
+    /// POST's exact body.
     static func signature(path: String, query: String, timestamp: String, signingToken: String, deviceID: String? = nil) -> String {
         // Preserve the official field order and JSON escaping. The exact issued
         // dId must match both its HTTP header and these signed bytes.
@@ -286,15 +372,7 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
         let diagnostic = onDiagnostic
         let serviceMessage = onServiceMessage
         let redactions = serviceMessage == nil ? [] : secrets
-        let endpoint: HypergryphAPIDiagnostic.Endpoint?
-        switch request.url?.path {
-        case "/web/v1/auth/refresh": endpoint = .refresh
-        case "/api/v1/game/player/binding": endpoint = .bindings
-        case "/web/v1/user": endpoint = .communityUser
-        case "/web/v1/game/endfield/card/detail", "/api/v1/game/endfield/card/detail": endpoint = .endfieldProfile
-        case "/api/v1/game/player/info": endpoint = .arknightsProfile
-        default: endpoint = nil
-        }
+        let endpoint = request.url.flatMap { Self.endpoints[$0.path]?.diagnostic }
         let operation = HypergryphBoundedRequest(configuration: configuration, maximumBytes: Self.maximumResponseBytes) { result in
             if let endpoint = endpoint, case .success(let envelope) = result,
                let code = Self.integer(envelope["code"]), code != 0 {
@@ -344,11 +422,47 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
         !value.isEmpty && value.utf8.count <= 4_096 && value.utf8.allSatisfy { $0 >= 33 && $0 <= 126 }
     }
     static func payload(_ envelope: [String: Any]) throws -> [String: Any] {
+        try acknowledge(envelope)
+        guard let data = envelope["data"] as? [String: Any] else { throw HypergryphAPIError.invalidResponse }
+        return data
+    }
+    /// Checks only the envelope's code. A write such as agree-policy may
+    /// answer with a null or absent `data`, which is never read.
+    static func acknowledge(_ envelope: [String: Any]) throws {
         guard let code = integer(envelope["code"]) else { throw HypergryphAPIError.invalidResponse }
         if code == 10002 { throw HypergryphAPIError.authenticationExpired }
         guard code == 0 else { throw HypergryphAPIError.service(code: code) }
-        guard let data = envelope["data"] as? [String: Any] else { throw HypergryphAPIError.invalidResponse }
-        return data
+    }
+    /// `{pos{x,y,z}, levelId, mapId, isOnline}`: coordinates may be JSON
+    /// numbers or numeric strings and must be finite. Missing IDs stay nil;
+    /// a missing online flag reads as offline.
+    static func decodePosition(_ data: [String: Any], role: HypergryphRole, observedAt: Date) throws -> HypergryphMapPosition {
+        guard let pos = data["pos"] as? [String: Any], let x = coordinate(pos["x"]),
+              let y = coordinate(pos["y"]), let z = coordinate(pos["z"]) else { throw HypergryphAPIError.invalidResponse }
+        return HypergryphMapPosition(roleID: role.id, x: x, y: y, z: z, levelID: identifier(data["levelId"]),
+            mapID: identifier(data["mapId"]), isOnline: flag(data["isOnline"]) ?? false, observedAt: observedAt)
+    }
+    /// The card's `detail.domain[]`, reduced to IDs, names and the four
+    /// collection counts within the caps above. Malformed entries are skipped
+    /// so an optional OEM field can never fail the card itself.
+    private static func decodeDomains(_ value: Any?) -> [HypergryphDomain]? {
+        guard let items = value as? [Any] else { return nil }
+        var domains: [HypergryphDomain] = [], total = 0
+        for case let item as [String: Any] in items {
+            guard domains.count < maximumDomains else { break }
+            guard let id = identifier(item["domainId"]), id.utf8.count <= maximumDomainIDBytes else { continue }
+            var domain = HypergryphDomain(domainID: id, name: text(item["name"]).flatMap { $0.utf8.count <= maximumDomainNameBytes ? $0 : nil })
+            for case let entry as [String: Any] in item["collections"] as? [Any] ?? [] {
+                guard domain.collections.count < maximumDomainCollections, total < maximumCardCollections else { break }
+                guard let level = identifier(entry["levelId"]), level.utf8.count <= maximumDomainIDBytes else { continue }
+                domain.collections.append(HypergryphCollectionCount(levelID: level,
+                    puzzleCount: nonnegative(entry["puzzleCount"]), chestCount: nonnegative(entry["trchestCount"]),
+                    pieceCount: nonnegative(entry["pieceCount"]), blackboxCount: nonnegative(entry["blackboxCount"])))
+                total += 1
+            }
+            domains.append(domain)
+        }
+        return domains
     }
     static func decodeBindings(_ data: [String: Any], region: HypergryphAccountRegion) throws -> [HypergryphRole] {
         guard let apps = data["list"] as? [[String: Any]], apps.count <= 64 else { throw HypergryphAPIError.invalidResponse }
@@ -399,6 +513,7 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
                 snapshot.stamina = HypergryphStamina(current: current, maximum: maximum,
                     fullRecoveryAt: timestamp(dungeon["maxTs"]), serverObservedAt: timestamp(detail["currentTs"] ?? data["currentTs"]))
             }
+            snapshot.domains = decodeDomains(detail["domain"])
         } else {
             guard let status = data["status"] as? [String: Any] else { throw HypergryphAPIError.invalidResponse }
             if let id = identifier(status["uid"]), id != role.roleID { throw HypergryphAPIError.invalidResponse }
@@ -464,6 +579,20 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
         return Int(d)
     }
     private static func nonnegative(_ value: Any?) -> Int? { guard let value = integer(value), value >= 0 else { return nil }; return value }
+    /// A finite Double from a JSON number or a numeric string; never a Boolean.
+    private static func coordinate(_ value: Any?) -> Double? {
+        let number: Double?
+        if let string = value as? String { number = string.utf8.count <= 64 ? Double(string) : nil }
+        else if let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() { number = value.doubleValue }
+        else { number = nil }
+        guard let number, number.isFinite else { return nil }
+        return number
+    }
+    /// A JSON Boolean, or the integers 0 and 1.
+    private static func flag(_ value: Any?) -> Bool? {
+        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue }
+        switch integer(value) { case 0: return false; case 1: return true; default: return nil }
+    }
     private static func timestamp(_ value: Any?) -> Date? {
         guard let value = nonnegative(value), value > 0, value < 32_503_680_000 else { return nil }
         return Date(timeIntervalSince1970: TimeInterval(value))
