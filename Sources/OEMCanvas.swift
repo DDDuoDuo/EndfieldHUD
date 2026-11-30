@@ -19,8 +19,8 @@ import QuartzCore
 /// a live position, a consent answer) while the page may be leaving (input
 /// stopped at `suspendInput`: a module switch or the HUD's close; or a
 /// sub-page swap in flight) is kept, and the next showing (`makeContent`,
-/// `didActivate`) builds from it. Esc closes the point card, then the filter
-/// panel, then the HUD.
+/// `didActivate`) builds from it. Esc closes the point card, then a group's
+/// ring, then the filter panel, then the HUD.
 final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// What the page shows.
     enum Phase: Equatable {
@@ -1173,8 +1173,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if surface.drag(to: local(point)) { manualMove() }
     }
 
-    /// A click on a marker opens its card (a cluster zooms in on it); a
-    /// click on the empty map closes the card.
+    /// A click on a marker opens its card (a group zooms in until it parts,
+    /// or spreads in a ring at the top zoom); a click on the empty map closes
+    /// the card and the ring.
     override func handlePointerUp(at point: CGPoint) {
         guard surface.isDragging else { return }
         if let press = surface.endDrag() { click(at: press) }
@@ -1182,12 +1183,16 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     private func click(at press: CGPoint) {
-        guard let marker = surface.marker(at: press) else { closeCard(); return }
+        guard !isTransitioning, phase == .ready else { return }
+        guard let marker = surface.marker(at: press) else { surface.closeSpread(); closeCard(); return }
         if marker.members.count > 1 {
             closeCard()
             manualMove()
-            let level = Double(OEMRules.Cluster.lastLevel)
-            surface.setCamera(OEMCamera(center: marker.plane, zoom: max(level, surface.camera.zoom + 1)), animated: true)
+            if let zoom = surface.splitZoom(of: marker) {
+                surface.setCamera(OEMCamera(center: marker.plane, zoom: zoom), animated: true)
+            } else {
+                surface.spread(marker)
+            }
         } else if marker.members.first != cardPoint {
             openCard(marker.members[0])
         }
@@ -1226,12 +1231,14 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         return true
     }
 
-    /// Esc closes the card, then the panel, then (unhandled) the HUD. Arrows
-    /// pan and + / − zoom (`HUDMapGestures.keyStep`); Q / E reach the region tabs.
+    /// Esc closes the card, then the ring, then the panel, then (unhandled)
+    /// the HUD. Arrows pan and + / − zoom (`HUDMapGestures.keyStep`); Q / E
+    /// reach the region tabs.
     override func handleKey(_ event: NSEvent) -> Bool {
         guard phase == .ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         if event.keyCode == 53 {
             if cardPoint != nil { closeCard(); return true }
+            if surface.closeSpread() { return true }
             if isFilterPanelOpen { closePanel(); return true }
             return false
         }

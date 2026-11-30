@@ -123,6 +123,12 @@ final class OEMSurface {
         var hidesCollected = false
     }
 
+    /// A group's points spread in a ring around its spot (plane), each its own marker.
+    struct Spread: Equatable {
+        let members: [Int]
+        let anchor: CGPoint
+    }
+
     let layer = HUDSelfScaledLayer()
     /// The camera came to rest (a drag, wheel, pinch or key gesture's end, an animated move's landing).
     var onCameraSettled: (() -> Void)?
@@ -225,6 +231,8 @@ final class OEMSurface {
     private(set) var shownLabels: [Int] = []
     private(set) var hovered: Int?
     private(set) var selected: Int?
+    /// The open ring: it closes on a zoom, a region, floor or filter change, or `closeSpread`.
+    private(set) var spread: Spread?
     private var playerPlane: CGPoint?
 
     init(env: HUDDesignEnvironment, loader: OEMLoader, ambient: @escaping () -> Bool = { HUDRuntimeAppearance.ambientEnabled }) {
@@ -272,7 +280,7 @@ final class OEMSurface {
         floorID = next.mainFloor.id
         content = nil; typesByGroup = [:]
         contentRevision += 1; filterRevision += 1
-        hovered = nil; selected = nil; shown = nil
+        hovered = nil; selected = nil; shown = nil; spread = nil
         HUDMotion.perform {
             removeTiles()
             [world, overlay].forEach { HUDMotion.removeAnimations(in: $0) }
@@ -342,7 +350,7 @@ final class OEMSurface {
         let groupsChanged = next.groups != filter.groups
         filter = next
         contentRevision += 1
-        if refilters { filterRevision += 1 }
+        if refilters { filterRevision += 1; spread = nil }
         painter.invalidate()
         if groupsChanged { pushWanted() }
     }
@@ -351,6 +359,7 @@ final class OEMSurface {
     func setFloor(_ id: String) {
         guard let region, region.floor(id) != nil, id != floorID else { return }
         floorID = id
+        spread = nil
         contentRevision += 1
         applyFloorLayers()
         painter.invalidate()
@@ -371,7 +380,7 @@ final class OEMSurface {
         HUDMotion.perform { dim.isHidden = !other; floorTiles.isHidden = !other }
     }
 
-    /// The theme colour the hovered, selected, collected and cluster accents use (D6).
+    /// The theme colour the hovered, selected, collected and count accents use (D6).
     private var accent = HUDColor.yellow
 
     /// A new theme colour paints the points picture again.
@@ -462,6 +471,7 @@ final class OEMSurface {
         guard let region else { return }
         let constrained = OEMProjection.constrained(next, region: region)
         guard constrained != camera else { return }
+        if constrained.zoom != camera.zoom { dropSpread() }
         camera = constrained
         if isActive { painter.interacting = true }
         painter.exactRequested = false
@@ -470,7 +480,7 @@ final class OEMSurface {
         scheduleTileRefresh()
     }
 
-    /// An animated move (Follow, a cluster's zoom, the Follow button), over
+    /// An animated move (Follow, a group's zoom, an area jump), over
     /// `duration` (`WorldMapLayerCoordinates`' own move unless Follow glides
     /// with the player marker); Reduce Motion lands at once. It settles as a
     /// gesture's end when it lands.
@@ -479,6 +489,7 @@ final class OEMSurface {
         let constrained = OEMProjection.constrained(next, region: region)
         settleMove()
         guard constrained != camera else { return }
+        if constrained.zoom != camera.zoom { dropSpread() }
         camera = constrained
         let flies = animated && !env.reducesMotion && isActive
         painter.exactRequested = false
@@ -670,7 +681,7 @@ final class OEMSurface {
 
     private var pointsNeedPaint: Bool {
         guard region != nil, content != nil else { return false }
-        guard let shown, shown.revision == contentRevision, shown.level == OEMClustering.level(zoom: camera.zoom) else { return true }
+        guard let shown, shown.revision == contentRevision, shown.level == OEMGrouping.level(zoom: camera.zoom) else { return true }
         let k = scale, ratio = k / shown.scale
         let origin = OEMProjection.surface(shown.rect.origin, camera: camera, scale: k)
         let covered = CGRect(origin: origin, size: CGSize(width: shown.rect.width * k, height: shown.rect.height * k))
@@ -707,7 +718,8 @@ final class OEMSurface {
         let rect = OEMProjection.plane(square, camera: camera, scale: k)
         let request = OEMPointsPainter.Request(
             revision: contentRevision, filterRevision: filterRevision, points: content.points, types: types, filter: filter,
-            floorID: floorID, pixelScale: region.pixelScale, zoom: camera.zoom, scale: k, rect: rect, pixels: pixels,
+            floorID: floorID, pixelScale: region.pixelScale, zoom: camera.zoom, minimumZoom: region.minZoom, selected: selected,
+            spread: spread, scale: k, rect: rect, pixels: pixels,
             density: Self.pictureDensity(pixels: pixels, rect: square), icons: icons, accent: accent, language: HUDTextLanguage.tag())
         let cache = paintCache
         return { OEMPointsPainter.paint(request, cache: cache, isCancelled: { job.cancellation.isCancelled }) }
@@ -773,13 +785,57 @@ final class OEMSurface {
         showFocus(hoverMark, marker, lift: true)
     }
 
-    /// The selected point (its card is open), shown as the selected marker; nil clears it.
+    /// The selected point (its card is open), shown as the selected marker;
+    /// nil clears it. A point inside a group stands on its own (its group
+    /// keeps its spot, one fewer), so the picture is painted again when the
+    /// point is no single marker yet, or when the last one had been taken out.
     func select(_ point: Int?) {
+        guard point != selected else { return }
+        let regroups = shown?.pulled != nil || point.map { marker(matching: $0) == nil } == true
         selected = point
+        if regroups, content != nil {
+            contentRevision += 1
+            painter.invalidate()
+        }
         guard let point, let marker = marker(matching: point) else { HUDMotion.perform { selectedMark.hide() }; return }
         showFocus(selectedMark, marker)
         // The selected look replaces the hover's over the same point.
         if let hovered, shown?.markers[hovered].members == [point] { HUDMotion.perform { hoverMark.hide() } }
+    }
+
+    /// Spreads a group's points in a ring around its spot (at the top zoom,
+    /// or points that share one spot); each can then be clicked.
+    func spread(_ marker: OEMPointsPicture.Marker) {
+        guard marker.members.count > 1 else { return }
+        let next = Spread(members: marker.members, anchor: marker.plane)
+        guard next != spread else { return }
+        spread = next
+        contentRevision += 1
+        painter.invalidate()
+    }
+
+    /// Closes the ring (Esc, a click on the empty map); returns whether one was open.
+    @discardableResult func closeSpread() -> Bool {
+        guard spread != nil else { return false }
+        dropSpread()
+        return true
+    }
+
+    private func dropSpread() {
+        guard spread != nil else { return }
+        spread = nil
+        contentRevision += 1
+        painter.invalidate()
+    }
+
+    /// The zoom at which a group's points part (OEM's levels up to the
+    /// region's top zoom), or nil when they never do there.
+    func splitZoom(of marker: OEMPointsPicture.Marker) -> Double? {
+        guard let region, let content, marker.members.count > 1, camera.zoom < region.maxZoom else { return nil }
+        let level = OEMGrouping.splitLevel(marker.members, of: content.points, width: OEMGrouping.width(types[marker.type]),
+                                           from: OEMGrouping.level(zoom: camera.zoom) + 1,
+                                           maximumLevel: OEMGrouping.level(zoom: region.maxZoom), minimumZoom: region.minZoom)
+        return level.map { min(Double($0), region.maxZoom) }
     }
 
     private func showFocus(_ focus: Focus, _ marker: OEMPointsPicture.Marker, lift: Bool = false) {
@@ -1168,11 +1224,13 @@ struct OEMPointsPicture {
         let plane: CGPoint
         let type: String
         let framed: Bool
-        /// Indices into the region content's points (several for a cluster).
+        /// Indices into the region content's points (several for a group).
         let members: [Int]
         /// The key of its badge picture: the floor of a point off the main
-        /// floor, or a cluster's count.
+        /// floor, or a group's count.
         let badge: String?
+        /// Drawn faded: every member is collected.
+        let collected: Bool
     }
     struct Cell: Hashable {
         let x: Int, y: Int
@@ -1192,7 +1250,7 @@ struct OEMPointsPicture {
     let rect: CGRect
     let scale: CGFloat
     let pixelsPerPoint: CGFloat
-    /// OEM's cluster level it was painted at.
+    /// The grouping level it was painted at (`OEMGrouping.level`).
     let level: Int
     let markers: [Marker]
     let grid: [Cell: [Int]]
@@ -1203,13 +1261,18 @@ struct OEMPointsPicture {
     let typesInView: Set<String>
     /// Points after the filters (before the view's cull).
     let filteredCount: Int
+    /// The selected point when it was taken out of a group to stand on its own.
+    let pulled: Int?
+    /// The spread ring's markers (the last ones drawn).
+    let ringCount: Int
 }
 
-/// Paints the points picture on the OEM map's paint queue: the filters,
-/// OEM's clusters (cached per level), the markers in view in OEM's look
-/// (`OEMRules.Marker`, the theme's yellow for collected, selected and
-/// cluster accents, D6), floor and count badges. Markers come from cached
-/// pictures per type and look; collected points draw beneath, clusters on top.
+/// Paints the points picture on the OEM map's paint queue: the filters, one
+/// marker per type per spot (`OEMGrouping`, cached per level), the markers
+/// in view in OEM's look (`OEMRules.Marker`, the theme's yellow for
+/// collected, selected and count accents, D6), floor and count badges, and a
+/// spread ring. Markers come from cached pictures per type and look;
+/// collected points draw beneath, groups on top, a ring over everything.
 enum OEMPointsPainter {
     struct Request {
         let revision: Int
@@ -1221,6 +1284,12 @@ enum OEMPointsPainter {
         /// Plane units per map unit.
         let pixelScale: Double
         let zoom: Double
+        /// The region's lowest zoom (where its first level's groups are measured).
+        let minimumZoom: Double
+        /// The point whose card is open: it stands on its own, its group shows one fewer.
+        let selected: Int?
+        /// A group spread in a ring (at the top zoom, or points on one spot).
+        let spread: OEMSurface.Spread?
         /// Surface px per plane unit.
         let scale: CGFloat
         let rect: CGRect
@@ -1241,15 +1310,14 @@ enum OEMPointsPainter {
         var highlighted = false
     }
 
-    /// Worker-confined caches: the filtered points, the clusters per level,
+    /// Worker-confined caches: the filtered points, the groups per level,
     /// and the marker and badge pictures for the current accent, at each
     /// scale they were drawn at (a gesture's lower scale and the settled
     /// one keep theirs, so neither is drawn again on every gesture).
     final class Cache {
         fileprivate var filterRevision = -1
         fileprivate var filtered: [Int] = []
-        fileprivate var filteredPoints: [OEMPoint] = []
-        fileprivate var clusters: [Int: [OEMCluster]] = [:]
+        fileprivate var groups: [Int: [OEMCluster]] = [:]
         fileprivate struct SpriteKey: Hashable { let type: String; let look: Look; let icon: Bool; let subIcon: Bool; let pixels: CGFloat }
         fileprivate struct BadgeKey: Hashable { let key: String; let pixels: CGFloat }
         fileprivate var sprites: [SpriteKey: TerraMarkPicture] = [:]
@@ -1259,7 +1327,7 @@ enum OEMPointsPainter {
         /// Drops everything on `queue` (the page let go of its images).
         func release(on queue: DispatchQueue) {
             queue.async { [self] in
-                filterRevision = -1; filtered = []; filteredPoints = []; clusters = [:]; sprites = [:]; badges = [:]; accent = nil
+                filterRevision = -1; filtered = []; groups = [:]; sprites = [:]; badges = [:]; accent = nil
             }
         }
     }
@@ -1273,7 +1341,7 @@ enum OEMPointsPainter {
     }
 
     /// A badge's rect from the marker's anchor (box px): the floor badge at
-    /// OEM's corner, or a cluster's count badge at its own.
+    /// OEM's corner, or a group's count badge at its own.
     static func badgeRect(_ size: CGSize, framed: Bool, cluster: Bool) -> CGRect {
         let m = OEMRules.Marker.self
         if cluster {
@@ -1297,37 +1365,77 @@ enum OEMPointsPainter {
                 guard let group = r.types[point.type]?.group, groups.contains(group) else { return false }
                 return !(hides && r.filter.collected.contains(point.id))
             }
-            cache.filteredPoints = cache.filtered.map { r.points[$0] }
-            cache.clusters = [:]
+            cache.groups = [:]
             cache.filterRevision = r.filterRevision
         }
         guard !isCancelled() else { return nil }
-        let level = OEMClustering.level(zoom: r.zoom)
-        let clusters: [OEMCluster]
-        if let cached = cache.clusters[level] { clusters = cached } else {
-            clusters = OEMClustering.markers(cache.filteredPoints, types: r.types, zoom: r.zoom)
-            cache.clusters[level] = clusters
+        let level = OEMGrouping.level(zoom: r.zoom)
+        let groups: [OEMCluster]
+        if let cached = cache.groups[level] { groups = cached } else {
+            let scale = OEMGrouping.scale(level: level, minimumZoom: r.minimumZoom)
+            groups = OEMGrouping.groups(cache.filtered, of: r.points, width: { OEMGrouping.width(r.types[$0]) }, scale: scale)
+            cache.groups[level] = groups
         }
         guard !isCancelled() else { return nil }
-        // The markers in view, in OEM's order: collected beneath, the rest, clusters on top.
+        // The markers in view, in OEM's order: collected beneath, the rest,
+        // groups on top, then a spread ring. The selected point and a ring's
+        // members leave their group, which keeps its spot with fewer members.
         let reach = OEMRules.Points.reach / r.scale
         let area = r.rect.insetBy(dx: -reach, dy: -reach)
+        let apart = Set((r.spread?.members ?? []) + (r.selected.map { [$0] } ?? []))
         var beneath: [(OEMPointsPicture.Marker, Look)] = [], middle = beneath, top = beneath
-        for cluster in clusters {
-            let plane = CGPoint(x: cluster.position.x * r.pixelScale, y: -cluster.position.z * r.pixelScale)
-            guard area.contains(plane), let type = r.types[cluster.type] else { continue }
-            let members = cluster.members.map { cache.filtered[$0] }
-            let points = members.map { r.points[$0] }
-            let look = Look(collected: points.allSatisfy { r.filter.collected.contains($0.id) },
-                            offFloor: points.allSatisfy { $0.floorID != r.floorID })
-            let badge: String?
-            if members.count > 1 { badge = "count:\(members.count):\(type.noFrame)" }
-            else if points[0].tier != 0 { badge = "floor:" + points[0].floorID }
-            else { badge = nil }
-            let marker = OEMPointsPicture.Marker(plane: plane, type: type.key, framed: !type.noFrame, members: members, badge: badge)
-            if members.count > 1 { top.append((marker, look)) } else if look.collected { beneath.append((marker, look)) } else { middle.append((marker, look)) }
+        var pulled: Int?, selectedShown = false, ringed: [Int] = []
+        func plane(_ position: OEMMapPoint) -> CGPoint { CGPoint(x: position.x * r.pixelScale, y: -position.z * r.pixelScale) }
+        func look(_ members: [Int]) -> Look {
+            Look(collected: members.allSatisfy { r.filter.collected.contains(r.points[$0].id) },
+                 offFloor: members.allSatisfy { r.points[$0].floorID != r.floorID })
         }
-        let ordered = [beneath, middle, top].flatMap { $0.sorted { $0.0.plane.y < $1.0.plane.y } }
+        func single(_ index: Int, at spot: CGPoint) -> (OEMPointsPicture.Marker, Look)? {
+            guard let type = r.types[r.points[index].type] else { return nil }
+            let point = r.points[index]
+            let shown = look([index])
+            return (OEMPointsPicture.Marker(plane: spot, type: type.key, framed: !type.noFrame, members: [index],
+                                            badge: point.tier != 0 ? "floor:" + point.floorID : nil, collected: shown.collected), shown)
+        }
+        func place(_ entry: (OEMPointsPicture.Marker, Look)) {
+            if entry.0.members.count > 1 { top.append(entry) } else if entry.1.collected { beneath.append(entry) } else { middle.append(entry) }
+        }
+        for group in groups {
+            var kept = group.members
+            if !apart.isEmpty, group.members.contains(where: apart.contains) {
+                kept = group.members.filter { !apart.contains($0) }
+                if let selected = r.selected, group.members.contains(selected) {
+                    selectedShown = r.spread?.members.contains(selected) != true
+                    if group.members.count > 1, selectedShown { pulled = selected }
+                }
+                ringed += group.members.filter { r.spread?.members.contains($0) == true }
+            }
+            guard !kept.isEmpty else { continue }
+            // A group left with one member is that member's own marker at its own spot.
+            let spot = kept.count == 1 && group.members.count > 1 ? plane(r.points[kept[0]].position) : plane(group.position)
+            guard area.contains(spot), let type = r.types[group.type] else { continue }
+            if kept.count == 1 {
+                if let entry = single(kept[0], at: spot) { place(entry) }
+                continue
+            }
+            let shown = look(kept)
+            place((OEMPointsPicture.Marker(plane: spot, type: type.key, framed: !type.noFrame, members: kept,
+                                           badge: "count:\(kept.count):\(type.noFrame)", collected: shown.collected), shown))
+        }
+        if let selected = r.selected, selectedShown, let entry = single(selected, at: plane(r.points[selected].position)) { place(entry) }
+        // The ring: each member at its place around the group's spot, a thin line to its real spot.
+        var ring: [(OEMPointsPicture.Marker, Look)] = [], lines: [(CGPoint, CGPoint)] = []
+        if let spread = r.spread, !ringed.isEmpty {
+            let members = spread.members.filter(ringed.contains)
+            let width = CGFloat(OEMGrouping.width(r.types[r.points[members[0]].type]))
+            for (index, offset) in zip(members, ringOffsets(count: members.count, width: width)) {
+                let spot = CGPoint(x: spread.anchor.x + offset.x / r.scale, y: spread.anchor.y + offset.y / r.scale)
+                guard let entry = single(index, at: spot) else { continue }
+                ring.append(entry)
+                lines.append((spot, plane(r.points[index].position)))
+            }
+        }
+        let ordered = [beneath, middle, top].flatMap { $0.sorted { $0.0.plane.y < $1.0.plane.y } } + ring
         guard !isCancelled() else { return nil }
         let density = r.scale * r.density
         var image: CGImage?
@@ -1337,6 +1445,14 @@ enum OEMPointsPainter {
             ctx.interpolationQuality = .medium
             for (index, entry) in ordered.enumerated() {
                 if index % 64 == 0, isCancelled() { return nil }
+                if index == ordered.count - ring.count, !lines.isEmpty {
+                    ctx.saveGState()
+                    ctx.setStrokeColor(r.accent.copy(alpha: OEMRules.Cluster.ringLineAlpha) ?? r.accent)
+                    ctx.setLineWidth(OEMRules.Cluster.ringLineWidth / r.scale)
+                    for (from, to) in lines { ctx.move(to: from); ctx.addLine(to: to) }
+                    ctx.strokePath()
+                    ctx.restoreGState()
+                }
                 let (marker, look) = entry
                 guard let type = r.types[marker.type], let sprite = self.sprite(type, look: look, r: r, cache: cache, pixels: r.density) else { continue }
                 typesInView.insert(type.key)
@@ -1371,7 +1487,31 @@ enum OEMPointsPainter {
         for (index, entry) in ordered.enumerated() { grid[OEMPointsPicture.Cell(plane: entry.0.plane, size: cell), default: []].append(index) }
         return OEMPointsPicture(revision: r.revision, image: image, rect: r.rect, scale: r.scale, pixelsPerPoint: r.pixels, level: level,
                                 markers: ordered.map(\.0), grid: grid, cell: cell, highlights: highlights, badges: badges,
-                                typesInView: typesInView, filteredCount: cache.filtered.count)
+                                typesInView: typesInView, filteredCount: cache.filtered.count, pulled: pulled,
+                                ringCount: ring.count)
+    }
+
+    /// Where a spread ring puts its `count` members around their group's
+    /// spot (box px): the first circle holds at most `Cluster.ringPerCircle`
+    /// at a radius that keeps neighbours one `width` apart (and at least one
+    /// width out); each further circle is one width further out and holds as
+    /// many as fit one width apart. Members go round from the top.
+    static func ringOffsets(count: Int, width: CGFloat) -> [CGPoint] {
+        guard count > 0, width > 0 else { return [] }
+        var offsets: [CGPoint] = [], left = count
+        let first = min(count, OEMRules.Cluster.ringPerCircle)
+        var radius = max(width, width / (2 * sin(.pi / CGFloat(max(2, first))))), capacity = first
+        while left > 0 {
+            let here = min(left, capacity)
+            for index in 0..<here {
+                let angle = -CGFloat.pi / 2 + 2 * .pi * CGFloat(index) / CGFloat(here)
+                offsets.append(CGPoint(x: radius * cos(angle), y: radius * sin(angle)))
+            }
+            left -= here
+            radius += width
+            capacity = max(1, Int((2 * .pi * radius / width).rounded(.down)))
+        }
+        return offsets
     }
 
     /// Draws `image` upright into `rect` of a y-down context.
@@ -1486,7 +1626,7 @@ enum OEMPointsPainter {
         return ctx.makeImage()
     }
 
-    /// A floor badge ("floor:L2") or a cluster's count ("count:12:false"), cached.
+    /// A floor badge ("floor:L2") or a group's count ("count:12:false"), cached.
     private static func badge(_ key: String, r: Request, cache: Cache, pixels: CGFloat) -> TerraMarkPicture? {
         let cacheKey = Cache.BadgeKey(key: key, pixels: pixels)
         if let cached = cache.badges[cacheKey] { return cached }
