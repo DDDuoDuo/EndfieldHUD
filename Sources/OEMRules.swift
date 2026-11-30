@@ -287,6 +287,10 @@ enum OEMRules {
         static let floorRows = 8
         static let floorStrip = CGRect(x: 546, y: 132, width: 40,
                                        height: CGFloat(floorRows) * (HUDSegmentedControl.height + HUDSegmentedControl.gap) - HUDSegmentedControl.gap)
+        /// The area strip on the left (Part I): the floor strip's mirror.
+        static let areaStrip = CGRect(x: HUDMetric.box.width - floorStrip.maxX, y: floorStrip.minY, width: floorStrip.width, height: floorStrip.height)
+        /// OEM's region logos on the region tabs.
+        static let regionLogoSize: CGFloat = 18
         /// The lower-left Filter button and the panel it opens above it: the
         /// groups in `panelColumns` columns, a separator, then the two switches.
         static let filterButton = CGPoint(x: 24, y: 480)
@@ -304,12 +308,14 @@ enum OEMRules {
         static let chipsTop: CGFloat = 452
         /// The satellite switch in the header.
         static let satelliteWidth: CGFloat = 168
-        /// The point card, on the side of the disc away from the point (its
-        /// right side stops short of the floor strip).
+        /// The point card, on the side of the disc away from the point: the
+        /// right one stops short of the floor strip, the left one is its
+        /// mirror, clear of the area strip.
         static let cardSize = CGSize(width: 232, height: 176)
         static let cardTop: CGFloat = 132
         static let cardInset: CGFloat = 12
-        static let cardSides: (left: CGFloat, right: CGFloat) = (24, 306)
+        static let cardRight: CGFloat = 306
+        static let cardSides: (left: CGFloat, right: CGFloat) = (HUDMetric.box.width - cardRight - cardSize.width, cardRight)
         static let cardIcon: CGFloat = 36
         /// The line shown when the filters hide every point (or a region's
         /// points could not load), at the disc's centre; above the filter
@@ -352,6 +358,25 @@ enum OEMRules {
         static let firstOpenSections: Set<String> = ["collection", "exploration", "combat", "archives"]
         /// The Archives card's OEM Intel Hub button opens `Channel.pointLinkBase` + this.
         static let intelHubPath = "intel"
+    }
+
+    /// The jump to an area, like OEM's website: a glide to OEM's fixed zoom
+    /// at the area's centre, then the area's outline flashes (fade in, hold,
+    /// fade out, OEM's 1.9 s) in the theme's yellow, its line and glow kept
+    /// at these screen sizes.
+    enum Subarea {
+        static let zoom: Double = 1
+        /// OEM lists a region's areas only when it has at least this many.
+        static let minimumAreas = 2
+        static let flashIn: TimeInterval = 1.0
+        static let flashHold: TimeInterval = 0.5
+        static let flashOut: TimeInterval = 0.4
+        static let lineWidth: CGFloat = 4
+        static let glowRadius: CGFloat = 8
+        static let fillAlpha: Float = 0.3
+        /// The two keys right of P on any layout (`[` and `]` on US): previous and next area, wrapping.
+        static let previousKeyCode: UInt16 = 33
+        static let nextKeyCode: UInt16 = 30
     }
 
     /// Main-thread budgets (seconds) checked by the OEM benchmark rows.

@@ -282,31 +282,40 @@ final class OEMLoader {
         file(asset, parse: { try OEMPlaces.decode($0, locale: resolved) }, completion: completion)
     }
 
-    /// Every point file and the label file of `region`, all or nothing.
+    /// Every point file and the label file of `region`, all or nothing, and
+    /// its area outlines (a failed outline file leaves the areas without
+    /// one). Each file is parsed on `io`; once the last lands, the content is
+    /// assembled on `io` too (duplicates, the panel's sections and totals)
+    /// and lands on main in one step, unless the loader closed meanwhile.
     func loadRegion(_ region: OEMRegion, release: OEMRelease, completion: @escaping (Result<OEMRegionContent, OEMLoadError>) -> Void) {
         precondition(Thread.isMainThread)
         let key = release.manifest.releaseId + "/" + region.id
         regionWaiters[key, default: []].append(completion)
         guard regionWaiters[key]?.count == 1 else { return }
-        var points: [Int: [OEMPoint]] = [:], typeKeys = Set<String>(), labels: [OEMLabel]?, failure: OEMLoadError?
-        var remaining = region.points.count + 1
+        var points: [Int: [OEMPoint]] = [:], labels: [OEMLabel]?, outlines: [String: [[CGPoint]]] = [:], failure: OEMLoadError?
+        var remaining = region.points.count + 2
+        let generation = self.generation
         let finish = { [self] in
             remaining -= 1
-            guard remaining == 0, let waiters = regionWaiters.removeValue(forKey: key) else { return }
-            let result: Result<OEMRegionContent, OEMLoadError> = failure.map { .failure($0) }
-                ?? .success(OEMRegionContent(regionID: region.id, points: region.points.indices.flatMap { points[$0] ?? [] },
-                                             labels: labels ?? [], typeKeys: typeKeys.sorted()))
-            waiters.forEach { $0(result) }
+            guard remaining == 0 else { return }
+            if let failure {
+                regionWaiters.removeValue(forKey: key)?.forEach { $0(.failure(failure)) }
+                return
+            }
+            let (parts, labels, outlines) = (points, labels ?? [], outlines)
+            io.async { [self] in
+                let content = OEMRegionContent(regionID: region.id, points: region.points.indices.flatMap { parts[$0] ?? [] }, labels: labels,
+                                               types: release.types, names: release.names, outlines: outlines)
+                HUDMainRunLoop.perform { [self] in
+                    guard generation == self.generation else { return }
+                    regionWaiters.removeValue(forKey: key)?.forEach { $0(.success(content)) }
+                }
+            }
         }
         for (index, asset) in region.points.enumerated() {
-            // The file's types are gathered where it is parsed (on `io`), not on the main thread.
-            let parse = { (data: Data) throws -> (rows: [OEMPoint], types: Set<String>) in
-                let rows = try OEMPoint.decodeFile(data, subregion: asset.stem)
-                return (rows, Set(rows.map(\.type)))
-            }
-            file(asset, parse: parse) { result in
+            file(asset, parse: { try OEMPoint.decodeFile($0, subregion: asset.stem) }) { result in
                 switch result {
-                case .success(let parsed): points[index] = parsed.rows; typeKeys.formUnion(parsed.types)
+                case .success(let rows): points[index] = rows
                 case .failure(let error): failure = failure ?? error
                 }
                 finish()
@@ -318,6 +327,12 @@ final class OEMLoader {
                 case .success(let rows): labels = rows
                 case .failure(let error): failure = failure ?? error
                 }
+                finish()
+            }
+        } else { finish() }
+        if let asset = region.boundaries {
+            file(asset, parse: { try OEMBoundaries.decode($0, region: region) }) { result in
+                outlines = (try? result.get()) ?? [:]
                 finish()
             }
         } else { finish() }

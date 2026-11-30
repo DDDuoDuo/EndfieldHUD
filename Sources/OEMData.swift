@@ -367,6 +367,14 @@ struct OEMSubregion: Decodable, Equatable {
 
     func name(locale: String) -> String? { locales?[locale]?.name.map(OEMText.display) }
     func short(locale: String) -> String? { locales?[locale]?.short.map(OEMText.display) }
+
+    /// The area strip's label: the short name in `locale`, else in en-US
+    /// (`OEMRules.Channel.fallbackLocale`), else the area's ID, so an area is
+    /// never left out for a missing name.
+    func shortLabel(locale: String) -> String {
+        [short(locale: locale), short(locale: OEMRules.Channel.fallbackLocale)].compactMap { $0 }
+            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? id
+    }
 }
 
 /// The view OEM opens a region at (pixel coordinates).
@@ -504,6 +512,23 @@ struct OEMRegion: Decodable {
     func floor(_ id: String) -> OEMTileLayer? { floors.first { $0.id == id } }
 
     func name(locale: String) -> String { OEMText.display(locales[locale] ?? name ?? id) }
+
+    /// The areas a jump can go to: those with bounds, in the manifest's
+    /// order; none when fewer than `OEMRules.Subarea.minimumAreas` (OEM's rule).
+    var jumpAreas: [OEMSubregion] {
+        let areas = subregions.filter { planeBounds(of: $0) != nil }
+        return areas.count >= OEMRules.Subarea.minimumAreas ? areas : []
+    }
+
+    /// An area's bounds rectangle on the plane, or nil when it has none.
+    func planeBounds(of area: OEMSubregion) -> CGRect? {
+        guard let corners = area.bounds, corners.count == 2, corners.allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isFinite) }) else { return nil }
+        let a = plane(pixelX: corners[0][0], z: corners[0][1]), b = plane(pixelX: corners[1][0], z: corners[1][1])
+        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+    }
+
+    /// The middle of an area's bounds on the plane (where a jump lands).
+    func centre(of area: OEMSubregion) -> CGPoint? { planeBounds(of: area).map { CGPoint(x: $0.midX, y: $0.midY) } }
 
     /// The subregion's transform when it has one, else the region's (else identity).
     func transform(subregion: String?) -> OEMGameTransform {
@@ -982,6 +1007,26 @@ struct OEMLabel: Equatable {
     }
 }
 
+/// A region's area outlines (`boundaries/<region>.json`, `{boundaries: [{id,
+/// rings: [[{x, z}]]}]}` in OEM pixels, the manifest bounds' sign), on the
+/// plane by area ID (the file's order differs from the manifest's). Rings of
+/// fewer than three usable points are left out.
+enum OEMBoundaries {
+    static func decode(_ data: Data, region: OEMRegion) throws -> [String: [[CGPoint]]] {
+        struct Point: Decodable { let x: Double; let z: Double }
+        struct Area: Decodable { let id: String; let rings: [[Point]] }
+        struct File: Decodable { let boundaries: [Failable<Area>] }
+        guard let file = try? JSONDecoder().decode(File.self, from: data) else { throw OEMLoadError.invalidData }
+        var outlines: [String: [[CGPoint]]] = [:]
+        for area in file.boundaries.compactMap(\.value) {
+            let rings = area.rings.filter { $0.count >= 3 && $0.allSatisfy { $0.x.isFinite && $0.z.isFinite } }
+                .map { $0.map { region.plane(pixelX: $0.x, z: $0.z) } }
+            if !rings.isEmpty { outlines[area.id, default: []] += rings }
+        }
+        return outlines
+    }
+}
+
 enum OEMLabels {
     /// A region's label file; labels placed in another region are left out.
     static func decode(_ data: Data, regionID: String) throws -> [OEMLabel] {
@@ -1100,17 +1145,46 @@ struct OEMRelease {
     }
 }
 
-/// A loaded region's points (every point file) and place names.
+/// A loaded region: its points (every point file), place names and area
+/// outlines, and what the filter panel lists. Assembled off the main thread
+/// (the loader's queue).
 struct OEMRegionContent {
     let regionID: String
+    /// Exact duplicates are dropped (same type, position, height and floor,
+    /// the first kept): OEM draws and counts one of each.
     let points: [OEMPoint]
     let labels: [OEMLabel]
     /// The types its points use, sorted (the map groups them for the icons it asks for).
     let typeKeys: [String]
+    /// Sub-category to its types that have points here and are in `type.json`
+    /// (a type without one has no icon and is never drawn), in Atlos's order
+    /// (`OEMTypeNames.rank`), keys the table lacks after them by key.
+    let sections: [String: [String]]
+    /// Points per type, and each type's points (indices into `points`, in order).
+    let totals: [String: Int]
+    let indicesByType: [String: [Int]]
+    /// Each area's outline rings on the plane, by area ID (`OEMBoundaries`).
+    let outlines: [String: [[CGPoint]]]
 
-    /// `typeKeys` given by the loader, which gathers them where it parses the point files.
-    init(regionID: String, points: [OEMPoint], labels: [OEMLabel], typeKeys: [String]? = nil) {
-        self.regionID = regionID; self.points = points; self.labels = labels
-        self.typeKeys = typeKeys ?? Set(points.map(\.type)).sorted()
+    init(regionID: String, points rows: [OEMPoint], labels: [OEMLabel], types: OEMTypes? = nil, names: OEMTypeNames? = nil,
+         outlines: [String: [[CGPoint]]] = [:]) {
+        struct Spot: Hashable { let type: String, x: UInt64, z: UInt64, height: UInt64?, tier: Int }
+        var seen = Set<Spot>(), points: [OEMPoint] = [], indices: [String: [Int]] = [:]
+        points.reserveCapacity(rows.count)
+        for point in rows where seen.insert(Spot(type: point.type, x: point.x.bitPattern, z: point.z.bitPattern,
+                                                height: point.height?.bitPattern, tier: point.tier)).inserted {
+            indices[point.type, default: []].append(points.count)
+            points.append(point)
+        }
+        var sections: [String: [String]] = [:]
+        for key in indices.keys { if let sub = types?[key]?.sub { sections[sub, default: []].append(key) } }
+        for (sub, keys) in sections {
+            sections[sub] = keys.sorted { (names?.rank($0) ?? .max, $0) < (names?.rank($1) ?? .max, $1) }
+        }
+        self.regionID = regionID; self.points = points; self.labels = labels; self.outlines = outlines
+        self.typeKeys = indices.keys.sorted()
+        self.sections = sections
+        totals = indices.mapValues(\.count)
+        indicesByType = indices
     }
 }
