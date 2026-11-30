@@ -14,17 +14,19 @@ final class HUDTabs {
         fileprivate let hoverFill = HUDLayer.plain("tab.hover")
         fileprivate let text: HUDTextLayer
         fileprivate let glyph: HUDIconLayer?
+        fileprivate let iconSize: CGFloat
         fileprivate let underline = HUDLayer.plain("tab.underline")
         fileprivate let dot = HUDLayer.plain("tab.dot")
         var hasNews = false { didSet { HUDMotion.perform { dot.isHidden = !hasNews } } }
         /// The Theme the tab's own colours follow (`HUDTabs.staysOnDark`).
         fileprivate let theme: HUDTheme
 
-        init(id: String, title: String, icon: HUDIcon?, index: Int, compact: Bool, staysOnDark: Bool = false, env: HUDDesignEnvironment) {
-            self.index = index
+        init(id: String, title: String, icon: HUDIcon?, iconSize: CGFloat, index: Int, compact: Bool,
+             staysOnDark: Bool = false, env: HUDDesignEnvironment) {
+            self.index = index; self.iconSize = iconSize
             theme = HUDColor.isLight && !staysOnDark ? .light : .dark
             text = HUDTextLayer(title, style: HUDType.tab.sized(compact ? 11 : 13).weighted(.medium).colored(theme.tabText), alignment: .left)
-            glyph = icon.map { [theme] in HUDIconLayer($0, size: 14, color: theme.tabText) }
+            glyph = icon.map { [theme] in HUDIconLayer($0, size: iconSize, color: theme.tabText) }
             if compact { text.textStyle = HUDTextStyle(size: 11, weight: .medium, color: theme.tabText) }
             super.init(id: id, label: title, env: env)
             HUDMotion.perform {
@@ -50,9 +52,9 @@ final class HUDTabs {
                 fill.isHidden = !active
                 let style = text.textStyle
                 text.textStyle = style.weighted(active ? .bold : .medium).colored(active ? HUDColor.nearBlack : theme.tabText)
-                let textWidth = text.preferredWidth, iconWidth: CGFloat = glyph == nil ? 0 : 14 + 7
+                let textWidth = text.preferredWidth, iconWidth: CGFloat = glyph == nil ? 0 : iconSize + HUDTabs.iconGap
                 let start = (width - textWidth - iconWidth) / 2
-                glyph?.frame = CGRect(x: start, y: (height - 14) / 2, width: 14, height: 14)
+                glyph?.frame = CGRect(x: start, y: (height - iconSize) / 2, width: iconSize, height: iconSize)
                 glyph?.color = active ? HUDColor.nearBlack : theme.tabText
                 text.lineFrame = CGRect(x: start + iconWidth, y: (height - style.size) / 2, width: textWidth + 1, height: style.size)
                 underline.frame = CGRect(x: width * 0.32, y: height + 3, width: width * 0.36, height: 3)
@@ -74,6 +76,13 @@ final class HUDTabs {
         override var accessibilityRole: HUDAccessibilityItem.Role? { .tab(selected: bar?.selectedIndex == index) }
     }
 
+    /// A tab's glyph left of its title (HUDSegmentedControl's icons match it),
+    /// and the gap between the two.
+    static let iconSize: CGFloat = 14
+    static let iconGap: CGFloat = 7
+    /// Room for the Q / E keycaps at each end of the bar.
+    private static let keycapInset: CGFloat = 28
+
     let layer = HUDLayer.plain("tabs")
     let env: HUDDesignEnvironment
     let tabs: [Tab]
@@ -88,10 +97,10 @@ final class HUDTabs {
     private var light: Bool { HUDColor.isLight && !staysOnDark }
 
     init(id: String, titles: [(String, HUDIcon?)], selectedIndex: Int, width: CGFloat, keycaps: Bool = true,
-         compact: Bool = false, staysOnDark: Bool = false, env: HUDDesignEnvironment) {
+         compact: Bool = false, staysOnDark: Bool = false, iconSize: CGFloat = HUDTabs.iconSize, env: HUDDesignEnvironment) {
         self.env = env; self.keycaps = keycaps; self.selectedIndex = selectedIndex; self.staysOnDark = staysOnDark
-        tabs = titles.enumerated().map { Tab(id: id + ":\($0.offset)", title: $0.element.0, icon: $0.element.1, index: $0.offset,
-                                              compact: compact, staysOnDark: staysOnDark, env: env) }
+        tabs = titles.enumerated().map { Tab(id: id + ":\($0.offset)", title: $0.element.0, icon: $0.element.1, iconSize: iconSize,
+                                              index: $0.offset, compact: compact, staysOnDark: staysOnDark, env: env) }
         let theme: HUDTheme = HUDColor.isLight && !staysOnDark ? .light : .dark
         HUDMotion.perform {
             layer.bounds = CGRect(x: 0, y: 0, width: width, height: 34)
@@ -117,9 +126,22 @@ final class HUDTabs {
         env.applyScale(to: layer)
     }
 
+    /// Each tab's width: the bar less the keycaps, shared equally.
+    private static func tabWidth(barWidth: CGFloat, count: Int, keycaps: Bool) -> CGFloat {
+        (barWidth - (keycaps ? keycapInset : 0) * 2) / CGFloat(max(1, count))
+    }
+
+    /// True when a title with its icon is wider than its tab at the bar's
+    /// regular size in the active tab's bold weight, so the bar should use
+    /// the compact titles.
+    static func needsCompact(_ titles: [(String, HUDIcon?)], width: CGFloat, keycaps: Bool, iconSize: CGFloat) -> Bool {
+        let room = tabWidth(barWidth: width, count: titles.count, keycaps: keycaps), style = HUDType.tab.weighted(.bold)
+        return titles.contains { HUDText.width($0.0, style) + ($0.1 == nil ? 0 : iconSize + iconGap) > room }
+    }
+
     private func layoutTabs() {
-        let inset: CGFloat = keycaps ? 28 : 0
-        let width = (layer.bounds.width - inset * 2) / CGFloat(max(1, tabs.count))
+        let inset: CGFloat = keycaps ? Self.keycapInset : 0
+        let width = Self.tabWidth(barWidth: layer.bounds.width, count: tabs.count, keycaps: keycaps)
         HUDMotion.perform {
             separators.forEach { $0.removeFromSuperlayer() }; separators = []
             for tab in tabs {
