@@ -481,6 +481,36 @@ final class OEMLoader {
         memory.object(forKey: request.key as NSString)?.image
     }
 
+    /// Every image of `requests` found without the network, in one batch: on
+    /// `io`, each from memory, else built in, else from the disk, decoded at
+    /// its size. Lands on main once, with the found images by request key
+    /// (now also held in memory) and the requests found nowhere. Uses no
+    /// download slot, is not capped by the wanted list and does not report
+    /// through `onImage`. Nothing lands after `close`.
+    func loadLocal(_ requests: [OEMImageRequest], completion: @escaping (_ found: [String: CGImage], _ misses: [OEMImageRequest]) -> Void) {
+        precondition(Thread.isMainThread)
+        let generation = self.generation
+        io.async { [self] in
+            var found: [String: CGImage] = [:], read: Set<String> = [], misses: [OEMImageRequest] = []
+            for request in requests where !read.contains(request.key) {
+                read.insert(request.key)
+                if let held = image(for: request) { found[request.key] = held; continue }
+                guard let data = request.local.flatMap({ bundle?.image($0) }) ?? disk.image(for: request.storeKey),
+                      let image = HUDImageDecoder.decode(data, maximumPixelSize: request.maximumPixelSize,
+                                                         maximumPixels: OEMRules.Network.imageMaximumPixels) else {
+                    misses.append(request)
+                    continue
+                }
+                found[request.key] = image
+            }
+            HUDMainRunLoop.perform { [self] in
+                guard generation == self.generation else { return }
+                for (key, image) in found { memory.setObject(Box(image), forKey: key as NSString, cost: image.bytesPerRow * image.height) }
+                completion(found, misses)
+            }
+        }
+    }
+
     /// The images the view wants now, most important first (at most
     /// `OEMRules.Cache.wantedLimit`). Wanted images not held start loading;
     /// images no longer wanted are cancelled. Images already in memory are
