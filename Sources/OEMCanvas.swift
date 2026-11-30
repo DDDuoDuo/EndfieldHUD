@@ -1,0 +1,1312 @@
+import AppKit
+import QuartzCore
+
+/// The OEM module: Open Endfield Map in the centre disc (MOD-17, PLAN.md
+/// sections 1 and 2, D3 to D18). The map (`OEMSurface`) fills the disc like
+/// Map's, dark in both themes (D17), and takes input only inside Map's input
+/// circle; over it stand the region tabs (Q / E), the floor strip on the
+/// right, the Filter button and its panel at the lower left, Follow (or the
+/// line pointing to Account) and the region progress chips at the lower
+/// right, the satellite switch in the header, the point card, and the credit
+/// line along the lower rim. One state line stands in place of the map while
+/// there is none to show (loading, nothing kept offline, an Intel Mac on
+/// macOS 10.15 (D3), a manifest this build cannot read).
+///
+/// The loader and the progress outlive each HUD (`OverlayController` owns
+/// them); the canvas asks for the release when it is first shown. Regions,
+/// floors, filters and the card change in place, never by a sub-page swap.
+/// Whatever lands from a worker or the account (a release, a region's points,
+/// a live position, a consent answer) while the page may be leaving (input
+/// stopped at `suspendInput`: a module switch or the HUD's close; or a
+/// sub-page swap in flight) is kept, and the next showing (`makeContent`,
+/// `didActivate`) builds from it. Esc closes the point card, then the filter
+/// panel, then the HUD.
+final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
+    /// What the page shows.
+    enum Phase: Equatable {
+        /// The release is loading (or not asked for yet).
+        case loading
+        /// The release landed; its regions are listed.
+        case ready
+        /// Nothing usable on disk and nothing downloaded (offline, a diagnostic run).
+        case unavailable
+        /// ImageIO reads WebP only from macOS 11, and every OEM image is WebP (D3).
+        case unsupported
+        /// OEM's manifest has a schema this build does not read.
+        case updateNeeded
+    }
+
+    let loader: OEMLoader
+    let progress: OEMProgressController
+    /// The OEM role's card and live location; the host sets its OEM demand
+    /// (`setOEMVisible`) and its Recording mode.
+    let account: HypergryphAccountController
+    let surface: OEMSurface
+    private(set) var phase: Phase
+    private(set) var release: OEMRelease?
+    /// The region shown: the last chosen one, else the manifest's default.
+    private(set) var regionID: String?
+    private var loading = false
+    /// Input stopped at `suspendInput`: the page may be leaving, so what
+    /// lands waits for the next showing.
+    private var inputSuspended = false
+    /// The state the installed page was built from.
+    private var renderedState: RenderedState?
+    private struct RenderedState: Equatable {
+        let phase: Phase
+        let releaseID: String?
+    }
+    private var currentState: RenderedState { RenderedState(phase: phase, releaseID: release?.manifest.releaseId) }
+    /// Opens a point's OEM page (D15); tests replace it.
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    // MARK: State: the map
+
+    /// One disc carries the map and the backdrop's rim fade, as Map's.
+    private let disc = HUDLayer.plain("oem.disc"), discFade = HUDLayer.plain("oem.disc.fade")
+    /// A wheel, pinch or key gesture held until input pauses.
+    private let gesture = HUDMapGestures.Hold()
+    /// `suspendInput` ended a press or a gesture before the camera came to rest.
+    private var cameraUnsettled = false
+    /// Loaded regions' points and names, for this HUD.
+    private var contents: [String: OEMRegionContent] = [:]
+    private var regionRequest = 0
+    private var regionLoading: String?
+    /// Regions whose points could not load (offline with nothing kept): a
+    /// line says so over the map; the next showing of the region tries again.
+    private var regionFailures: [String: OEMLoadError] = [:]
+    /// Each region's camera when it was left, so coming back keeps the view.
+    private var cameras: [String: OEMCamera] = [:]
+    /// The page let go of its images after a module leave (`releaseRasterWorkingSet`).
+    private var imagesRelease: DispatchWorkItem?
+
+    // MARK: State: chrome
+
+    /// Page content over the map, each group in its own host so it can be
+    /// built again in place (a region, a floor, the account's card).
+    private let floorHost = HUDLayer.plain("oem.floors"), lowerHost = HUDLayer.plain("oem.lower")
+    private let emptyHost = HUDLayer.plain("oem.empty"), panelHost = HUDLayer.plain("oem.panel"), cardHost = HUDLayer.plain("oem.card")
+    private var regionTabs: HUDTabs?
+    private var satelliteSwitch: HUDSegmentedControl?
+    private var filterButton: HUDButton?
+    private var floorStrip: HUDSegmentedControl?
+    private var floorArea: HUDScrollArea?
+    private var lowerControls: [HUDControl] = []
+    private var panelControls: [HUDControl] = []
+    private var cardControls: [HUDControl] = []
+    private(set) var followButton: HUDButton?
+    /// The line pointing to Account (a dark chip, legible over bright images).
+    private(set) var accountLine: HUDChip?
+    private(set) var progressChips: [HUDChip] = []
+    private var groupToggles: [OEMFilterGroup: HUDToggle] = [:]
+    private var hidesCollectedToggle: HUDToggle?
+    private var shareToggle: HUDToggle?
+    private var collectedToggle: HUDToggle?
+    /// Areas over the map that take presses themselves (box px).
+    private var chromeRects: [CGRect] = []
+    private(set) var isFilterPanelOpen = false
+    /// The point whose card is open (an index into the region's points).
+    private(set) var cardPoint: Int?
+
+    // MARK: State: live position
+
+    /// Follow keeps the player centred (D13): on when OEM opens while
+    /// sharing, off on any manual move, on again with the button.
+    private(set) var following = false
+    /// Follow was chosen for this showing: from sharing once the progress
+    /// has loaded, or by a manual move or the button. Until then the
+    /// progress's first load chooses it.
+    private var followDecided = false
+    private var positionObserver: UUID?
+    private var accountObserver: UUID?
+    /// A position or account change that landed while input was stopped.
+    private var positionPending = false
+    private var accountPending = false
+    /// The consent's POST runs (the share switch waits for it).
+    private(set) var agreeing = false
+
+    /// - decodesWebP: whether this Mac reads OEM's images (`OEMLoader.decodesWebP`); tests pass false for D3.
+    init(context: HUDDesignContext, loader: OEMLoader, progress: OEMProgressController, account: HypergryphAccountController,
+         decodesWebP: Bool = OEMLoader.decodesWebP) {
+        self.loader = loader
+        self.progress = progress
+        self.account = account
+        surface = OEMSurface(env: context.env, loader: loader)
+        phase = decodesWebP ? .loading : .unsupported
+        super.init(module: .oem, context: context)
+        gesture.onBegin = { [weak self] in self?.context.onLockParallax?() }
+        gesture.onEnd = { [weak self] commit in self?.gestureEnded(commit: commit) }
+        surface.onPicture = { [weak self] in self?.pictureLanded() }
+        progress.onChange = { [weak self] in self?.progressChanged() }
+        positionObserver = account.observePosition { [weak self] in self?.positionChanged() }
+        accountObserver = account.observe { [weak self] in self?.accountChanged() }
+        HUDMotion.perform {
+            disc.frame = WorldMapCanvas.mapFrame
+            discFade.frame = disc.bounds; discFade.contentsGravity = .resize
+            disc.mask = discFade
+            surface.layer.frame = disc.bounds
+            disc.addSublayer(surface.layer)
+            for host in [floorHost, lowerHost, emptyHost, panelHost, cardHost] { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
+        }
+        if progress.isLoaded { applyFilter() }
+    }
+
+    deinit {
+        imagesRelease?.cancel()
+        if let positionObserver { account.removePositionObserver(positionObserver) }
+        if let accountObserver { account.removeObserver(accountObserver) }
+    }
+
+    /// The region tabs and the floor strip (tests).
+    var regionTabsForTesting: HUDTabs? { regionTabs }
+    var floorStripForTesting: HUDSegmentedControl? { floorStrip }
+
+    // MARK: HUDDiscMapContent
+
+    /// The player's pulse ring while it shows (Map's gate).
+    var pulseAnimationCount: Int { surface.pulseAnimationCount }
+
+    /// Starts the release while the shell deploys; the rim fade is made ready.
+    func prepareForPresentation() {
+        if discFade.contents == nil { HUDMotion.perform { discFade.contents = HUDCentreBackdrop.mask } }
+        requestRelease()
+    }
+
+    /// Module input stopped: an inactive page wants no images, and its layers
+    /// let go of theirs once the module transition has played (the leaving
+    /// picture keeps them until then).
+    func releaseRasterWorkingSet() {
+        guard !isActive else { return }
+        loader.setWanted([])
+        imagesRelease?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isActive else { return }
+            self.imagesRelease = nil
+            self.surface.releaseImages()
+        }
+        imagesRelease = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + HUDModuleContent.transitionDuration, execute: work)
+    }
+
+    func refreshMotionPreference() { surface.refreshMotionPreference() }
+
+    // MARK: Lifecycle
+
+    override func makeContent(for module: HUDModule, style: HUDModuleContentStyle) -> CALayer {
+        // The page enters again: a release the last leave scheduled must not
+        // reach the entering picture (a quick switch away and back).
+        imagesRelease?.cancel(); imagesRelease = nil
+        requestRelease()
+        prepareForPresentation()
+        let content = super.makeContent(for: module, style: style)
+        // The page entering shows what landed while it was away.
+        if renderedLanguage != nil, !isTransitioning, renderedState != currentState { rerender() }
+        return content
+    }
+
+    override func didActivate() {
+        inputSuspended = false
+        imagesRelease?.cancel(); imagesRelease = nil
+        // D12: edits a failed write kept are written again when OEM shows.
+        progress.retryPendingSaves()
+        requestRelease()
+        refresh()
+        prepareForPresentation()
+        showRegionIfNeeded()
+        surface.activate()
+        // Place names that landed while the page was away, then the UI language's.
+        applyPlaces()
+        refreshPlaces()
+        // D13: Follow is on when OEM opens while sharing (the progress's first load decides it when it lands later).
+        syncSharing()
+        followDecided = progress.isLoaded
+        following = isSharing
+        applyFollowLook()
+        if accountPending { accountPending = false; accountChanged() }
+        positionPending = false
+        applyPosition(animated: false)
+    }
+
+    override func didDeactivate() {
+        gesture.release(commit: false)
+        if let regionID, surface.region?.id == regionID { cameras[regionID] = surface.camera }
+        surface.deactivate()
+        cameraUnsettled = false
+        progress.flush()
+    }
+
+    override func willLeave() { didDeactivate() }
+
+    /// The HUD's close, a module leave and a sub-page swap end the map's own
+    /// input: a press and a held gesture end where the camera is, a move in
+    /// flight lands, and no tile, paint or name work installs into the leaving page.
+    override func suspendInput() {
+        inputSuspended = true
+        let ended = [gesture.release(commit: false), surface.cancelDrag()]
+        if ended.contains(true) { cameraUnsettled = true }
+        if surface.isActive { surface.deactivate() }
+        super.suspendInput()
+    }
+
+    /// Input came back without a deactivation (the page was not leaving).
+    private func resumeInput() {
+        guard inputSuspended, isActive, !isTransitioning else { return }
+        inputSuspended = false
+        surface.activate()
+        if cameraUnsettled { cameraUnsettled = false; surface.endGesture() }
+        if positionPending { positionPending = false; applyPosition(animated: false) }
+    }
+
+    /// `navigate` stops input too; the page it installs (now, or when the
+    /// swap lands from the latest state) is not leaving.
+    override func navigate(dx: CGFloat, dy: CGFloat = 0) {
+        super.navigate(dx: dx, dy: dy)
+        inputSuspended = false
+        if isActive { surface.activate() }
+    }
+
+    /// The map sets its own scales.
+    override func renderScaleChanged() {
+        surface.setContentsScale(env.renderScale)
+        super.renderScaleChanged()
+    }
+
+    /// Recording mode hides the player marker and freezes Follow; the host
+    /// stops the reads (`setRecordingMode`). Nothing else on the page is private.
+    override func recordingModeChanged() {
+        guard renderedLanguage != nil else { return }
+        if context.recordingMode { surface.setPlayer(nil, online: false, animated: false) } else { positionChanged() }
+    }
+
+    // MARK: Release
+
+    /// Once per showing until a release lands: a failed load is tried again
+    /// the next time the module shows; a manifest this build cannot read and
+    /// an older macOS are final for this HUD.
+    private func requestRelease() {
+        guard !loading, phase == .loading || phase == .unavailable else { return }
+        loading = true
+        // Collected ticks, filters and agreed roles load with the first showing.
+        progress.load()
+        loader.loadRelease(locale: OEMLocale.requested()) { [weak self] result in self?.releaseLanded(result) }
+    }
+
+    private func releaseLanded(_ result: Result<OEMRelease, OEMLoadError>) {
+        loading = false
+        switch result {
+        case .success(let landed):
+            release = landed
+            regionID = regionID.flatMap { landed.manifest.region($0)?.id } ?? landed.manifest.defaultRegion.id
+            phase = .ready
+        case .failure(.updateNeeded): phase = .updateNeeded
+        case .failure: phase = .unavailable
+        }
+        refresh()
+        guard !inputSuspended, !isTransitioning, isActive else { return }
+        showRegionIfNeeded()
+        applyPosition(animated: false)
+    }
+
+    /// Builds the page in place from the latest state, unless it may be leaving.
+    private func refresh() {
+        guard renderedLanguage != nil, !inputSuspended, !isTransitioning, renderedState != currentState else { return }
+        rerender()
+    }
+
+    /// Place names in the UI language's locale, when it changed since the release landed.
+    private func refreshPlaces() {
+        guard let release, release.places?.locale != release.manifest.locale(for: OEMLocale.requested()) else { return }
+        loader.loadPlaces(locale: OEMLocale.requested(), release: release) { [weak self] result in
+            guard let self, case .success(let places) = result, let shown = self.release,
+                  shown.manifest.releaseId == release.manifest.releaseId else { return }
+            // Kept always; drawn only on a page that is not leaving (the next showing draws it).
+            self.release = OEMRelease(manifest: shown.manifest, types: shown.types, places: places)
+            guard !self.inputSuspended, !self.isTransitioning, self.isActive else { return }
+            self.applyPlaces()
+        }
+    }
+
+    /// The map's names follow the release's place names.
+    private func applyPlaces() {
+        guard let places = release?.places, surface.placesLocale != places.locale else { return }
+        surface.setPlaces(places)
+    }
+
+    // MARK: Regions
+
+    private var region: OEMRegion? { regionID.flatMap { release?.manifest.region($0) } }
+
+    /// The surface shows the chosen region and its points once they are here.
+    private func showRegionIfNeeded() {
+        guard phase == .ready, let release, let region else { return }
+        if surface.region?.id != region.id {
+            surface.show(region: region, types: release.types, places: release.places, camera: cameras[region.id])
+            applyFilter()
+        }
+        if surface.content == nil {
+            if let content = contents[region.id] { surface.setContent(content) } else { loadRegion(region, release: release) }
+        }
+    }
+
+    private func loadRegion(_ region: OEMRegion, release: OEMRelease) {
+        guard regionLoading != region.id else { return }
+        regionRequest += 1
+        let token = regionRequest
+        regionLoading = region.id
+        loader.loadRegion(region, release: release) { [weak self] result in
+            guard let self, self.regionRequest == token else { return }
+            self.regionLoading = nil
+            switch result {
+            case .success(let content):
+                self.contents[region.id] = content
+                self.regionFailures[region.id] = nil
+            case .failure(.cancelled): return
+            case .failure(let error): self.regionFailures[region.id] = error
+            }
+            // The leaving page keeps what it shows; the next showing installs it.
+            guard !self.inputSuspended, !self.isTransitioning, self.regionID == region.id else { return }
+            if let content = self.contents[region.id] { self.surface.setContent(content) }
+            self.refreshEmptyLine()
+        }
+    }
+
+    /// A region tab: the tab bar already shows the choice, and the region's
+    /// content follows in place. Choosing a region is a manual move (Follow off).
+    private func selectRegion(at index: Int) {
+        guard !isTransitioning, !inputSuspended, let regions = release?.manifest.regions, regions.indices.contains(index) else { return }
+        manualMove()
+        switchRegion(to: regions[index].id)
+    }
+
+    private func switchRegion(to id: String) {
+        guard id != regionID else { return }
+        if let regionID, surface.region?.id == regionID { cameras[regionID] = surface.camera }
+        regionID = id
+        closeCard()
+        showRegionIfNeeded()
+        buildRegionChrome()
+    }
+
+    // MARK: Page
+
+    private var counterText: String {
+        guard phase == .ready, let regions = release?.manifest.regions else { return TelemetryFormat.missing }
+        return HUDFormat.pad2(regions.count)
+    }
+
+    override func buildPage(_ page: HUDDesignPage) {
+        renderedState = currentState
+        // The map stays dark in either Theme (D17): the header's text keeps the dark Theme's colours.
+        header.staysOnDark = true
+        satelliteSwitch = phase == .ready ? makeSatelliteSwitch() : nil
+        // OEM's own name is the crumb and the title in every language (D10).
+        header.configure(crumbs: ["OPEN ENDFIELD MAP"], code: "MOD-17", title: HUDModuleTitle("OEM", "OEM"),
+                         counter: counterText, showsBack: false, actions: satelliteSwitch.map { [$0] } ?? [])
+        let well = HUDLayer.plain("oem.well")
+        HUDMotion.perform {
+            well.frame = CGRect(origin: .zero, size: HUDMetric.box)
+            well.addSublayer(disc)
+            page.layer.addSublayer(well)
+        }
+        page.stagger(well)
+        regionTabs = nil; filterButton = nil; isFilterPanelOpen = isFilterPanelOpen && phase == .ready
+        guard phase == .ready, let manifest = release?.manifest else {
+            [floorHost, lowerHost, emptyHost, panelHost, cardHost].forEach { host in HUDMotion.perform { host.removeFromSuperlayer() } }
+            buildState(page)
+            return
+        }
+        // Region names are OEM's data, in the place-name locale for the UI language.
+        let locale = manifest.locale(for: OEMLocale.requested())
+        let regions = manifest.regions
+        let tabs = HUDTabs(id: "oem.region", titles: regions.map { ($0.name(locale: locale), nil) },
+                           selectedIndex: regions.firstIndex { $0.id == regionID } ?? 0, width: HUDMetric.box.width, staysOnDark: true, env: env)
+        tabs.onSelect = { [weak self] index, _ in self?.selectRegion(at: index) }
+        HUDMotion.perform { tabs.layer.frame.origin = CGPoint(x: 0, y: HUDMetric.headerHeight); page.layer.addSublayer(tabs.layer) }
+        page.tabs = tabs; page.stagger(tabs.layer)
+        regionTabs = tabs
+        surface.setAccent(HUDColor.yellow)
+        // The header and the tabs stand over the map's top, whose images and
+        // points are bright: Terra's denser veil keeps them legible. The
+        // names and the player stand over it (D47).
+        let metric = MapOperationMetric.self
+        if let scrim = WorldMapSurface.headerScrim(bottom: HUDMetric.headerHeight + tabs.layer.bounds.height - WorldMapCanvas.mapFrame.minY,
+                                                   feather: metric.headerVeilFeather * metric.demoScale, alpha: metric.headerVeilAlpha,
+                                                   shoulder: (metric.headerVeilShoulderRise * metric.demoScale, metric.headerVeilShoulderAlpha)) {
+            surface.setHeaderScrim(scrim.image, frame: scrim.frame)
+        }
+        let filter = HUDButton(id: "oem.filter", title: L10n.text("FILTERS", "筛选"), icon: .eye, kind: isFilterPanelOpen ? .primary : .secondary,
+                               size: .small, staysOnDark: true, env: env)
+        filter.onActivate = { [weak self] in self?.toggleFilterPanel() }
+        filter.place(at: OEMRules.Layout.filterButton)
+        filterButton = filter
+        let credit = makeCredit(manifest, locale: locale)
+        HUDMotion.perform {
+            [floorHost, lowerHost].forEach(page.layer.addSublayer)
+            page.layer.addSublayer(filter.layer)
+            page.layer.addSublayer(credit.layer)
+            [emptyHost, panelHost, cardHost].forEach(page.layer.addSublayer)
+        }
+        [floorHost, filter.layer, lowerHost, credit.layer].forEach(page.stagger)
+        if let satelliteSwitch { page.add(satelliteSwitch.segments) }
+        page.add(tabs.controls)
+        buildRegionChrome(on: page)
+        if isFilterPanelOpen { buildPanel() }
+        if let cardPoint { buildCard(cardPoint) }
+        syncControls(page)
+    }
+
+    /// The one line shown in place of the map.
+    private func buildState(_ page: HUDDesignPage) {
+        let title: String, detail: String?
+        switch phase {
+        case .loading, .ready:
+            title = L10n.text("Loading…", "正在载入…"); detail = nil
+        case .unavailable:
+            title = L10n.text("Unavailable", "不可用")
+            detail = L10n.text("Connect to the internet to download the map", "连接网络以下载地图")
+        case .unsupported:
+            title = L10n.text("Unavailable", "不可用")
+            detail = L10n.text("OEM requires macOS 11 or later", "OEM 需要 macOS 11 或更新版本")
+        case .updateNeeded:
+            title = L10n.text("Unavailable", "不可用")
+            detail = L10n.text("Map data needs an app update", "地图数据需要新版应用")
+        }
+        let state = HUDEmptyState.make(title: title.uppercased(), subtitle: detail, env: env)
+        HUDMotion.perform {
+            state.frame.origin = CGPoint(x: 0, y: HUDMetric.headerHeight + (HUDMetric.bodyHeight - state.bounds.height) / 2)
+            page.layer.addSublayer(state)
+        }
+        page.stagger(state)
+        chromeRects = []
+    }
+
+    /// The satellite switch where the region has the view; it works on the main floor only.
+    private func makeSatelliteSwitch() -> HUDSegmentedControl? {
+        guard let region, region.satellite != nil else { return nil }
+        let control = HUDSegmentedControl(id: "oem.satellite", label: L10n.text("Satellite", "卫星"),
+                                          options: [L10n.text("Map", "地图"), L10n.text("Satellite", "卫星")],
+                                          selectedIndex: surface.satellite ? 1 : 0, width: OEMRules.Layout.satelliteWidth, staysOnDark: true, env: env)
+        control.onChange = { [weak self] index in self?.setSatellite(index == 1) }
+        let enabled = surface.floorID == region.mainFloor.id
+        control.segments.forEach { $0.isEnabled = enabled }
+        return control
+    }
+
+    /// The credit line along the lower rim, OEM's map data and HYPERGRYPH's
+    /// game imagery: a dark chip, legible over bright images and markers.
+    private func makeCredit(_ manifest: OEMManifest, locale: String) -> HUDChip {
+        let brand = manifest.controls?[locale]?.brandName ?? manifest.controls?[OEMRules.Channel.fallbackLocale]?.brandName
+            ?? OEMRules.Channel.brandName
+        let chip = HUDChip(L10n.text("Map data \(OEMText.display(brand)) / Game imagery HYPERGRYPH",
+                                     "地图数据 \(OEMText.display(brand)) / 游戏图像 HYPERGRYPH"), variant: .dark, env: env)
+        let size = chip.layer.bounds.size
+        HUDMotion.perform {
+            chip.layer.frame.origin = CGPoint(x: ((HUDMetric.box.width - size.width) / 2).rounded(), y: OEMRules.Layout.creditCentreY - size.height / 2)
+        }
+        return chip
+    }
+
+    /// The region's own chrome, in place: the floor strip, the satellite
+    /// switch, the lower-right column and the filters' line. No page is built
+    /// (a region change stays within the level-change budget).
+    private func buildRegionChrome(on target: HUDDesignPage? = nil) {
+        guard phase == .ready else { return }
+        let page = target ?? self.page
+        buildFloorStrip()
+        if target == nil {
+            // The header's switch follows the region (its text is unchanged).
+            let next = makeSatelliteSwitch()
+            satelliteSwitch.map { old in old.segments.forEach { page.remove($0) } }
+            satelliteSwitch = next
+            header.configure(crumbs: ["OPEN ENDFIELD MAP"], code: "MOD-17", title: HUDModuleTitle("OEM", "OEM"),
+                             counter: counterText, showsBack: false, actions: next.map { [$0] } ?? [])
+            if let next { page.add(next.segments) }
+        }
+        buildLowerRight()
+        refreshEmptyLine()
+        if target == nil { syncControls(page) }
+    }
+
+    /// The vertical floor strip (top to bottom as OEM lists the floors); it
+    /// scrolls when the region has more floors than fit (Wuling's 11).
+    private func buildFloorStrip() {
+        HUDMotion.perform { floorHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
+        floorStrip = nil; floorArea = nil
+        guard let region, region.floors.count > 1 else { return }
+        let frame = OEMRules.Layout.floorStrip
+        let strip = HUDSegmentedControl(id: "oem.floor", label: L10n.text("Floor", "楼层"), options: region.floors.map(\.id),
+                                        selectedIndex: region.floors.firstIndex { $0.id == surface.floorID } ?? 0, width: frame.width,
+                                        staysOnDark: true, vertical: true, env: env)
+        strip.onChange = { [weak self, weak strip] index in
+            guard let self, let floors = self.region?.floors, floors.indices.contains(index) else { return }
+            self.setFloor(floors[index].id)
+            strip?.select(floors.firstIndex { $0.id == self.surface.floorID } ?? index, notify: false)
+        }
+        let height = min(frame.height, strip.layer.bounds.height)
+        let area = HUDScrollArea(frame: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: height))
+        HUDMotion.perform {
+            strip.layer.frame.origin = .zero
+            area.content.addSublayer(strip.layer)
+            floorHost.addSublayer(area.layer)
+        }
+        area.setContentHeight(strip.layer.bounds.height)
+        if strip.segments.indices.contains(strip.selectedIndex) { area.reveal(strip.segments[strip.selectedIndex].layer.frame) }
+        env.applyScale(to: area.layer)
+        floorStrip = strip; floorArea = area
+    }
+
+    /// The lower-right column: the region progress chips, and Follow (or the
+    /// line pointing to Account when SKPORT / Skland is not linked).
+    private func buildLowerRight() {
+        HUDMotion.perform { lowerHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
+        lowerControls = []; followButton = nil; accountLine = nil; progressChips = []
+        let layout = OEMRules.Layout.self
+        if let counts = regionCounts {
+            var right = layout.lowerRight
+            let chips = [(L10n.text("Puzzles", "谜题"), counts.puzzles), (L10n.text("Chests", "宝箱"), counts.chests),
+                         (L10n.text("Pieces", "碎片"), counts.pieces), (L10n.text("Black boxes", "黑匣子"), counts.blackboxes)]
+                .reversed().map { HUDChip($0.0 + " " + String($0.1), variant: .dark, env: env) }
+            HUDMotion.perform {
+                for chip in chips {
+                    right -= chip.layer.bounds.width
+                    chip.layer.frame.origin = CGPoint(x: right, y: layout.chipsTop)
+                    // The open filter panel covers the column's left part: the chips wait under it.
+                    chip.layer.isHidden = isFilterPanelOpen
+                    lowerHost.addSublayer(chip.layer)
+                    right -= MapOperationMetric.Location.chipGap
+                }
+            }
+            progressChips = chips.reversed()
+        }
+        if account.record.linked, account.oemRole != nil {
+            let button = HUDButton(id: "oem.follow", title: L10n.text("FOLLOW", "跟随"), icon: .pin, kind: following ? .primary : .secondary,
+                                   size: .small, staysOnDark: true, env: env)
+            button.onActivate = { [weak self] in self?.followPressed() }
+            placeFollowButton(button)
+            HUDMotion.perform { lowerHost.addSublayer(button.layer) }
+            followButton = button
+            lowerControls = [button]
+        } else {
+            // Linked without an Endfield role, the account has nothing OEM can show.
+            let text = account.record.linked ? L10n.text("No Endfield role on this account", "此账号没有终末地角色")
+                : L10n.text("Link an account in Account", "请在账户中关联账号")
+            let line = HUDChip(text, variant: .dark, env: env)
+            let size = line.layer.bounds.size
+            HUDMotion.perform {
+                line.layer.frame.origin = CGPoint(x: layout.lowerRight - size.width, y: layout.followTop + (HUDButton.Size.small.height - size.height) / 2)
+                lowerHost.addSublayer(line.layer)
+            }
+            accountLine = line
+        }
+        env.applyScale(to: lowerHost)
+    }
+
+    /// Follow sized to its title, right-aligned in the lower-right column
+    /// (`restyle` keeps a button's centre and never narrows it).
+    private func placeFollowButton(_ button: HUDButton) {
+        let layout = OEMRules.Layout.self
+        button.place(at: .zero)
+        HUDMotion.perform { button.layer.frame.origin = CGPoint(x: layout.lowerRight - button.layer.bounds.width, y: layout.followTop) }
+    }
+
+    /// The four counts of the shown region on the OEM role's card: its
+    /// levels' counts summed (levels map to regions by `OEMLevelTable`);
+    /// nil while the card carries none for it.
+    private var regionCounts: (puzzles: Int, chests: Int, pieces: Int, blackboxes: Int)? {
+        guard account.record.linked, let regionID, let domains = account.oemSnapshot?.domains else { return nil }
+        return OEMRegionCounts.counts(domains, regionID: regionID).map { ($0.puzzles, $0.chests, $0.pieces, $0.blackboxes) }
+    }
+
+    /// The line at the disc's centre while the filters hide every point of
+    /// a region that has some, or while the region's points could not load
+    /// (nothing kept offline); above the filter panel while it is open.
+    private func refreshEmptyLine() {
+        HUDMotion.perform { emptyHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
+        let message: String
+        if surface.content == nil, let regionID, let failure = regionFailures[regionID] {
+            message = failure == .updateNeeded ? L10n.text("Map data needs an app update", "地图数据需要新版应用")
+                : L10n.text("Connect to the internet to download the map", "连接网络以下载地图")
+        } else {
+            guard let content = surface.content, !content.points.isEmpty, let shown = surface.shown, shown.revision >= 0,
+                  shown.filteredCount == 0 else { return }
+            message = L10n.text("The filters hide every point", "筛选已隐藏全部点位")
+        }
+        let layout = OEMRules.Layout.self, style = HUDType.labelCJK.colored(HUDTheme.dark.textOnDark)
+        let plate = HUDLayer.plain("oem.empty.plate"), text = HUDTextLayer(message, style: style, alignment: .center)
+        let height = style.size * 2
+        let centre = isFilterPanelOpen
+            ? CGPoint(x: HUDCentreBackdrop.centre.x, y: layout.filterPanel.minY - layout.panelInset - height / 2) : HUDCentreBackdrop.centre
+        HUDMotion.perform {
+            plate.frame = CGRect(x: centre.x - layout.emptyLineWidth / 2, y: centre.y - height / 2, width: layout.emptyLineWidth, height: height)
+            plate.backgroundColor = HUDColor.counterBackground
+            text.lineFrame = CGRect(x: 0, y: (height - style.size) / 2, width: layout.emptyLineWidth, height: style.size)
+            plate.addSublayer(text)
+            emptyHost.addSublayer(plate)
+        }
+        env.applyScale(to: plate)
+    }
+
+    /// The page's controls in their stacking order (later on top): the
+    /// tabs, the floor strip, Filter, the lower-right column, the panel, the
+    /// card; and the areas that take their own presses.
+    private func syncControls(_ page: HUDDesignPage) {
+        var mapControls: [HUDControl] = []
+        if let floorStrip { mapControls += floorStrip.segments }
+        if let filterButton { mapControls.append(filterButton) }
+        mapControls += lowerControls + panelControls + cardControls
+        for control in page.controls where control.id.hasPrefix("oem.") && !(regionTabs?.controls.contains { $0 === control } ?? false)
+            && !(satelliteSwitch?.segments.contains { $0 === control } ?? false) {
+            page.remove(control)
+        }
+        page.add(mapControls)
+        syncChromeRects()
+        refreshRouter()
+    }
+
+    /// The areas over the map that take their own presses (their frames
+    /// change in place too: a restyled button).
+    private func syncChromeRects() {
+        var rects = [CGRect(x: 0, y: 0, width: HUDMetric.box.width, height: HUDMetric.headerHeight + (regionTabs?.layer.bounds.height ?? 0))]
+        if let floorArea { rects.append(floorArea.layer.frame) }
+        if let filterButton { rects.append(filterButton.layer.frame) }
+        rects += lowerControls.map(\.layer.frame) + progressChips.filter { !$0.layer.isHidden }.map(\.layer.frame)
+        if isFilterPanelOpen { rects.append(OEMRules.Layout.filterPanel) }
+        if let card = cardHost.sublayers?.first { rects.append(card.frame) }
+        chromeRects = rects
+    }
+
+    // MARK: Floors and satellite
+
+    /// Another floor: its images over the dimmed main floor; points on other
+    /// floors turn grey. The satellite view works on the main floor only.
+    private func setFloor(_ id: String) {
+        guard !isTransitioning, let region else { return }
+        surface.setFloor(id)
+        satelliteSwitch?.segments.forEach { $0.isEnabled = surface.floorID == region.mainFloor.id }
+    }
+
+    private func setSatellite(_ on: Bool) {
+        guard !isTransitioning else { return }
+        surface.setSatellite(on)
+    }
+
+    // MARK: Filter panel
+
+    private func toggleFilterPanel() {
+        guard !isTransitioning, phase == .ready else { return }
+        if isFilterPanelOpen { closePanel() } else { openPanel() }
+    }
+
+    /// The panel and the card share the disc's left side: each one closes the other.
+    private func openPanel() {
+        if cardPoint != nil { closeCard() }
+        isFilterPanelOpen = true
+        restyleFilterButton()
+        buildPanel()
+        panelChanged()
+    }
+
+    func closePanel() {
+        guard isFilterPanelOpen else { return }
+        isFilterPanelOpen = false
+        restyleFilterButton()
+        HUDMotion.perform { panelHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
+        panelControls.forEach { $0.clearInteractionState() }
+        panelControls = []; groupToggles = [:]; hidesCollectedToggle = nil; shareToggle = nil
+        panelChanged()
+    }
+
+    /// Filter's look follows the panel, at its own left edge (`restyle`
+    /// keeps a button's centre and never narrows it).
+    private func restyleFilterButton() {
+        filterButton?.restyle(kind: isFilterPanelOpen ? .primary : .secondary, title: L10n.text("FILTERS", "筛选"))
+        filterButton?.place(at: OEMRules.Layout.filterButton)
+    }
+
+    /// The panel opened or closed: the progress chips under it hide, the
+    /// filters' line moves above it, and the controls follow.
+    private func panelChanged() {
+        HUDMotion.perform { progressChips.forEach { $0.layer.isHidden = isFilterPanelOpen } }
+        refreshEmptyLine()
+        syncControls(page)
+    }
+
+    /// The filter panel (it follows Theme): the ten groups in two columns,
+    /// then Hide collected and Share live location, each a switch.
+    private func buildPanel() {
+        HUDMotion.perform { panelHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
+        let layout = OEMRules.Layout.self, frame = layout.filterPanel, inset = layout.panelInset, pitch = layout.panelRow
+        let plate = HUDLayer.plain("oem.panel.plate")
+        let title = HUDTextLayer(L10n.text("FILTERS", "筛选"), style: HUDType.label)
+        let rowStyle = HUDType.dropdownValue
+        var controls: [HUDControl] = []
+        let state = progress.state, editable = progressEditable
+        groupToggles = [:]
+        /// One switch with its label in a cell of the panel (box px inside the plate).
+        func cell(_ id: String, _ text: String, in rect: CGRect, on: Bool, enabled: Bool = true, change: @escaping (Bool) -> Void) -> HUDToggle {
+            let label = HUDTextLayer(text, style: rowStyle)
+            label.lineFrame = CGRect(x: rect.minX, y: rect.midY - rowStyle.size / 2, width: rect.width - inset - HUDToggle.size.width,
+                                     height: rowStyle.size)
+            let toggle = HUDToggle(id: id, label: text, isOn: on, env: env)
+            toggle.isEnabled = enabled
+            toggle.layer.frame.origin = CGPoint(x: rect.maxX - HUDToggle.size.width, y: rect.midY - HUDToggle.size.height / 2)
+            toggle.onChange = change
+            plate.addSublayer(label); plate.addSublayer(toggle.layer)
+            controls.append(toggle)
+            return toggle
+        }
+        let top = inset + layout.panelTitleHeight
+        let columns = layout.panelColumns, rows = (OEMFilterGroup.allCases.count + columns - 1) / columns
+        let columnWidth = (frame.width - CGFloat(columns + 1) * inset) / CGFloat(columns)
+        let separator = top + CGFloat(rows) * pitch + layout.panelSeparator / 2
+        HUDMotion.perform {
+            plate.frame = frame
+            plate.backgroundColor = HUDColor.panel
+            plate.borderWidth = 1; plate.borderColor = HUDColor.ringField
+            title.lineFrame = CGRect(x: inset, y: inset, width: frame.width - 2 * inset, height: HUDType.label.size)
+            plate.addSublayer(title)
+            for (index, group) in OEMFilterGroup.allCases.enumerated() {
+                let column = index / rows, row = index % rows
+                let rect = CGRect(x: inset + CGFloat(column) * (columnWidth + inset), y: top + CGFloat(row) * pitch, width: columnWidth, height: pitch)
+                groupToggles[group] = cell("oem.filter." + group.rawValue, Self.title(of: group), in: rect, on: state.shownGroups.contains(group),
+                                           enabled: editable) { [weak self] on in
+                    self?.setGroup(group, shown: on)
+                }
+            }
+            let line = HUDLayer.plain("oem.panel.separator")
+            line.frame = CGRect(x: inset, y: separator, width: frame.width - 2 * inset, height: 1)
+            line.backgroundColor = HUDColor.separator
+            plate.addSublayer(line)
+            let wide = { (row: Int) in
+                CGRect(x: inset, y: separator + layout.panelSeparator / 2 + CGFloat(row) * pitch, width: frame.width - 2 * inset, height: pitch)
+            }
+            hidesCollectedToggle = cell("oem.filter.hideCollected", L10n.text("Hide collected", "隐藏已收集"), in: wide(0), on: state.hidesCollected,
+                                        enabled: editable) { [weak self] on in
+                self?.setHidesCollected(on)
+            }
+            shareToggle = cell("oem.filter.share", L10n.text("Share live location", "共享实时位置"), in: wide(1), on: isSharing,
+                               enabled: canShare) { [weak self] on in
+                self?.shareChanged(on)
+            }
+            panelHost.addSublayer(plate)
+        }
+        env.applyScale(to: plate)
+        panelControls = controls
+    }
+
+    /// The progress takes edits: loaded, and not read-only (a failed write
+    /// turns it read-only; the switches wait until a retry succeeds).
+    private var progressEditable: Bool { progress.isLoaded && !progress.isReadOnly }
+
+    /// The share switch works: the progress takes the agreement and the
+    /// switch, an Endfield role is linked, and no consent POST is running.
+    private var canShare: Bool { progressEditable && account.record.linked && account.oemRole != nil && !agreeing }
+
+    /// The open panel's switches follow the progress and the account in
+    /// place: the pressed switch keeps its slide and hover, nothing is built.
+    private func syncPanel() {
+        guard isFilterPanelOpen else { return }
+        let state = progress.state, editable = progressEditable
+        for (group, toggle) in groupToggles {
+            toggle.setOn(state.shownGroups.contains(group), animated: false)
+            toggle.isEnabled = editable
+        }
+        hidesCollectedToggle?.setOn(state.hidesCollected, animated: false)
+        hidesCollectedToggle?.isEnabled = editable
+        shareToggle?.setOn(isSharing, animated: false)
+        shareToggle?.isEnabled = canShare
+    }
+
+    /// A filter group's name (OEM's categories; its type names are not published yet).
+    static func title(of group: OEMFilterGroup) -> String {
+        switch group {
+        case .collectables: return L10n.text("Collectables", "收集品")
+        case .exploration: return L10n.text("Exploration", "探索")
+        case .combat: return L10n.text("Combat", "战斗")
+        case .archives: return L10n.text("Archives", "档案")
+        case .resources: return L10n.text("Resources", "资源")
+        case .valuables: return L10n.text("Valuables", "贵重物品")
+        case .enemies: return L10n.text("Enemies", "敌人")
+        case .bosses: return L10n.text("Bosses", "首领")
+        case .facilities: return L10n.text("Facilities", "设施")
+        case .npcs: return L10n.text("NPCs", "NPC")
+        }
+    }
+
+    private func setGroup(_ group: OEMFilterGroup, shown: Bool) {
+        guard !isTransitioning else { return }
+        var groups = progress.state.shownGroups
+        if shown { groups.insert(group) } else { groups.remove(group) }
+        if !progress.edit({ $0.show(groups) }) { applyFilter(); syncPanel() }
+    }
+
+    private func setHidesCollected(_ on: Bool) {
+        guard !isTransitioning else { return }
+        if !progress.edit({ $0.hidesCollected = on }) { applyFilter(); syncPanel() }
+    }
+
+    /// The surface shows the saved filters and Collected ticks.
+    private func applyFilter() {
+        let state = progress.state
+        surface.setFilter(OEMSurface.Filter(groups: state.shownGroups, collected: state.collected, hidesCollected: state.hidesCollected))
+    }
+
+    /// The progress loaded or changed: the map follows at once; the panel's
+    /// and the card's switches follow unless the page may be leaving.
+    private func progressChanged() {
+        applyFilter()
+        syncSharing()
+        // D13: a progress that loaded after OEM opened decides Follow, unless a manual move did first.
+        if !followDecided, progress.isLoaded, isActive, !inputSuspended, !isTransitioning {
+            followDecided = true
+            if isSharing { setFollowing(true); applyPosition(animated: false) }
+        }
+        guard renderedLanguage != nil, !inputSuspended, !isTransitioning, phase == .ready else { return }
+        syncPanel()
+        if let cardPoint, let point = point(cardPoint) {
+            collectedToggle?.setOn(progress.state.collected.contains(point.id), animated: false)
+            collectedToggle?.isEnabled = progressEditable
+        }
+    }
+
+    // MARK: Point card
+
+    private func point(_ index: Int) -> OEMPoint? {
+        guard let content = surface.content, content.points.indices.contains(index) else { return nil }
+        return content.points[index]
+    }
+
+    /// The card for a point, on the side of the disc away from it; an open
+    /// filter panel closes for it.
+    private func openCard(_ index: Int) {
+        guard !isTransitioning, point(index) != nil else { return }
+        if isFilterPanelOpen { closePanel() }
+        cardPoint = index
+        surface.select(index)
+        buildCard(index)
+        syncControls(page)
+    }
+
+    func closeCard() {
+        guard cardPoint != nil else { return }
+        cardPoint = nil
+        surface.select(nil)
+        HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
+        cardControls.forEach { $0.clearInteractionState() }
+        cardControls = []; collectedToggle = nil
+        syncControls(page)
+    }
+
+    /// The card follows Theme: the point's icon and category, its floor and
+    /// area, the Collected switch and Open in OEM (D12, D15).
+    private func buildCard(_ index: Int) {
+        HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
+        cardControls = []; collectedToggle = nil
+        guard let point = point(index), let release, let region else { return }
+        let layout = OEMRules.Layout.self, size = layout.cardSize, inset = layout.cardInset
+        let type = release.types[point.type]
+        let plane = region.plane(point.position)
+        let onLeft = surface.surfacePoint(plane).x + WorldMapCanvas.mapFrame.minX < HUDCentreBackdrop.centre.x
+        let x = onLeft ? layout.cardSides.right : layout.cardSides.left
+        let plate = HUDLayer.plain("oem.card.plate"), icon = HUDLayer.plain("oem.card.icon")
+        let titleStyle = HUDType.toastTitle
+        let detailStyle = HUDType.labelCJK.colored(HUDColor.caption)
+        let title = HUDTextLayer(type.flatMap(\.group).map(Self.title(of:)) ?? OEMText.display(point.type), style: titleStyle)
+        let locale = release.manifest.locale(for: OEMLocale.requested())
+        let area = region.subregions.first { $0.id == point.subregion }?.name(locale: locale)
+        let floor = L10n.text("Floor \(point.floorID)", "楼层 \(point.floorID)")
+        let detail = HUDTextLayer(area.map { floor + " / " + $0 } ?? floor, style: detailStyle)
+        let rowStyle = HUDType.dropdownValue
+        let collectedLabel = HUDTextLayer(L10n.text("Collected", "已收集"), style: rowStyle)
+        let toggle = HUDToggle(id: "oem.card.collected", label: L10n.text("Collected", "已收集"), isOn: progress.state.collected.contains(point.id), env: env)
+        toggle.isEnabled = progressEditable
+        toggle.onChange = { [weak self] on in self?.setCollected(index, on) }
+        let open = HUDButton(id: "oem.card.open", title: L10n.text("Open in OEM", "在 OEM 中打开"), icon: .ext, kind: .secondary, size: .small, env: env)
+        open.onActivate = { [weak self] in self?.openInOEM(index) }
+        open.isEnabled = OEMPointLink.url(for: point.id) != nil
+        let textX = inset + layout.cardIcon + inset, textWidth = size.width - textX - inset
+        var y = inset
+        HUDMotion.perform {
+            icon.frame = CGRect(x: inset, y: y, width: layout.cardIcon, height: layout.cardIcon)
+            icon.contents = type.flatMap { surface.icon($0.icon) }
+            icon.contentsGravity = .resizeAspect
+            title.lineFrame = CGRect(x: textX, y: y + 2, width: textWidth, height: titleStyle.size)
+            detail.lineFrame = CGRect(x: textX, y: y + 2 + titleStyle.size + 6, width: textWidth, height: detailStyle.size)
+            y += layout.cardIcon + inset
+            collectedLabel.lineFrame = CGRect(x: inset, y: y + (HUDToggle.size.height - rowStyle.size) / 2,
+                                              width: size.width - 3 * inset - HUDToggle.size.width, height: rowStyle.size)
+            toggle.layer.frame.origin = CGPoint(x: size.width - inset - HUDToggle.size.width, y: y)
+            y += HUDToggle.size.height + inset
+            open.place(at: CGPoint(x: inset, y: y), width: size.width - 2 * inset)
+            y += HUDButton.Size.small.height + inset
+            plate.frame = CGRect(x: x, y: layout.cardTop, width: size.width, height: y)
+            plate.backgroundColor = HUDColor.panel
+            plate.borderWidth = 1; plate.borderColor = HUDColor.ringField
+            [icon, title, detail, collectedLabel, toggle.layer, open.layer].forEach(plate.addSublayer)
+            cardHost.addSublayer(plate)
+        }
+        env.applyScale(to: plate)
+        collectedToggle = toggle
+        cardControls = [toggle, open]
+    }
+
+    private func setCollected(_ index: Int, _ on: Bool) {
+        guard !isTransitioning, let point = point(index) else { return }
+        if !progress.edit({ $0.setCollected(point.id, on) }) {
+            collectedToggle?.setOn(progress.state.collected.contains(point.id), animated: false)
+        }
+    }
+
+    private func openInOEM(_ index: Int) {
+        guard let point = point(index), let url = OEMPointLink.url(for: point.id) else { return }
+        openURL(url)
+    }
+
+    // MARK: Live position
+
+    /// The OEM role as the progress file keys its consent; nil without a server.
+    private func agreedRole(_ role: HypergryphRole) -> OEMAgreedRole? {
+        guard let server = role.serverID, !server.isEmpty else { return nil }
+        let agreed = OEMAgreedRole(region: role.region, roleID: role.roleID, serverID: server)
+        return agreed.isValid ? agreed : nil
+    }
+
+    /// The OEM role shares its location: agreed once, and the switch is on.
+    var isSharing: Bool {
+        guard progress.isLoaded, progress.state.sharesLiveLocation, account.record.linked, let role = account.oemRole,
+              let agreed = agreedRole(role) else { return false }
+        return progress.state.hasAgreed(agreed)
+    }
+
+    /// The account's memory copy of the consent follows the progress file;
+    /// the player marker is made ready while the role shares.
+    private func syncSharing() {
+        guard let role = account.oemRole else { return }
+        let sharing = isSharing
+        account.setLivePosition(role: role, enabled: sharing)
+        // No layer is added to a page that may be leaving (`didActivate` makes the marker then).
+        if sharing, !inputSuspended, !isTransitioning { surface.preparePlayer() }
+    }
+
+    /// The panel's switch. On: a role agreed before shares at once; otherwise
+    /// the consent is asked (once per role), then SKPORT's policy is accepted
+    /// and sharing starts. Off stops the reads. Both are logged as an account
+    /// settings change, with no location (D18).
+    private func shareChanged(_ on: Bool) {
+        guard !isTransitioning else { return }
+        guard on else { setSharing(false); return }
+        guard let role = account.oemRole, let agreed = agreedRole(role) else { shareToggle?.setOn(false, animated: true); return }
+        if progress.state.hasAgreed(agreed) { setSharing(true); return }
+        // The switch waits off for the answer.
+        shareToggle?.setOn(false, animated: false)
+        askConsent(role, agreed: agreed)
+    }
+
+    private func askConsent(_ role: HypergryphRole, agreed: OEMAgreedRole) {
+        // The account's own cadence (D5), in whole seconds.
+        let seconds = String(Int(HypergryphAccountController.positionInterval.rounded()))
+        let request = HUDConfirmRequest(
+            id: "oem.share", title: L10n.text("Share live location", "共享实时位置"),
+            message: L10n.text("EndfieldHUD will accept SKPORT's map location policy for this game role and read your position every \(seconds) seconds while OEM is open. Your position is never saved. EndfieldHUD cannot withdraw the policy on your account; turn sharing off here at any time",
+                               "EndfieldHUD 将为此游戏角色接受森空岛 / SKPORT 的地图位置政策，并在 OEM 打开时每 \(seconds) 秒读取一次你的位置。你的位置不会被保存。EndfieldHUD 无法撤回你账号上的该政策；你可随时在此关闭共享"),
+            confirmTitle: L10n.text("Share", "共享"), icon: .pin)
+        confirm(request, onConfirm: { [weak self] in self?.agree(role, agreed: agreed) })
+    }
+
+    /// The confirmed consent: the POST is sent once (never retried). The
+    /// agreement is recorded in the long-lived progress even when the answer
+    /// lands after the HUD closed, so the role is never asked (or POSTed) again.
+    private func agree(_ role: HypergryphRole, agreed: OEMAgreedRole) {
+        guard !agreeing, progressEditable else { return }
+        agreeing = true
+        shareToggle?.isEnabled = false
+        let progress = self.progress
+        account.agreeMapPolicy(role: role) { [weak self] result in
+            if case .success = result { progress.edit { $0.agree(agreed) } }
+            guard let self else { return }
+            self.agreeing = false
+            switch result {
+            case .success:
+                self.setSharing(true)
+            case .failure(let error):
+                if error != .cancelled, !self.inputSuspended, !self.isTransitioning, self.isActive {
+                    self.toast(icon: .warn, "Live location could not start", "无法开始共享位置")
+                }
+            }
+            guard !self.inputSuspended, !self.isTransitioning else { return }
+            self.syncPanel()
+        }
+    }
+
+    private func setSharing(_ on: Bool) {
+        guard progress.state.sharesLiveLocation != on || isSharing != on else { return }
+        guard progress.edit({ $0.sharesLiveLocation = on }) else { shareToggle?.setOn(isSharing, animated: false); return }
+        syncSharing()
+        account.onEvent?("settings")
+        setFollowing(on && isSharing)
+        if !on { surface.setPlayer(nil, online: false, animated: false) }
+    }
+
+    /// Follow's button: on (it glides to the player); while nothing is shared it asks for sharing first.
+    private func followPressed() {
+        guard !isTransitioning else { return }
+        guard isSharing else { shareChanged(true); return }
+        followDecided = true
+        setFollowing(!following)
+        if following { applyPosition(animated: true, zoomIn: true) }
+    }
+
+    private func setFollowing(_ on: Bool) {
+        guard following != on else { return }
+        following = on
+        applyFollowLook()
+    }
+
+    private func applyFollowLook() {
+        guard let followButton, !isTransitioning, !inputSuspended else { return }
+        followButton.restyle(kind: following ? .primary : .secondary, title: L10n.text("FOLLOW", "跟随"))
+        placeFollowButton(followButton)
+        syncChromeRects()
+    }
+
+    /// Any manual move turns Follow off (D13) and decides it for this showing.
+    private func manualMove() {
+        followDecided = true
+        setFollowing(false)
+    }
+
+    /// The live position changed (or stopped): applied unless the page may be leaving.
+    private func positionChanged() {
+        guard isActive, !isTransitioning, !inputSuspended else { positionPending = true; return }
+        applyPosition(animated: true)
+    }
+
+    /// The player marker for the OEM role's last reading: hidden for unknown
+    /// map or level IDs (it never guesses), dimmed while offline in game,
+    /// hidden under Recording mode. Follow centres it, and switches to its
+    /// region while no gesture holds the map and no card is open.
+    private func applyPosition(animated: Bool, zoomIn: Bool = false) {
+        showPosition(account.mapPosition, animated: animated, zoomIn: zoomIn)
+    }
+
+    /// One reading on the map (the account's last; the benchmark times it with its own).
+    func showPosition(_ reading: HypergryphMapPosition?, animated: Bool, zoomIn: Bool = false) {
+        guard phase == .ready, let manifest = release?.manifest, !context.recordingMode, let position = reading,
+              account.oemRole?.id == position.roleID,
+              let location = manifest.locate(mapID: position.mapID, levelID: position.levelID, gameX: position.x, gameZ: position.z),
+              let target = manifest.region(location.regionID) else {
+            surface.setPlayer(nil, online: false, animated: false)
+            return
+        }
+        let free = !gesture.isHeld && !surface.isDragging && cardPoint == nil
+        if target.id != regionID {
+            guard following, free, let index = manifest.regions.firstIndex(where: { $0.id == target.id }) else {
+                surface.setPlayer(nil, online: false, animated: false)
+                return
+            }
+            regionTabs?.select(index, notify: false)
+            switchRegion(to: target.id)
+        }
+        let plane = target.plane(location.point)
+        let follows = following && free
+        let zoom = follows && zoomIn ? max(surface.camera.zoom, OEMRules.Follow.zoom) : surface.camera.zoom
+        // Follow's pan runs with the marker's glide (same time and pace), so
+        // the player stays at the centre; a zoom keeps the camera's own move.
+        let glide = zoom == surface.camera.zoom ? OEMRules.Follow.glide : WorldMapLayerCoordinates.moveDuration
+        // Reads that stopped after failures leave the last reading dimmed, as offline in game.
+        surface.setPlayer(plane, online: position.isOnline && !account.livePositionStopped, animated: animated, duration: glide)
+        guard follows else { return }
+        surface.setCamera(OEMCamera(center: plane, zoom: zoom), animated: animated, duration: glide)
+    }
+
+    /// The account changed (its card, a sign-in, a role): the lower-right
+    /// column and the panel's switch follow in place.
+    private func accountChanged() {
+        syncSharing()
+        guard renderedLanguage != nil, phase == .ready else { return }
+        guard !inputSuspended, !isTransitioning, isActive else { accountPending = true; return }
+        buildLowerRight()
+        syncPanel()
+        syncControls(page)
+    }
+
+    // MARK: Points
+
+    /// A points picture landed: the filters' line, and the card of a point the filters now hide closes.
+    private func pictureLanded() {
+        guard !inputSuspended, !isTransitioning, phase == .ready else { return }
+        refreshEmptyLine()
+        if let cardPoint, let point = point(cardPoint), let type = release?.types[point.type] {
+            let state = progress.state
+            let hidden = !(type.group.map(state.shownGroups.contains) ?? false) || (state.hidesCollected && state.collected.contains(point.id))
+            if hidden { closeCard() }
+        }
+    }
+
+    // MARK: Input
+
+    private func local(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x - WorldMapCanvas.mapFrame.minX, y: point.y - WorldMapCanvas.mapFrame.minY)
+    }
+
+    /// Inside Map's input circle and off the controls drawn over the map.
+    private func onMap(_ point: CGPoint) -> Bool {
+        phase == .ready && WorldMapCanvas.onMap(point) && !chromeRects.contains { $0.contains(point) }
+    }
+
+    /// The input circle, which overflows the content box.
+    override var hitBounds: CGRect { super.hitBounds.union(WorldMapCanvas.circleFrame) }
+    override var isDragging: Bool { super.isDragging || surface.isDragging }
+    override var isInputLocked: Bool { super.isInputLocked || gesture.isHeld }
+
+    override func handlePointerDown(at point: CGPoint, event: NSEvent?) -> Bool {
+        guard onMap(point) else { return false }
+        resumeInput()
+        gesture.release(commit: true)
+        surface.beginDrag(at: local(point))
+        context.onLockParallax?()
+        return true
+    }
+
+    override func handlePointerDragged(to point: CGPoint) {
+        guard surface.isDragging else { return }
+        if surface.drag(to: local(point)) { manualMove() }
+    }
+
+    /// A click on a marker opens its card (a cluster zooms in on it); a
+    /// click on the empty map closes the card.
+    override func handlePointerUp(at point: CGPoint) {
+        guard surface.isDragging else { return }
+        if let press = surface.endDrag() { click(at: press) }
+        context.onInputStateChange?()
+    }
+
+    private func click(at press: CGPoint) {
+        guard let marker = surface.marker(at: press) else { closeCard(); return }
+        if marker.members.count > 1 {
+            closeCard()
+            manualMove()
+            let level = Double(OEMRules.Cluster.lastLevel)
+            surface.setCamera(OEMCamera(center: marker.plane, zoom: max(level, surface.camera.zoom + 1)), animated: true)
+        } else if marker.members.first != cardPoint {
+            openCard(marker.members[0])
+        }
+    }
+
+    override func handlePointerMoved(at point: CGPoint?) {
+        guard phase == .ready, !isTransitioning, !gesture.isHeld else { return }
+        surface.hover(at: point.flatMap { onMap($0) ? local($0) : nil })
+    }
+
+    /// The wheel zooms at the pointer; over the floor strip it scrolls the strip.
+    override func handleScroll(at point: CGPoint, delta: CGPoint, event: NSEvent?) -> Bool {
+        if let floorArea, floorArea.layer.frame.contains(point), !gesture.isHeld {
+            floorArea.scroll(by: delta.y)
+            return true
+        }
+        guard gesture.isHeld ? WorldMapCanvas.onMap(point) && phase == .ready : onMap(point) else { return false }
+        resumeInput()
+        if let factor = HUDMapGestures.wheelFactor(event, delta: delta) {
+            surface.zoom(at: local(point), factor: factor)
+            gesture.hold()
+            manualMove()
+        }
+        if HUDMapGestures.endsGesture(event) { gesture.release(commit: true) }
+        return true
+    }
+
+    override func handleMagnify(at point: CGPoint, magnification: CGFloat) -> Bool {
+        guard onMap(point) else { return false }
+        resumeInput()
+        if let factor = HUDMapGestures.pinchFactor(magnification) {
+            surface.zoom(at: local(point), factor: factor)
+            gesture.hold()
+            manualMove()
+        }
+        return true
+    }
+
+    /// Esc closes the card, then the panel, then (unhandled) the HUD. Arrows
+    /// pan and + / − zoom (`HUDMapGestures.keyStep`); Q / E reach the region tabs.
+    override func handleKey(_ event: NSEvent) -> Bool {
+        guard phase == .ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        if event.keyCode == 53 {
+            if cardPoint != nil { closeCard(); return true }
+            if isFilterPanelOpen { closePanel(); return true }
+            return false
+        }
+        switch HUDMapGestures.keyStep(event.keyCode) {
+        case .pan(let pan)?:
+            resumeInput()
+            surface.pan(by: pan)
+            gesture.hold()
+            manualMove()
+        case .zoom(let factor)?:
+            resumeInput()
+            gesture.release(commit: true)
+            surface.zoom(at: OEMProjection.centre, factor: factor)
+            surface.endGesture()
+            manualMove()
+        case nil:
+            return false
+        }
+        return true
+    }
+
+    /// A wheel, pinch or key gesture ended: a pause or the wheel's end
+    /// settles the camera; the HUD's close and a module leave leave it where it is.
+    private func gestureEnded(commit: Bool) {
+        if commit { surface.endGesture() }
+        context.onInputStateChange?()
+    }
+
+    /// Grab and grabbing over the map, a pointing hand over a marker (the
+    /// hover the last pointer move found, as Map's: no second hit test).
+    override func cursor(at point: CGPoint?) -> NSCursor? {
+        if surface.isDragging { return .closedHand }
+        guard isActive, let point, onMap(point) else { return nil }
+        return surface.hovered != nil ? .pointingHand : .openHand
+    }
+}
+
+/// The four counts SKPORT's card gives per level, summed for one OEM region
+/// (levels map to regions by `OEMLevelTable`, the game's map and level IDs).
+enum OEMRegionCounts {
+    struct Counts: Equatable {
+        var puzzles = 0, chests = 0, pieces = 0, blackboxes = 0
+    }
+
+    /// Nil when no level of the card belongs to the region or none carries a count.
+    static func counts(_ domains: [HypergryphDomain], regionID: String) -> Counts? {
+        var total = Counts(), found = false
+        for collection in domains.flatMap(\.collections)
+        where OEMLevelTable.place(mapID: nil, levelID: collection.levelID)?.regionID == regionID {
+            let values = [collection.puzzleCount, collection.chestCount, collection.pieceCount, collection.blackboxCount]
+            guard values.contains(where: { $0 != nil }) else { continue }
+            found = true
+            total.puzzles += collection.puzzleCount ?? 0; total.chests += collection.chestCount ?? 0
+            total.pieces += collection.pieceCount ?? 0; total.blackboxes += collection.blackboxCount ?? 0
+        }
+        return found ? total : nil
+    }
+}
+
+extension OEMLoader {
+    /// No network, over a temporary folder that is never written (nothing
+    /// downloads, so nothing is kept): hosts built without the app's own (the
+    /// HUD's tests and previews) show the offline state.
+    static func fixture() -> OEMLoader {
+        OEMLoader(environment: OEMLoaderEnvironment(configuration: { .ephemeral },
+            cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("EndfieldHUD-OEM-Fixture-" + UUID().uuidString, isDirectory: true),
+            allowsNetwork: false))
+    }
+}
+
+extension OEMProgressController {
+    /// A controller over an empty temporary folder, for hosts built without
+    /// the app's own (the HUD's tests and previews), as `MapOperationController.fixture`.
+    static func fixture() -> OEMProgressController {
+        let folder = HUDFixtureFolder("OEMProgress")
+        return OEMProgressController(loadStore: { try OEMProgressStore(directory: folder.url) })
+    }
+}

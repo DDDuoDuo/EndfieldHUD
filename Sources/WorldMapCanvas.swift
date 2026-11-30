@@ -27,7 +27,7 @@ import QuartzCore
 /// also keeps the chosen map (`MapOperationState.mode`). Only Terra plays the
 /// intro, for a module entrance (a module switch, the HUD's open, the end of
 /// the boot log), never for a sub-page's entrance. Camera events move retained layers.
-final class WorldMapCanvas: HUDDesignCanvas {
+final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
     var onPinStyleChanged: ((MapPinStyle) -> Void)?
     var onRecenter: (() -> Void)?
     let surface: WorldMapSurface

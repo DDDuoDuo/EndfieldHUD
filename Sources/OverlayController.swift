@@ -65,6 +65,23 @@ final class OverlayController: NSObject {
         mapOperationDocuments = value; return value
     }
     func prepareMapOperations() { _ = mapOperationController }
+    /// OEM's downloads (one session, the disk cache, decoded images) and its
+    /// progress outlive each HUD, as Map & Operation's do. Every HUD close
+    /// closes the loader (`tearDownSystemPresentation`); the progress's
+    /// writes join `drainDocumentWrites`. Diagnostic runs download nothing and
+    /// keep both in temporary folders (`OEMLoaderEnvironment.live`, `OEMProgressStore.applicationDirectory`).
+    private var oemDownloads: OEMLoader?
+    private var oemProgressDocuments: OEMProgressController?
+    private var oemLoader: OEMLoader {
+        if let oemDownloads { return oemDownloads }
+        let value = OEMLoader(environment: .live())
+        oemDownloads = value; return value
+    }
+    private var oemProgress: OEMProgressController {
+        if let oemProgressDocuments { return oemProgressDocuments }
+        let value = OEMProgressController()
+        oemProgressDocuments = value; return value
+    }
     private var archiveController: ArchiveController {
         if let archiveDocuments { return archiveDocuments }
         let value = ArchiveController(store: ArchiveStore(directory: ArchiveStore.applicationDirectory()))
@@ -80,7 +97,7 @@ final class OverlayController: NSObject {
     func drainDocumentWrites(completion: @escaping (Bool) -> Void) {
         mediaAssemblyDocuments?.cancelExport()
         systemView?.prepareDocumentWriteDrain()
-        var pending = 4, succeeded = true
+        var pending = 5, succeeded = true
         func finished(_ value: Bool) { succeeded = succeeded && value; pending -= 1; if pending == 0 { completion(succeeded) } }
         if let archiveDocuments { archiveDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
         if let readerDocuments { readerDocuments.drainPendingWrites(completion: finished) } else { finished(true) }
@@ -88,7 +105,10 @@ final class OverlayController: NSObject {
         // MAC-PLAN D12: edits a failed write kept are retried once and cancel
         // the quit while they stay unsaved, as a write still running does; a
         // module read-only for good (a newer or unreadable file, a file
-        // changed on disk) does not.
+        // changed on disk) does not. OEM's progress follows the same rule.
+        if let oemProgressDocuments {
+            oemProgressDocuments.drainPendingWrites { finished(oemProgressDocuments.allowsQuit(drained: $0)) }
+        } else { finished(true) }
         if let mapOperationDocuments {
             mapOperationDocuments.drainPendingWrites { finished(mapOperationDocuments.allowsQuit(drained: $0)) }
         } else { finished(true) }
@@ -909,6 +929,7 @@ final class OverlayController: NSObject {
                                      settings: settingsController, profile: profileStore, mapStore: mapStore,
                                      archive: archiveController, reader: readerController,
                                      mediaAssembly: mediaAssemblyController, calendar: calendarController, mapOperation: mapOperationController,
+                                     oemLoader: oemLoader, oemProgress: oemProgress,
                                      minigame: minigameSession, account: accountController,
                                      facility: facilityAlerts, initialConfiguration: configuration, initialSnapshot: snapshot ?? .unavailable,
                                      initialModule: opening)
@@ -1196,6 +1217,9 @@ final class OverlayController: NSObject {
         shelfDragPresentation.reset()
         panel.contentView = root
         systemView = nil // Release the full-display layer backing while idle.
+        // OEM downloads nothing while the HUD is hidden: its requests are
+        // cancelled, its decoded images released and its session closed.
+        oemDownloads?.close()
         reconcileChargeMetricTelemetry()
         settingsController?.close()
         panel.allowsKey = false

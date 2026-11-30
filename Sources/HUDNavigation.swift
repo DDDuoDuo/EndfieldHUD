@@ -1310,6 +1310,7 @@ final class HUDNavigationEntry {
         case .storage: return .factory
         case .workMode: return .strength
         case .map: return .region
+        case .oem: return .worldMap
         // Keyboard, volume, display, plus and settings retain their
         // precise action glyphs where the source category has no equivalent.
         default: return nil
@@ -1550,6 +1551,12 @@ final class HUDNavigationEntry {
         case .map:
             polygon(p(2, 7), p(11, 3), p(21, 7), p(30, 3), p(30, 25), p(21, 29), p(11, 25), p(2, 29))
             box(10, 7, 2, 14); box(20, 11, 2, 14)
+        case .oem:
+            // A location pin: round head, pointed foot, a clear centre.
+            path.move(to: p(16, 31))
+            path.addArc(center: p(16, 12), radius: 10, startAngle: .pi * 0.8, endAngle: .pi * 0.2, clockwise: false)
+            path.closeSubpath()
+            path.addEllipse(in: CGRect(x: 12, y: 8, width: 8, height: 8))
         case .addApp:
             path.addRoundedRect(in: CGRect(x: 3, y: 3, width: 26, height: 26), cornerWidth: 3, cornerHeight: 3)
             box(7, 7, 18, 18)

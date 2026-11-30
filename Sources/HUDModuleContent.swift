@@ -25,6 +25,30 @@ protocol HUDDirectionalContent: AnyObject {
     func prepareToLeave()
 }
 
+extension HUDModule {
+    /// The module's map fills the disc and runs under the source shell's
+    /// bottom plates (Map, OEM): the host cuts the plates' contours out of the
+    /// centre and the plates' buttons take presses only on their own contour.
+    var drawsUnderShellPlates: Bool { self == .map || self == .oem }
+}
+
+/// A disc-filling map module (`HUDModule.drawsUnderShellPlates`). The host
+/// starts its data while the shell deploys, passes Reduce Motion changes on,
+/// lets its working set go whenever module input stops, and leaves its idle
+/// pulse loops out of the deployment count.
+protocol HUDDiscMapContent: AnyObject {
+    var module: HUDModule { get }
+    /// Idle loops (pulsing pins) that keep running while the module is settled.
+    var pulseAnimationCount: Int { get }
+    /// Starts the shown map's data while the shell deploys, before input is enabled.
+    func prepareForPresentation()
+    /// Module input stopped (every module switch and the end of the opening);
+    /// an inactive map releases its working set.
+    func releaseRasterWorkingSet()
+    /// Reduce Motion changed.
+    func refreshMotionPreference()
+}
+
 final class HUDModuleContent {
     static let transitionDuration: TimeInterval = 0.30
     static let viewportFrame = CGRect(x: 280, y: 100, width: 440, height: 440)
@@ -40,6 +64,10 @@ final class HUDModuleContent {
     var activeContentLayer: CALayer? { current.wrapper.sublayers?.first }
     func isPresenting(_ module: HUDModule) -> Bool {
         current.module == module || incoming?.module == module
+    }
+    /// A disc-filling map (`HUDModule.drawsUnderShellPlates`) is shown or entering.
+    var isPresentingShellPlateMap: Bool {
+        current.module.drawsUnderShellPlates || incoming?.module.drawsUnderShellPlates == true
     }
     var activeTransitionAnimationCount: Int {
         func count(_ item: CALayer) -> Int {
@@ -592,7 +620,7 @@ private struct HUDPlaceholderContentFactory: HUDModuleContentFactory {
         case .eventLog:
             line([CGPoint(x: 38,y: 16), CGPoint(x:38,y:124)])
             for y: CGFloat in [28, 70, 112] { circle(38,y,7); line([CGPoint(x: 61,y:y-6), CGPoint(x: 146,y:y-6)]); line([CGPoint(x: 61,y:y+8), CGPoint(x: 116,y:y+8)]) }
-        case .map:
+        case .map, .oem:
             line([CGPoint(x: 20,y: 30), CGPoint(x: 65,y: 10), CGPoint(x: 115,y: 30), CGPoint(x: 160,y: 10), CGPoint(x: 160,y: 112), CGPoint(x: 115,y: 132), CGPoint(x: 65,y: 112), CGPoint(x: 20,y: 132), CGPoint(x: 20,y: 30)])
             line([CGPoint(x: 65,y: 10), CGPoint(x: 65,y: 112)])
             line([CGPoint(x: 115,y: 30), CGPoint(x: 115,y: 132)])

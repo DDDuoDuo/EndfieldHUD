@@ -354,6 +354,9 @@ enum HUDShellPosition {
         case .account: return CGPoint(x: 1360, y: 1150)
         case .power: return CGPoint(x: 960, y: 805)
         case .addApp: return CGPoint(x: 1320, y: 1250)
+        // OEM: the second column of the last row, beside Add App; its own
+        // point, so a switch from Map travels
+        case .oem: return CGPoint(x: 1430, y: 1250)
         case .storage: return CGPoint(x: 837, y: 906)
         case .activityMonitor: return CGPoint(x: 1100, y: 900)
         }

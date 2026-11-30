@@ -54,7 +54,8 @@ enum HUDDesktopWatchNavigation {
         .workMode, .calendar,
         .map, .eventLog,
         .profile, .account,
-        .power, .addApp
+        .power, .oem,
+        .addApp
     ]
     static let fixedModules: [HUDModule] = [.system, .display, .hotkeys, .about, .storage, .activityMonitor]
 

@@ -259,6 +259,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private let eventLog: SystemEventLog
     private let eventLogCanvas: EventLogCanvas
     private let mapCanvas: WorldMapCanvas
+    private let oemCanvas: OEMCanvas
+    /// The disc-filling maps (`HUDModule.drawsUnderShellPlates`).
+    private var discMaps: [HUDDiscMapContent] { [mapCanvas, oemCanvas] }
     private let volumeCanvas: VolumeCanvas
     private let nowPlayingCanvas: NowPlayingCanvas
     private var modulePresentationAllowed = false
@@ -386,6 +389,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
          reader: ReaderController = ReaderController(loadStore: { try ReaderStore(directory: ReaderStore.applicationDirectory()) }),
          mediaAssembly: MediaAssemblyController = MediaAssemblyController(), calendar: HUDCalendarController = .fixture(),
          mapOperation: MapOperationController = .fixture(),
+         oemLoader: OEMLoader = .fixture(), oemProgress: OEMProgressController = .fixture(),
          minigame: OrbiPomSession = OrbiPomSession(), account: HypergryphAccountController? = nil,
          facility: FacilityAlertMonitor? = nil, initialConfiguration: AppConfiguration = .defaults,
          initialSnapshot: BatterySnapshot = .unavailable, initialModule: HUDModule = .power) {
@@ -415,6 +419,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         profileStore?.hidesSystemAccount = configuration.recordingMode
         self.accountController = account ?? HypergryphAccountController(profile: try? profile.get())
         accountController.showsHeaderGauge = configuration.overlayLayout.showsSanity
+        oemCanvas = OEMCanvas(context: context, loader: oemLoader, progress: oemProgress, account: accountController)
         switch profile {
         case .success(let store): profileCanvas = PersonalProfileCanvas(context: context, store: store, workSeconds: { workMode.trackedWorkSeconds },
                                                                          minigameBest: { minigame.bestSoFar })
@@ -530,7 +535,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                 self.notesInteraction?.finishEditing()
                 self.notesInteraction?.mouseUp()
                 self.workCanvas.refreshMotionPreference()
-                self.mapCanvas.refreshMotionPreference()
+                self.discMaps.forEach { $0.refreshMotionPreference() }
                 self.motion.stop(freezePresentation: false)
                 if HUDRuntimeAppearance.reduceMotion {
                     self.moduleContent?.settle()
@@ -582,6 +587,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         if let profileObserver { profileStore?.removeObserver(profileObserver) }
         if let accountObserver { accountController.removeObserver(accountObserver) }
         accountController.setVisible(false, accountModule: false)
+        accountController.setOEMVisible(false)
         if let observer = motionPreferenceObserver { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
     }
 
@@ -695,6 +701,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // the defaults; the store's observers re-render every card.
         profileStore?.hidesSystemAccount = configuration.recordingMode
         designContext.setRecordingMode(configuration.recordingMode)
+        accountController.setRecordingMode(configuration.recordingMode)
         sourceWatch?.desktopUIDRedacted = configuration.recordingMode
         identityCard.uidRedacted = configuration.recordingMode
         if old.language != configuration.language { facilityChanged() }
@@ -833,7 +840,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // Start geography while the mechanical shell deploys. Input and pin
         // animation stay disabled until opening completes; raster work is
         // cancelled normally if the presentation is interrupted.
-        if selectedModule == .map { mapCanvas.prepareForPresentation() }
+        discMaps.first { $0.module == selectedModule }?.prepareForPresentation()
         chargeBadge.animateEntrance()
         guard !HUDRuntimeAppearance.reduceMotion else {
             let token = generation
@@ -1297,7 +1304,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
     var deploymentAnimationCount: Int {
         activeAnimationCount - ambientAnimationCount - parallaxAnimationCount - workModeAnimationCount - telemetryAnimationCount
-            - batteryLiveAnimationCount - chargeBadge.animationCount - mapCanvas.pulseAnimationCount
+            - batteryLiveAnimationCount - chargeBadge.animationCount - discMaps.reduce(0) { $0 + $1.pulseAnimationCount }
     }
 
     func showAppShortcutError(_ message: String) {
@@ -1948,7 +1955,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             view.onDesktopCenterPlane = { [weak self] projection in self?.applySourceCenterProjection(projection) }
             view.onDesktopStatusPlane = { [weak self] projection in self?.applySourceStatusProjection(projection) }
             view.onDesktopBottomSilhouettes = { [weak self] polygons in self?.applySourceMapOcclusion(polygons) }
-            view.desktopMapOcclusionEnabled = selectedModule == .map
+            view.desktopMapOcclusionEnabled = selectedModule.drawsUnderShellPlates
             view.isDesktopPointerLocked = { [weak self] in self?.isModuleInputLocked ?? false }
             view.layer?.zPosition = -1000
             blurBackdrop.layer?.zPosition = -2000
@@ -1980,7 +1987,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
 
     private func updateMapOcclusionPresentation() {
-        let enabled = usesSourceShell && moduleContent.isPresenting(.map)
+        let enabled = usesSourceShell && moduleContent.isPresentingShellPlateMap
         sourceWatch?.desktopMapOcclusionEnabled = enabled
         if enabled { applySourceMapOcclusion(sourceBottomSilhouettes) }
         else {
@@ -1996,7 +2003,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     /// spans the whole core plane; the host and the contrast share a frame.
     private func applySourceMapOcclusion(_ polygons: [[CGPoint]]) {
         sourceBottomSilhouettes = polygons
-        guard moduleContent.isPresenting(.map), usesSourceShell else { return }
+        guard moduleContent.isPresentingShellPlateMap, usesSourceShell else { return }
         let host = moduleContent.layer
         let scale = host.transform.m11
         guard scale > 0 else { return }
@@ -2216,7 +2223,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         let token = generation
         motion.startPointerFollowing(reducedMotion: HUDRuntimeAppearance.reduceMotion, initialPoint: currentPointerTarget())
         withoutActions { self.canvas.opacity = 0; self.notesWorkspace.opacity = 0 }
-        if selectedModule == .map { mapCanvas.prepareForPresentation() }
+        discMaps.first { $0.module == selectedModule }?.prepareForPresentation()
         updateButtonStates()
         guard let sourceWatch, sourceWatchFailureReason == nil else {
             ready()
@@ -2392,6 +2399,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         registerModule(clipboardCanvas, for: .clipboard)
         registerModule(eventLogCanvas, for: .eventLog)
         registerModule(mapCanvas, for: .map)
+        registerModule(oemCanvas, for: .oem)
         registerModule(volumeCanvas, for: .volume)
         registerModule(nowPlayingCanvas, for: .nowPlaying)
         registerModule(archiveCanvas, for: .archive)
@@ -2410,6 +2418,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         projectionCanvas.onOpen = { [weak self] in self?.onOpenProjection?() }
         batteryCanvas.update(snapshot: snapshot, configuration: configuration)
         designContext.setRecordingMode(configuration.recordingMode)
+        accountController.setRecordingMode(configuration.recordingMode)
         chargePlane.content.addSublayer(chargeBadge.layer)
         chargeBadge.onHitRegionChanged = { [weak self] in
             self?.refreshChargeHover()
@@ -2723,6 +2732,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
 
     private func updateButtonStates() {
         accountController.setVisible(window != nil && interactionEnabled && !retracting, accountModule: selectedModule == .account)
+        // OEM open: demand for its role's card and live location reads.
+        accountController.setOEMVisible(selectedModule == .oem)
         updateAccountPresentation()
         notesInteraction?.setVisible(window != nil && interactionEnabled)
         // A close leaves the notes, the modules and the confirm bar drawn
@@ -4036,7 +4047,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         settingsInteractions.values.forEach { $0.deactivate() }
         // A module switch closes the confirm bar and toast at once (spec §1.10).
         if !forRetraction { designCanvases.values.forEach { $0.setActive(false) } }
-        mapCanvas.releaseRasterWorkingSet()
+        discMaps.forEach { $0.releaseRasterWorkingSet() }
         if !forRetraction { designContext.overlay.reset() }
         layoutDesignAccessibility()
     }
