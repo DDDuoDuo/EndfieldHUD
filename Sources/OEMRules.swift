@@ -25,6 +25,24 @@ enum OEMRules {
         static let pointLinkBase = "https://oem.re/"
         /// OEM's own name for the credit line when the manifest's controls give none.
         static let brandName = "Open Endfield Map"
+        /// The release check: the channel is asked at most this often (Q17);
+        /// between checks the stored or built-in release opens with no request.
+        static let checkInterval: TimeInterval = 24 * 60 * 60
+    }
+
+    /// The built-in snapshot, `Resources/OEM` (written by the local
+    /// `scripts/refresh-oem-snapshot.py`, which reads these values): the
+    /// channel as served, the release's JSON by SHA-256 (`data/`), every type
+    /// and sub icon as PNG (`icons/`), the standard map images at `tileZooms`
+    /// (`tiles/<region>/<floor>/<z>/<x>_<y>_<v>.webp`) and the type names table.
+    enum Bundle {
+        static let folder = "OEM"
+        static let channelFile = "channel.json"
+        static let sourcesFile = "SOURCES.json"
+        static let namesFile = "OEMTypeNames.json"
+        static let tileZooms = 0...1
+        /// Icons are kept at most this many pixels on their longest side (the map's 50 pt bare icon at 2x).
+        static let iconPixels = 100
     }
 
     /// The point-link token: `v = (id × multiplier + increment) mod 2^bits`,

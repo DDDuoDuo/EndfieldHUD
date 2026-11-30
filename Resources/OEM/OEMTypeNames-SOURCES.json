@@ -1,0 +1,31 @@
+{
+  "bytes": 106252,
+  "columns": {
+    "en-US": "en-US",
+    "ja-JP": "ja-JP",
+    "ko-KR": "ko-KR",
+    "zh-CN": "zh-CN",
+    "zh-HK": "zh-TW"
+  },
+  "commit": "610016e861455c15bb4d17dd4bc6656b0bb367f7",
+  "inputs": {
+    "talos/src/data/marker/type.json": "e142ba07afc0602a3e5b880c20b2901b2f7820995a4d24b17cd38e55ae8141ed",
+    "talos/src/locale/data/game/en-US.json": "bc50ec83cfb0b021bc88c1718403ebd5b56b7da02ec008ad6266ab15319a6d09",
+    "talos/src/locale/data/game/ja-JP.json": "70fed56cf9b555274a6536b0ae285f7ee8170ffd2f6a37f8bbff442752a30c5f",
+    "talos/src/locale/data/game/ko-KR.json": "658626ef066110168aeb84f1f73b6607dcc67e1224a0b9a47708ae8685821a01",
+    "talos/src/locale/data/game/zh-CN.json": "ff730daa6b8569a929601502981bf863651039ba3c7da3f181c535f99e9cd9a0",
+    "talos/src/locale/data/game/zh-TW.json": "ad74adb24280e834d3ae38886c9f2043fef7164ab0d7b789cd99106ba6ae685d"
+  },
+  "keys": 614,
+  "license": "AGPL-3.0 (Open Endfield Map, Atlos, Terra-Online team)",
+  "named": 614,
+  "permission": "2026-11-30: the OEM team gave DDDuoDuo permission to use the data channel, to keep its images, icons and point data on users' disks, and to use OEM's name and marker look",
+  "release_id": "atlos-fece3f7",
+  "repository": "https://github.com/Terra-Online/Atlos",
+  "sha256": "bf559ea70a0422146802ee0df34bbc8328cfd79a9919b24c134deff02b83e331",
+  "source": "Atlos type list and game locale files",
+  "unnamed_release_types": [
+    "files",
+    "npc"
+  ]
+}

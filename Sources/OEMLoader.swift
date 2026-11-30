@@ -2,20 +2,27 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 
-/// Where the OEM loader keeps its files and whether it may download.
+/// Where the OEM loader keeps its files, what is built in and whether it may download.
 struct OEMLoaderEnvironment {
     /// The download session's configuration; tests pass URLProtocol fixtures.
     var configuration: () -> URLSessionConfiguration
     var cacheDirectory: URL
     var allowsNetwork: Bool
+    /// The built-in snapshot, read before the disk cache; with none, only
+    /// the cache and the network (the HUD's tests and previews by default).
+    var bundle: OEMBundle? = nil
+    /// The release check's clock (`OEMRules.Channel.checkInterval`).
+    var now: () -> Date = Date.init
 
-    /// The app's: `~/Library/Caches/com.ddduoduo.EndfieldHUD/OEM` (D4). A
-    /// diagnostic run (UI test, smoke test, renders) makes no network calls
-    /// and keeps its files in a temporary folder of its own.
+    /// The app's: `~/Library/Caches/com.ddduoduo.EndfieldHUD/OEM` (D4) over
+    /// the app's built-in snapshot. A diagnostic run (UI test, smoke test,
+    /// renders) makes no network calls and keeps its files in a temporary
+    /// folder of its own; it still opens the built-in snapshot.
     static func live(arguments: [String] = CommandLine.arguments) -> OEMLoaderEnvironment {
         let diagnostic = ArchiveStore.isDiagnostic(arguments)
         return OEMLoaderEnvironment(configuration: { .ephemeral },
-                                    cacheDirectory: diagnostic ? diagnosticDirectory : applicationDirectory(), allowsNetwork: !diagnostic)
+                                    cacheDirectory: diagnostic ? diagnosticDirectory : applicationDirectory(), allowsNetwork: !diagnostic,
+                                    bundle: OEMBundle.app())
     }
 
     static func applicationDirectory() -> URL {
@@ -30,24 +37,110 @@ struct OEMLoaderEnvironment {
 
 /// One image the map wants: a tile or an icon at a decoded size.
 struct OEMImageRequest: Hashable {
+    /// Where the built-in snapshot keeps the image (`OEMBundle`).
+    enum Local: Hashable {
+        case icon(sha256: String)
+        case tile(region: String, floor: String, tile: OEMTile, version: String)
+    }
+
     let url: URL
     /// The decoded image's longest side in pixels (smaller images keep their size).
     let maximumPixelSize: Int
+    /// The downloaded bytes' key on disk. A tile with a `?v=` key (a hash of
+    /// its content) is kept by its region, layer, tile and key, so an
+    /// unchanged tile keeps its copy across OEM releases although its URL
+    /// names the game build; anything else by its URL (an icon's path holds
+    /// its own SHA-256, and a tile without a key may change under one URL).
+    let storeKey: String
+    let local: Local?
 
-    /// The in-memory key; the disk keeps the downloaded bytes by `url` alone.
-    var key: String { url.absoluteString + "#" + String(maximumPixelSize) }
+    init(url: URL, maximumPixelSize: Int, storeKey: String? = nil, local: Local? = nil) {
+        self.url = url; self.maximumPixelSize = maximumPixelSize
+        self.storeKey = storeKey ?? url.absoluteString
+        self.local = local
+    }
+
+    /// The in-memory key.
+    var key: String { storeKey + "#" + String(maximumPixelSize) }
 
     static func tile(_ tile: OEMTile, of layer: OEMTileLayer, maximumPixelSize: Int = OEMRules.Tile.imagePixels) -> OEMImageRequest? {
-        layer.url(for: tile).map { OEMImageRequest(url: $0, maximumPixelSize: maximumPixelSize) }
+        guard let address = layer.address(for: tile) else { return nil }
+        guard let version = address.version else { return OEMImageRequest(url: address.url, maximumPixelSize: maximumPixelSize) }
+        let storeKey = ["tile", layer.regionID, layer.isSatellite ? "satellite" : "floor", layer.id,
+                        String(tile.z), String(tile.x), String(tile.y), version].joined(separator: "/")
+        let builtIn = !layer.isSatellite && OEMRules.Bundle.tileZooms.contains(tile.z) && OEMRelease.isSafeIdentifier(version)
+        return OEMImageRequest(url: address.url, maximumPixelSize: maximumPixelSize, storeKey: storeKey,
+                               local: builtIn ? .tile(region: layer.regionID, floor: layer.id, tile: tile, version: version) : nil)
     }
 
     static func icon(_ path: String, maximumPixelSize: Int) -> OEMImageRequest? {
-        OEMPath.url(path).map { OEMImageRequest(url: $0, maximumPixelSize: maximumPixelSize) }
+        OEMPath.url(path).map { icon($0, maximumPixelSize: maximumPixelSize) }
     }
 
     /// An icon whose address was checked already (`OEMType.iconURL`).
     static func icon(_ url: URL, maximumPixelSize: Int) -> OEMImageRequest {
-        OEMImageRequest(url: url, maximumPixelSize: maximumPixelSize)
+        OEMImageRequest(url: url, maximumPixelSize: maximumPixelSize, local: OEMBundle.iconSHA256(url.path).map { .icon(sha256: $0) })
+    }
+}
+
+/// The built-in snapshot (`Resources/OEM`, `OEMRules.Bundle`), read-only and
+/// read on the loader's queue only. Release apps read their own signed
+/// bundle; development builds, the HUD's tests and the previews read the
+/// source folder (`HUDResources`). Files are found by their content, so a
+/// snapshot older than the live release still serves whatever did not change:
+/// JSON by its SHA-256 (checked on every read), icons by the SHA-256 in OEM's
+/// path (PNG, which macOS 10.15 reads), map images by their region, floor,
+/// tile and `?v=` key.
+struct OEMBundle {
+    let root: URL
+
+    /// The app's snapshot, or nil when it has none.
+    static func app() -> OEMBundle? { HUDResources.url(for: OEMRules.Bundle.folder).map { OEMBundle(root: $0) } }
+
+    /// The SHA-256 in an icon's path (`/marker/assets/<sha256>/…`).
+    static func iconSHA256(_ path: String) -> String? {
+        let parts = path.split(separator: "/")
+        guard let index = parts.firstIndex(of: "assets"), index + 1 < parts.count else { return nil }
+        let sha = String(parts[index + 1])
+        return OEMAsset.isSHA256(sha) ? sha : nil
+    }
+
+    /// The channel as it was served for the snapshot, as a record that is
+    /// due for its check: the first run opens the built-in release, and the
+    /// online check then decides.
+    func channelRecord() -> OEMDiskCache.ChannelRecord? {
+        guard let body = read(OEMRules.Bundle.channelFile, maximum: OEMRules.Network.channelMaximumBytes) else { return nil }
+        return OEMDiskCache.ChannelRecord(etag: nil, body: body, checked: .distantPast)
+    }
+
+    /// A release file with the asset's size and SHA-256.
+    func json(_ asset: OEMAsset) -> Data? {
+        guard OEMAsset.isSHA256(asset.sha256),
+              let data = try? WorldMapBinaryReader.data(at: root.appendingPathComponent("data/" + asset.sha256 + ".json"),
+                                                         bytes: asset.bytes...asset.bytes),
+              OEMDiskCache.matches(data, asset) else { return nil }
+        return data
+    }
+
+    func icon(sha256: String) -> Data? {
+        OEMAsset.isSHA256(sha256) ? read("icons/" + sha256 + ".png", maximum: OEMRules.Network.imageMaximumBytes) : nil
+    }
+
+    func tile(region: String, floor: String, tile: OEMTile, version: String) -> Data? {
+        guard [region, floor, version].allSatisfy(OEMRelease.isSafeIdentifier) else { return nil }
+        let name = "tiles/\(region)/\(floor)/\(tile.z)/\(tile.x)_\(tile.y)_\(version).webp"
+        return read(name, maximum: OEMRules.Network.imageMaximumBytes)
+    }
+
+    func image(_ local: OEMImageRequest.Local) -> Data? {
+        switch local {
+        case .icon(let sha): return icon(sha256: sha)
+        case .tile(let region, let floor, let tile, let version): return self.tile(region: region, floor: floor, tile: tile, version: version)
+        }
+    }
+
+    private func read(_ name: String, maximum: Int) -> Data? {
+        try? WorldMapBinaryReader.data(at: root.appendingPathComponent(name), bytes: 1...maximum)
     }
 }
 
@@ -61,8 +154,11 @@ struct OEMImageRequest: Hashable {
 ///   posters): each `setWanted` replaces it, newest view first; requests it no
 ///   longer holds are cancelled, in flight or waiting. Decoded images are held in
 ///   memory within `OEMRules.Cache.memoryBytes`.
-/// - Every file passes through `OEMDiskCache` first, so the last release and its
-///   images work offline.
+/// - Every file is looked for in memory, then in the built-in snapshot
+///   (`OEMBundle`), then in `OEMDiskCache`, and only then downloaded, so the
+///   built-in or last release and their images work offline.
+/// - The channel is asked at most once per `OEMRules.Channel.checkInterval`;
+///   with no channel kept, the built-in one opens the built-in release first.
 /// - Disk reads, checks and decodes run on one utility queue; results land on
 ///   the main run loop (`HUDMainRunLoop`). After `close`, nothing more lands.
 ///   A listener on a page that may be leaving checks `isTransitioning` (or has
@@ -83,6 +179,7 @@ final class OEMLoader {
     private let io = DispatchQueue(label: "EndfieldHUD.OEMLoader", qos: .utility)
     /// Used only on `io`.
     private let disk: OEMDiskCache
+    private let bundle: OEMBundle?
     private let memory: NSCache<NSString, Box> = {
         let cache = NSCache<NSString, Box>()
         cache.countLimit = OEMRules.Cache.memoryCount
@@ -115,6 +212,7 @@ final class OEMLoader {
         self.environment = environment
         transport = OEMTransport(configuration: environment.configuration, userAgent: Self.userAgent)
         disk = OEMDiskCache(root: environment.cacheDirectory)
+        bundle = environment.bundle
     }
 
     deinit { transport.invalidate() }
@@ -138,11 +236,14 @@ final class OEMLoader {
 
     // MARK: Release and region data
 
-    /// The current release: the channel (revalidated with its ETag), its
-    /// manifest (checked against the channel's SHA-256 and size), the types
-    /// and the place names for `locale` (an OEM locale, `OEMLocale.requested`).
-    /// Offline, the last release on disk is used; with nothing on disk the
-    /// result is `unavailable`. A manifest of another schema is `updateNeeded`.
+    /// The current release: the channel (revalidated with its ETag, at most
+    /// once per `OEMRules.Channel.checkInterval`), its manifest (checked
+    /// against the channel's SHA-256 and size), the types and the place names
+    /// for `locale` (an OEM locale, `OEMLocale.requested`). Offline, or between
+    /// checks, the last release on disk, else the built-in one, is used; with
+    /// neither the result is `unavailable`. A manifest of another schema keeps
+    /// the last release this build reads, marked `updateNeeded` (Q19), or is
+    /// the `updateNeeded` failure when there is none.
     func loadRelease(locale: String, completion: @escaping (Result<OEMRelease, OEMLoadError>) -> Void) {
         precondition(Thread.isMainThread)
         releaseWaiters.append(completion)
@@ -152,18 +253,18 @@ final class OEMLoader {
             guard generation == self.generation else { return }
             switch result {
             case .failure(let error): finishRelease(.failure(error))
-            case .success(let manifest):
-                let release = manifest.releaseId
+            case .success(let found):
+                let manifest = found.manifest
                 var types: Result<OEMTypes, OEMLoadError>?, places: Result<OEMPlaces, OEMLoadError>?
                 let resolved = manifest.locale(for: locale)
                 func combine() {
                     guard let types, places != nil || manifest.locales[resolved] == nil else { return }
                     // Place names that fail leave the labels on their IDs' last segments.
-                    finishRelease(types.map { OEMRelease(manifest: manifest, types: $0, places: try? places?.get()) })
+                    finishRelease(types.map { OEMRelease(manifest: manifest, types: $0, places: try? places?.get(), updateNeeded: found.updateNeeded) })
                 }
-                file(manifest.types, release: release, parse: OEMTypes.decode) { types = $0; combine() }
+                file(manifest.types, parse: OEMTypes.decode) { types = $0; combine() }
                 if let asset = manifest.locales[resolved] {
-                    file(asset, release: release, parse: { try OEMPlaces.decode($0, locale: resolved) }) { places = $0; combine() }
+                    file(asset, parse: { try OEMPlaces.decode($0, locale: resolved) }) { places = $0; combine() }
                 }
             }
         }
@@ -174,7 +275,7 @@ final class OEMLoader {
         precondition(Thread.isMainThread)
         let resolved = release.manifest.locale(for: locale)
         guard let asset = release.manifest.locales[resolved] else { completion(.failure(.unavailable)); return }
-        file(asset, release: release.manifest.releaseId, parse: { try OEMPlaces.decode($0, locale: resolved) }, completion: completion)
+        file(asset, parse: { try OEMPlaces.decode($0, locale: resolved) }, completion: completion)
     }
 
     /// Every point file and the label file of `region`, all or nothing.
@@ -199,7 +300,7 @@ final class OEMLoader {
                 let rows = try OEMPoint.decodeFile(data, subregion: asset.stem)
                 return (rows, Set(rows.map(\.type)))
             }
-            file(asset, release: release.manifest.releaseId, parse: parse) { result in
+            file(asset, parse: parse) { result in
                 switch result {
                 case .success(let parsed): points[index] = parsed.rows; typeKeys.formUnion(parsed.types)
                 case .failure(let error): failure = failure ?? error
@@ -208,7 +309,7 @@ final class OEMLoader {
             }
         }
         if let asset = region.labels {
-            file(asset, release: release.manifest.releaseId, parse: { try OEMLabels.decode($0, regionID: region.id) }) { result in
+            file(asset, parse: { try OEMLabels.decode($0, regionID: region.id) }) { result in
                 switch result {
                 case .success(let rows): labels = rows
                 case .failure(let error): failure = failure ?? error
@@ -224,13 +325,21 @@ final class OEMLoader {
         waiters.forEach { $0(result) }
     }
 
-    /// The channel, then its manifest, in one download slot.
-    private func loadManifest(_ completion: @escaping (Result<OEMManifest, OEMLoadError>) -> Void) {
+    /// The manifest found, and whether it stands in for a newer one this build cannot read.
+    private typealias Found = (manifest: OEMManifest, updateNeeded: Bool)
+
+    /// The channel, then its manifest, in one download slot. The channel is
+    /// asked only when the network is allowed and the kept record is due
+    /// (`OEMRules.Channel.checkInterval`, or a clock set back); with no record
+    /// kept, the built-in channel stands in, due at once.
+    private func loadManifest(_ completion: @escaping (Result<Found, OEMLoadError>) -> Void) {
         enqueueJSON { [self] generation, done in
             let work = Work()
             io.async { [self] in
-                let record = disk.channelRecord()
-                guard environment.allowsNetwork, let url = OEMPath.url(OEMRules.Channel.path) else {
+                let record = disk.channelRecord() ?? bundle?.channelRecord()
+                let now = environment.now()
+                let due = record.map { now.timeIntervalSince($0.checked) >= OEMRules.Channel.checkInterval || $0.checked > now } ?? true
+                guard environment.allowsNetwork, due, let url = OEMPath.url(OEMRules.Channel.path) else {
                     resolveManifest(fresh: nil, record: record, work: work, generation: generation, done: done, completion: completion)
                     return
                 }
@@ -239,8 +348,9 @@ final class OEMLoader {
                     io.async { [self] in
                         var fresh: OEMDiskCache.ChannelRecord?
                         switch result {
-                        case .success(let response) where response.notModified: fresh = record
-                        case .success(let response): fresh = OEMDiskCache.ChannelRecord(etag: response.etag, body: response.data)
+                        case .success(let response) where response.notModified:
+                            fresh = record.map { OEMDiskCache.ChannelRecord(etag: response.etag ?? $0.etag, body: $0.body, checked: now) }
+                        case .success(let response): fresh = OEMDiskCache.ChannelRecord(etag: response.etag, body: response.data, checked: now)
                         case .failure: fresh = nil
                         }
                         resolveManifest(fresh: fresh, record: record, work: work, generation: generation, done: done, completion: completion)
@@ -252,31 +362,39 @@ final class OEMLoader {
     }
 
     /// On `io`: the manifest the fresh channel names (stored with the channel
-    /// once it passes its checks), else the last stored one.
+    /// once it passes its checks), else the kept one. A fresh manifest of
+    /// another schema keeps the kept one, marked, and its record counts as
+    /// checked, so the next check waits for the interval.
     private func resolveManifest(fresh: OEMDiskCache.ChannelRecord?, record: OEMDiskCache.ChannelRecord?, work: Work, generation: Int,
-                                 done: @escaping () -> Void, completion: @escaping (Result<OEMManifest, OEMLoadError>) -> Void) {
-        func land(_ result: Result<OEMManifest, OEMLoadError>) {
+                                 done: @escaping () -> Void, completion: @escaping (Result<Found, OEMLoadError>) -> Void) {
+        func land(_ result: Result<Found, OEMLoadError>) {
             HUDMainRunLoop.perform { [self] in
                 guard generation == self.generation else { return }
                 done()
                 completion(result)
             }
         }
-        func stored() -> Result<OEMManifest, OEMLoadError> {
+        func stored() -> Result<Found, OEMLoadError> {
             guard let record, let found = try? self.manifest(in: record, downloaded: nil) else { return .failure(.unavailable) }
-            return .success(found)
+            return .success((found, false))
+        }
+        func refused(_ error: OEMLoadError) -> Result<Found, OEMLoadError> {
+            guard error == .updateNeeded else { return record == nil ? .failure(error) : stored() }
+            guard let record, case .success(let kept) = stored() else { return .failure(.updateNeeded) }
+            disk.storeChannel(OEMDiskCache.ChannelRecord(etag: record.etag, body: record.body, checked: fresh?.checked ?? record.checked))
+            return .success((kept.manifest, true))
         }
         guard let fresh else { land(stored()); return }
         guard let channel = try? OEMChannel.decode(fresh.body) else { land(record == nil ? .failure(.invalidData) : stored()); return }
-        if case .pointer(let asset) = channel, disk.manifest(asset) == nil {
+        if case .pointer(let asset) = channel, storedManifest(asset) == nil {
             guard let url = OEMPath.url(asset.path) else { land(.failure(.refused)); return }
             let ticket = transport.fetch(url, cap: asset.bytes, kind: .json, generation: generation) { [self] result in
                 io.async { [self] in
                     switch result {
                     case .failure(let error): land(record == nil ? .failure(error == .cancelled ? .cancelled : .unavailable) : stored())
                     case .success(let response):
-                        do { land(.success(try adopt(fresh, downloaded: response.data, replacing: record))) }
-                        catch let error as OEMLoadError { land(error == .updateNeeded || record == nil ? .failure(error) : stored()) }
+                        do { land(.success((try adopt(fresh, downloaded: response.data, replacing: record), false))) }
+                        catch let error as OEMLoadError { land(refused(error)) }
                         catch { land(.failure(.invalidData)) }
                     }
                 }
@@ -284,24 +402,25 @@ final class OEMLoader {
             work.attach(ticket)
             return
         }
-        do { land(.success(try adopt(fresh, downloaded: nil, replacing: record))) }
-        catch let error as OEMLoadError { land(error == .updateNeeded || record == nil ? .failure(error) : stored()) }
+        do { land(.success((try adopt(fresh, downloaded: nil, replacing: record), false))) }
+        catch let error as OEMLoadError { land(refused(error)) }
         catch { land(.failure(.invalidData)) }
     }
 
-    /// On `io`: the channel's manifest checked and decoded; a channel that
-    /// differs from the stored one is then stored as the last good one, and
-    /// other releases' files are dropped.
+    /// On `io`: the channel's manifest checked and decoded; a channel record
+    /// that differs from the kept one (a new release, or only its check
+    /// time) is then stored, and a new release drops the kept JSON its
+    /// manifest no longer names.
     private func adopt(_ channel: OEMDiskCache.ChannelRecord, downloaded: Data?, replacing record: OEMDiskCache.ChannelRecord?) throws -> OEMManifest {
         let manifest = try self.manifest(in: channel, downloaded: downloaded)
         guard channel != record else { return manifest }
         disk.storeChannel(channel)
-        disk.keepOnly(release: manifest.releaseId, manifest: try? OEMChannel.decode(channel.body))
+        if channel.body != record?.body { disk.keepOnly(manifest, channel: try? OEMChannel.decode(channel.body)) }
         return manifest
     }
 
     /// On `io`: the manifest a channel names (`downloaded`, checked, then
-    /// stored; else from the disk), or the channel itself when it is the manifest.
+    /// stored; else built in or kept), or the channel itself when it is the manifest.
     private func manifest(in channel: OEMDiskCache.ChannelRecord, downloaded: Data?) throws -> OEMManifest {
         switch try OEMChannel.decode(channel.body) {
         case .inline: return try OEMManifest.decode(channel.body)
@@ -312,14 +431,18 @@ final class OEMLoader {
                 disk.storeManifest(downloaded, asset: asset)
                 return manifest
             }
-            guard let data = disk.manifest(asset) else { throw OEMLoadError.unavailable }
+            guard let data = storedManifest(asset) else { throw OEMLoadError.unavailable }
             return try OEMManifest.decode(data)
         }
     }
 
-    /// One release JSON file: from the disk, else downloaded within its size,
-    /// checked against its SHA-256 and stored; parsed on `io`; lands on main.
-    private func file<Value>(_ asset: OEMAsset, release: String, parse: @escaping (Data) throws -> Value,
+    /// On `io`: a manifest built in, else kept on disk.
+    private func storedManifest(_ asset: OEMAsset) -> Data? { bundle?.json(asset) ?? disk.manifest(asset) }
+
+    /// One release JSON file: built in, else from the disk, else downloaded
+    /// within its size, checked against its SHA-256 and stored; parsed on
+    /// `io`; lands on main.
+    private func file<Value>(_ asset: OEMAsset, parse: @escaping (Data) throws -> Value,
                              completion: @escaping (Result<Value, OEMLoadError>) -> Void) {
         enqueueJSON { [self] generation, done in
             let work = Work()
@@ -334,14 +457,14 @@ final class OEMLoader {
                 }
             }
             io.async { [self] in
-                if let data = disk.json(asset, release: release) { land(.success(data)); return }
+                if let data = bundle?.json(asset) ?? disk.json(asset) { land(.success(data)); return }
                 guard environment.allowsNetwork else { land(.failure(.unavailable)); return }
                 guard let url = OEMPath.url(asset.path) else { land(.failure(.refused)); return }
                 let ticket = transport.fetch(url, cap: asset.bytes, kind: .json, generation: generation) { [self] result in
                     io.async { [self] in
                         land(result.flatMap { response in
                             guard OEMDiskCache.matches(response.data, asset) else { return .failure(.invalidData) }
-                            disk.storeJSON(response.data, asset: asset, release: release)
+                            disk.storeJSON(response.data, asset: asset)
                             return .success(response.data)
                         })
                     }
@@ -423,10 +546,10 @@ final class OEMLoader {
             return HUDImageDecoder.decode(data, maximumPixelSize: request.maximumPixelSize,
                                           maximumPixels: OEMRules.Network.imageMaximumPixels).map { .success($0) } ?? .failure(.invalidData)
         }
-        let key = request.url.absoluteString
+        let key = request.storeKey
         io.async { [self] in
             guard !work.isCancelled else { land(.failure(.cancelled)); return }
-            if let data = disk.image(for: key) { land(decode(data)); return }
+            if let data = request.local.flatMap({ bundle?.image($0) }) ?? disk.image(for: key) { land(decode(data)); return }
             guard environment.allowsNetwork else { land(.failure(.unavailable)); return }
             let ticket = transport.fetch(request.url, cap: OEMRules.Network.imageMaximumBytes, kind: .image, generation: generation) { [self] result in
                 io.async { [self] in
@@ -649,15 +772,17 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     }
 }
 
-/// OEM's files on disk (one folder, D4). Not thread-safe: the loader uses it
-/// on one serial queue only.
+/// OEM's downloads on disk (one folder, D4). Not thread-safe: the loader
+/// uses it on one serial queue only. Files of the built-in snapshot are never
+/// written here (`OEMBundle`).
 ///
-/// - `channel.bin`: the last good channel file and its ETag.
+/// - `channel.bin`: the last good channel file, its ETag and when it was last checked.
 /// - `manifests/<sha256>.json`: that channel's manifest.
-/// - `data/<releaseId>/<sha256>.json`: the release's JSON, within
-///   `OEMRules.Cache.dataReserveBytes`; other releases are dropped.
-/// - `images/<aa>/<sha256 of the URL>.bin`: downloaded images keyed by their
-///   full versioned URL, evicted oldest first above the image budget.
+/// - `data/<sha256>.json`: release JSON by content, within
+///   `OEMRules.Cache.dataReserveBytes`, so a file a new release did not
+///   change is kept; files the current manifest does not name are dropped.
+/// - `images/<aa>/<sha256 of the store key>.bin`: downloaded images by
+///   `OEMImageRequest.storeKey`, evicted oldest first above the image budget.
 ///
 /// JSON is checked against its SHA-256 and size on every read. Images and the
 /// channel are kept in `TerraFogCache`'s manner: a magic header, the format
@@ -667,6 +792,8 @@ final class OEMDiskCache {
     struct ChannelRecord: Codable, Equatable {
         let etag: String?
         let body: Data
+        /// The last time the channel answered (`OEMRules.Channel.checkInterval`).
+        let checked: Date
     }
 
     static let magic = Data("EHUDOEM1".utf8)
@@ -681,7 +808,7 @@ final class OEMDiskCache {
     private var imageBytes = 0
     private var images: URL { root.appendingPathComponent("images", isDirectory: true) }
     private var manifests: URL { root.appendingPathComponent("manifests", isDirectory: true) }
-    private var releases: URL { root.appendingPathComponent("data", isDirectory: true) }
+    private var data: URL { root.appendingPathComponent("data", isDirectory: true) }
 
     init(root: URL, imageBudget: Int = OEMRules.Cache.diskBytes - OEMRules.Cache.dataReserveBytes,
          dataBudget: Int = OEMRules.Cache.dataReserveBytes) {
@@ -723,35 +850,37 @@ final class OEMDiskCache {
         try? data.write(to: manifests.appendingPathComponent(asset.sha256 + ".json"), options: .atomic)
     }
 
-    func json(_ asset: OEMAsset, release: String) -> Data? {
-        guard OEMRelease.isSafeIdentifier(release) else { return nil }
-        return checked(releases.appendingPathComponent(release, isDirectory: true).appendingPathComponent(asset.sha256 + ".json"), asset)
+    func json(_ asset: OEMAsset) -> Data? {
+        guard OEMAsset.isSHA256(asset.sha256) else { return nil }
+        return checked(data.appendingPathComponent(asset.sha256 + ".json"), asset)
     }
 
-    /// Kept while the release's files stay within `dataBudget`.
-    func storeJSON(_ data: Data, asset: OEMAsset, release: String) {
-        guard OEMRelease.isSafeIdentifier(release), Self.matches(data, asset) else { return }
-        let folder = releases.appendingPathComponent(release, isDirectory: true)
-        let held = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey]))?
+    /// Kept while the JSON folder stays within `dataBudget`.
+    func storeJSON(_ bytes: Data, asset: OEMAsset) {
+        guard OEMAsset.isSHA256(asset.sha256), Self.matches(bytes, asset) else { return }
+        let held = (try? FileManager.default.contentsOfDirectory(at: data, includingPropertiesForKeys: [.fileSizeKey]))?
             .reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) } ?? 0
-        guard held + data.count <= dataBudget else { return }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? data.write(to: folder.appendingPathComponent(asset.sha256 + ".json"), options: .atomic)
+        guard held + bytes.count <= dataBudget else { return }
+        try? FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        try? bytes.write(to: data.appendingPathComponent(asset.sha256 + ".json"), options: .atomic)
     }
 
-    /// Drops every other release's JSON and every other manifest.
-    func keepOnly(release: String, manifest channel: OEMChannel?) {
+    /// Keeps the JSON `manifest` names and the manifest `channel` names, and
+    /// drops everything else in those two folders (older releases' files,
+    /// and any other folder left there).
+    func keepOnly(_ manifest: OEMManifest, channel: OEMChannel?) {
         let fm = FileManager.default
-        for folder in (try? fm.contentsOfDirectory(at: releases, includingPropertiesForKeys: nil)) ?? []
-        where folder.lastPathComponent != release { try? fm.removeItem(at: folder) }
+        let named = Set(manifest.files.map { $0.sha256 + ".json" })
+        for file in (try? fm.contentsOfDirectory(at: data, includingPropertiesForKeys: nil)) ?? []
+        where !named.contains(file.lastPathComponent) { try? fm.removeItem(at: file) }
         let kept: String? = { if case .pointer(let asset)? = channel { return asset.sha256 + ".json" }; return nil }()
         for file in (try? fm.contentsOfDirectory(at: manifests, includingPropertiesForKeys: nil)) ?? []
         where file.lastPathComponent != kept { try? fm.removeItem(at: file) }
     }
 
     private func checked(_ url: URL, _ asset: OEMAsset) -> Data? {
-        guard let data = try? WorldMapBinaryReader.data(at: url, bytes: asset.bytes...asset.bytes), Self.matches(data, asset) else { return nil }
-        return data
+        guard let bytes = try? WorldMapBinaryReader.data(at: url, bytes: asset.bytes...asset.bytes), Self.matches(bytes, asset) else { return nil }
+        return bytes
     }
 
     // MARK: Images

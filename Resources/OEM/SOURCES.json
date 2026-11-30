@@ -1,0 +1,31 @@
+{
+  "atlos_commit": "610016e861455c15bb4d17dd4bc6656b0bb367f7",
+  "bytes": {
+    "data": 1091443,
+    "icons": 2923081,
+    "tiles": 8710232
+  },
+  "channel_sha256": "c1d715b1c66a436039927301919a05309a92915ab04c0d8d6bc3afc65a33250d",
+  "channel_url": "https://data.opendfieldmap.org/channels/stable.json",
+  "files": {
+    "data": 34,
+    "icons": 220,
+    "tiles": 930
+  },
+  "game_build": "12026241-3",
+  "game_version": "1_7_2",
+  "generated_at": "2026-11-26T13:52:32.113Z",
+  "icon_pixels": 100,
+  "imagery": "Map images and icons are game imagery that belongs to HYPERGRYPH",
+  "license": "AGPL-3.0 (Open Endfield Map, Atlos, Terra-Online team)",
+  "manifest_sha256": "af90c23012893f0730d71351bc53e46b8bd09bb9ae79f83386a17e9ad54ed345",
+  "permission": "2026-11-30: the OEM team gave DDDuoDuo permission to use the data channel, to keep its images, icons and point data on users' disks, and to use OEM's name and marker look",
+  "refreshed": "2026-11-30",
+  "release_id": "atlos-fece3f7",
+  "source": "Open Endfield Map data channel",
+  "tile_zooms": [
+    0,
+    1
+  ],
+  "usage": "Local development snapshot only. SDK AGPL-3.0; asset redistribution permission must be confirmed separately."
+}

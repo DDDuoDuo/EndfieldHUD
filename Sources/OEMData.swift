@@ -29,8 +29,12 @@ struct OEMAsset: Decodable, Hashable {
 
     /// A relative path, a lower-case hex SHA-256 and a size within the JSON cap.
     var isValid: Bool {
-        OEMPath.url(path) != nil && bytes > 0 && bytes <= OEMRules.Network.jsonMaximumBytes
-            && sha256.count == 64 && sha256.unicodeScalars.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+        OEMPath.url(path) != nil && bytes > 0 && bytes <= OEMRules.Network.jsonMaximumBytes && Self.isSHA256(sha256)
+    }
+
+    /// 64 lower-case hex digits (also safe as a file name).
+    static func isSHA256(_ value: String) -> Bool {
+        value.count == 64 && value.unicodeScalars.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
     }
 
     /// The file's own name without its extension (a point file's subregion, "VL_2").
@@ -144,6 +148,13 @@ struct OEMManifest: Decodable {
     }
 
     func region(_ id: String) -> OEMRegion? { regions.first { $0.id == id } }
+
+    /// Every JSON file the release names (the types, point index, place
+    /// names, and each region's points, labels and outlines).
+    var files: [OEMAsset] {
+        [types] + (pointIndex.map { [$0] } ?? []) + locales.values.sorted { $0.path < $1.path }
+            + regions.flatMap { $0.points + [$0.labels, $0.boundaries].compactMap { $0 } }
+    }
     /// The manifest's default region when it has it, else its first.
     var defaultRegion: OEMRegion { defaultRegionId.flatMap(region) ?? regions[0] }
 
@@ -241,6 +252,8 @@ struct OEMTile: Hashable {
 struct OEMTileLayer: Equatable {
     struct Extent: Equatable { let minX: Int, maxX: Int, minY: Int, maxY: Int }
     let id: String
+    /// The region the layer belongs to (part of its images' stable keys, `OEMImageRequest`).
+    let regionID: String
     let template: String
     let maxNativeZoom: Int
     let isSatellite: Bool
@@ -256,9 +269,9 @@ struct OEMTileLayer: Equatable {
     private let pieces: [Piece]?
     private enum Piece: Equatable { case text(String), z, x, y }
 
-    init(id: String, template: String, maxNativeZoom: Int, isSatellite: Bool,
+    init(id: String, regionID: String, template: String, maxNativeZoom: Int, isSatellite: Bool,
          coverage: [Int: [Int: [Int]]], versions: [Int: [Int: [String]]]) {
-        self.id = id; self.template = template; self.maxNativeZoom = maxNativeZoom; self.isSatellite = isSatellite
+        self.id = id; self.regionID = regionID; self.template = template; self.maxNativeZoom = maxNativeZoom; self.isSatellite = isSatellite
         self.coverage = coverage; self.versions = versions
         pieces = Self.pieces(of: template)
         var extents: [Int: Extent] = [:]
@@ -303,9 +316,11 @@ struct OEMTileLayer: Equatable {
         return pieces
     }
 
-    /// The tile's path with its `?v=` key, or nil when it has no image (an
-    /// uncovered tile is never requested) or the template failed its check.
-    func path(for tile: OEMTile) -> String? {
+    /// The tile's address on `base` with its `?v=` key, and that key, or nil
+    /// when it has no image (an uncovered tile is never requested) or the
+    /// template failed its check. Built as `OEMPath.url` builds it, without
+    /// its per-call checks: the template was checked once (`pieces`).
+    func address(for tile: OEMTile, base: URL = OEMRules.Channel.base) -> (url: URL, version: String?)? {
         guard let pieces else { return nil }
         let lookup = self.lookup(tile)
         guard lookup.covered else { return nil }
@@ -318,17 +333,13 @@ struct OEMTileLayer: Equatable {
             case .y: path += String(tile.y)
             }
         }
-        guard let version = lookup.version,
-              let key = version.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return path }
-        return path + (path.contains("?") ? "&" : "?") + "v=" + key
+        if let version = lookup.version, let key = version.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
+            path += (path.contains("?") ? "&" : "?") + "v=" + key
+        }
+        return OEMPath.join(path, base: base).map { ($0, lookup.version) }
     }
 
-    /// The tile's address on `base` (as `OEMPath.url` builds it, without its
-    /// per-call checks: the template was checked once, `pieces`).
-    func url(for tile: OEMTile, base: URL = OEMRules.Channel.base) -> URL? {
-        guard let path = path(for: tile) else { return nil }
-        return OEMPath.join(path, base: base)
-    }
+    func url(for tile: OEMTile, base: URL = OEMRules.Channel.base) -> URL? { address(for: tile, base: base)?.url }
 
     /// The covered columns of one row between `columns`, in order.
     func covered(row: Int, z: Int, columns: ClosedRange<Int>) -> [Int] {
@@ -438,21 +449,21 @@ struct OEMRegion: Decodable {
         maxNativeZoom = nativeZoom
         self.maxZoom = maxZoom
         initialView = try? container.decodeIfPresent(OEMView.self, forKey: .initialView)
-        self.floors = try floors.map { try Self.layer($0, coverage: coverage, satellite: false, nativeZoom: nativeZoom) }
+        self.floors = try floors.map { try Self.layer($0, regionID: id, coverage: coverage, satellite: false, nativeZoom: nativeZoom) }
         self.satellite = try satellite.flatMap { floor in
-            try floor.coverage.map { try Self.layer(floor, coverage: $0, satellite: true, nativeZoom: nativeZoom) }
+            try floor.coverage.map { try Self.layer(floor, regionID: id, coverage: $0, satellite: true, nativeZoom: nativeZoom) }
         }
         subregions = (try? container.decodeIfPresent([Failable<OEMSubregion>].self, forKey: .subregions))?.compactMap(\.value) ?? []
         self.points = points
         self.labels = labels
-        boundaries = try? container.decodeIfPresent(OEMAsset.self, forKey: .boundaries)
+        boundaries = (try? container.decodeIfPresent(OEMAsset.self, forKey: .boundaries)).flatMap { $0.isValid ? $0 : nil }
     }
 
     private static let zoomLimit = 0...10
 
     /// One floor's (or the satellite view's) images, checked: a template on the
     /// data host with {z}, {x} and {y}, even and ordered column pairs.
-    private static func layer(_ floor: Floor, coverage source: [String: [String: [String: [Int]]]], satellite: Bool,
+    private static func layer(_ floor: Floor, regionID: String, coverage source: [String: [String: [String: [Int]]]], satellite: Bool,
                               nativeZoom: Int) throws -> OEMTileLayer {
         let layerZoom = floor.maxNativeZoom ?? nativeZoom
         let placeholders = ["{z}", "{x}", "{y}"]
@@ -481,7 +492,7 @@ struct OEMRegion: Decodable {
             }
             versions[z] = keyed
         }
-        return OEMTileLayer(id: floor.id, template: floor.tileTemplate, maxNativeZoom: layerZoom, isSatellite: satellite,
+        return OEMTileLayer(id: floor.id, regionID: regionID, template: floor.tileTemplate, maxNativeZoom: layerZoom, isSatellite: satellite,
                             coverage: rows, versions: versions)
     }
 
@@ -1000,6 +1011,9 @@ struct OEMRelease {
     let manifest: OEMManifest
     let types: OEMTypes
     let places: OEMPlaces?
+    /// OEM published a manifest this build cannot read; this is the last
+    /// release it can (kept or built in), shown with "Map data needs an app update" (Q19).
+    var updateNeeded = false
 
     /// Release, region and floor IDs used as folder names and keys: 1 to 64
     /// letters, digits, "_", "-" or ".", never "." or "..".
