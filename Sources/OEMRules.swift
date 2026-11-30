@@ -3,10 +3,10 @@ import Foundation
 
 /// The OEM module's fixed values: Open Endfield Map's data host, the download
 /// and cache limits, OEM's marker look, grouping and place-name rules, the
-/// live-position cadence and the performance budgets. Marker geometry and the
-/// floor badge colours come from the OEM SDK's marker painter
-/// (`docs/oem/research/oem-data-format.md` section 5) and stay the same in both
-/// themes (the map is dark in both, D17). Hover, selected, collected and cluster
+/// live-position cadence and the performance budgets. Marker geometry comes
+/// from the OEM SDK's marker painter (`docs/oem/research/oem-data-format.md`
+/// section 5), the floor badge colours from OEM's website palette; both stay
+/// the same in both themes (the map is dark in both, D17). Hover, selected, collected and cluster
 /// accents use the theme's `HUDColor.yellow` in place of OEM's fixed gold (D6).
 enum OEMRules {
     /// OEM's public data channel (`channels/stable.json` names the current
@@ -187,17 +187,21 @@ enum OEMRules {
         static let bareTop: CGFloat = -25
 
         struct Colours: Equatable { let fill: UInt32; let text: UInt32 }
-        /// OEM's colours for L1 to L3 and B1 to B4. OEM gives L4 to L6 none;
-        /// they continue its warm ramp from yellow through orange to red (D16),
-        /// with white text from L5, where dark text would be too faint.
+        /// OEM's website palette (Atlos `canvasMarkerPaint.ts` and
+        /// `canvasMarkerPalette.module.scss`): L1 to L6 from its primary
+        /// accents (L4 is the mix of L3 and L5), B1 to B4 from its secondary
+        /// accents. Text is the website's dark text on L1 to L4 and its light
+        /// text on L5, L6 and B1 to B4 (L5 light, as OEM's site shows it).
+        static let darkText: UInt32 = 0x000000
+        static let lightText: UInt32 = 0xF8F8F8
         static let upper: [Colours] = [
-            Colours(fill: 0xFDFF95, text: 0x333333), Colours(fill: 0xFFE524, text: 0x333333),
-            Colours(fill: 0xFF8B38, text: 0x333333), Colours(fill: 0xFF5C3A, text: 0x333333),
-            Colours(fill: 0xF0384F, text: 0xFFFFFF), Colours(fill: 0xC8326E, text: 0xFFFFFF)
+            Colours(fill: 0xFDFF95, text: darkText), Colours(fill: 0xFFE524, text: darkText),
+            Colours(fill: 0xFF8B38, text: darkText), Colours(fill: 0xEC7740, text: darkText),
+            Colours(fill: 0xD96248, text: lightText), Colours(fill: 0xBD1D20, text: lightText)
         ]
         static let lower: [Colours] = [
-            Colours(fill: 0x3262C9, text: 0xFFFFFF), Colours(fill: 0x1D48BD, text: 0xFFFFFF),
-            Colours(fill: 0x3427BC, text: 0xFFFFFF), Colours(fill: 0x431DBE, text: 0xFFFFFF)
+            Colours(fill: 0x3262C9, text: lightText), Colours(fill: 0x1D48BD, text: lightText),
+            Colours(fill: 0x3427BC, text: lightText), Colours(fill: 0x431DBE, text: lightText)
         ]
 
         /// The badge for a point's tier (0 is the main floor and has none);
