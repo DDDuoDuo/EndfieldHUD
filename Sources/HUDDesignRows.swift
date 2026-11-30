@@ -275,21 +275,41 @@ final class HUDToggle: HUDControl {
 /// variant. With `fitsLabels`, a label wider than its equal column gets the
 /// width it needs and the other segments share what is left. A `vertical`
 /// control stacks its segments, each `width` wide (the OEM map's floor strip).
+/// `icons` puts a glyph left of each label, sized and spaced as HUDTabs' are;
+/// `labels` gives VoiceOver other words than the segments show (full names
+/// for short ones).
 final class HUDSegmentedControl: HUDControl {
     final class Segment: HUDControl {
         fileprivate let text: HUDTextLayer
+        fileprivate let glyph: HUDIconLayer?
         fileprivate let bar = HUDLayer.plain("segment.bar")
         fileprivate weak var owner: HUDSegmentedControl?
         fileprivate let index: Int
-        init(id: String, title: String, index: Int, env: HUDDesignEnvironment) {
+        init(id: String, title: String, label: String, icon: HUDIcon?, index: Int, env: HUDDesignEnvironment) {
             self.index = index
-            text = HUDTextLayer(title, style: HUDType.segmented, alignment: .center)
-            super.init(id: id, label: title, env: env)
+            text = HUDTextLayer(title, style: HUDType.segmented, alignment: icon == nil ? .center : .left)
+            glyph = icon.map { HUDIconLayer($0, size: HUDTabs.iconSize, color: HUDType.segmented.color) }
+            super.init(id: id, label: label, env: env)
             HUDMotion.perform {
                 layer.borderWidth = 1
-                layer.addSublayer(text); layer.addSublayer(bar)
+                layer.addSublayer(text); glyph.map(layer.addSublayer); layer.addSublayer(bar)
                 bar.backgroundColor = HUDColor.nearBlack
             }
+        }
+
+        /// The label in `width`, inset at both sides; with a glyph, the two
+        /// are centred together as a tab's are.
+        fileprivate func layoutLabel(width: CGFloat) {
+            let room = width - 2 * HUDSegmentedControl.labelInset
+            guard let glyph else {
+                text.lineFrame = CGRect(x: HUDSegmentedControl.labelInset, y: 8.75, width: room, height: 12.5)
+                return
+            }
+            let iconWidth = HUDTabs.iconSize + HUDTabs.iconGap
+            let textWidth = max(0, min(text.preferredWidth, room - iconWidth))
+            let start = (width - iconWidth - textWidth) / 2
+            glyph.frame = CGRect(x: start, y: (HUDSegmentedControl.height - HUDTabs.iconSize) / 2, width: HUDTabs.iconSize, height: HUDTabs.iconSize)
+            text.lineFrame = CGRect(x: start + iconWidth, y: 8.75, width: textWidth + 1, height: 12.5)
         }
         override func hoverChanged() { owner?.renderSegments(animated: true) }
         override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
@@ -316,12 +336,18 @@ final class HUDSegmentedControl: HUDControl {
     /// A press on the already selected segment (Work Mode's Custom reopens its editor).
     var onReselect: ((Int) -> Void)?
 
-    init(id: String, label: String, options: [String], selectedIndex: Int, width: CGFloat, yellow: Bool = false,
-         fitsLabels: Bool = false, staysOnDark: Bool = false, vertical: Bool = false, env: HUDDesignEnvironment) {
+    init(id: String, label: String, options: [String], icons: [HUDIcon]? = nil, labels: [String]? = nil, selectedIndex: Int,
+         width: CGFloat, yellow: Bool = false, fitsLabels: Bool = false, staysOnDark: Bool = false, vertical: Bool = false,
+         env: HUDDesignEnvironment) {
         self.selectedIndex = selectedIndex; self.yellow = yellow; self.staysOnDark = staysOnDark
-        segments = options.enumerated().map { Segment(id: id + ":\($0.offset)", title: $0.element, index: $0.offset, env: env) }
+        func icon(_ index: Int) -> HUDIcon? { icons.flatMap { $0.indices.contains(index) ? $0[index] : nil } }
+        segments = options.enumerated().map { index, title in
+            let spoken = labels.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? title
+            return Segment(id: id + ":\(index)", title: title, label: spoken, icon: icon(index), index: index, env: env)
+        }
         super.init(id: id, label: label, env: env)
-        let widths = vertical ? options.map { _ in width } : Self.widths(options, width: width, fitsLabels: fitsLabels)
+        let widths = vertical ? options.map { _ in width }
+            : Self.widths(options, hasIcon: { icon($0) != nil }, width: width, fitsLabels: fitsLabels)
         let count = CGFloat(options.count)
         HUDMotion.perform {
             layer.bounds = CGRect(x: 0, y: 0, width: width, height: vertical ? max(0, count * Self.height + (count - 1) * Self.gap) : Self.height)
@@ -332,7 +358,7 @@ final class HUDSegmentedControl: HUDControl {
                 let frame = CGRect(x: x, y: y, width: segmentWidth, height: Self.height)
                 if vertical { y += Self.height + Self.gap } else { x += segmentWidth + Self.gap }
                 segment.layer.frame = frame
-                segment.text.lineFrame = CGRect(x: Self.labelInset, y: 8.75, width: segmentWidth - 2 * Self.labelInset, height: 12.5)
+                segment.layoutLabel(width: segmentWidth)
                 segment.bar.frame = CGRect(x: 0, y: 0, width: 3, height: Self.height)
                 layer.addSublayer(segment.layer)
                 segment.setTarget(CGRect(origin: .zero, size: frame.size))
@@ -342,12 +368,15 @@ final class HUDSegmentedControl: HUDControl {
     }
 
     /// Each segment's width: equal columns, or with `fitsLabels` the
-    /// columns too narrow for their label widened to it, the others equal.
-    private static func widths(_ options: [String], width: CGFloat, fitsLabels: Bool) -> [CGFloat] {
+    /// columns too narrow for their label (and its glyph) widened to it, the
+    /// others equal.
+    private static func widths(_ options: [String], hasIcon: (Int) -> Bool, width: CGFloat, fitsLabels: Bool) -> [CGFloat] {
         let count = CGFloat(max(1, options.count)), room = width - gap * (count - 1)
         let equal = room / count
         guard fitsLabels else { return options.map { _ in equal } }
-        let needs = options.map { ceil(HUDText.width($0, HUDType.segmented)) + 2 * labelInset }
+        let needs = options.enumerated().map { index, option in
+            ceil(HUDText.width(option, HUDType.segmented)) + 2 * labelInset + (hasIcon(index) ? HUDTabs.iconSize + HUDTabs.iconGap : 0)
+        }
         let wide = needs.filter { $0 > equal }
         guard !wide.isEmpty, wide.count < options.count else { return options.map { _ in equal } }
         let shared = (room - wide.reduce(0, +)) / CGFloat(options.count - wide.count)
@@ -372,6 +401,7 @@ final class HUDSegmentedControl: HUDControl {
             HUDMotion.animate(segment.layer, "borderColor", to: ring, duration: duration, timing: HUDEasing.ease, env: env)
             HUDMotion.perform {
                 segment.text.color = selected ? HUDColor.nearBlack : (hovered ? HUDColor.foreground(1, light: light) : theme.segmentedText)
+                segment.glyph?.color = segment.text.color
                 segment.bar.isHidden = !selected || yellow
             }
         }
