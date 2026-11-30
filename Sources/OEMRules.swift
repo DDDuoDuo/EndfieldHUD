@@ -233,6 +233,18 @@ enum OEMRules {
         /// Level = the zoom rounded; at this level and above nothing gathers
         /// (so clusters show below zoom 1.5).
         static let lastLevel = 2
+
+        // One marker per type per spot, at every zoom (`OEMGrouping`). A
+        // marker's width is `Marker.framedHitSize` or `bareHitSize`.
+        /// Distances are measured at a level's lowest zoom: the level less this.
+        static let levelEdge = 0.5
+        /// The clean-up passes that merge groups whose means drifted within one width.
+        static let mergePasses = 4
+        /// A spread ring's first circle holds at most this many members.
+        static let ringPerCircle = 8
+        /// The thin line from a ring member to its real spot.
+        static let ringLineWidth: CGFloat = 1
+        static let ringLineAlpha: CGFloat = 0.6
     }
 
     /// Place names: at or below `subZoom` only the sub-area names show (when

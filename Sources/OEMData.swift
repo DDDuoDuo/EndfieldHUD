@@ -902,6 +902,142 @@ enum OEMClustering {
     }
 }
 
+/// One marker per type per spot, at every zoom: points of one type whose
+/// markers would overlap are drawn as one marker with a count. Markers of
+/// different types never merge. Collected points and points on other floors
+/// count inside their type's group (OEM's way, Q3).
+///
+/// - Level = the zoom rounded. Distances are measured at the level's lowest
+///   zoom (scale 2^max(minimum zoom, level − `Cluster.levelEdge`)), so no two
+///   same-type markers overlap anywhere in the level.
+/// - A point joins the nearest group of its type (by the larger of the x and
+///   y gaps) whose mean is closer than one marker width on both axes, found
+///   through a grid of width-sized cells (the nine around the point); the
+///   mean moves as points join. A clean-up pass then merges groups whose means
+///   ended within one width, until nothing changes (at most `Cluster.mergePasses`).
+/// - Members keep the order given; the mean is the marker's position.
+/// Pure; a caller may keep the result per level.
+enum OEMGrouping {
+    static func level(zoom: Double) -> Int { Int((zoom + 0.5).rounded(.down)) }
+
+    /// Box px per map unit where a level's groups are measured.
+    static func scale(level: Int, minimumZoom: Double) -> Double {
+        pow(2, max(minimumZoom, Double(level) - OEMRules.Cluster.levelEdge))
+    }
+
+    /// A marker's width (its hit square's side): framed or bare.
+    static func width(_ type: OEMType?) -> Double {
+        Double(type?.noFrame == true ? OEMRules.Marker.bareHitSize : OEMRules.Marker.framedHitSize)
+    }
+
+    /// The markers of `indices` (into `points`) at `scale`, each type's
+    /// grouped with its own `width`, the types in order of first appearance.
+    static func groups(_ indices: [Int], of points: [OEMPoint], width: (String) -> Double, scale: Double) -> [OEMCluster] {
+        var byType: [String: [Int]] = [:], order: [String] = []
+        for index in indices {
+            let type = points[index].type
+            if byType[type] == nil { order.append(type) }
+            byType[type, default: []].append(index)
+        }
+        return order.flatMap { type in
+            gather(byType[type] ?? [], of: points, reach: width(type) / scale).map {
+                OEMCluster(type: type, position: OEMMapPoint(x: $0.x, z: -$0.y), members: $0.members)
+            }
+        }
+    }
+
+    /// The first level from `from` up to `maximumLevel` at which one type's
+    /// `members` form two or more markers, or nil (they share one spot, or
+    /// stay together to the top). Levels where the members' extent fits
+    /// within one width are skipped: there any mean is within one width of
+    /// every member, so they cannot part.
+    static func splitLevel(_ members: [Int], of points: [OEMPoint], width: Double, from: Int, maximumLevel: Int, minimumZoom: Double) -> Int? {
+        guard members.count > 1, from <= maximumLevel else { return nil }
+        let xs = members.map { points[$0].x }, zs = members.map { points[$0].z }
+        let extent = max(xs.max()! - xs.min()!, zs.max()! - zs.min()!)
+        guard extent > 0 else { return nil }
+        for level in from...maximumLevel {
+            let scale = self.scale(level: level, minimumZoom: minimumZoom)
+            guard extent * scale >= width else { continue }
+            if gather(members, of: points, reach: width / scale).count > 1 { return level }
+        }
+        return nil
+    }
+
+    private struct Cell: Hashable { let x: Int, y: Int }
+    private struct Bucket { var members: [Int]; var x: Double, y: Double, sumX: Double, sumY: Double }
+
+    /// One type's points, projected at zoom 0 (x, −z), grouped within `reach` map units.
+    private static func gather(_ indices: [Int], of points: [OEMPoint], reach: Double) -> [Bucket] {
+        guard reach > 0, reach.isFinite else { return indices.map { Bucket(members: [$0], x: points[$0].x, y: -points[$0].z, sumX: points[$0].x, sumY: -points[$0].z) } }
+        func cell(_ x: Double, _ y: Double) -> Cell { Cell(x: Int((x / reach).rounded(.down)), y: Int((y / reach).rounded(.down))) }
+        func gap(_ x: Double, _ y: Double, _ bucket: Bucket) -> Double { max(abs(x - bucket.x), abs(y - bucket.y)) }
+        var buckets: [Bucket] = [], homes: [Cell] = [], cells: [Cell: [Int]] = [:]
+        func move(_ index: Int) {
+            let next = cell(buckets[index].x, buckets[index].y)
+            guard next != homes[index] else { return }
+            cells[homes[index]]?.removeAll { $0 == index }
+            homes[index] = next
+            cells[next, default: []].append(index)
+        }
+        for index in indices {
+            let x = points[index].x, y = -points[index].z
+            let home = cell(x, y)
+            var nearest: Int?, distance = reach
+            for dx in -1...1 {
+                for dy in -1...1 {
+                    for candidate in cells[Cell(x: home.x + dx, y: home.y + dy)] ?? [] where gap(x, y, buckets[candidate]) < distance {
+                        distance = gap(x, y, buckets[candidate]); nearest = candidate
+                    }
+                }
+            }
+            guard let found = nearest else {
+                cells[home, default: []].append(buckets.count)
+                homes.append(home)
+                buckets.append(Bucket(members: [index], x: x, y: y, sumX: x, sumY: y))
+                continue
+            }
+            buckets[found].members.append(index)
+            buckets[found].sumX += x; buckets[found].sumY += y
+            let count = Double(buckets[found].members.count)
+            buckets[found].x = buckets[found].sumX / count; buckets[found].y = buckets[found].sumY / count
+            move(found)
+        }
+        // Clean-up: merge groups whose means drifted within the reach.
+        var alive = Array(repeating: true, count: buckets.count), mixed = Array(repeating: false, count: buckets.count)
+        for _ in 0..<OEMRules.Cluster.mergePasses {
+            var merged = false
+            for index in buckets.indices where alive[index] {
+                let home = homes[index]
+                for dx in -1...1 {
+                    for dy in -1...1 {
+                        for other in cells[Cell(x: home.x + dx, y: home.y + dy)] ?? [] where other != index && alive[other]
+                            && gap(buckets[other].x, buckets[other].y, buckets[index]) < reach {
+                            buckets[index].members += buckets[other].members
+                            buckets[index].sumX += buckets[other].sumX; buckets[index].sumY += buckets[other].sumY
+                            alive[other] = false; mixed[index] = true
+                            cells[homes[other]]?.removeAll { $0 == other }
+                            merged = true
+                        }
+                    }
+                }
+                let count = Double(buckets[index].members.count)
+                buckets[index].x = buckets[index].sumX / count; buckets[index].y = buckets[index].sumY / count
+                move(index)
+            }
+            guard merged else { break }
+        }
+        let kept = buckets.indices.filter { alive[$0] }
+        guard kept.contains(where: { mixed[$0] }) else { return kept.map { buckets[$0] } }
+        let rank = Dictionary(indices.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return kept.map { index in
+            var bucket = buckets[index]
+            if mixed[index] { bucket.members.sort { rank[$0, default: 0] < rank[$1, default: 0] } }
+            return bucket
+        }
+    }
+}
+
 // MARK: - Point links
 
 /// `oem.re/{token}` for a point (D15): v = (id × 25214903917 + 11) mod 2^36,
