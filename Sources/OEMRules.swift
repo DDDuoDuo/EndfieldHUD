@@ -1,0 +1,328 @@
+import CoreGraphics
+import Foundation
+
+/// The OEM module's fixed values: Open Endfield Map's data host, the download
+/// and cache limits, OEM's marker look, grouping and place-name rules, the
+/// live-position cadence and the performance budgets. Marker geometry and the
+/// floor badge colours come from the OEM SDK's marker painter
+/// (`docs/oem/research/oem-data-format.md` section 5) and stay the same in both
+/// themes (the map is dark in both, D17). Hover, selected, collected and cluster
+/// accents use the theme's `HUDColor.yellow` in place of OEM's fixed gold (D6).
+enum OEMRules {
+    /// OEM's public data channel (`channels/stable.json` names the current
+    /// release's manifest). Only this host is ever contacted, over HTTPS.
+    enum Channel {
+        static let host = "data.opendfieldmap.org"
+        static let base = URL(string: "https://data.opendfieldmap.org")!
+        static let path = "/channels/stable.json"
+        /// The only manifest schema this build reads; any other asks for an app update.
+        static let schemaVersion = 1
+        /// The manifest's own fallback when it names none.
+        static let fallbackLocale = "en-US"
+        /// The floor drawn as the base layer when a region has it (else its first floor).
+        static let mainFloor = "M"
+        /// A point's page on OEM: `oem.re/{token}` (D15).
+        static let pointLinkBase = "https://oem.re/"
+        /// OEM's own name for the credit line when the manifest's controls give none.
+        static let brandName = "Open Endfield Map"
+    }
+
+    /// The point-link token: `v = (id × multiplier + increment) mod 2^bits`,
+    /// in base 62 (`alphabet`), left-padded with "0" to `length` characters.
+    enum PointLink {
+        static let multiplier: UInt64 = 25_214_903_917
+        static let increment: UInt64 = 11
+        static let bits: UInt64 = 36
+        static let length = 7
+        static let alphabet = Array("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    }
+
+    enum Network {
+        /// Downloads at a time, JSON and images together.
+        static let concurrency = 4
+        /// The channel pointer is about 150 bytes; OEM's SDK also accepts the
+        /// manifest itself there (about 184 KB today).
+        static let channelMaximumBytes = 4 * 1024 * 1024
+        /// The most any JSON file may declare (the manifest's `bytes` is the
+        /// exact cap of each file; this bounds a damaged declaration).
+        static let jsonMaximumBytes = 16 * 1024 * 1024
+        /// Tiles are 3 to 20 KB and icons under 64 KB.
+        static let imageMaximumBytes = 2 * 1024 * 1024
+        /// The largest declared image accepted before decoding (tiles are 500 × 500).
+        static let imageMaximumPixels = 2048 * 2048
+        static let timeout: TimeInterval = 15
+        /// "EndfieldHUD/<CFBundleShortVersionString>".
+        static let userAgentProduct = "EndfieldHUD"
+    }
+
+    enum Cache {
+        /// `~/Library/Caches/com.ddduoduo.EndfieldHUD/OEM` (D4).
+        static let folder = "com.ddduoduo.EndfieldHUD/OEM"
+        /// The whole download cache on disk (D4): images are evicted oldest
+        /// first above `diskBytes - dataReserveBytes`; the current release's
+        /// JSON (about 2 MB) is kept for offline use within `dataReserveBytes`.
+        static let diskBytes = 256 * 1024 * 1024
+        static let dataReserveBytes = 16 * 1024 * 1024
+        /// An eviction frees down to this share of the image budget, so the
+        /// next writes do not each evict again.
+        static let evictionTarget = 0.9
+        /// Decoded images held in memory (cost = bytes per row × height).
+        static let memoryBytes = 64 * 1024 * 1024
+        static let memoryCount = 512
+        /// The most images one view may want at once (newest view wins).
+        static let wantedLimit = 160
+    }
+
+    enum Tile {
+        /// OEM's tile images are this many pixels square, drawn into the
+        /// region's `tileSize` (200) map pixels.
+        static let imagePixels = 500
+        /// The tiles one view holds per floor, the ones nearest the centre first.
+        static let visibleLimit = 64
+        /// While a gesture runs, the view's tiles are worked out at most this
+        /// often (seconds); a settled camera works them out at once.
+        static let gestureRefresh: TimeInterval = 0.12
+        /// A missing tile shows the nearest coarser one held in memory, at
+        /// most this many levels up, until it loads.
+        static let fallbackLevels = 2
+        /// Decoded tile images the map's layers hold at most (the loader's memory budget).
+        static let heldBytes = Cache.memoryBytes
+    }
+
+    /// The camera: flat and top-down (D7). OEM's zoom Z shows one plane unit
+    /// as 2^(Z − `maxNativeZoom`) OEM screen pixels; one OEM pixel is
+    /// `boxPixels` content-box px, so OEM's zoom 0 fits a region in the 860 px disc.
+    enum Camera {
+        static let boxPixels: Double = 1
+        /// The centre may leave the area with map images by this much (box px).
+        static let panMargin: CGFloat = 48
+    }
+
+    /// The points picture (painted on the map's own paint queue).
+    enum Points {
+        /// The picture reaches this share of the disc past its edge on every
+        /// side while the pixel cap allows, so a short pan uncovers no marker.
+        static let padding: CGFloat = 0.125
+        /// The hit grid's cell (box px) and the reach a marker may draw past
+        /// its point (box px), so markers at the picture's edge are drawn whole.
+        static let hitCell: CGFloat = 64
+        static let reach: CGFloat = 64
+        /// A settled picture counts as covering the disc within this (box px),
+        /// so a picture of exactly the disc does through the plane round trip.
+        static let coverageTolerance: CGFloat = 0.5
+    }
+
+    /// OEM's marker, in its canvas units (screen points, y down, origin at the
+    /// anchor). Markers keep this size at every zoom.
+    enum Marker {
+        /// `noFrame` types: the icon alone, 50 × 50, anchored at its centre
+        /// (framed markers are anchored at their bottom centre).
+        static let bareSize = CGSize(width: 50, height: 50)
+        /// The frame is drawn around a centre this far above the anchor.
+        static let frameCentreLift: CGFloat = 16
+        static let discRadius: CGFloat = 14
+        static let ringRadius: CGFloat = 17
+        static let ringWidth: CGFloat = 2
+        /// The disc's base fill; it mixes toward `HUDColor.yellow` as a
+        /// marker is selected or collected (OEM's `accent(v)`, D6).
+        static let discFill: UInt32 = 0xF8F8F8
+        static let discShadowBlur: CGFloat = 10
+        /// The icon fills a 32-point box (cover fit) inside the frame.
+        static let iconBox: CGFloat = 32
+        /// The pointer under the frame: a triangle from the frame centre,
+        /// moved down by `arrowSelectedDrop` when selected (no sub icon).
+        static let arrowLeft = CGPoint(x: -5, y: 18)
+        static let arrowRight = CGPoint(x: 5, y: 18)
+        static let arrowTip = CGPoint(x: 0, y: 25)
+        static let arrowSelectedDrop: CGFloat = 2
+        static let arrowShadowAlpha: CGFloat = 0.7
+        static let arrowShadowBlur: CGFloat = 4
+        /// A resource's sub icon (contain fit) beside the frame.
+        static let subIconOffset = CGPoint(x: 36, y: 0)
+        static let subIconSize: CGFloat = 40
+        /// Hover lifts a marker (a cluster by half as much).
+        static let hoverLift: CGFloat = 5
+        static let clusterHoverLift: CGFloat = 2.5
+        /// Collected: framed markers draw at this alpha, bare icons and sub
+        /// icons at `collectedIconAlpha`.
+        static let collectedAlpha: CGFloat = 0.3
+        static let collectedIconAlpha: CGFloat = 0.5
+        /// The main floor under another floor's images (OEM's brightness 0.5).
+        static let dimmedFloorBrightness: CGFloat = 0.5
+        /// Hit areas: a framed marker's square is centred `frameCentreLift`
+        /// above the point; a bare icon's on the point.
+        static let framedHitSize: CGFloat = 32
+        static let bareHitSize: CGFloat = 50
+    }
+
+    /// The floor badge on points off the main floor: the floor ID in a pill.
+    enum FloorBadge {
+        static let fontSize: CGFloat = 10.5
+        static let height: CGFloat = 16
+        static let minimumWidth: CGFloat = 16
+        /// Width = max(`minimumWidth`, text width + `padding`).
+        static let padding: CGFloat = 6
+        static let cornerRadius: CGFloat = 8
+        /// Its top-left corner from the anchor: framed (`framedCorner` − width,
+        /// −`framedCorner`); bare (−width / 2, `bareTop`).
+        static let framedCorner: CGFloat = 23.2
+        static let bareTop: CGFloat = -25
+
+        struct Colours: Equatable { let fill: UInt32; let text: UInt32 }
+        /// OEM's colours for L1 to L3 and B1 to B4. OEM gives L4 to L6 none;
+        /// they continue its warm ramp from yellow through orange to red (D16),
+        /// with white text from L5, where dark text would be too faint.
+        static let upper: [Colours] = [
+            Colours(fill: 0xFDFF95, text: 0x333333), Colours(fill: 0xFFE524, text: 0x333333),
+            Colours(fill: 0xFF8B38, text: 0x333333), Colours(fill: 0xFF5C3A, text: 0x333333),
+            Colours(fill: 0xF0384F, text: 0xFFFFFF), Colours(fill: 0xC8326E, text: 0xFFFFFF)
+        ]
+        static let lower: [Colours] = [
+            Colours(fill: 0x3262C9, text: 0xFFFFFF), Colours(fill: 0x1D48BD, text: 0xFFFFFF),
+            Colours(fill: 0x3427BC, text: 0xFFFFFF), Colours(fill: 0x431DBE, text: 0xFFFFFF)
+        ]
+
+        /// The badge for a point's tier (0 is the main floor and has none);
+        /// floors past the ramp's end keep its last colour.
+        static func colours(tier: Int) -> Colours? {
+            guard tier != 0 else { return nil }
+            let ramp = tier > 0 ? upper : lower
+            return ramp[min(ramp.count, abs(tier)) - 1]
+        }
+    }
+
+    /// The count on a cluster marker (filled with `HUDColor.yellow`, D6).
+    enum ClusterBadge {
+        static let fontSize: CGFloat = 11.5
+        static let height: CGFloat = 18
+        static let minimumWidth: CGFloat = 18
+        static let padding: CGFloat = 8
+        static let cornerRadius: CGFloat = 9
+        /// Its top-left corner from the anchor: framed (`framedCorner` − width,
+        /// −`framedCorner`); bare (`bareCorner` − width, −`bareCorner`), where
+        /// the fill keeps `bareAlpha`.
+        static let framedCorner: CGFloat = 24
+        static let bareCorner: CGFloat = 23
+        static let bareAlpha: CGFloat = 0.9
+    }
+
+    /// Far out, points of one type gather into one marker (OEM's clusters).
+    enum Cluster {
+        /// Only types of these sub-categories gather.
+        static let subcategories: Set<String> = ["boss", "collection", "mob", "natural", "valuable", "exploration"]
+        /// Screen radius of one cluster at its level.
+        static let radius: Double = 60
+        /// Level = the zoom rounded; at this level and above nothing gathers
+        /// (so clusters show below zoom 1.5).
+        static let lastLevel = 2
+    }
+
+    /// Place names: at or below `subZoom` only the sub-area names show (when
+    /// the region has any), above it only the site names. OEM's sizes and
+    /// wrap widths (site names are upper case).
+    enum Labels {
+        static let subZoom: Double = 0.25
+        static let siteFontSize: CGFloat = 15
+        static let siteWrapWidth: CGFloat = 140.8
+        static let subFontSize: CGFloat = 18
+        static let subWrapWidth: CGFloat = 153.6
+        /// OEM's dark-theme label ink (the map stays dark).
+        static let ink: UInt32 = 0xF5F0EB
+        static let siteWeight = HUDFontWeight.semibold
+        static let subWeight = HUDFontWeight.bold
+        static let siteTracking: CGFloat = 0.04
+        static let lineHeight: CGFloat = 1.15
+        /// The hard shadow under a name (its own glyph buffer), for OEM's text shadow.
+        static let shadowOffset = CGSize(width: 0, height: 1.5)
+        static let shadowAlpha: CGFloat = 0.85
+        /// Names closer than this (box px) give way to the earlier one.
+        static let gap: CGFloat = 4
+        /// A name wraps onto at most this many lines.
+        static let maximumLines = 2
+    }
+
+    /// The player marker (D5; the account reads the position on its own
+    /// cadence, `HypergryphAccountController.positionInterval`).
+    enum Position {
+        /// The player marker while the player is offline in game or the reads
+        /// stopped after failures (shown as last seen).
+        static let offlineOpacity: Float = 0.45
+        /// The player marker is Map's pin at Terra's player scale.
+        static let markerScale = MapOperationMetric.playerScale
+    }
+
+    /// Follow (D13): the player marker glides to each reading like Map's
+    /// fly-to; while Follow is on, the camera glides with it over the same
+    /// time and pace, so the player stays at the centre.
+    enum Follow {
+        static let glide = MapOperationDuration.flyTo
+        /// The zoom Follow settles at when it starts from further out.
+        static let zoom: Double = 3
+    }
+
+    /// The page's controls over the map, in content-box px (the disc's centre
+    /// is `HUDCentreBackdrop.centre`). Everything stays inside the module's
+    /// 440 × 440 frame and the map's input circle, clear of the shell's bottom plates.
+    enum Layout {
+        /// The vertical floor strip on the right: `floorRows` whole buttons
+        /// show, and it scrolls past them (Wuling's 11 floors).
+        static let floorRows = 8
+        static let floorStrip = CGRect(x: 546, y: 132, width: 40,
+                                       height: CGFloat(floorRows) * (HUDSegmentedControl.height + HUDSegmentedControl.gap) - HUDSegmentedControl.gap)
+        /// The lower-left Filter button and the panel it opens above it: the
+        /// groups in `panelColumns` columns, a separator, then the two switches.
+        static let filterButton = CGPoint(x: 24, y: 480)
+        static let filterPanel = CGRect(x: 24, y: 214, width: 420, height: 258)
+        static let panelInset: CGFloat = 12
+        static let panelRow: CGFloat = 28
+        static let panelTitleHeight: CGFloat = 24
+        static let panelColumns = 2
+        static let panelSeparator: CGFloat = 14
+        /// The lower-right column, right-aligned: the Follow button (or the
+        /// line pointing to Account) and the region progress chips above it
+        /// (`MapOperationMetric.Location.chipGap` apart).
+        static let lowerRight: CGFloat = 566
+        static let followTop: CGFloat = 480
+        static let chipsTop: CGFloat = 452
+        /// The satellite switch in the header.
+        static let satelliteWidth: CGFloat = 168
+        /// The point card, on the side of the disc away from the point (its
+        /// right side stops short of the floor strip).
+        static let cardSize = CGSize(width: 232, height: 176)
+        static let cardTop: CGFloat = 132
+        static let cardInset: CGFloat = 12
+        static let cardSides: (left: CGFloat, right: CGFloat) = (24, 306)
+        static let cardIcon: CGFloat = 36
+        /// The line shown when the filters hide every point (or a region's
+        /// points could not load), at the disc's centre; above the filter
+        /// panel while it is open.
+        static let emptyLineWidth: CGFloat = 320
+        /// The credit line along the lower rim (its centre line), a dark chip.
+        static let creditCentreY: CGFloat = 528
+    }
+
+    /// Main-thread budgets (seconds) checked by the OEM benchmark rows.
+    enum Budget {
+        /// Pan, wheel, pinch, hover, a position update and a Follow step.
+        static let camera: TimeInterval = 0.001
+        /// Region, floor, satellite, filter and Collected changes.
+        static let levelChange: TimeInterval = 0.008
+        /// Decoded data or images landing from a worker.
+        static let landing: TimeInterval = 0.016
+        /// Image layers installed per frame, and that frame.
+        static let imageInstallsPerFrame = 4
+        static let installFrame: TimeInterval = 1.0 / 60
+    }
+
+    /// `OEM/progress.json`: Collected ticks, filters and agreed roles.
+    enum Progress {
+        static let fileName = "progress.json"
+        static let fileVersion = 1
+        static let maximumFileBytes = 2 * 1024 * 1024
+        /// Far above OEM's 12,536 points today.
+        static let maximumCollected = 100_000
+        static let maximumRoles = 32
+        static let maximumFilters = 64
+        static let saveMergeWindow = MapOperationRules.saveMergeWindow
+    }
+}
