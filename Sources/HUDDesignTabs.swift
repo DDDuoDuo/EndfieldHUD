@@ -4,6 +4,8 @@ import QuartzCore
 /// The 行动手册 tab bar (spec §2.9): Q / E keycap labels at both ends, a yellow
 /// active tab that rises 3 px and opens from the centre, separators hidden
 /// around it, an underline below it and an optional orange news diamond.
+/// On content that stays dark in either Theme (the OEM map's region tabs,
+/// D17) the bar keeps the dark Theme's colours.
 final class HUDTabs {
     final class Tab: HUDControl {
         fileprivate weak var bar: HUDTabs?
@@ -15,16 +17,19 @@ final class HUDTabs {
         fileprivate let underline = HUDLayer.plain("tab.underline")
         fileprivate let dot = HUDLayer.plain("tab.dot")
         var hasNews = false { didSet { HUDMotion.perform { dot.isHidden = !hasNews } } }
+        /// The Theme the tab's own colours follow (`HUDTabs.staysOnDark`).
+        fileprivate let theme: HUDTheme
 
-        init(id: String, title: String, icon: HUDIcon?, index: Int, compact: Bool, env: HUDDesignEnvironment) {
+        init(id: String, title: String, icon: HUDIcon?, index: Int, compact: Bool, staysOnDark: Bool = false, env: HUDDesignEnvironment) {
             self.index = index
-            text = HUDTextLayer(title, style: HUDType.tab.sized(compact ? 11 : 13).weighted(.medium), alignment: .left)
-            glyph = icon.map { HUDIconLayer($0, size: 14, color: HUDColor.tabText) }
-            if compact { text.textStyle = HUDTextStyle(size: 11, weight: .medium, color: HUDColor.tabText) }
+            theme = HUDColor.isLight && !staysOnDark ? .light : .dark
+            text = HUDTextLayer(title, style: HUDType.tab.sized(compact ? 11 : 13).weighted(.medium).colored(theme.tabText), alignment: .left)
+            glyph = icon.map { [theme] in HUDIconLayer($0, size: 14, color: theme.tabText) }
+            if compact { text.textStyle = HUDTextStyle(size: 11, weight: .medium, color: theme.tabText) }
             super.init(id: id, label: title, env: env)
             HUDMotion.perform {
-                hoverFill.backgroundColor = HUDColor.foreground(0.06); hoverFill.opacity = 0
-                underline.backgroundColor = HUDColor.accentInk; underline.isHidden = true
+                hoverFill.backgroundColor = HUDColor.foreground(0.06, light: theme.isLight); hoverFill.opacity = 0
+                underline.backgroundColor = theme.isLight ? HUDColor.accentInk : HUDColor.yellow; underline.isHidden = true
                 dot.backgroundColor = HUDColor.orange; dot.isHidden = true
                 dot.bounds = CGRect(x: 0, y: 0, width: 7, height: 7)
                 dot.setValue(CGFloat.pi / 4, forKeyPath: "transform.rotation.z")
@@ -44,11 +49,11 @@ final class HUDTabs {
                                                            size: bounds.size, cut: 0, scale: env.renderScale) : nil, scale: env.renderScale)
                 fill.isHidden = !active
                 let style = text.textStyle
-                text.textStyle = style.weighted(active ? .bold : .medium).colored(active ? HUDColor.nearBlack : HUDColor.tabText)
+                text.textStyle = style.weighted(active ? .bold : .medium).colored(active ? HUDColor.nearBlack : theme.tabText)
                 let textWidth = text.preferredWidth, iconWidth: CGFloat = glyph == nil ? 0 : 14 + 7
                 let start = (width - textWidth - iconWidth) / 2
                 glyph?.frame = CGRect(x: start, y: (height - 14) / 2, width: 14, height: 14)
-                glyph?.color = active ? HUDColor.nearBlack : HUDColor.tabText
+                glyph?.color = active ? HUDColor.nearBlack : theme.tabText
                 text.lineFrame = CGRect(x: start + iconWidth, y: (height - style.size) / 2, width: textWidth + 1, height: style.size)
                 underline.frame = CGRect(x: width * 0.32, y: height + 3, width: width * 0.36, height: 3)
                 underline.isHidden = !active
@@ -63,7 +68,7 @@ final class HUDTabs {
             let on = isHovered && isEnabled
             HUDMotion.animate(hoverFill, "opacity", to: Float(on ? 1 : 0), duration: HUDDuration.hover, timing: HUDEasing.ease, env: env)
             HUDMotion.animate(layer, "transform.translation.y", to: on ? -1 : 0, duration: HUDDuration.hover, env: env)
-            HUDMotion.perform { text.color = on ? HUDColor.foreground(1) : HUDColor.tabText }
+            HUDMotion.perform { text.color = on ? HUDColor.foreground(1, light: theme.isLight) : theme.tabText }
         }
         override func activate() { guard isEnabled else { return }; bar?.select(index, notify: true) }
         override var accessibilityRole: HUDAccessibilityItem.Role? { .tab(selected: bar?.selectedIndex == index) }
@@ -78,25 +83,30 @@ final class HUDTabs {
     /// (new index, direction): +1 forward (enters from the right), −1 back.
     var onSelect: ((Int, CGFloat) -> Void)?
 
+    /// The bar stands on content that stays dark in either Theme (D17).
+    let staysOnDark: Bool
+    private var light: Bool { HUDColor.isLight && !staysOnDark }
+
     init(id: String, titles: [(String, HUDIcon?)], selectedIndex: Int, width: CGFloat, keycaps: Bool = true,
-         compact: Bool = false, env: HUDDesignEnvironment) {
-        self.env = env; self.keycaps = keycaps; self.selectedIndex = selectedIndex
+         compact: Bool = false, staysOnDark: Bool = false, env: HUDDesignEnvironment) {
+        self.env = env; self.keycaps = keycaps; self.selectedIndex = selectedIndex; self.staysOnDark = staysOnDark
         tabs = titles.enumerated().map { Tab(id: id + ":\($0.offset)", title: $0.element.0, icon: $0.element.1, index: $0.offset,
-                                              compact: compact, env: env) }
+                                              compact: compact, staysOnDark: staysOnDark, env: env) }
+        let theme: HUDTheme = HUDColor.isLight && !staysOnDark ? .light : .dark
         HUDMotion.perform {
             layer.bounds = CGRect(x: 0, y: 0, width: width, height: 34)
-            layer.backgroundColor = HUDColor.tabBar
+            layer.backgroundColor = theme.tabBar
             // A layer's own border draws above its sublayers and would cross the
             // raised active tab; this frame sits beneath the tabs instead.
             let frame = HUDLayer.plain("tabs.frame")
-            frame.frame = layer.bounds; frame.borderWidth = 1; frame.borderColor = HUDColor.ringTab
+            frame.frame = layer.bounds; frame.borderWidth = 1; frame.borderColor = theme.ringTab
             layer.addSublayer(frame)
             if keycaps {
                 for (index, key) in ["Q", "E"].enumerated() {
                     let cell = HUDLayer.plain("tabs.keycap")
                     cell.frame = CGRect(x: index == 0 ? 6.5 : width - 21.5, y: 9.5, width: 15, height: 15)
-                    cell.borderWidth = 1; cell.borderColor = HUDColor.tone(0x6A6A6A)
-                    let text = HUDTextLayer(key, style: HUDType.tabKeycap, alignment: .center)
+                    cell.borderWidth = 1; cell.borderColor = HUDColor.tone(0x6A6A6A, light: theme.isLight)
+                    let text = HUDTextLayer(key, style: HUDType.tabKeycap(light: theme.isLight), alignment: .center)
                     text.lineFrame = CGRect(x: 0, y: 3, width: 15, height: 9)
                     cell.addSublayer(text); layer.addSublayer(cell)
                 }
@@ -120,7 +130,7 @@ final class HUDTabs {
                 if tab.index > 0, tab.index != selectedIndex, tab.index - 1 != selectedIndex {
                     let line = HUDLayer.plain("tabs.separator")
                     line.frame = CGRect(x: inset + width * CGFloat(tab.index), y: 10, width: 1, height: 14)
-                    line.backgroundColor = HUDColor.tone(0x4A4A4A)
+                    line.backgroundColor = HUDColor.tone(0x4A4A4A, light: light)
                     layer.addSublayer(line); separators.append(line)
                 }
             }

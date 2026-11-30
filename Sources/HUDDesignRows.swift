@@ -273,7 +273,8 @@ final class HUDToggle: HUDControl {
 
 /// Equal-column segmented control (spec §2.5); `yellow` is Work Mode's
 /// variant. With `fitsLabels`, a label wider than its equal column gets the
-/// width it needs and the other segments share what is left.
+/// width it needs and the other segments share what is left. A `vertical`
+/// control stacks its segments, each `width` wide (the OEM map's floor strip).
 final class HUDSegmentedControl: HUDControl {
     final class Segment: HUDControl {
         fileprivate let text: HUDTextLayer
@@ -316,19 +317,20 @@ final class HUDSegmentedControl: HUDControl {
     var onReselect: ((Int) -> Void)?
 
     init(id: String, label: String, options: [String], selectedIndex: Int, width: CGFloat, yellow: Bool = false,
-         fitsLabels: Bool = false, staysOnDark: Bool = false, env: HUDDesignEnvironment) {
+         fitsLabels: Bool = false, staysOnDark: Bool = false, vertical: Bool = false, env: HUDDesignEnvironment) {
         self.selectedIndex = selectedIndex; self.yellow = yellow; self.staysOnDark = staysOnDark
         segments = options.enumerated().map { Segment(id: id + ":\($0.offset)", title: $0.element, index: $0.offset, env: env) }
         super.init(id: id, label: label, env: env)
-        let widths = Self.widths(options, width: width, fitsLabels: fitsLabels)
+        let widths = vertical ? options.map { _ in width } : Self.widths(options, width: width, fitsLabels: fitsLabels)
+        let count = CGFloat(options.count)
         HUDMotion.perform {
-            layer.bounds = CGRect(x: 0, y: 0, width: width, height: Self.height)
-            var x: CGFloat = 0
+            layer.bounds = CGRect(x: 0, y: 0, width: width, height: vertical ? max(0, count * Self.height + (count - 1) * Self.gap) : Self.height)
+            var x: CGFloat = 0, y: CGFloat = 0
             for segment in segments {
                 segment.owner = self
                 let segmentWidth = widths[segment.index]
-                let frame = CGRect(x: x, y: 0, width: segmentWidth, height: Self.height)
-                x += segmentWidth + Self.gap
+                let frame = CGRect(x: x, y: y, width: segmentWidth, height: Self.height)
+                if vertical { y += Self.height + Self.gap } else { x += segmentWidth + Self.gap }
                 segment.layer.frame = frame
                 segment.text.lineFrame = CGRect(x: Self.labelInset, y: 8.75, width: segmentWidth - 2 * Self.labelInset, height: 12.5)
                 segment.bar.frame = CGRect(x: 0, y: 0, width: 3, height: Self.height)

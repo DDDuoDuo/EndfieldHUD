@@ -297,7 +297,9 @@ enum HUDType {
     static var menuItem: HUDTextStyle { HUDTextStyle(size: 12.5, weight: .regular, color: HUDColor.menuText) }
     static var segmented: HUDTextStyle { HUDTextStyle(size: 12.5, weight: .medium, color: HUDColor.segmentedText) }
     static var tab: HUDTextStyle { HUDTextStyle(size: 13, weight: .medium, color: HUDColor.tabText, tracking: 0.04) }
-    static var tabKeycap: HUDTextStyle { HUDTextStyle(size: 9, weight: .bold, color: HUDColor.tone(0x8A8A8A)) }
+    static var tabKeycap: HUDTextStyle { tabKeycap(light: HUDColor.isLight) }
+    /// The keycap labels on a tab bar that may stay dark in either Theme (`HUDTabs.staysOnDark`).
+    static func tabKeycap(light: Bool) -> HUDTextStyle { HUDTextStyle(size: 9, weight: .bold, color: HUDColor.tone(0x8A8A8A, light: light)) }
     static let chip = HUDTextStyle(size: 9.5, weight: .bold, color: HUDColor.nearBlack, tracking: 0.1, uppercase: true)
     static let newBadge = HUDTextStyle(size: 8, weight: .black, color: HUDColor.nearBlack, tracking: 0.06)
     static var stamp: HUDTextStyle { HUDTextStyle(size: 10, weight: .black, color: HUDColor.accentInk, tracking: 0.16, uppercase: true) }

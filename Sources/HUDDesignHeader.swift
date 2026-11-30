@@ -3,7 +3,8 @@ import QuartzCore
 
 /// A module's title. English UIs show the English title alone (no other
 /// language appears in English); zh, ja and ko show their title with the
-/// English subtitle, as the game does (spec §1.1, guide §4).
+/// English subtitle, as the game does (spec §1.1, guide §4). A title that
+/// reads the same in the UI language (OEM's own name, D10) shows once.
 struct HUDModuleTitle: Equatable {
     let english: String
     let simplifiedChinese: String
@@ -17,7 +18,7 @@ struct HUDModuleTitle: Equatable {
 
     func lines(for language: AppLanguage = L10n.resolvedLanguage) -> Lines {
         let resolved = language == .system ? L10n.resolvedLanguage : language
-        guard resolved != .english, resolved != .system else {
+        guard resolved != .english, resolved != .system, localized != english else {
             return Lines(title: english, titleLanguage: nil, subtitle: "", subtitleLanguage: nil)
         }
         return Lines(title: localized, titleLanguage: HUDTextLanguage.tag(for: resolved), subtitle: english, subtitleLanguage: nil)
