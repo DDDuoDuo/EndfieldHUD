@@ -891,22 +891,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         openURL(url)
     }
 
-    /// A filter group's name (OEM's categories; its type names are not published yet).
-    static func title(of group: OEMFilterGroup) -> String {
-        switch group {
-        case .collectables: return L10n.text("Collectables", "收集品")
-        case .exploration: return L10n.text("Exploration", "探索")
-        case .combat: return L10n.text("Combat", "战斗")
-        case .archives: return L10n.text("Archives", "档案")
-        case .resources: return L10n.text("Resources", "资源")
-        case .valuables: return L10n.text("Valuables", "贵重物品")
-        case .enemies: return L10n.text("Enemies", "敌人")
-        case .bosses: return L10n.text("Bosses", "首领")
-        case .facilities: return L10n.text("Facilities", "设施")
-        case .npcs: return L10n.text("NPCs", "NPC")
-        }
-    }
-
     private func setHidesCollected(_ on: Bool) {
         guard !isTransitioning, phase == .ready else { return }
         if !progress.edit({ $0.hidesCollected = on }) { applyFilter(); syncPanel() }
@@ -966,8 +950,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         syncControls(page)
     }
 
-    /// The card follows Theme: the point's icon and category, its floor and
-    /// area, the Collected switch and Open in OEM (D12, D15).
+    /// The card follows Theme: the point's icon and type name, its category,
+    /// floor and area, the Collected switch and Open in OEM (D12, D15).
     private func buildCard(_ index: Int) {
         HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         cardControls = []; collectedToggle = nil; cardIcon = nil
@@ -980,11 +964,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let plate = HUDLayer.plain("oem.card.plate"), icon = HUDLayer.plain("oem.card.icon")
         let titleStyle = HUDType.toastTitle
         let detailStyle = HUDType.labelCJK.colored(HUDColor.caption)
-        let title = HUDTextLayer(type.flatMap(\.group).map(Self.title(of:)) ?? OEMText.display(point.type), style: titleStyle)
-        let locale = release.manifest.locale(for: OEMLocale.requested())
+        // The type's own name in OEM's words (Archives and NPC points: their category's), then category / floor / area.
+        let requested = OEMLocale.requested(), locale = release.manifest.locale(for: requested)
+        let title = HUDTextLayer(release.typeName(point.type, locale: requested), style: titleStyle)
         let area = region.subregions.first { $0.id == point.subregion }?.name(locale: locale)
         let floor = L10n.text("Floor \(point.floorID)", "楼层 \(point.floorID)")
-        let detail = HUDTextLayer(area.map { floor + " / " + $0 } ?? floor, style: detailStyle)
+        let category = type.map { release.categoryName($0.sub, locale: requested) }
+        let detail = HUDTextLayer(([category, floor, area].compactMap { $0 }).joined(separator: " / "), style: detailStyle)
         let rowStyle = HUDType.dropdownValue
         let collectedLabel = HUDTextLayer(L10n.text("Collected", "已收集"), style: rowStyle)
         let toggle = HUDToggle(id: "oem.card.collected", label: L10n.text("Collected", "已收集"), isOn: progress.state.collected.contains(point.id), env: env)
