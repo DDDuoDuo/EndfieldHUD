@@ -15,6 +15,11 @@ import QuartzCore
 /// the map takes presses, hover, the wheel and pinches before a marker under
 /// it (`chromeRects`).
 ///
+/// A click on any point's icon moves the point to its next state, as on
+/// OEM's site (not collected, next goal, collected, then not collected
+/// again), and opens its card; the card's tick collects or uncollects it,
+/// and Space on the open card does what the click does.
+///
 /// The loader and the progress outlive each HUD (`OverlayController` owns
 /// them); the canvas asks for the release when it is first shown. Regions,
 /// floors, filters and the card change in place, never by a sub-page swap.
@@ -126,9 +131,21 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// built and dropped when the ticks or the region change.
     private var collectedCounts: [String: Int] = [:]
     private var countedCollected: Set<String> = []
-    private var collectedToggle: HUDToggle?
+    /// The open card's parts that follow its point's state in place.
+    private var cardState: CardState?
+    private struct CardState {
+        let tick: OEMPointTick
+        let status: HUDTextLayer
+        /// VoiceOver reads the status (the type's name, then the state).
+        let readout: HUDReadout
+        let regionCount: HUDTextLayer
+        let areaCount: HUDTextLayer
+    }
     /// The open card's icon, filled when the icon lands after the card opened.
     private var cardIcon: (layer: CALayer, path: String)?
+    /// The open card's route ends (OEM's other end of its relations): drawn
+    /// while the card is open, even when their type is hidden (X6).
+    private var cardEnds: Set<Int> = []
     /// The page's layer holding the map; every other layer of the page stands over it.
     private var well: CALayer?
     private(set) var isFilterPanelOpen = false
@@ -256,6 +273,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if accountPending { accountPending = false; accountChanged() }
         positionPending = false
         applyPosition(animated: false)
+        // The card and the panel follow a progress that changed while the page was away (a failed write, a retry).
+        if let cardPoint { refreshCard(cardPoint, animated: false) }
+        syncPanel(counts: true)
     }
 
     override func didDeactivate() {
@@ -1023,14 +1043,17 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if !progress.edit({ $0.hidesCollected = on }) { applyFilter(); syncPanel() }
     }
 
-    /// The surface shows the saved filters and Collected ticks.
+    /// The surface shows the saved filters and point states, and the open
+    /// card's route ends (X6).
     private func applyFilter() {
         let state = progress.state
-        surface.setFilter(OEMSurface.Filter(types: shownTypes, collected: state.collected, hidesCollected: state.hidesCollected))
+        surface.setFilter(OEMSurface.Filter(types: shownTypes, collected: state.collected, hidesCollected: state.hidesCollected,
+                                            goals: state.goals, extras: cardEnds))
     }
 
     /// The progress loaded or changed: the map follows at once; the panel's
-    /// and the card's switches follow unless the page may be leaving.
+    /// switches and the card's tick, status and counts follow unless the
+    /// page may be leaving.
     private func progressChanged() {
         let ticksChanged = progress.state.collected != countedCollected
         if ticksChanged { collectedCounts = [:]; countedCollected = progress.state.collected }
@@ -1050,10 +1073,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         guard renderedLanguage != nil, !inputSuspended, !isTransitioning, phase == .ready else { return }
         syncPanel(counts: ticksChanged)
-        if let cardPoint, let point = point(cardPoint) {
-            collectedToggle?.setOn(progress.state.collected.contains(point.id), animated: false)
-            collectedToggle?.isEnabled = progressEditable
-        }
+        if let cardPoint { refreshCard(cardPoint, animated: true) }
     }
 
     // MARK: Point card
@@ -1065,15 +1085,27 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The card for a point, on the side of the disc away from it (from an
     /// open ring, away from the ring, which then glides clear of the card);
-    /// an open filter panel closes for it.
+    /// an open filter panel closes for it. Its route ends show while it is
+    /// open, even when their type is hidden (X6); its routes are the surface's.
     private func openCard(_ index: Int) {
-        guard !isTransitioning, point(index) != nil else { return }
+        guard !isTransitioning, let point = point(index) else { return }
         if isFilterPanelOpen { closePanel() }
         cardPoint = index
+        cardEnds = routeEnds(of: point)
         surface.select(index)
+        applyFilter()
         buildCard(index)
         clearRing(of: index)
         syncControls(page)
+    }
+
+    /// The points at the other end of a point's relations (a butterfly's
+    /// chest, a chest's butterflies), as indices into the region's points.
+    private func routeEnds(of point: OEMPoint) -> Set<Int> {
+        guard let content = surface.content, content.routes.hasRoutes(point.id) else { return [] }
+        let ends = Set(OEMRouteScene.make(for: point.id, in: content.routes).ends)
+        guard !ends.isEmpty else { return [] }
+        return Set(content.points.indices.filter { ends.contains(content.points[$0].id) })
     }
 
     /// The open ring around the card's point, on the page (box px), or nil.
@@ -1094,34 +1126,41 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The point card's frame on the page (tests).
     var cardFrame: CGRect? { cardHost.sublayers?.first?.frame }
+    /// The open card's tick and status line (tests and previews).
+    var cardTickForTesting: OEMPointTick? { cardState?.tick }
+    var cardStatusForTesting: String? { cardState?.status.text }
 
     func closeCard() {
         guard cardPoint != nil else { return }
         cardPoint = nil
         surface.select(nil)
+        if !cardEnds.isEmpty { cardEnds = []; applyFilter() }
         HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         cardControls.forEach { $0.clearInteractionState() }
-        cardControls = []; collectedToggle = nil; cardIcon = nil
+        cardControls = []; cardState = nil; cardIcon = nil
         syncControls(page)
     }
 
-    /// The card follows Theme: the point's icon and type name, its category
-    /// and floor, its area, the Collected switch and Open in OEM (D12, D15).
+    /// The card follows Theme: OEM's tick (the point's icon in corner
+    /// brackets), the type's name, its category and floor, its area, the
+    /// point's state, the type's collected / total in the region and in the
+    /// area (OEM's 主区域 and 子区域, X8), and Open in OEM (D12, D15).
     private func buildCard(_ index: Int) {
         HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
-        cardControls = []; collectedToggle = nil; cardIcon = nil
+        cardControls = []; cardState = nil; cardIcon = nil
         guard let point = point(index), let release, let region else { return }
         let layout = OEMRules.Layout.self, size = layout.cardSize, inset = layout.cardInset
         let type = release.types[point.type]
         // The side away from the point, or from the open ring it stands in.
         let anchor = ringFrame(around: index)?.midX ?? surface.surfacePoint(region.plane(point.position)).x + WorldMapCanvas.mapFrame.minX
         let x = anchor < HUDCentreBackdrop.centre.x ? layout.cardSides.right : layout.cardSides.left
-        let plate = HUDLayer.plain("oem.card.plate"), icon = HUDLayer.plain("oem.card.icon")
+        let plate = HUDLayer.plain("oem.card.plate")
         let titleStyle = HUDType.toastTitle
         let detailStyle = HUDType.labelCJK.colored(HUDColor.caption)
         // The type's own name in OEM's words (Archives and NPC points: their
         // category's), shrunk a little to fit, else on two lines (cut only
-        // past them); then category / floor, and the area on a line of its own.
+        // past them); then category / floor, the area, the state and the
+        // two counts, each on a line of its own.
         let requested = OEMLocale.requested(), locale = release.manifest.locale(for: requested)
         let textX = inset + layout.cardIcon + inset, textWidth = size.width - textX - inset
         let name = release.typeName(point.type, locale: requested), title = HUDTextLayer(name, style: titleStyle)
@@ -1133,48 +1172,88 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let category = type.map { release.categoryName($0.sub, locale: requested) }
         let detail = HUDTextLayer(([category, floor].compactMap { $0 }).joined(separator: " / "), style: detailStyle)
         let area = region.subregions.first { $0.id == point.subregion }?.name(locale: locale).map { HUDTextLayer($0, style: detailStyle) }
-        let rowStyle = HUDType.dropdownValue
-        let collectedLabel = HUDTextLayer(L10n.text("Collected", "已收集"), style: rowStyle)
-        let toggle = HUDToggle(id: "oem.card.collected", label: L10n.text("Collected", "已收集"), isOn: progress.state.collected.contains(point.id), env: env)
-        toggle.isEnabled = progressEditable
-        toggle.onChange = { [weak self] on in self?.setCollected(index, on) }
+        // The counts shrink a little before they are cut (a long word, a four-digit total).
+        let status = HUDTextLayer("", style: detailStyle), regionCount = HUDTextLayer("", style: detailStyle), areaCount = HUDTextLayer("", style: detailStyle)
+        [regionCount, areaCount].forEach { $0.minimumScale = HUDMetric.denseRowSublabelMinimumScale }
+        let tick = OEMPointTick(id: "oem.card.collected", label: L10n.text("Collected", "已收集"), icon: type.flatMap { surface.icon($0.icon) }, env: env)
+        tick.onActivate = { [weak self] in self?.toggleCollected(index) }
         let open = HUDButton(id: "oem.card.open", title: L10n.text("Open in OEM", "在 OEM 中打开"), icon: .ext, kind: .secondary, size: .small, env: env)
         open.onActivate = { [weak self] in self?.openInOEM(index) }
         open.isEnabled = OEMPointLink.url(for: point.id) != nil
+        let lines = [detail] + (area.map { [$0] } ?? []) + [status, regionCount, areaCount]
         var y = inset
         HUDMotion.perform {
-            icon.frame = CGRect(x: inset, y: y, width: layout.cardIcon, height: layout.cardIcon)
-            icon.contents = type.flatMap { surface.icon($0.icon) }
-            icon.contentsGravity = .resizeAspect
-            // OEM's icons are drawn for its dark map: on the light Theme's card they sit on the map's dark well.
-            icon.backgroundColor = HUDColor.isLight ? WorldMapCanvas.well : nil
+            tick.layer.frame.origin = CGPoint(x: inset, y: y)
             title.lineFrame = CGRect(x: textX, y: y + 2, width: textWidth, height: titleStyle.size * titleStyle.lineHeight * CGFloat(titleLines))
-            detail.lineFrame = CGRect(x: textX, y: title.lineFrame.maxY + HUDMetric.rowGap, width: textWidth, height: detailStyle.size)
-            area?.lineFrame = CGRect(x: textX, y: detail.lineFrame.maxY + HUDMetric.rowGap / 2, width: textWidth, height: detailStyle.size)
-            y = max(icon.frame.maxY, (area ?? detail).lineFrame.maxY) + inset
-            collectedLabel.lineFrame = CGRect(x: inset, y: y + (HUDToggle.size.height - rowStyle.size) / 2,
-                                              width: size.width - 3 * inset - HUDToggle.size.width, height: rowStyle.size)
-            toggle.layer.frame.origin = CGPoint(x: size.width - inset - HUDToggle.size.width, y: y)
-            y += HUDToggle.size.height + inset
+            var lineTop = title.lineFrame.maxY + HUDMetric.rowGap
+            for line in lines {
+                line.lineFrame = CGRect(x: textX, y: lineTop, width: textWidth, height: detailStyle.size)
+                lineTop = line.lineFrame.maxY + HUDMetric.rowGap / 2
+            }
+            y = max(tick.layer.frame.maxY, areaCount.lineFrame.maxY) + inset
             open.place(at: CGPoint(x: inset, y: y), width: size.width - 2 * inset)
             y += HUDButton.Size.small.height + inset
             plate.frame = CGRect(x: x, y: layout.cardTop, width: size.width, height: y)
             plate.backgroundColor = HUDColor.panel
             plate.borderWidth = 1; plate.borderColor = HUDColor.ringField
-            ([icon, title, detail] + (area.map { [$0] } ?? []) + [collectedLabel, toggle.layer, open.layer]).forEach(plate.addSublayer)
+            ([tick.layer, title] + lines + [open.layer]).forEach(plate.addSublayer)
             cardHost.addSublayer(plate)
         }
+        let readout = HUDReadout(id: "oem.card.status", label: name, frame: status.lineFrame, env: env)
+        HUDMotion.perform { plate.addSublayer(readout.layer) }
         env.applyScale(to: plate)
-        collectedToggle = toggle
-        cardIcon = type.map { (icon, $0.icon) }
-        cardControls = [toggle, open]
+        cardState = CardState(tick: tick, status: status, readout: readout, regionCount: regionCount, areaCount: areaCount)
+        cardIcon = type.map { (tick.icon, $0.icon) }
+        cardControls = [tick, readout, open]
+        refreshCard(index, animated: false)
     }
 
-    private func setCollected(_ index: Int, _ on: Bool) {
-        guard !isTransitioning, let point = point(index) else { return }
-        if !progress.edit({ $0.setCollected(point.id, on) }) {
-            collectedToggle?.setOn(progress.state.collected.contains(point.id), animated: false)
+    /// The card's tick, state and counts follow its point (a click, the
+    /// tick, Space); the tick takes presses while the progress does.
+    private func refreshCard(_ index: Int, animated: Bool) {
+        guard let cardState, let point = point(index) else { return }
+        let state = progress.state.state(of: point.id), counts = typeCounts(point), status = Self.statusText(state)
+        cardState.tick.setCollected(state == .collected, animated: animated)
+        cardState.tick.isEnabled = progressEditable
+        cardState.readout.value = status
+        let region = counts.region, area = counts.area
+        HUDMotion.perform {
+            cardState.status.text = status
+            cardState.status.color = state == .goal ? HUDColor.accentInk : HUDColor.caption
+            cardState.regionCount.text = L10n.text("Region \(region.collected)/\(region.total)", "主区域 \(region.collected)/\(region.total)")
+            cardState.areaCount.text = L10n.text("Area \(area.collected)/\(area.total)", "子区域 \(area.collected)/\(area.total)")
         }
+    }
+
+    /// A point's state in words (the card's status line).
+    private static func statusText(_ state: OEMPointState) -> String {
+        switch state {
+        case .notCollected: return L10n.text("Not collected", "未收集")
+        case .goal: return L10n.text("Next goal", "下一个目标")
+        case .collected: return L10n.text("Collected", "已收集")
+        }
+    }
+
+    /// The point's type collected / total in the shown region and in the
+    /// point's area (at most a type's points, about 1,500); goals never count.
+    private func typeCounts(_ point: OEMPoint) -> (region: (collected: Int, total: Int), area: (collected: Int, total: Int)) {
+        guard let content = surface.content else { return ((0, 0), (0, 0)) }
+        let collected = progress.state.collected, indices = content.indicesByType[point.type] ?? []
+        var inRegion = 0, inArea = 0, areaTotal = 0
+        for index in indices {
+            let other = content.points[index], done = collected.contains(other.id)
+            if done { inRegion += 1 }
+            if other.subregion == point.subregion { areaTotal += 1; if done { inArea += 1 } }
+        }
+        return ((inRegion, indices.count), (inArea, areaTotal))
+    }
+
+    /// The card's tick (OEM's): collected or not collected, whatever the
+    /// state; a next goal stops being one.
+    private func toggleCollected(_ index: Int) {
+        guard !isTransitioning, phase == .ready, let point = point(index) else { return }
+        let collected = progress.state.collected.contains(point.id)
+        if !progress.edit({ $0.setCollected(point.id, !collected) }) { refreshCard(index, animated: false) }
     }
 
     private func openInOEM(_ index: Int) {
@@ -1360,14 +1439,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
-    /// A points picture landed: the filters' line, and the card of a point the filters now hide closes.
+    /// A points picture landed: the filters' line, and the card of a point
+    /// whose type the filters now hide closes. A point Hide collected hides
+    /// keeps its card, so its tick can bring it back (OEM).
     private func pictureLanded() {
         guard !inputSuspended, !isTransitioning, phase == .ready else { return }
         refreshEmptyLine()
-        if let cardPoint, let point = point(cardPoint) {
-            let state = progress.state
-            if !shownTypes.contains(point.type) || (state.hidesCollected && state.collected.contains(point.id)) { closeCard() }
-        }
+        if let cardPoint, let point = point(cardPoint), !shownTypes.contains(point.type) { closeCard() }
     }
 
     // MARK: Input
@@ -1400,9 +1478,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if surface.drag(to: local(point)) { manualMove() }
     }
 
-    /// A click on a marker opens its card (a group zooms in until it parts,
-    /// or spreads in a ring at the top zoom); a click on the empty map closes
-    /// the card and the ring.
+    /// A click on a single marker moves its point to its next state and opens
+    /// its card (`advance`); a group zooms in until it parts, or spreads in a
+    /// ring at the top zoom; a click on the empty map closes the card and the ring.
     override func handlePointerUp(at point: CGPoint) {
         guard surface.isDragging else { return }
         if let press = surface.endDrag() { click(at: press) }
@@ -1412,16 +1490,41 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func click(at press: CGPoint) {
         guard !isTransitioning, phase == .ready else { return }
         guard let marker = surface.marker(at: press) else { surface.closeSpread(); closeCard(); return }
-        if marker.members.count > 1 {
-            closeCard()
-            manualMove()
-            if let zoom = surface.splitZoom(of: marker) {
-                surface.setCamera(OEMCamera(center: marker.plane, zoom: zoom), animated: true)
-            } else {
-                surface.spread(marker)
+        if marker.members.count > 1 { clickGroup(marker) } else { advance(marker.members[0]) }
+    }
+
+    /// A group changes no state: it zooms in until it parts, else spreads in a ring.
+    private func clickGroup(_ marker: OEMPointsPicture.Marker) {
+        closeCard()
+        manualMove()
+        if let zoom = surface.splitZoom(of: marker) {
+            surface.setCamera(OEMCamera(center: marker.plane, zoom: zoom), animated: true)
+        } else {
+            surface.spread(marker)
+        }
+    }
+
+    /// A point's icon pressed (or Space on its card), as on
+    /// OEM's site: in one edit its type shows again if it was hidden (a
+    /// route's far end, X6; OEM's `CB`) and it moves to its next state (not
+    /// collected, next goal, collected, then not collected again); its card
+    /// opens, or stays open and follows; the map goes to its floor (X9).
+    /// While the progress takes no edits the card still opens and nothing
+    /// else changes.
+    private func advance(_ index: Int) {
+        guard !isTransitioning, phase == .ready, let point = point(index), let release else { return }
+        if progressEditable {
+            let shown = shownTypes
+            progress.edit { state in
+                if !shown.contains(point.type) { state.setShown(shown.union([point.type]), in: release.types) }
+                state.advance(point.id)
             }
-        } else if marker.members.first != cardPoint {
-            openCard(marker.members[0])
+        }
+        if cardPoint != index { openCard(index) }
+        if point.floorID != surface.floorID, let floors = region?.floors, let floor = floors.firstIndex(where: { $0.id == point.floorID }) {
+            setFloor(point.floorID)
+            floorStrip?.select(floor, notify: false)
+            if let floorStrip, floorStrip.segments.indices.contains(floor) { floorArea?.reveal(floorStrip.segments[floor].layer.frame) }
         }
     }
 
@@ -1474,9 +1577,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// Esc closes the card, then the ring, then the panel, then (unhandled)
-    /// the HUD. Arrows pan and + / − zoom (`HUDMapGestures.keyStep`); Q / E
-    /// reach the region tabs; the two keys right of P (`[` / `]` on US)
-    /// jump to the previous or next area, wrapping, while the area strip shows.
+    /// the HUD. Space moves the open card's point to its next state. Arrows
+    /// pan and + / − zoom (`HUDMapGestures.keyStep`); Q / E reach the region
+    /// tabs; the two keys right of P (`[` / `]` on US) jump to the previous
+    /// or next area, wrapping, while the area strip shows.
     override func handleKey(_ event: NSEvent) -> Bool {
         guard phase == .ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         if event.keyCode == 53 {
@@ -1484,6 +1588,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             if surface.closeSpread() { return true }
             if isFilterPanelOpen { closePanel(); return true }
             return false
+        }
+        if event.keyCode == OEMRules.Points.advanceKeyCode {
+            // Space moves the open card's point on, as a click on its icon; a held key never spins it through its states.
+            guard let cardPoint, !isTransitioning, !inputSuspended else { return false }
+            if !event.isARepeat { advance(cardPoint) }
+            return true
         }
         let keys = OEMRules.Subarea.self
         if event.keyCode == keys.previousKeyCode || event.keyCode == keys.nextKeyCode {
@@ -1525,6 +1635,71 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard isActive, let point, onMap(point) else { return nil }
         return surface.hovered != nil ? .pointingHand : .openHand
     }
+
+}
+
+/// The point card's Collected tick, OEM's: the point's icon (at
+/// `tickIconAlpha`, `tickIconInset` inside the box) in four corner brackets,
+/// and a check. Not collected, the brackets and the check are caption grey
+/// and the check stands behind the icon; collected, the brackets take the
+/// accent's ink and the check comes in front at `tickCheckScale` in the
+/// theme's yellow (it stands on the icon, on the map's dark well in the light
+/// Theme), over `HUDDuration.hover`. A press collects or uncollects the point
+/// (the canvas edits the progress; the tick follows).
+final class OEMPointTick: HUDControl {
+    /// The point's icon (filled in place when it lands after the card opened).
+    let icon = HUDLayer.plain("oem.tick.icon")
+    /// OEM's icons are drawn for its dark map: on the light Theme's card they sit on the map's dark well, the check over it.
+    private let well = HUDLayer.plain("oem.tick.well")
+    private let brackets = HUDLayer.shape("oem.tick.brackets")
+    private let check: HUDIconLayer
+    private(set) var isCollected = false
+
+    init(id: String, label: String, icon image: CGImage?, env: HUDDesignEnvironment) {
+        let layout = OEMRules.Layout.self, side = layout.cardIcon, box = CGRect(x: 0, y: 0, width: side, height: side)
+        check = HUDIconLayer(.check, size: side, color: HUDColor.caption)
+        super.init(id: id, label: label, env: env)
+        let path = CGMutablePath()
+        for corner: HUDShape.Corners in [.topLeft, .topRight, .bottomLeft, .bottomRight] {
+            path.addPath(HUDShape.cornerMark(box, length: layout.tickBracket, width: layout.tickLineWidth, corner: corner))
+        }
+        let inner = box.insetBy(dx: layout.tickIconInset, dy: layout.tickIconInset)
+        HUDMotion.perform {
+            layer.bounds = box
+            well.frame = inner
+            well.backgroundColor = HUDColor.isLight ? WorldMapCanvas.well : nil
+            icon.frame = inner
+            icon.contents = image
+            icon.contentsGravity = .resizeAspect
+            icon.opacity = Float(layout.tickIconAlpha)
+            brackets.frame = box
+            brackets.path = path
+            check.position = CGPoint(x: box.midX, y: box.midY)
+            [well, check, icon, brackets].forEach(layer.addSublayer)
+        }
+        setTarget(box)
+        render(animated: false)
+    }
+
+    func setCollected(_ collected: Bool, animated: Bool) {
+        guard collected != isCollected else { return }
+        isCollected = collected
+        render(animated: animated)
+    }
+
+    private func render(animated: Bool) {
+        let duration = animated ? HUDDuration.hover : 0, scale = isCollected ? OEMRules.Layout.tickCheckScale : 1
+        HUDMotion.perform {
+            check.color = isCollected ? HUDColor.yellow : HUDColor.caption
+            // In front of the icon once collected; before, in its place between the well and the icon.
+            check.zPosition = isCollected ? 1 : 0
+        }
+        HUDMotion.animate(brackets, "fillColor", to: isCollected ? HUDColor.accentInk : HUDColor.caption, duration: duration, timing: HUDEasing.ease, env: env)
+        HUDMotion.animate(check, "transform", to: NSValue(caTransform3D: CATransform3DMakeScale(scale, scale, 1)), duration: duration, timing: HUDEasing.ease, env: env)
+    }
+
+    override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
+    override var accessibilityRole: HUDAccessibilityItem.Role? { .toggle(isCollected) }
 }
 
 /// The four counts SKPORT's card gives per level, summed for one OEM region

@@ -138,6 +138,8 @@ enum OEMRules {
         static let coverageTolerance: CGFloat = 0.5
         /// The most markers offered to VoiceOver, the ones nearest the disc's centre first.
         static let accessibilityItems = 64
+        /// Space: the open card's point moves to its next state, as a click on its icon.
+        static let advanceKeyCode: UInt16 = 49
     }
 
     /// OEM's primary accents (its website palette, Atlos `canvasMarkerPaint.ts`
@@ -360,10 +362,11 @@ enum OEMRules {
         static let cardIcon: CGFloat = 36
         /// The card's Collected tick, in the icon's `cardIcon` box: OEM's
         /// corner brackets (`tickBracket` long, `tickLineWidth` wide) around
-        /// the icon at `tickIconAlpha`; collected, the check stands in front
-        /// at `tickCheckScale` of the box.
+        /// the icon at `tickIconAlpha`, `tickIconInset` inside them;
+        /// collected, the check stands in front at `tickCheckScale` of the box.
         static let tickBracket: CGFloat = 8
         static let tickLineWidth: CGFloat = 1.5
+        static let tickIconInset: CGFloat = 4
         static let tickCheckScale: CGFloat = 0.8
         static let tickIconAlpha: CGFloat = 0.8
         /// A type's name too long for the card's title line, even shrunk, wraps onto at most this many lines.

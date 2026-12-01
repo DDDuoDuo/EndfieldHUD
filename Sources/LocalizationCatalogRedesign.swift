@@ -795,6 +795,13 @@ extension LocalizationCatalog {
         R("Satellite", "卫星", "衛星", "衛星", "위성"),
         R("Collected", "已收集", "已收集", "収集済み", "수집 완료"),
         R("Open in OEM", "在 OEM 中打开", "在 OEM 中開啟", "OEMで開く", "OEM에서 열기"),
+        // A point's three states on OEM's map (the card's status line) and the
+        // card's counts of its type in the region and in the area (OEM's
+        // 主区域 and 子区域)
+        R("Not collected", "未收集", "未收集", "未収集", "미수집"),
+        R("Next goal", "下一个目标", "下一個目標", "次の目標", "다음 목표"),
+        R("Region {0}/{1}", "主区域 {0}/{1}", "主區域 {0}/{1}", "地域 {0}/{1}", "지역 {0}/{1}"),
+        R("Area {0}/{1}", "子区域 {0}/{1}", "子區域 {0}/{1}", "エリア {0}/{1}", "구역 {0}/{1}"),
         R("FOLLOW", "跟随", "跟隨", "追従", "따라가기"),
         R("Link an account", "关联账号", "連結帳號", "アカウントを連携", "계정 연결"),
         R("No Endfield role on this account", "此账号没有终末地角色", "此帳號沒有終末地角色", "このアカウントにはエンドフィールドのキャラクターがありません",
