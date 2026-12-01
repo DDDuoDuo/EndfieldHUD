@@ -777,6 +777,16 @@ extension LocalizationCatalog {
           "OEMにはmacOS 11以降が必要です", "OEM을 사용하려면 macOS 11 이상이 필요합니다"),
         R("Map data needs an app update", "地图数据需要新版应用", "地圖資料需要新版應用程式",
           "地図データを読むにはアプリの更新が必要です", "지도 데이터를 읽으려면 앱 업데이트가 필요합니다"),
+        // OEM's 3D Map: the lines shown while it cannot draw an area
+        R("Preparing 3D map", "正在准备 3D 地图", "正在準備 3D 地圖", "3Dマップを準備中", "3D 지도 준비 중"),
+        R("Connect to the internet to download the 3D map", "连接网络以下载 3D 地图", "連線網路以下載 3D 地圖",
+          "3Dマップをダウンロードするにはインターネットに接続してください", "3D 지도를 다운로드하려면 인터넷에 연결하세요"),
+        R("3D map data could not be loaded", "无法载入 3D 地图数据", "無法載入 3D 地圖資料", "3Dマップのデータを読み込めませんでした",
+          "3D 지도 데이터를 불러올 수 없음"),
+        R("No 3D map for this area", "此区域没有 3D 地图", "此區域沒有 3D 地圖", "このエリアには3Dマップがありません",
+          "이 지역에는 3D 지도가 없습니다"),
+        R("3D map is not available on this Mac", "此 Mac 无法使用 3D 地图", "此 Mac 無法使用 3D 地圖",
+          "このMacでは3Dマップを利用できません", "이 Mac에서는 3D 지도를 사용할 수 없습니다"),
         // OEM's map: the filter panel (its categories and types are OEM's own
         // words), the floor and area strips, the satellite switch, the point
         // card, Follow, the region progress chips, the live location consent

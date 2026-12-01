@@ -4,10 +4,11 @@ import QuartzCore
 /// The OEM module: Open Endfield Map in the centre disc (MOD-17, PLAN.md
 /// sections 1 and 2, D3 to D18). The map (`OEMSurface`) fills the disc like
 /// Map's, dark in both themes (D17), and takes input only inside Map's input
-/// circle; over it stand the region tabs (Q / E), the floor strip on the
-/// right, the area strip on the left (`[` / `]`), the Filter button and its
-/// panel at the lower left, Follow (or the
-/// account line) and the region progress chips at the lower
+/// circle; the 3D Map (`OEMSurface3D`) stands over it in the same disc while
+/// the page shows it, its line in the empty line's place. Over them stand
+/// the region tabs (Q / E), the floor strip on the right, the area strip on
+/// the left (`[` / `]`), the Filter button and its panel at the lower left,
+/// Follow (or the account line) and the region progress chips at the lower
 /// right, the satellite switch in the header, the point card, and the credit
 /// line along the lower rim. One state line stands in place of the map while
 /// there is none to show (loading, nothing kept offline, an Intel Mac on
@@ -50,6 +51,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// (`setOEMVisible`) and its Recording mode.
     let account: HypergryphAccountController
     let surface: OEMSurface
+    /// The 3D Map, over the 2D map in the same disc; the page shows one of them.
+    let surface3D: OEMSurface3D
     private(set) var phase: Phase
     private(set) var release: OEMRelease?
     /// The region shown: the last chosen one, else the manifest's default.
@@ -170,18 +173,21 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private(set) var agreeing = false
 
     /// - decodesWebP: whether this Mac reads OEM's images (`OEMLoader.decodesWebP`); tests pass false for D3.
+    /// - layerHooks: the 3D Map's loads and frames (tests); the app's read `loader.layers`.
     init(context: HUDDesignContext, loader: OEMLoader, progress: OEMProgressController, account: HypergryphAccountController,
-         decodesWebP: Bool = OEMLoader.decodesWebP) {
+         decodesWebP: Bool = OEMLoader.decodesWebP, layerHooks: OEMSurface3D.Hooks? = nil) {
         self.loader = loader
         self.progress = progress
         self.account = account
         surface = OEMSurface(env: context.env, loader: loader)
+        surface3D = OEMSurface3D(hooks: layerHooks ?? .live(loader.layers), contentsScale: context.env.renderScale)
         phase = decodesWebP ? .loading : .unsupported
         super.init(module: .oem, context: context)
         gesture.onBegin = { [weak self] in self?.context.onLockParallax?() }
         gesture.onEnd = { [weak self] commit in self?.gestureEnded(commit: commit) }
         surface.onPicture = { [weak self] in self?.pictureLanded() }
         surface.onIconsLanded = { [weak self] in self?.iconsLanded() }
+        surface3D.onStatusChange = { [weak self] in self?.layerStatusChanged() }
         progress.onChange = { [weak self] in self?.progressChanged() }
         positionObserver = account.observePosition { [weak self] in self?.positionChanged() }
         accountObserver = account.observe { [weak self] in self?.accountChanged() }
@@ -191,6 +197,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             disc.mask = discFade
             surface.layer.frame = disc.bounds
             disc.addSublayer(surface.layer)
+            disc.addSublayer(surface3D.layer)
             for host in hosts { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
         }
         if progress.isLoaded { applyFilter() }
@@ -214,9 +221,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The player's pulse ring while it shows (Map's gate).
     var pulseAnimationCount: Int { surface.pulseAnimationCount }
 
-    /// Starts the release while the shell deploys; the rim fade is made ready.
+    /// Starts the release while the shell deploys; the rim fade is made
+    /// ready, and the 3D Map's programs compile (once a run).
     func prepareForPresentation() {
         if discFade.contents == nil { HUDMotion.perform { discFade.contents = HUDCentreBackdrop.mask } }
+        surface3D.prepare()
         requestRelease()
     }
 
@@ -231,6 +240,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             guard let self, !self.isActive else { return }
             self.imagesRelease = nil
             self.surface.releaseImages()
+            self.surface3D.releaseFrames()
         }
         imagesRelease = work
         DispatchQueue.main.asyncAfter(deadline: .now() + HUDModuleContent.transitionDuration, execute: work)
@@ -262,6 +272,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         prepareForPresentation()
         showRegionIfNeeded()
         surface.activate()
+        if surface3D.isShown { surface3D.activate() }
         // Place names that landed while the page was away, then the UI language's.
         applyPlaces()
         refreshPlaces()
@@ -282,6 +293,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         gesture.release(commit: false)
         if let regionID, surface.region?.id == regionID { cameras[regionID] = surface.camera }
         surface.deactivate()
+        surface3D.deactivate()
         cameraUnsettled = false
         progress.flush()
     }
@@ -297,6 +309,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let ended = [gesture.release(commit: false), surface.cancelDrag()]
         if ended.contains(true) { cameraUnsettled = true }
         if surface.isActive { surface.deactivate() }
+        surface3D.deactivate()
         super.suspendInput()
     }
 
@@ -305,6 +318,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard inputSuspended, isActive, !isTransitioning else { return }
         inputSuspended = false
         surface.activate()
+        if surface3D.isShown { surface3D.activate() }
         if cameraUnsettled { cameraUnsettled = false; surface.endGesture() }
         if positionPending { positionPending = false; applyPosition(animated: false) }
     }
@@ -314,12 +328,16 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     override func navigate(dx: CGFloat, dy: CGFloat = 0) {
         super.navigate(dx: dx, dy: dy)
         inputSuspended = false
-        if isActive { surface.activate() }
+        if isActive {
+            surface.activate()
+            if surface3D.isShown { surface3D.activate() }
+        }
     }
 
     /// The map sets its own scales.
     override func renderScaleChanged() {
         surface.setContentsScale(env.renderScale)
+        surface3D.setContentsScale(env.renderScale)
         super.renderScaleChanged()
     }
 
@@ -788,11 +806,20 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The line at the disc's centre while the filters hide every point of
     /// a region that has some, or while the region's points could not load
     /// (nothing kept offline). The open filter panel shows both in its grid.
+    /// The 3D Map's status changed: its line follows, unless the page may be
+    /// leaving (the next showing builds it).
+    private func layerStatusChanged() {
+        guard renderedLanguage != nil, !inputSuspended, !isTransitioning, isActive else { return }
+        refreshEmptyLine()
+    }
+
     private func refreshEmptyLine() {
         HUDMotion.perform { emptyHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         guard !isFilterPanelOpen else { return }
         let message: String
-        if surface.content == nil, let regionID, let failure = regionFailures[regionID] {
+        if surface3D.isShown, let line = surface3D.status.line {
+            message = line
+        } else if surface.content == nil, let regionID, let failure = regionFailures[regionID] {
             message = failure == .updateNeeded ? L10n.text("Map data needs an app update", "地图数据需要新版应用")
                 : L10n.text("Connect to the internet to download the map", "连接网络以下载地图")
         } else {
