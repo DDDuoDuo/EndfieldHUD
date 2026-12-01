@@ -445,8 +445,10 @@ final class OEMSurface {
     /// New filters, ticks, goals or stacking. Goals and stacking change only
     /// the looks and the markers (no regroup; the groups of each level are
     /// kept for when stacking comes back). Route ends only add points, so an
-    /// open ring stays (a card opened from it). The card's point shows its
-    /// new state at once, and a route whose point was uncollected draws in again.
+    /// open ring stays (a card opened from it). An open ring keeps the members
+    /// the new filters still show (a member collected under Hide collected
+    /// leaves it) and closes below two. The card's point shows its new state
+    /// at once, and a route whose point was uncollected draws in again.
     func setFilter(_ next: Filter) {
         guard next != filter else { return }
         let refilters = next.types != filter.types || next.hidesCollected != filter.hidesCollected
@@ -456,7 +458,10 @@ final class OEMSurface {
         filter = next
         contentRevision += 1
         if refilters || next.extras != previous.extras { filterRevision += 1 }
-        if refilters { spread = nil }
+        if refilters, let open = spread {
+            let left = open.members.filter { index in point(index).map { next.shows($0, index: index) } ?? false }
+            spread = left.count > 1 ? Spread(members: left, anchor: open.anchor) : nil
+        }
         painter.invalidate()
         if typesChanged { pushWanted() }
         // The card's point (and one the picture still leaves to its mark) shows its new state before the picture repaints.
@@ -471,11 +476,13 @@ final class OEMSurface {
         return content.points[index]
     }
 
-    /// Another floor: its images over the dimmed main floor, points on other floors grey.
-    func setFloor(_ id: String) {
+    /// Another floor: its images over the dimmed main floor, points on other
+    /// floors grey. An open ring closes, unless the floor follows a click on
+    /// one of its members (`keepsRing`, X9: the ring may hold several floors).
+    func setFloor(_ id: String, keepsRing: Bool = false) {
         guard let region, region.floor(id) != nil, id != floorID else { return }
         floorID = id
-        spread = nil
+        if !keepsRing { spread = nil }
         contentRevision += 1
         applyFloorLayers()
         painter.invalidate()
@@ -1165,7 +1172,10 @@ final class OEMSurface {
     /// The marker's index in the shown picture, through its hit grid. Where
     /// hit squares overlap, the one whose centre is nearest the point wins
     /// (a bare icon's wide, mostly empty square never takes a press aimed at
-    /// a framed neighbour's frame); at equal distances, the one drawn on top.
+    /// a framed neighbour's frame); at equal distances a group wins over a
+    /// single (a next goal, a route end or the card's point standing on the
+    /// spot of the stack it left: the press spreads the stack, and the single,
+    /// alone there once the ring opens, takes the next), else the one drawn on top.
     func markerIndex(at point: CGPoint) -> Int? {
         guard let shown, point.x.isFinite, point.y.isFinite else { return nil }
         let k = scale, plane = OEMProjection.plane(point, camera: camera, scale: k)
@@ -1180,7 +1190,11 @@ final class OEMSurface {
                     let offset = CGPoint(x: (plane.x - marker.plane.x) * k, y: (plane.y - marker.plane.y) * k)
                     guard box.contains(offset) else { continue }
                     let distance = hypot(offset.x - box.midX, offset.y - box.midY)
-                    if let current = best, distance > current.distance || (distance == current.distance && index < current.index) { continue }
+                    if let current = best, distance >= current.distance {
+                        guard distance == current.distance else { continue }
+                        let group = marker.members.count > 1, currentGroup = shown.markers[current.index].members.count > 1
+                        if group == currentGroup ? index < current.index : currentGroup { continue }
+                    }
                     best = (index, distance)
                 }
             }

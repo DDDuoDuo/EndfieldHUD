@@ -855,9 +855,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Another floor: its images over the dimmed main floor; points on other
     /// floors turn grey. The satellite view shows on the main floor only: the
     /// switch shows Map elsewhere.
-    private func setFloor(_ id: String) {
+    private func setFloor(_ id: String, keepsRing: Bool = false) {
         guard !isTransitioning, phase == .ready else { return }
-        surface.setFloor(id)
+        surface.setFloor(id, keepsRing: keepsRing)
         satelliteSwitch?.select(surface.showsSatellite ? 1 : 0, notify: false)
     }
 
@@ -1518,9 +1518,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// OEM's site: in one edit its type shows again if it was hidden (a
     /// route's far end, X6; OEM's `CB`) and it moves to its next state (not
     /// collected, next goal, collected, then not collected again); its card
-    /// opens, or stays open and follows; the map goes to its floor (X9).
-    /// While the progress takes no edits the card still opens and nothing
-    /// else changes.
+    /// opens, or stays open and follows; the map goes to its floor (X9), an
+    /// open ring it stands in staying open. While the progress takes no edits
+    /// the card still opens and nothing else changes.
     private func advance(_ index: Int) {
         guard !isTransitioning, phase == .ready, let point = point(index), let release else { return }
         if progressEditable {
@@ -1532,7 +1532,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         if cardPoint != index { openCard(index) }
         if point.floorID != surface.floorID, let floors = region?.floors, let floor = floors.firstIndex(where: { $0.id == point.floorID }) {
-            setFloor(point.floorID)
+            setFloor(point.floorID, keepsRing: surface.spread?.members.contains(index) == true)
             floorStrip?.select(floor, notify: false)
             if let floorStrip, floorStrip.segments.indices.contains(floor) { floorArea?.reveal(floorStrip.segments[floor].layer.frame) }
         }
