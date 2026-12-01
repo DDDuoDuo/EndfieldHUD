@@ -1370,9 +1370,11 @@ struct OEMRouteIndex {
     /// Each trajectory's trail by record index; a trail of zero length has
     /// none (it draws nothing, as on OEM).
     let trails: [Int: Trail]
+    /// The unlock bubble's picture (`OEMBehaviorIndex.unlockIcon`), drawn at a Locked Crate's helpers.
+    let unlockIcon: String?
 
     /// `pixelScale` is the region's plane units per map unit (`OEMRegion.pixelScale`).
-    init(records: [OEMBehaviorRecord] = [], pixelScale: Double = 1) {
+    init(records: [OEMBehaviorRecord] = [], pixelScale: Double = 1, unlockIcon: String? = nil) {
         var byAnchor: [String: [Int]] = [:], byTarget: [String: [Int]] = [:], trails: [Int: Trail] = [:]
         for (index, record) in records.enumerated() {
             byAnchor[record.anchor, default: []].append(index)
@@ -1389,6 +1391,7 @@ struct OEMRouteIndex {
         self.byAnchor = byAnchor
         relationsByTarget = byTarget
         self.trails = trails
+        self.unlockIcon = unlockIcon
     }
 
     /// Whether `id` has anything to show (a constant-time check, for hover).

@@ -318,7 +318,8 @@ final class OEMLoader {
                 let records = routeFiles.indices.flatMap { routeParts[$0] ?? [] }
                 let content = OEMRegionContent(regionID: region.id, points: region.points.indices.flatMap { parts[$0] ?? [] }, labels: labels,
                                                types: release.types, names: release.names, outlines: outlines,
-                                               routes: OEMRouteIndex(records: records, pixelScale: region.pixelScale))
+                                               routes: OEMRouteIndex(records: records, pixelScale: region.pixelScale,
+                                                                     unlockIcon: release.manifest.behaviors?.unlockIcon))
                 HUDMainRunLoop.perform { [self] in
                     guard generation == self.generation else { return }
                     regionWaiters.removeValue(forKey: key)?.forEach { $0(.success(content)) }

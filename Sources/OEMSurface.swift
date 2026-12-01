@@ -97,11 +97,11 @@ enum OEMProjection {
 /// Layers (surface px, the backdrop disc's square): the dark floor (the
 /// layer's background), `world` (the base floor's tiles or the satellite
 /// view, a dimming veil and another floor's tiles over it, the area borders,
-/// an area's flash, then the points picture), the header veil, then
-/// `overlay` (the place names, the hovered and the selected marker, the
+/// an area's flash, the routes, then the points picture), the header veil,
+/// then `overlay` (the place names, the hovered and the selected marker, the
 /// player). `world` and `overlay` carry the camera's one affine transform;
-/// names, markers, line widths and dashes keep their size through
-/// counter-scales set only when the zoom changes.
+/// names, markers, line widths, dashes, dots and bubbles keep their size
+/// through counter-scales set only when the zoom changes.
 ///
 /// Performance: a camera event moves two layers (and, on a zoom, the shown
 /// marks' scales); tiles are worked out at most every
@@ -117,8 +117,9 @@ final class OEMSurface {
     /// The OEM map's own paint queue: the points picture never waits on Map's.
     static let paintQueue = DispatchQueue(label: "EndfieldHUD.OEM-paint", qos: .userInitiated)
 
-    /// What the filter panel and the progress ask the map to show: the types
-    /// drawn, the Collected ticks and next goals, and stacking.
+    /// What the filter panel, the progress and the open card ask the map to
+    /// show: the types drawn, the Collected ticks and next goals, stacking,
+    /// and the route ends drawn although filtered out.
     struct Filter: Equatable {
         var types: Set<String> = []
         var collected: Set<String> = []
@@ -127,10 +128,14 @@ final class OEMSurface {
         var goals: Set<String> = []
         /// Stacking (OEM's 点位聚合): off draws every point on its own.
         var stacks = OEMRules.Display.stacks
+        /// Points drawn although their type is hidden, or they are collected
+        /// and hidden (indices into the region's points): the open card's
+        /// route ends (X6). Each stands on its own.
+        var extras: Set<Int> = []
 
         /// Whether the filters draw the point at `index`.
         func shows(_ point: OEMPoint, index: Int) -> Bool {
-            types.contains(point.type) && !(hidesCollected && collected.contains(point.id))
+            extras.contains(index) || (types.contains(point.type) && !(hidesCollected && collected.contains(point.id)))
         }
     }
 
@@ -155,8 +160,9 @@ final class OEMSurface {
     private let baseTiles = HUDLayer.plain("oem.tiles.base")
     private let dim = HUDLayer.plain("oem.tiles.dim")
     private let floorTiles = HUDLayer.plain("oem.tiles.floor")
-    /// The area borders, on the plane under the points picture.
+    /// The area borders and the routes, on the plane under the points picture.
     private let borderHost = HUDLayer.plain("oem.borders")
+    private let routeHost = HUDLayer.plain("oem.routes")
     private let scrim = HUDLayer.plain("oem.scrim")
     private let overlay = HUDLayer.plain("oem.overlay")
     private let picture = HUDLayer.plain("oem.points")
@@ -270,7 +276,7 @@ final class OEMSurface {
     private var flashWork: DispatchWorkItem?
     private var playerPlane: CGPoint?
 
-    // MARK: State: map switches
+    // MARK: State: map switches and routes
 
     /// OEM's 地区边界显示 and 地区名称显示 (`setBorders`, `setShowsNames`).
     private(set) var showsBorders = OEMRules.Display.showsBorders
@@ -279,6 +285,12 @@ final class OEMSurface {
     /// the work that removes them once faded out.
     private var borders: (group: CALayer, fill: CAShapeLayer, line: CAShapeLayer)?
     private var bordersWork: DispatchWorkItem?
+    /// The routes shown, by point ID: the card's point's and the hovered one's (X5).
+    private var routeDrawings: [String: OEMRouteDrawing] = [:]
+    /// The point under the pointer whose routes show (nil: none, or no routes).
+    private var hoverRoutePoint: String?
+    /// Routes are built on the next run-loop turn, never inside the click or hover that asks for them.
+    private var routeWork: DispatchWorkItem?
 
     init(env: HUDDesignEnvironment, loader: OEMLoader, ambient: @escaping () -> Bool = { HUDRuntimeAppearance.ambientEnabled }) {
         self.env = env; self.loader = loader; self.ambient = ambient
@@ -289,13 +301,13 @@ final class OEMSurface {
             // The dark floor under the images, in both themes (D17); missing tiles stay transparent over it.
             layer.backgroundColor = WorldMapCanvas.well
             for item in [world, overlay] { item.anchorPoint = .zero; item.position = .zero; item.bounds = .zero }
-            for item in [baseTiles, dim, floorTiles, borderHost, labelLayer] { item.anchorPoint = .zero; item.bounds = .zero }
+            for item in [baseTiles, dim, floorTiles, borderHost, routeHost, labelLayer] { item.anchorPoint = .zero; item.bounds = .zero }
             dim.backgroundColor = HUDColor.black(1)
             dim.opacity = Float(1 - OEMRules.Marker.dimmedFloorBrightness)
             dim.isHidden = true
             picture.anchorPoint = .zero; picture.contentsGravity = .resize
             picture.minificationFilter = .linear; picture.magnificationFilter = .linear
-            [baseTiles, dim, floorTiles, borderHost, picture].forEach(world.addSublayer)
+            [baseTiles, dim, floorTiles, borderHost, routeHost, picture].forEach(world.addSublayer)
             scrim.contentsGravity = .resize; scrim.isHidden = true
             [labelLayer, leftMark.mark, hoverMark.mark, selectedMark.mark].forEach(overlay.addSublayer)
             // The veil darkens the images and the points under the header;
@@ -310,7 +322,7 @@ final class OEMSurface {
 
     deinit {
         painter.deactivate()
-        installWork?.cancel(); tileRefresh?.cancel(); labelsWork?.cancel(); bordersWork?.cancel()
+        installWork?.cancel(); tileRefresh?.cancel(); labelsWork?.cancel(); bordersWork?.cancel(); routeWork?.cancel()
     }
 
     // MARK: Data
@@ -327,6 +339,8 @@ final class OEMSurface {
         hovered = nil; selected = nil; shown = nil; spread = nil
         removeFlash()
         removeBorders()
+        hoverRoutePoint = nil
+        removeRoutes()
         HUDMotion.perform {
             removeTiles()
             [world, overlay].forEach { HUDMotion.removeAnimations(in: $0) }
@@ -352,6 +366,9 @@ final class OEMSurface {
         buildLabels(next.labels, region: region)
         scheduleLabels()
         buildBorders(fading: false)
+        // Routes of the old content's points go; the card's and the hovered point's come back from the new.
+        removeRoutes()
+        syncRoutes()
         // The icon batch first: the picture waits for it.
         loadIcons()
         painter.invalidate()
@@ -361,10 +378,11 @@ final class OEMSurface {
     /// (the panel and the card draw the same copy smaller).
     private var iconPixels: Int { Int((OEMRules.Marker.bareSize.width * contentsScale).rounded(.up)) }
 
-    /// Every icon and sub icon of the region's types in one batch, from
-    /// memory, the built-in copy or the disk; it lands once, merged in one
-    /// step with one paint (the points picture waits for it). What is found
-    /// nowhere waits for the network (`pushWanted`), the shown types first.
+    /// Every icon and sub icon of the region's types, and the routes' unlock
+    /// bubble, in one batch, from memory, the built-in copy or the disk; it
+    /// lands once, merged in one step with one paint (the points picture
+    /// waits for it). What is found nowhere waits for the network
+    /// (`pushWanted`), the shown types first.
     private func loadIcons() {
         guard isActive, !imagesReleased, let region, let content else { return }
         let token = localToken, regionID = region.id, pixels = iconPixels
@@ -381,6 +399,11 @@ final class OEMSurface {
             ask(type.icon, type.iconURL)
             if let path = type.subIcon, let url = type.subIconURL { ask(path, url) }
         }
+        // The bubble's address was checked with the manifest (`OEMBehaviorIndex.unlockIcon`).
+        if let path = content.routes.unlockIcon, icons[path] == nil, let request = OEMImageRequest.icon(path, maximumPixelSize: pixels),
+           paths[request.key] == nil {
+            paths[request.key] = path; owners[request.key] = ""; requests.append(request)
+        }
         awaitingIcons = !requests.isEmpty
         guard !requests.isEmpty else { return }
         loader.loadLocal(requests) { [weak self] found, misses in
@@ -391,7 +414,7 @@ final class OEMSurface {
             if !found.isEmpty { self.contentRevision += 1 }
             // The picture that waited for the batch is painted now, with its icons.
             self.painter.requestPaint()
-            if !found.isEmpty { self.onIconsLanded?() }
+            if !found.isEmpty { self.onIconsLanded?(); self.applyBubbles() }
             self.pushWanted()
         }
     }
@@ -421,20 +444,25 @@ final class OEMSurface {
 
     /// New filters, ticks, goals or stacking. Goals and stacking change only
     /// the looks and the markers (no regroup; the groups of each level are
-    /// kept for when stacking comes back). The card's point shows its new
-    /// state at once.
+    /// kept for when stacking comes back). Route ends only add points, so an
+    /// open ring stays (a card opened from it). The card's point shows its
+    /// new state at once, and a route whose point was uncollected draws in again.
     func setFilter(_ next: Filter) {
         guard next != filter else { return }
         let refilters = next.types != filter.types || next.hidesCollected != filter.hidesCollected
             || (next.hidesCollected && next.collected != filter.collected)
         let typesChanged = next.types != filter.types
+        let previous = filter
         filter = next
         contentRevision += 1
-        if refilters { filterRevision += 1; spread = nil }
+        if refilters || next.extras != previous.extras { filterRevision += 1 }
+        if refilters { spread = nil }
         painter.invalidate()
         if typesChanged { pushWanted() }
         // The card's point (and one the picture still leaves to its mark) shows its new state before the picture repaints.
         if selected != nil || shown?.omitted != nil { showSelected() }
+        let uncollected = previous.collected.subtracting(next.collected)
+        if !uncollected.isEmpty { for (id, drawing) in routeDrawings where uncollected.contains(id) { drawIn(drawing) } }
     }
 
     /// The region's point at `index`, when it has one.
@@ -468,17 +496,18 @@ final class OEMSurface {
         HUDMotion.perform { dim.isHidden = !other; floorTiles.isHidden = !other }
     }
 
-    /// The theme colour the goal, collected and count accents and the area
-    /// borders use (D6).
+    /// The theme colour the goal, collected and count accents, the area
+    /// borders and the butterfly routes use (D6).
     private var accent = HUDColor.yellow
 
-    /// A new theme colour paints the points picture again and recolours the borders.
+    /// A new theme colour paints the points picture again and recolours the borders and routes.
     func setAccent(_ value: CGColor) {
         guard value != accent else { return }
         accent = value
         contentRevision += 1
         painter.invalidate()
         if let borders { HUDMotion.perform { colourBorders(borders) } }
+        routeDrawings.values.forEach { $0.recolour(routeColour) }
     }
 
     /// The header veil (`WorldMapSurface.headerScrim`) over the images and the points picture, under every name (D47).
@@ -498,16 +527,20 @@ final class OEMSurface {
         refreshTiles()
         painter.activate()
         settleLabels()
+        // Routes a leave cut short are built; shown ones get their band back.
+        syncRoutes()
         updatePulse()
     }
 
     /// Stops painting, tile work and moves: nothing installs into the page
     /// while it leaves; an animated move lands where it was going. Borders
-    /// fading out go at once.
+    /// fading out go at once; routes stay, drawn whole, with no band.
     func deactivate() {
         isActive = false
         removeFlash()
         if bordersWork != nil { removeBorders() }
+        routeWork?.cancel(); routeWork = nil
+        routeDrawings.values.forEach { $0.stopAnimations() }
         painter.deactivate()
         installWork?.cancel(); installWork = nil; installQueue = []
         tileRefresh?.cancel(); tileRefresh = nil
@@ -527,6 +560,8 @@ final class OEMSurface {
         imagesReleased = true
         removeFlash()
         if bordersWork != nil { removeBorders() }
+        routeWork?.cancel(); routeWork = nil
+        routeDrawings.values.forEach { $0.stopAnimations() }
         localToken += 1; standInsAsked = []; awaitingIcons = false
         paintCache.release(on: Self.paintQueue)
         installQueue = []; installWork?.cancel(); installWork = nil
@@ -536,6 +571,7 @@ final class OEMSurface {
             [hoverMark, selectedMark, leftMark].forEach { $0.hide() }
         }
         icons = [:]; iconRequests = [:]; iconMisses = []
+        applyBubbles()
         shown = nil
     }
 
@@ -631,9 +667,10 @@ final class OEMSurface {
         }
         if appliedScale != k {
             appliedScale = k
-            // The flash's and the borders' lines keep their screen size (they lie in plane units).
+            // The flash's, the borders' and the routes' lines keep their screen size (they lie in plane units).
             applyFlashScale(k)
             applyBorderScale(k)
+            routeDrawings.values.forEach { $0.applyScale(k) }
             let counter = Self.counterScale(k)
             for index in shownLabels { labels[index].mark?.transform = counter }
             [hoverMark.mark, selectedMark.mark, leftMark.mark].forEach { $0.transform = counter }
@@ -709,6 +746,8 @@ final class OEMSurface {
         painter.finishGesture(exact: true)
         refreshTiles()
         settleLabels()
+        // A band's length follows its trail's length on screen, measured at rest.
+        updateBands()
         onCameraSettled?()
     }
 
@@ -716,8 +755,8 @@ final class OEMSurface {
 
     /// An area's outline flashes in the theme's yellow after a jump (OEM's
     /// fade in, hold and fade out); under Reduce Motion it shows for the hold
-    /// with no fades. It lies on the map over the borders, under the points;
-    /// a region change or the page's leave removes it at once.
+    /// with no fades. It lies on the map over the borders, under the routes
+    /// and the points; a region change or the page's leave removes it at once.
     func flashOutline(_ rings: [[CGPoint]]) {
         guard isActive, region != nil else { return }
         removeFlash()
@@ -738,7 +777,7 @@ final class OEMSurface {
             line.lineJoin = .round
             line.shadowColor = accent; line.shadowOpacity = 1; line.shadowOffset = .zero
             [fill, line].forEach(group.addSublayer)
-            world.insertSublayer(group, below: picture)
+            world.insertSublayer(group, below: routeHost)
         }
         flash = (group, line)
         applyFlashScale(scale)
@@ -874,7 +913,7 @@ final class OEMSurface {
     }
 
     /// A dash pattern in screen points as plane units at the scale `k` (nil for a solid line).
-    private static func dash(_ pattern: [CGFloat], scale k: CGFloat) -> [NSNumber]? {
+    fileprivate static func dash(_ pattern: [CGFloat], scale k: CGFloat) -> [NSNumber]? {
         pattern.isEmpty ? nil : pattern.map { NSNumber(value: Double($0 / k)) }
     }
 
@@ -931,17 +970,122 @@ final class OEMSurface {
         return marker
     }
 
-    /// The player's pulse ring under Map's gate: active, no Reduce Motion, ambient motion on.
+    /// The player's pulse ring and the Aurylene bands under Map's gate: active, no Reduce Motion, ambient motion on.
     private func updatePulse() {
+        updateBands()
         guard let player else { return }
-        let pulsing = isActive && playerPlane != nil && !player.isHidden && !env.reducesMotion && ambient()
+        let pulsing = idleMotion && playerPlane != nil && !player.isHidden
         HUDMotion.perform { WorldMapPinMarker.setPulse(player, pulsing: pulsing, selected: false) }
     }
 
+    /// Map's gate for idle loops.
+    private var idleMotion: Bool { isActive && !env.reducesMotion && ambient() }
+
     func refreshMotionPreference() { updatePulse() }
 
-    /// Idle loops running (the player's pulse).
-    var pulseAnimationCount: Int { WorldMapPinMarker.pulseCount(in: layer) }
+    /// Idle loops running (the player's pulse, each Aurylene band).
+    var pulseAnimationCount: Int { WorldMapPinMarker.pulseCount(in: layer) + routeDrawings.values.reduce(0) { $0 + $1.runningBands } }
+
+    // MARK: Routes
+
+    /// The point at `index` when it has routes to show (a constant-time check).
+    private func routePoint(_ index: Int) -> String? {
+        guard let point = point(index), content?.routes.hasRoutes(point.id) == true else { return nil }
+        return point.id
+    }
+
+    /// X5: the routes of the single under the pointer; they go when it leaves,
+    /// unless its card is open. Only the wanted point is noted here (hover
+    /// stays within its budget); the layers are built on the next turn.
+    private func hoverRoutes(_ index: Int?) {
+        let marker = index.flatMap { shown?.markers.indices.contains($0) == true ? shown?.markers[$0] : nil }
+        let id = marker.flatMap { $0.members.count == 1 ? routePoint($0.members[0]) : nil }
+        guard id != hoverRoutePoint else { return }
+        hoverRoutePoint = id
+        syncRoutes()
+    }
+
+    /// The points whose routes show: the open card's and the hovered one's.
+    private var wantedRoutes: [String] {
+        var wanted = selected.flatMap(routePoint).map { [$0] } ?? []
+        if let hoverRoutePoint, !wanted.contains(hoverRoutePoint) { wanted.append(hoverRoutePoint) }
+        return wanted
+    }
+
+    /// Routes no longer wanted go at once; wanted ones not drawn yet are
+    /// built on the next run-loop turn (a cancellable item, checked again
+    /// when it runs), never inside the click or hover that asked. A point's
+    /// routes drawn while hovered are kept when its card opens, and the
+    /// other way round.
+    private func syncRoutes() {
+        let wanted = wantedRoutes
+        for (id, drawing) in routeDrawings where !wanted.contains(id) {
+            drawing.remove()
+            routeDrawings[id] = nil
+        }
+        routeWork?.cancel(); routeWork = nil
+        guard isActive, wanted.contains(where: { routeDrawings[$0] == nil }) else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.routeWork = nil
+            self?.buildRoutes()
+        }
+        routeWork = work
+        DispatchQueue.main.async(execute: work)
+    }
+
+    /// Builds the wanted routes not drawn yet (OEM's scene rule, `OEMRouteScene`).
+    /// They draw in unless their point is collected (OEM) or Reduce Motion
+    /// is on (X7); Aurylene bands run once their trail is drawn.
+    private func buildRoutes() {
+        guard isActive, let region, let content else { return }
+        for id in wantedRoutes where routeDrawings[id] == nil {
+            let scene = OEMRouteScene.make(for: id, in: content.routes)
+            guard !scene.isEmpty else { continue }
+            let drawing = OEMRouteDrawing(scene: scene, pixelScale: region.pixelScale, colour: routeColour)
+            HUDMotion.perform { routeHost.addSublayer(drawing.group) }
+            routeDrawings[id] = drawing
+            drawing.applyScale(scale)
+            drawing.setBubbles(content.routes.unlockIcon.flatMap { icons[$0] })
+            if !filter.collected.contains(id) { drawIn(drawing) }
+            drawing.setBands(running: idleMotion, scale: scale)
+        }
+    }
+
+    /// The lines draw in again from their start (a new route, or its point uncollected).
+    private func drawIn(_ drawing: OEMRouteDrawing) {
+        guard isActive, !env.reducesMotion else { return }
+        drawing.drawIn()
+        drawing.setBands(running: idleMotion, scale: scale)
+    }
+
+    private func removeRoutes() {
+        routeWork?.cancel(); routeWork = nil
+        routeDrawings.values.forEach { $0.remove() }
+        routeDrawings = [:]
+    }
+
+    /// The bands under the idle-motion gate, each `Band.share` of its trail on screen at the scale now.
+    private func updateBands() {
+        let running = idleMotion, k = scale
+        routeDrawings.values.forEach { $0.setBands(running: running, scale: k) }
+    }
+
+    /// The unlock bubbles show their picture once it is in memory (a dot stands in until then).
+    private func applyBubbles() {
+        let image = content?.routes.unlockIcon.flatMap { icons[$0] }
+        routeDrawings.values.forEach { $0.setBubbles(image) }
+    }
+
+    /// A route role's colour: OEM's own, the butterflies' the theme's yellow (D6).
+    private func routeColour(_ role: OEMRouteLayout.Role) -> CGColor {
+        let rules = OEMRules.Behavior.self
+        switch role {
+        case .aurylene: return HUDColor.rgb(rules.aurylene)
+        case .butterfly: return accent
+        case .relation: return HUDColor.rgb(rules.relation)
+        case .unlock: return HUDColor.rgb(rules.unlock)
+        }
+    }
 
     // MARK: Points
 
@@ -1046,9 +1190,11 @@ final class OEMSurface {
 
     /// Hover shows the marker under the pointer as a separate small layer in
     /// its own look, lifted, with OEM's faint ring (`OEMPointsPainter.hoverRing`);
-    /// nothing while a press or a move runs.
+    /// nothing while a press or a move runs. A single's routes show while the
+    /// pointer rests on it (X5), built on the next run-loop turn.
     func hover(at point: CGPoint?) {
         let index = point.flatMap { drag == nil && !moving ? markerIndex(at: $0) : nil }
+        hoverRoutes(index)
         guard index != hovered else { return }
         hovered = index
         guard let index, let marker = shown?.markers[index], marker.members != selected.map({ [$0] }) else {
@@ -1059,11 +1205,11 @@ final class OEMSurface {
     }
 
     /// The selected point (its card is open), shown as the selected marker in
-    /// its own state's look; nil clears it. The picture is painted again: it
-    /// leaves the card's point to its mark (so a collected one is drawn once),
-    /// and a point inside a group stands on its own (its group keeps its spot,
-    /// one fewer). Until it lands, the point the picture left out shows in
-    /// `leftMark`.
+    /// its own state's look, with its routes; nil clears it. The picture is
+    /// painted again: it leaves the card's point to its mark (so a collected
+    /// one is drawn once), and a point inside a group stands on its own (its
+    /// group keeps its spot, one fewer). Until it lands, the point the picture
+    /// left out shows in `leftMark`.
     func select(_ point: Int?) {
         guard point != selected else { return }
         selected = point
@@ -1071,6 +1217,7 @@ final class OEMSurface {
             contentRevision += 1
             painter.invalidate()
         }
+        syncRoutes()
         showSelected()
         // The selected look replaces the hover's over the same point.
         if let point, let hovered, shown?.markers[hovered].members == [point] { HUDMotion.perform { hoverMark.hide() } }
@@ -1346,6 +1493,7 @@ final class OEMSurface {
         if let path = iconRequests[request.key] {
             guard case .success(let image) = result, region != nil else { return }
             icons[path] = image
+            if path == content?.routes.unlockIcon { applyBubbles(); return }
             // The picture is painted again with it once the current paint lands (never cancelled).
             contentRevision += 1
             painter.requestPaint()
@@ -1540,13 +1688,13 @@ final class OEMSurface {
     /// The picture, the tiles and the names are settled for the camera (tests, previews, benchmarks).
     var isSettled: Bool {
         !painter.isPainting && !painter.isScheduled && !pointsNeedPaint && installQueue.isEmpty && tileRefresh == nil && !moving
-            && labelsWork == nil
+            && labelsWork == nil && routeWork == nil
     }
 
     /// What keeps the surface from settling (diagnostics of tests and benchmarks).
     var settleStateForVerification: String {
         "painting \(painter.isPainting), scheduled \(painter.isScheduled), needs \(pointsNeedPaint), installs \(installQueue.count), "
-            + "refresh \(tileRefresh != nil), moving \(moving), names \(labelsWork != nil), active \(isActive)"
+            + "refresh \(tileRefresh != nil), moving \(moving), names \(labelsWork != nil), routes \(routeWork != nil), active \(isActive)"
     }
 
     /// The area borders' layers while shown (tests).
@@ -1555,6 +1703,17 @@ final class OEMSurface {
     var hoverMarkForVerification: (look: OEMPointsPainter.Look, ring: CGFloat?)? { hoverMark.shown }
     var selectedMarkForVerification: (look: OEMPointsPainter.Look, ring: CGFloat?)? { selectedMark.shown }
     var leftMarkForVerification: (look: OEMPointsPainter.Look, ring: CGFloat?)? { leftMark.shown }
+    /// The points whose routes are drawn (tests, benchmarks).
+    var shownRoutes: Set<String> { Set(routeDrawings.keys) }
+    /// Builds the routes asked for now instead of on the next run-loop turn
+    /// (tests, benchmarks: Core Animation drops the animations of a layer
+    /// tree no window shows at its next commit, so they are read before it).
+    func buildRoutesForVerification() {
+        routeWork?.cancel(); routeWork = nil
+        buildRoutes()
+    }
+    /// A shown route's drawing (tests, benchmarks).
+    func routeDrawing(_ id: String) -> OEMRouteDrawing? { routeDrawings[id] }
 
     var tileLayerCount: Int { tiles.count }
     /// The tile sets (floors, the satellite view) with a tile layer.
@@ -1706,8 +1865,8 @@ struct OEMPointsPicture {
     /// Points after the filters (before the view's cull).
     let filteredCount: Int
     /// The selected point when its card alone took it out of a group to
-    /// stand on its own, and that group's members with it (a ring's members
-    /// and goals left out: they stand apart with the card closed too).
+    /// stand on its own, and that group's members with it (a ring's members,
+    /// goals and route ends left out: they stand apart with the card closed too).
     let pulled: Int?
     let pulledGroup: [Int]
     /// The card's point when the picture has its marker but left it to the
@@ -1723,9 +1882,9 @@ struct OEMPointsPicture {
 /// (`OEMRules.Marker`, the theme's yellow for collected, goal and count
 /// accents, D6), floor and count badges, and a spread ring. Markers come
 /// from cached pictures per type and look; collected points draw beneath,
-/// groups over the rest, the points standing on their own (next goals) over
-/// the groups, a ring over everything. The open card's point is left to its
-/// mark (`OEMSurface.select`), so it is drawn once.
+/// groups over the rest, the points standing on their own (next goals,
+/// route ends) over the groups, a ring over everything. The open card's
+/// point is left to its mark (`OEMSurface.select`), so it is drawn once.
 enum OEMPointsPainter {
     struct Request {
         let revision: Int
@@ -1895,14 +2054,15 @@ enum OEMPointsPainter {
         }
         guard !isCancelled() else { return nil }
         // The markers in view, in OEM's order: collected beneath, the rest,
-        // groups, the points standing on their own (next goals, X4, and the
-        // card's point), then a spread ring. A point standing on its own or in
-        // the ring leaves its group, which keeps its spot with fewer members.
+        // groups, the points standing on their own (next goals and route
+        // ends, X4 and X6, and the card's point), then a spread ring. A point
+        // standing on its own or in the ring leaves its group, which keeps its
+        // spot with fewer members.
         let reach = OEMRules.Points.reach / r.scale
         let area = r.rect.insetBy(dx: -reach, dy: -reach)
         let ringMembers = Set(r.spread?.members ?? [])
-        let anyStand = !r.filter.goals.isEmpty
-        func stands(_ index: Int) -> Bool { anyStand && r.filter.goals.contains(r.points[index].id) }
+        let anyStand = !r.filter.goals.isEmpty || !r.filter.extras.isEmpty
+        func stands(_ index: Int) -> Bool { anyStand && (r.filter.extras.contains(index) || r.filter.goals.contains(r.points[index].id)) }
         var beneath: [(OEMPointsPicture.Marker, Look)] = [], middle = beneath, top = beneath, raised = beneath
         var pulled: Int?, pulledGroup: [Int] = [], selectedShown = false, ringed: [Int] = [], standing: [Int] = []
         func plane(_ position: OEMMapPoint) -> CGPoint { CGPoint(x: position.x * r.pixelScale, y: -position.z * r.pixelScale) }
@@ -2242,5 +2402,384 @@ enum OEMPointsPainter {
         ctx.fillPath()
         HUDArtwork.draw(text, style: style, in: CGRect(x: (width - textWidth) / 2, y: 0, width: textWidth, height: height), ctx: ctx, language: language)
         return ctx.makeImage().map { TerraMarkPicture(image: $0, rect: rect) }
+    }
+}
+
+// MARK: - Routes
+
+/// One point's routes laid out for drawing (OEM's `DK`, `gK` and its
+/// timeline): the lines in draw order with their draw-in timing, the dots
+/// and the unlock bubbles, on the plane. Built from `OEMRouteScene` on the
+/// main thread, on the next run-loop turn after a card opens or the pointer
+/// rests on an icon.
+///
+/// - A relation is a dashed line from the butterfly to its chest, with a dot
+///   at the end away from the point shown.
+/// - A butterfly route runs solid from the butterfly to each stage's entry,
+///   dashed through the stage and solid into its chest: a branch stage solid
+///   to its centre, then dashed to every member together; a collinear line,
+///   and each multiline line, one dashed line timed by its ends' distance.
+///   A hollow dot marks every butterfly, a filled one a branch's centre.
+/// - A Locked Crate's three dashed lines to its bubbles draw together.
+/// - An Aurylene trail is its smooth curve (`OEMRouteIndex.Trail`), with the red band.
+///
+/// Lines draw in one after another, each over min(`maximum`, `minimum` + `k`
+/// × √length in map units); a whole draw-in longer than `sequenceCap` is
+/// sped up to fit it.
+struct OEMRouteLayout {
+    enum Role { case aurylene, butterfly, relation, unlock }
+
+    struct Line {
+        let path: CGPath
+        let style: OEMRules.Behavior.Line
+        let role: Role
+        /// Seconds after the draw-in starts, and how long the line takes.
+        let begin: TimeInterval
+        let duration: TimeInterval
+        /// An Aurylene trail's length in plane units (the red band runs along it).
+        let trailLength: CGFloat?
+    }
+
+    struct Dot: Equatable {
+        let point: CGPoint
+        let style: OEMRules.Behavior.Dot
+        let role: Role
+    }
+
+    let pointID: String
+    let lines: [Line]
+    let dots: [Dot]
+    /// A Locked Crate's unlock bubbles.
+    let bubbles: [CGPoint]
+    /// The whole draw-in (seconds).
+    let duration: TimeInterval
+
+    init(scene: OEMRouteScene, pixelScale: Double) {
+        let rules = OEMRules.Behavior.self
+        var lines: [Line] = [], dots: [Dot] = [], bubbles: [CGPoint] = []
+        var timeline: TimeInterval = 0
+        func distance(_ a: CGPoint, _ b: CGPoint) -> Double { Double(hypot(b.x - a.x, b.y - a.y)) / pixelScale }
+        func length(_ points: [CGPoint]) -> Double { zip(points, points.dropFirst()).reduce(0) { $0 + distance($1.0, $1.1) } }
+        func polyline(_ points: [CGPoint]) -> CGPath {
+            let path = CGMutablePath()
+            path.addLines(between: points)
+            return path
+        }
+        // OEM's `Lo`: a line after the ones before; one of no length is left out.
+        func next(_ path: CGPath, length: Double, time: TimeInterval? = nil, style: OEMRules.Behavior.Line, role: Role,
+                  drawIn: OEMRules.Behavior.DrawIn, trail: CGFloat? = nil) {
+            guard length > 0 else { return }
+            let time = time ?? drawIn.duration(mapLength: length)
+            lines.append(Line(path: path, style: style, role: role, begin: timeline, duration: time, trailLength: trail))
+            timeline += time
+        }
+        // OEM's `kh`: lines drawn together; the next starts after the longest.
+        func together(_ items: [[CGPoint]], style: OEMRules.Behavior.Line, role: Role, drawIn: OEMRules.Behavior.DrawIn) {
+            var longest: TimeInterval = 0
+            for points in items {
+                let size = length(points)
+                guard size > 0 else { continue }
+                let time = drawIn.duration(mapLength: size)
+                lines.append(Line(path: polyline(points), style: style, role: role, begin: timeline, duration: time, trailLength: nil))
+                longest = max(longest, time)
+            }
+            timeline += longest
+        }
+        func butterfly(start: CGPoint, stages: [OEMBehaviorRecord.Stage], target: CGPoint?) {
+            // OEM's `gK`: the route's segments in order; one whose points all lie near its first is left out.
+            struct Segment { let stage: Int; let members: Bool; let dashed: Bool; let points: [CGPoint] }
+            var segments: [Segment] = []
+            func add(_ stage: Int, members: Bool, dashed: Bool, _ points: [CGPoint]) {
+                guard let first = points.first, points.contains(where: { distance(first, $0) > rules.segmentMinimum }) else { return }
+                segments.append(Segment(stage: stage, members: members, dashed: dashed, points: points))
+            }
+            var at = start
+            for (index, stage) in stages.enumerated() {
+                if stage.mode == .branch {
+                    guard let centre = stage.centre else { continue }
+                    add(index, members: false, dashed: false, [at, centre])
+                    for member in stage.points { add(index, members: true, dashed: true, [centre, member]) }
+                    at = centre
+                    continue
+                }
+                for line in stage.lines where !line.isEmpty {
+                    add(index, members: false, dashed: false, [at, line[0]])
+                    for (from, to) in zip(line, line.dropFirst()) { add(index, members: true, dashed: true, [from, to]) }
+                    at = line[line.count - 1]
+                }
+            }
+            if let target { add(stages.count, members: false, dashed: false, [at, target]) }
+            // OEM's `DK`: the dashed members of one stage drawn as OEM groups them.
+            var position = 0
+            while position < segments.count {
+                let segment = segments[position]
+                guard segment.dashed, segment.members else {
+                    next(polyline(segment.points), length: length(segment.points), style: rules.butterflyLine, role: .butterfly,
+                         drawIn: rules.butterflyDrawIn)
+                    position += 1
+                    continue
+                }
+                var run: [[CGPoint]] = []
+                while position < segments.count, segments[position].dashed, segments[position].members, segments[position].stage == segment.stage {
+                    run.append(segments[position].points)
+                    position += 1
+                }
+                if stages[segment.stage].mode == .branch {
+                    together(run, style: rules.butterflyDashLine, role: .butterfly, drawIn: rules.butterflyDrawIn)
+                } else {
+                    let points = run[0] + run.dropFirst().flatMap { $0.dropFirst() }
+                    next(polyline(points), length: length(points), time: rules.butterflyDrawIn.duration(mapLength: distance(points[0], points[points.count - 1])),
+                         style: rules.butterflyDashLine, role: .butterfly, drawIn: rules.butterflyDrawIn)
+                }
+            }
+            for stage in stages {
+                dots += stage.points.map { Dot(point: $0, style: rules.butterflyDot, role: .butterfly) }
+                if stage.mode == .branch, let centre = stage.centre { dots.append(Dot(point: centre, style: rules.branchDot, role: .butterfly)) }
+            }
+        }
+        for (position, record) in scene.records.enumerated() {
+            switch record {
+            case .relation(let anchor, _, let from, let to):
+                next(polyline([from, to]), length: distance(from, to), style: rules.relationLine, role: .relation, drawIn: rules.relationDrawIn)
+                dots.append(Dot(point: anchor == scene.pointID ? to : from, style: rules.endDot, role: .relation))
+            case .butterflyPath(_, let start, let target, let stages):
+                butterfly(start: start, stages: stages, target: target)
+            case .unlockGroup(_, let at, let helpers):
+                together(helpers.map { [at, $0] }, style: rules.unlockLine, role: .unlock, drawIn: rules.unlockDrawIn)
+                bubbles += helpers
+            case .trajectory:
+                // A trail of no length has no curve and draws nothing (OEM).
+                guard let trail = scene.trails[position] else { continue }
+                next(trail.path, length: trail.length, style: rules.trailLine, role: .aurylene, drawIn: rules.trailDrawIn,
+                     trail: CGFloat(trail.length * pixelScale))
+            }
+        }
+        // OEM's `MK`: a draw-in past the cap is sped up to fit it.
+        let fit = timeline > rules.sequenceCap ? rules.sequenceCap / timeline : 1
+        pointID = scene.pointID
+        self.lines = lines.map { Line(path: $0.path, style: $0.style, role: $0.role, begin: $0.begin * fit, duration: $0.duration * fit, trailLength: $0.trailLength) }
+        self.dots = dots
+        self.bubbles = bubbles
+        duration = timeline * fit
+    }
+}
+
+/// One point's routes on the map (`OEMRouteLayout`) in one group on the
+/// plane: every line's black casing (OEM's drop shadow, drawn without an
+/// offscreen pass), the lines, the Aurylene bands, the dots and the unlock
+/// bubbles. Widths, dashes, dots and bubbles keep their screen size at every
+/// zoom (`applyScale`). The draw-in and the band are Core Animation only:
+/// no timer runs, and `stopAnimations` leaves the lines drawn whole.
+final class OEMRouteDrawing {
+    let layout: OEMRouteLayout
+    let group = HUDLayer.plain("oem.route")
+    /// Each line of `layout.lines` with its casing.
+    private var lines: [(line: CAShapeLayer, casing: CAShapeLayer)] = []
+    /// Each trail's band (the shoulder under the core) over a doubled copy of its curve.
+    private var bands: [(core: CAShapeLayer, shoulder: CAShapeLayer, line: Int)] = []
+    private var dots: [(layer: CAShapeLayer, style: OEMRules.Behavior.Dot, role: OEMRouteLayout.Role, points: [CGPoint])] = []
+    /// The dots standing in for the bubbles while their picture is not in memory.
+    private let standIns = HUDLayer.shape("oem.route.standin")
+    private var bubbles: [CALayer] = []
+    private var hasBubble = false
+    /// When each band's cycle began (host time): once its trail drew in.
+    private var bandEpochs: [CFTimeInterval]
+    /// The scale the running bands were measured at (none while stopped).
+    private var bandScale: CGFloat?
+    private var scale: CGFloat = 0
+
+    private static let drawInKey = "oem.route.draw"
+    private static let bandKey = "oem.route.band"
+
+    /// Inside no transaction: the layers are built in one.
+    init(scene: OEMRouteScene, pixelScale: Double, colour: (OEMRouteLayout.Role) -> CGColor) {
+        layout = OEMRouteLayout(scene: scene, pixelScale: pixelScale)
+        let rules = OEMRules.Behavior.self
+        bandEpochs = Array(repeating: CACurrentMediaTime(), count: layout.lines.count)
+        HUDMotion.perform {
+            group.anchorPoint = .zero; group.bounds = .zero
+            func stroke(_ name: String, _ path: CGPath, cap: CAShapeLayerLineCap) -> CAShapeLayer {
+                let layer = HUDLayer.shape(name)
+                layer.path = path; layer.fillColor = nil; layer.lineCap = cap; layer.lineJoin = .round
+                return layer
+            }
+            for line in layout.lines {
+                lines.append((stroke("oem.route.line", line.path, cap: .round), stroke("oem.route.casing", line.path, cap: .round)))
+            }
+            for (index, line) in layout.lines.enumerated() where line.trailLength != nil {
+                let doubled = CGMutablePath()
+                doubled.addPath(line.path); doubled.addPath(line.path)
+                let core = stroke("oem.route.band", doubled, cap: .butt), shoulder = stroke("oem.route.band", doubled, cap: .butt)
+                core.strokeColor = HUDColor.rgb(rules.flow)
+                shoulder.strokeColor = HUDColor.rgb(rules.flow, rules.Band.shoulderAlpha)
+                // Empty until a band runs: the trail shows plain.
+                for layer in [core, shoulder] { layer.strokeStart = 0; layer.strokeEnd = 0 }
+                bands.append((core, shoulder, index))
+            }
+            var order: [(OEMRules.Behavior.Dot, OEMRouteLayout.Role)] = [], points: [Int: [CGPoint]] = [:]
+            for dot in layout.dots {
+                let index = order.firstIndex { $0.0 == dot.style && $0.1 == dot.role } ?? { order.append((dot.style, dot.role)); return order.count - 1 }()
+                points[index, default: []].append(dot.point)
+            }
+            dots = order.enumerated().map { (HUDLayer.shape("oem.route.dots"), $0.element.0, $0.element.1, points[$0.offset] ?? []) }
+            bubbles = layout.bubbles.map { point in
+                let bubble = HUDLayer.plain("oem.route.bubble")
+                bubble.bounds = CGRect(x: 0, y: 0, width: rules.bubbleSize, height: rules.bubbleSize)
+                bubble.position = point
+                bubble.contentsGravity = .resize
+                bubble.isHidden = true
+                return bubble
+            }
+            lines.forEach { group.addSublayer($0.casing) }
+            lines.forEach { group.addSublayer($0.line) }
+            bands.forEach { group.addSublayer($0.shoulder); group.addSublayer($0.core) }
+            dots.forEach { group.addSublayer($0.layer) }
+            group.addSublayer(standIns)
+            bubbles.forEach(group.addSublayer)
+        }
+        recolour(colour)
+    }
+
+    /// The role colours (a new theme colour recolours the butterflies).
+    func recolour(_ colour: (OEMRouteLayout.Role) -> CGColor) {
+        let rules = OEMRules.Behavior.self
+        HUDMotion.perform {
+            for (index, line) in layout.lines.enumerated() {
+                lines[index].line.strokeColor = colour(line.role).copy(alpha: line.style.alpha)
+                lines[index].casing.strokeColor = HUDColor.black(rules.casingAlpha)
+            }
+            for dot in dots {
+                dot.layer.strokeColor = colour(dot.role)
+                dot.layer.fillColor = dot.style.filled ? colour(dot.role) : nil
+            }
+            standIns.strokeColor = colour(.unlock)
+            standIns.fillColor = rules.standInDot.filled ? colour(.unlock) : nil
+        }
+    }
+
+    /// Screen sizes at the scale `k`: widths, dashes, the casings' drop, the
+    /// dots' radii and the bubbles' counter-scale.
+    func applyScale(_ k: CGFloat) {
+        guard k > 0, k.isFinite, k != scale else { return }
+        scale = k
+        let rules = OEMRules.Behavior.self
+        HUDMotion.perform {
+            for (index, line) in layout.lines.enumerated() {
+                let pair = lines[index], dash = OEMSurface.dash(line.style.dash, scale: k)
+                pair.line.lineWidth = line.style.width / k
+                pair.line.lineDashPattern = dash
+                pair.casing.lineWidth = (line.style.width + 2 * rules.shadowRadius) / k
+                pair.casing.lineDashPattern = dash
+                pair.casing.position = CGPoint(x: 0, y: rules.shadowOffset / k)
+            }
+            for band in bands {
+                let width = layout.lines[band.line].style.width / k
+                band.core.lineWidth = width; band.shoulder.lineWidth = width
+            }
+            for dot in dots { dot.layer.path = Self.circles(dot.points, radius: dot.style.radius / k); dot.layer.lineWidth = dot.style.stroke / k }
+            standIns.path = hasBubble ? nil : Self.circles(layout.bubbles, radius: rules.standInDot.radius / k)
+            standIns.lineWidth = rules.standInDot.stroke / k
+            let counter = CATransform3DMakeScale(1 / k, 1 / k, 1)
+            bubbles.forEach { $0.transform = counter }
+        }
+    }
+
+    private static func circles(_ points: [CGPoint], radius: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        for point in points { path.addEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: 2 * radius, height: 2 * radius)) }
+        return path
+    }
+
+    /// The bubbles' picture, or the stand-in dots while it is not in memory.
+    func setBubbles(_ image: CGImage?) {
+        guard !bubbles.isEmpty else { return }
+        hasBubble = image != nil
+        let rules = OEMRules.Behavior.self
+        HUDMotion.perform {
+            for bubble in bubbles { bubble.contents = image; bubble.isHidden = image == nil }
+            standIns.path = hasBubble || scale <= 0 ? nil : Self.circles(layout.bubbles, radius: rules.standInDot.radius / scale)
+        }
+    }
+
+    /// The lines draw in from their start, one after another (casings with
+    /// their line); each band starts once its trail is drawn.
+    func drawIn() {
+        let now = CACurrentMediaTime()
+        let (a, b, c, d) = OEMRules.Behavior.drawInCurve
+        let curve = CAMediaTimingFunction(controlPoints: a, b, c, d)
+        for (index, line) in layout.lines.enumerated() {
+            for layer in [lines[index].line, lines[index].casing] {
+                let grow = CABasicAnimation(keyPath: "strokeEnd")
+                grow.fromValue = 0; grow.toValue = 1
+                grow.beginTime = layer.convertTime(now, from: nil) + line.begin
+                grow.duration = line.duration
+                grow.timingFunction = curve
+                grow.fillMode = .backwards
+                layer.add(grow, forKey: Self.drawInKey)
+            }
+            bandEpochs[index] = now + line.begin + line.duration
+        }
+        bandScale = nil
+    }
+
+    /// The bands run (each `Band.share` of its trail's length on screen at
+    /// the scale `k`, within `Band.minimum` and `Band.maximum`), keeping their
+    /// phase, or stop and leave the trail plain.
+    func setBands(running: Bool, scale k: CGFloat) {
+        guard !bands.isEmpty else { return }
+        guard running, k > 0 else {
+            bands.forEach { band in [band.core, band.shoulder].forEach { $0.removeAnimation(forKey: Self.bandKey) } }
+            bandScale = nil
+            return
+        }
+        guard bandScale != k || runningBands < bands.count else { return }
+        bandScale = k
+        let rules = OEMRules.Behavior.Band.self
+        for band in bands {
+            guard let length = layout.lines[band.line].trailLength, length > 0 else { continue }
+            let screen = length * k
+            // The band's share of the trail; its middle runs from the start to the end once a cycle and wraps.
+            let share = min(1, max(rules.minimum, min(rules.maximum, rules.share * screen)) / screen)
+            for (layer, half) in [(band.shoulder, (rules.core + rules.shoulder) * share), (band.core, rules.core * share)] {
+                // On the doubled curve the middle runs from 1/4 to 3/4 (the first copy's middle to the
+                // second's), so the band never leaves it; the phase starts at the trail's start.
+                func move(_ keyPath: String, _ offset: CGFloat) -> CABasicAnimation {
+                    let animation = CABasicAnimation(keyPath: keyPath)
+                    animation.fromValue = (0.5 + offset) / 2; animation.toValue = (1.5 + offset) / 2
+                    animation.duration = rules.cycle
+                    return animation
+                }
+                let cycle = CAAnimationGroup()
+                cycle.animations = [move("strokeStart", -half), move("strokeEnd", half)]
+                cycle.duration = rules.cycle
+                cycle.repeatCount = .infinity
+                cycle.timeOffset = rules.cycle / 2
+                cycle.beginTime = layer.convertTime(bandEpochs[band.line], from: nil)
+                layer.add(cycle, forKey: Self.bandKey)
+            }
+        }
+    }
+
+    /// Bands running (one per trail).
+    var runningBands: Int { bands.filter { $0.core.animation(forKey: Self.bandKey) != nil }.count }
+
+    /// Draw-in animations running (tests).
+    var drawingInCount: Int { lines.filter { $0.line.animation(forKey: Self.drawInKey) != nil }.count }
+
+    /// The line layers (tests, benchmarks): every line once, without casings or bands.
+    var lineLayers: [CAShapeLayer] { lines.map(\.line) }
+    var bubbleLayers: [CALayer] { bubbles }
+
+    /// The page left: the lines show whole, the bands stop.
+    func stopAnimations() {
+        lines.forEach { pair in [pair.line, pair.casing].forEach { $0.removeAnimation(forKey: Self.drawInKey) } }
+        setBands(running: false, scale: scale)
+    }
+
+    func remove() {
+        HUDMotion.perform {
+            group.sublayers?.forEach { $0.removeAllAnimations() }
+            group.removeFromSuperlayer()
+        }
     }
 }

@@ -472,6 +472,9 @@ enum OEMRules {
         static let mergeDistance: CGFloat = 0.01
         /// A pivot smaller than this leaves a trail's spline unsolved (OEM's `ha`).
         static let solverTolerance = 1e-9
+        /// A butterfly route's segment whose points all lie within this of its
+        /// first (map units) is left out (OEM's `gK`).
+        static let segmentMinimum = 0.01
 
         static let aurylene = Palette.l2
         static let unlock = Palette.l1
