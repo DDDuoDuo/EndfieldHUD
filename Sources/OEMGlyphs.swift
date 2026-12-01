@@ -1,7 +1,8 @@
 import CoreGraphics
 
 /// OEM's own artwork as HUDIcon glyphs: the four region logos, the layer and
-/// satellite pair, the funnel and the ten filter categories. Copied from Atlos
+/// satellite pair with the Layered preview's 3D view icon, the funnel and the
+/// ten filter categories. Copied from Atlos
 /// (talos/src/assets/logos, images/UI/layer.svg and images/category; AGPL-3.0,
 /// used with the OEM team's permission). The path data is Atlos's verbatim, one
 /// fill part per SVG element: polygons as `M points Z`, rects and circles through
@@ -35,6 +36,7 @@ enum OEMGlyphs {
         case .oemDijiang: return CGSize(width: 320.87, height: 332.32)
         case .oemEtchspace: return CGSize(width: 148.547, height: 130.941)
         case .oemLayer: return CGSize(width: 40, height: 37)
+        case .oemLayerPreview: return CGSize(width: 373.65, height: 352.59)
         case .oemSatellite: return CGSize(width: 35.54, height: 29.63)
         case .filter: return CGSize(width: 234.52, height: 252.69)
         case .oemCollection: return CGSize(width: 20, height: 18)
@@ -86,6 +88,12 @@ enum OEMGlyphs {
             return [
                 f("M20 0L39.2453 10.477L20 20.954L0.7547 10.477L20 0Z"),
                 f("M20.9333 24.9496L20 25.4576L19.0667 24.9496L10.6011 20.3409L0 26.1121L20 37L40 26.1121L29.3989 20.3409L20.9333 24.9496Z")
+            ]
+        case .oemLayerPreview:
+            return [
+                f(HUDIcon.rectPath(196.65, 168.75, 99.21, 99.21)),
+                polygon("60.15 352.59 89.29 352.59 89.29 262.19 0 262.19 0 290.65 60.15 290.65 60.15 352.59"),
+                f("M7.46,0v233.99h109.13v109.62h257.06V0H7.46ZM111.16,105.36H26.12V20.32h85.04v85.04ZM239.21,50.07h25.53v25.53h-25.53v-25.53ZM239.21,86.19h25.53v25.53h-25.53v-25.53ZM201.05,50.07h25.53v25.53h-25.53v-25.53ZM162.36,50.07h25.53v25.53h-25.53v-25.53ZM122.68,50.07h25.53v25.53h-25.53v-25.53ZM345.47,267.97h-49.61v49.61h-148.82v-148.82h49.61v-49.61h40.07v24.8h49.61v-24.8h59.14v148.82Z")
             ]
         case .oemSatellite:
             return [

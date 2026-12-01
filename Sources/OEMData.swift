@@ -859,6 +859,23 @@ enum OEMGrouping {
         }
     }
 
+    /// One spot of `gather`: its members (the given indices) and their mean position.
+    struct Spot: Equatable {
+        let members: [Int]
+        let x: Double
+        let y: Double
+    }
+
+    /// The same grouping on positions in any one plane (the 3D Map passes
+    /// screen px with a reach of one marker width): `members[k]` stands at
+    /// `positions[k]`. Members of a spot keep the order given.
+    static func gather(_ members: [Int], at positions: [CGPoint], reach: Double) -> [Spot] {
+        precondition(members.count == positions.count)
+        return gather(members, plane: positions.map { (x: Double($0.x), y: Double($0.y)) }, reach: reach).map {
+            Spot(members: $0.members, x: $0.x, y: $0.y)
+        }
+    }
+
     /// The first level from `from` up to `maximumLevel` at which one type's
     /// `members` form two or more markers, or nil (they share one spot, or
     /// stay together to the top). Levels where the members' extent fits
@@ -882,7 +899,14 @@ enum OEMGrouping {
 
     /// One type's points, projected at zoom 0 (x, −z), grouped within `reach` map units.
     private static func gather(_ indices: [Int], of points: [OEMPoint], reach: Double) -> [Bucket] {
-        guard reach > 0, reach.isFinite else { return indices.map { Bucket(members: [$0], x: points[$0].x, y: -points[$0].z, sumX: points[$0].x, sumY: -points[$0].z) } }
+        gather(indices, plane: indices.map { (x: points[$0].x, y: -points[$0].z) }, reach: reach)
+    }
+
+    /// `members[k]` at `positions[k]`, grouped within `reach` (see the type's notes).
+    private static func gather(_ indices: [Int], plane positions: [(x: Double, y: Double)], reach: Double) -> [Bucket] {
+        guard reach > 0, reach.isFinite else {
+            return zip(indices, positions).map { Bucket(members: [$0], x: $1.x, y: $1.y, sumX: $1.x, sumY: $1.y) }
+        }
         func cell(_ x: Double, _ y: Double) -> Cell { Cell(x: Int((x / reach).rounded(.down)), y: Int((y / reach).rounded(.down))) }
         func gap(_ x: Double, _ y: Double, _ bucket: Bucket) -> Double { max(abs(x - bucket.x), abs(y - bucket.y)) }
         var buckets: [Bucket] = [], homes: [Cell] = [], cells: [Cell: [Int]] = [:]
@@ -893,8 +917,8 @@ enum OEMGrouping {
             homes[index] = next
             cells[next, default: []].append(index)
         }
-        for index in indices {
-            let x = points[index].x, y = -points[index].z
+        for (index, position) in zip(indices, positions) {
+            let x = position.x, y = position.y
             let home = cell(x, y)
             var nearest: Int?, distance = reach
             for dx in -1...1 {

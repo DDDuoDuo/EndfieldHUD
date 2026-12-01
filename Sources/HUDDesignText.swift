@@ -193,39 +193,57 @@ final class HUDTextLayer: CALayer {
 
     override func draw(in ctx: CGContext) {
         let inset = framePadding ?? padding
-        let box = bounds.insetBy(dx: inset.width, dy: inset.height)
+        let layout = Layout(alignment: alignment, maximumLines: maximumLines, truncates: truncates, minimumScale: minimumScale, hardShadow: hardShadow)
+        Self.draw(runs, in: bounds.insetBy(dx: inset.width, dy: inset.height), canvasHeight: bounds.height,
+                  language: renderedLanguage.isEmpty ? resolvedLanguage : renderedLanguage, layout: layout, ctx: ctx)
+    }
+
+    /// How `draw(_:in:canvasHeight:language:layout:ctx:)` sets its lines (the layer's own properties).
+    struct Layout {
+        var alignment: Alignment = .left
+        var maximumLines = 1
+        var truncates = true
+        var minimumScale: CGFloat = 1
+        var hardShadow: HardShadow?
+    }
+
+    /// Draws `runs` into `box` of a `canvasHeight`-tall context as the layer
+    /// draws itself: one line shrunk down to `minimumScale` first, then
+    /// wrapped or truncated, the lines centred top to bottom, the hard shadow
+    /// under them. It reads no main-thread state (the caller names the
+    /// language; the runs carry their colours), so a worker may draw names too.
+    static func draw(_ runs: [HUDText.Run], in box: CGRect, canvasHeight: CGFloat, language: String, layout: Layout, ctx: CGContext) {
         guard !runs.isEmpty, box.width > 0 else { return }
-        let language = renderedLanguage.isEmpty ? resolvedLanguage : renderedLanguage
         var scale: CGFloat = 1
-        if maximumLines == 1, minimumScale < 1 {
+        if layout.maximumLines == 1, layout.minimumScale < 1 {
             let natural = HUDText.width(runs, language: language)
-            if natural > box.width { scale = max(minimumScale, box.width / natural) }
+            if natural > box.width { scale = max(layout.minimumScale, box.width / natural) }
         }
         guard let first = runs.first else { return }
         let metrics = HUDText.metrics(first.style, language: language, scale: scale)
         ctx.saveGState()
         // Draw in a top-down space whichever way Core Animation flipped this context.
-        if ctx.ctm.d > 0 { ctx.translateBy(x: 0, y: bounds.height); ctx.scaleBy(x: 1, y: -1) }
+        if ctx.ctm.d > 0 { ctx.translateBy(x: 0, y: canvasHeight); ctx.scaleBy(x: 1, y: -1) }
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
         ctx.setShouldSmoothFonts(false)
         ctx.setAllowsAntialiasing(true)
-        if let shadow = hardShadow {
+        if let shadow = layout.hardShadow {
             let shade = runs.map { HUDText.Run($0.text, $0.style.colored(shadow.color)) }
             drawLines(HUDText.attributed(shade, language: language, scale: scale), in: box.offsetBy(dx: shadow.offset.width, dy: shadow.offset.height),
-                      metrics: metrics, ctx: ctx)
+                      metrics: metrics, layout: layout, ctx: ctx)
         }
-        drawLines(HUDText.attributed(runs, language: language, scale: scale), in: box, metrics: metrics, ctx: ctx)
+        drawLines(HUDText.attributed(runs, language: language, scale: scale), in: box, metrics: metrics, layout: layout, ctx: ctx)
         ctx.restoreGState()
     }
 
-    private func drawLines(_ string: NSAttributedString, in box: CGRect, metrics: HUDText.LineMetrics, ctx: CGContext) {
-        let lines = HUDText.lines(string, width: box.width, maximumLines: maximumLines, truncate: truncates)
+    private static func drawLines(_ string: NSAttributedString, in box: CGRect, metrics: HUDText.LineMetrics, layout: Layout, ctx: CGContext) {
+        let lines = HUDText.lines(string, width: box.width, maximumLines: layout.maximumLines, truncate: layout.truncates)
         let total = metrics.height * CGFloat(lines.count)
         var top = box.minY + (box.height - total) / 2
         for line in lines {
             let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
             let x: CGFloat
-            switch alignment {
+            switch layout.alignment {
             case .left: x = box.minX
             case .center: x = box.midX - width / 2
             case .right: x = box.maxX - width

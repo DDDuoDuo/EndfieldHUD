@@ -14,6 +14,24 @@ enum WorldMapPinMarker {
     static let restingPulseOpacity: Float = 0.25
     static let selectedPulseOpacity: Float = 0.65
 
+    /// The player arrow's parts in v1.2.0's units (centred on the marker, y
+    /// down, × `WorldMapSurface.unitScale` × the marker's scale), shared by
+    /// the 2D maps and OEM's 3D Map: the halo, the narrow vertical beam
+    /// (screen-blended over the map) and the glyph's square.
+    enum Player {
+        static let halo = CGRect(x: -24, y: -26, width: 48, height: 52)
+        static let haloOpacity: Float = 0.149
+        static let beam = CGRect(x: -3, y: -106, width: 6, height: 102)
+        static let beamOpacity: Float = 0.72
+        static let beamCompositing = "screenBlendMode"
+        static let glyphSide: CGFloat = 24
+
+        /// `rect` in layer points at the scale factor `k`.
+        static func scaled(_ rect: CGRect, _ k: CGFloat) -> CGRect {
+            CGRect(x: rect.minX * k, y: rect.minY * k, width: rect.width * k, height: rect.height * k)
+        }
+    }
+
     /// A marker centred on its position; `name` identifies it in the layer tree.
     static func make(name: String, scale: CGFloat = 1, contentsScale: CGFloat) -> CALayer {
         let k = WorldMapSurface.unitScale * scale
@@ -38,16 +56,16 @@ enum WorldMapPinMarker {
         let player = style == .player, color = WorldMapPinArtwork.color(for: style).cgColor, k = WorldMapSurface.unitScale * scale
         if player, !(marker.sublayers ?? []).contains(where: { $0.name == "map.pin.player" }) {
             let halo = CALayer(); halo.name = "map.pin.playerHalo"
-            halo.frame = CGRect(x: -24 * k, y: -26 * k, width: 48 * k, height: 52 * k)
-            halo.contents = WorldMapPinArtwork.playerHalo; halo.opacity = 0.149
+            halo.frame = Player.scaled(Player.halo, k)
+            halo.contents = WorldMapPinArtwork.playerHalo; halo.opacity = Player.haloOpacity
             // The original's narrow vertical beam (its material tint applied
             // once in the shared image), screen-blended over the map.
             let beam = CALayer(); beam.name = "map.pin.playerBeam"
-            beam.frame = CGRect(x: -3 * k, y: -106 * k, width: 6 * k, height: 102 * k)
+            beam.frame = Player.scaled(Player.beam, k)
             beam.contents = WorldMapPinArtwork.playerBeam
-            beam.compositingFilter = "screenBlendMode"; beam.opacity = 0.72
+            beam.compositingFilter = Player.beamCompositing; beam.opacity = Player.beamOpacity
             let glyph = CALayer(); glyph.name = "map.pin.player"
-            glyph.frame = playerGlyphFrame(side: 24 * k)
+            glyph.frame = playerGlyphFrame(side: Player.glyphSide * k)
             glyph.contents = WorldMapPinArtwork.playerGlyph; glyph.contentsGravity = .resizeAspect
             [halo, beam, glyph].forEach { $0.contentsScale = contentsScale }
             marker.insertSublayer(halo, at: 0); marker.addSublayer(beam); marker.addSublayer(glyph)
