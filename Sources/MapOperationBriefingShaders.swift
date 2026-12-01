@@ -187,8 +187,7 @@ enum MapOperationBriefingShaders {
 /// compiles on a utility queue at the first Map open (part C wires it), so
 /// DEPLOY only reads `state`: a DEPLOY never compiles (the counters).
 final class MapOperationBriefingPrograms {
-    enum State { case idle, compiling, ready(MapOperationBriefingPrograms), failed }
-    typealias Executor = (@escaping () -> Void) -> Void
+    typealias Executor = HUDMetalFrames.Executor
 
     /// Scene-pass pipelines (multisampled, with the depth attachment, also
     /// for states that do not test depth; the reveal's M2 pass uses them
@@ -246,16 +245,17 @@ final class MapOperationBriefingPrograms {
 
     // MARK: State
 
-    private static let lock = NSLock()
-    private static var current = State.idle
-    private static var libraries = 0, builds = 0
-    private static var waiting: [(MapOperationBriefingPrograms?) -> Void] = []
-
-    static var state: State { lock.lock(); defer { lock.unlock() }; return current }
-    static var ready: MapOperationBriefingPrograms? {
-        if case .ready(let programs) = state { return programs }
-        return nil
+    private static let compile = HUDMetalCompile<MapOperationBriefingPrograms> {
+        let made = HUDMetalDevice.shared.flatMap { try? MapOperationBriefingPrograms(device: $0.device, queue: $0.queue) }
+        // Core Animation's Metal support loads here too, not on the first DEPLOY (its layer is made on the main thread).
+        if made != nil { _ = HUDMetalFrames.makeLayer(side: MapOperationBriefingTargets.side(renderScale: 1), opaque: true) }
+        return made
     }
+    private static let lock = NSLock()
+    private static var libraries = 0, builds = 0
+
+    static var state: HUDMetalCompile<MapOperationBriefingPrograms>.State { compile.state }
+    static var ready: MapOperationBriefingPrograms? { compile.ready }
     /// Library compiles and pipeline builds so far in this run.
     static var libraryCompilations: Int { lock.lock(); defer { lock.unlock() }; return libraries }
     static var pipelineBuilds: Int { lock.lock(); defer { lock.unlock() }; return builds }
@@ -264,36 +264,19 @@ final class MapOperationBriefingPrograms {
     /// tests to run it at once. A failure (no device, no 4x multisampling,
     /// a compile error) is final for this run: DEPLOY then goes straight to
     /// the timer (D82).
-    static func prepare(work: Executor = { DispatchQueue.global(qos: .utility).async(execute: $0) }) {
-        lock.lock()
-        guard case .idle = current else { lock.unlock(); return }
-        current = .compiling
-        lock.unlock()
-        work {
-            let made = HUDMetalDevice.shared.flatMap { try? MapOperationBriefingPrograms(device: $0.device, queue: $0.queue) }
-            // Core Animation's Metal support loads here too, not on the first DEPLOY (its layer is made on the main thread).
-            if made != nil { _ = HUDMetalFrames.makeLayer(side: MapOperationBriefingTargets.side(renderScale: 1), opaque: true) }
-            lock.lock(); current = made.map(State.ready) ?? .failed
-            let waiters = waiting; waiting = []
-            lock.unlock()
-            waiters.forEach { $0(made) }
-        }
+    static func prepare(work: Executor = HUDMetalFrames.compileQueue) {
+        compile.prepare(work: work)
     }
 
     /// Runs `work` with the programs (nil when they failed) once the compile
     /// has settled: at once when it has, else on the compiling thread when it
     /// does. A DEPLOY within the compile waits here; it never compiles itself.
     static func whenSettled(_ work: @escaping (MapOperationBriefingPrograms?) -> Void) {
-        lock.lock()
-        switch current {
-        case .ready(let programs): lock.unlock(); work(programs)
-        case .failed: lock.unlock(); work(nil)
-        case .idle, .compiling: waiting.append(work); lock.unlock()
-        }
+        compile.whenSettled(work)
     }
 
     /// The compile failed (no device, no 4x multisampling, a compile error): DEPLOY goes straight to the timer (D82).
-    static var hasFailed: Bool { if case .failed = state { return true }; return false }
+    static var hasFailed: Bool { compile.hasFailed }
 
     private enum Failure: Error { case unsupported, missing }
 
@@ -321,10 +304,7 @@ final class MapOperationBriefingPrograms {
             colour.pixelFormat = HUDMetalFrames.colourFormat
             switch pipeline.blend {
             case .opaque: colour.isBlendingEnabled = false
-            case .premultiplied:
-                colour.isBlendingEnabled = true
-                colour.sourceRGBBlendFactor = .one; colour.destinationRGBBlendFactor = .oneMinusSourceAlpha
-                colour.sourceAlphaBlendFactor = .one; colour.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            case .premultiplied: HUDMetalFrames.blendPremultiplied(colour)
             case .invert:
                 // src x (1 - dst) + dst x (1 - src): white text turns what is
                 // behind it to its inverse (the demo's `difference` with white).

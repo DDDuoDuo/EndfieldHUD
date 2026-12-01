@@ -58,11 +58,70 @@ extension HUDMetalFrames {
     }
 
     typealias Executor = (@escaping () -> Void) -> Void
+    /// Where programs compile: a utility queue, off the main thread.
+    static let compileQueue: Executor = { DispatchQueue.global(qos: .utility).async(execute: $0) }
+
+    /// Blending for colours that come premultiplied by their alpha: the
+    /// source over what is there.
+    static func blendPremultiplied(_ colour: MTLRenderPipelineColorAttachmentDescriptor) {
+        colour.isBlendingEnabled = true
+        colour.sourceRGBBlendFactor = .one; colour.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        colour.sourceAlphaBlendFactor = .one; colour.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+    }
 
     /// A frame's colour target and, for a drawable, how it is presented.
     struct Target {
         let texture: MTLTexture
         let present: ((MTLCommandBuffer) -> Void)?
+    }
+}
+
+/// A set of programs compiled once for the app's life, off any click: the
+/// first `prepare` starts the one compile (`make`, on the executor tests
+/// inject to run it at once); later ones do nothing. A failure (no device, a
+/// sample count the GPU lacks, a compile error) is final for the run.
+/// Callers never compile: they read `ready` or wait in `whenSettled`.
+final class HUDMetalCompile<Programs: AnyObject> {
+    enum State { case idle, compiling, ready(Programs), failed }
+    typealias Executor = HUDMetalFrames.Executor
+
+    private let make: () -> Programs?
+    private let lock = NSLock()
+    private var current = State.idle
+    private var waiting: [(Programs?) -> Void] = []
+
+    init(make: @escaping () -> Programs?) { self.make = make }
+
+    var state: State { lock.lock(); defer { lock.unlock() }; return current }
+    var ready: Programs? {
+        if case .ready(let programs) = state { return programs }
+        return nil
+    }
+    var hasFailed: Bool { if case .failed = state { return true }; return false }
+
+    func prepare(work: Executor = HUDMetalFrames.compileQueue) {
+        lock.lock()
+        guard case .idle = current else { lock.unlock(); return }
+        current = .compiling
+        lock.unlock()
+        work { [self] in
+            let made = make()
+            lock.lock(); current = made.map(State.ready) ?? .failed
+            let waiters = waiting; waiting = []
+            lock.unlock()
+            waiters.forEach { $0(made) }
+        }
+    }
+
+    /// Runs `work` with the programs (nil when they failed) once the compile
+    /// has settled: at once when it has, else on the compiling thread when it does.
+    func whenSettled(_ work: @escaping (Programs?) -> Void) {
+        lock.lock()
+        switch current {
+        case .ready(let programs): lock.unlock(); work(programs)
+        case .failed: lock.unlock(); work(nil)
+        case .idle, .compiling: waiting.append(work); lock.unlock()
+        }
     }
 }
 
