@@ -362,8 +362,9 @@ enum OEMRules {
         static let cardIcon: CGFloat = 36
         /// The card's Collected tick, in the icon's `cardIcon` box: OEM's
         /// corner brackets (`tickBracket` long, `tickLineWidth` wide) around
-        /// the icon at `tickIconAlpha`, `tickIconInset` inside them;
-        /// collected, the check stands in front at `tickCheckScale` of the box.
+        /// the icon at `tickIconAlpha`, `tickIconInset` inside them; the check
+        /// fills the icon's box (OEM's), and once collected stands in front
+        /// at `tickCheckScale` of it.
         static let tickBracket: CGFloat = 8
         static let tickLineWidth: CGFloat = 1.5
         static let tickIconInset: CGFloat = 4
@@ -584,9 +585,10 @@ enum OEMRules {
         static let fileName = "progress.json"
         static let fileVersion = 1
         static let maximumFileBytes = 2 * 1024 * 1024
-        /// Collected points and next goals together (one cap for both lists,
-        /// so the file stays under `maximumFileBytes`); far above OEM's 12,536
-        /// points today.
+        /// Collected points and next goals together (one cap for both lists),
+        /// far above OEM's 12,536 points today. With OEM's IDs (11 digits) a
+        /// full file is about 1.4 MB, under `maximumFileBytes`; IDs near the
+        /// 32-character limit could pass that size first, and the write would fail.
         static let maximumCollected = 100_000
         static let maximumRoles = 32
         /// Hidden type keys, unknown ones dropped first (221 types today, 614 in Atlos).

@@ -1700,12 +1700,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
 /// The point card's Collected tick, OEM's: the point's icon (at
 /// `tickIconAlpha`, `tickIconInset` inside the box) in four corner brackets,
-/// and a check. Not collected, the brackets and the check are caption grey
-/// and the check stands behind the icon; collected, the brackets take the
-/// accent's ink and the check comes in front at `tickCheckScale` in the
-/// theme's yellow (it stands on the icon, on the map's dark well in the light
-/// Theme), over `HUDDuration.hover`. A press collects or uncollects the point
-/// (the canvas edits the progress; the tick follows).
+/// and a check the size of the icon's box (inside the brackets, and on the
+/// light Theme inside the dark well). Not collected, the brackets and the
+/// check are caption grey and the check stands behind the icon; collected,
+/// the brackets take the accent's ink and the check comes in front at
+/// `tickCheckScale` in the theme's yellow, over `HUDDuration.hover`. A press
+/// collects or uncollects the point (the canvas edits the progress; the tick follows).
 final class OEMPointTick: HUDControl {
     /// The point's icon (filled in place when it lands after the card opened).
     let icon = HUDLayer.plain("oem.tick.icon")
@@ -1717,13 +1717,13 @@ final class OEMPointTick: HUDControl {
 
     init(id: String, label: String, icon image: CGImage?, env: HUDDesignEnvironment) {
         let layout = OEMRules.Layout.self, side = layout.cardIcon, box = CGRect(x: 0, y: 0, width: side, height: side)
-        check = HUDIconLayer(.check, size: side, color: HUDColor.caption)
+        let inner = box.insetBy(dx: layout.tickIconInset, dy: layout.tickIconInset)
+        check = HUDIconLayer(.check, size: inner.width, color: HUDColor.caption)
         super.init(id: id, label: label, env: env)
         let path = CGMutablePath()
         for corner: HUDShape.Corners in [.topLeft, .topRight, .bottomLeft, .bottomRight] {
             path.addPath(HUDShape.cornerMark(box, length: layout.tickBracket, width: layout.tickLineWidth, corner: corner))
         }
-        let inner = box.insetBy(dx: layout.tickIconInset, dy: layout.tickIconInset)
         HUDMotion.perform {
             layer.bounds = box
             well.frame = inner
