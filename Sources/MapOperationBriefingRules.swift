@@ -32,11 +32,6 @@ extension MapOperationMetric {
         static let framesInFlight = 2
         static let frameRingSlots = framesInFlight + 1
         static let frameRingBytes = 256 * 1024
-        /// Lines: the anti-aliased fringe beyond half the width (device px),
-        /// and the sharpest join kept mitred (the cosine of half its turn;
-        /// sharper joins are clipped to this).
-        static let lineFeather: Float = 1
-        static let miterCosine: Float = 0.25
         /// Decals (pad tint, window bands, shadow pictures) lie on the faces
         /// they mark: pulled this far toward the camera (depth units, and per
         /// unit of slope) so they win against the face under them.

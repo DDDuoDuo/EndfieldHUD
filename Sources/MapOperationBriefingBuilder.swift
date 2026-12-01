@@ -965,7 +965,7 @@ enum MapOperationBriefingBuilder {
         return (0..<pieces).map { MapOperationBriefingWall(a: along[$0], b: along[$0 + 1], normal: wall.normal) }
     }
     private static func rgb(_ r: Int, _ g: Int, _ b: Int, _ alpha: CGFloat) -> UInt32 {
-        Shaders.packed(HUDColor.rgb(UInt32(r) << 16 | UInt32(g) << 8 | UInt32(b), alpha))
+        HUDMetalShaders.packed(HUDColor.rgb(UInt32(r) << 16 | UInt32(g) << 8 | UInt32(b), alpha))
     }
     static var light: SIMD3<Double> { simd_normalize(M.light) }
     /// The demo's `tint`: the colour `amount` toward white at `alpha`.
@@ -997,7 +997,7 @@ enum MapOperationBriefingBuilder {
         for whole in tile.walls {
             for wall in pieces(whole, cuts) {
                 let value = wallValue(wall.normal)
-                let top = grey(value), dark = darkGrey(value), bottom = Shaders.packed(P.floor)
+                let top = grey(value), dark = darkGrey(value), bottom = HUDMetalShaders.packed(P.floor)
                 let za = tile.height(wall.a), zb = tile.height(wall.b)
                 let a0 = SIMD3(wall.a.x, wall.a.y, za), b0 = SIMD3(wall.b.x, wall.b.y, zb)
                 let a1 = SIMD3(wall.a.x, wall.a.y, za + (floor - za) * stop), b1 = SIMD3(wall.b.x, wall.b.y, zb + (floor - zb) * stop)
@@ -1015,13 +1015,13 @@ enum MapOperationBriefingBuilder {
               let wallDraw = MapOperationBriefingScene.draw(walls, device: device) else { return nil }
 
         // The tile's lines: the rim (each wall's top edge) and the border loops.
-        var linePoints: [Shaders.LinePoint] = [], runs: [Shaders.LineRun] = []
+        var linePoints: [HUDMetalShaders.LinePoint] = [], runs: [HUDMetalShaders.LineRun] = []
         func run(_ points: [SIMD3<Double>], colour: CGColor, width: Float, closed: Bool = true) {
             guard points.count >= 2 else { return }
             let start = linePoints.count
-            for p in points { linePoints.append(Shaders.LinePoint(x: Float(p.x), y: Float(p.y), z: Float(p.z), along: 0)) }
-            runs.append(Shaders.LineRun(start: UInt32(start), count: UInt32(points.count), closed: closed ? 1 : 0,
-                                        colour: Shaders.packed(colour), width: width, dashOn: 0, dashOff: 0))
+            for p in points { linePoints.append(HUDMetalShaders.LinePoint(x: Float(p.x), y: Float(p.y), z: Float(p.z), along: 0)) }
+            runs.append(HUDMetalShaders.LineRun(start: UInt32(start), count: UInt32(points.count), closed: closed ? 1 : 0,
+                                        colour: HUDMetalShaders.packed(colour), width: width, dashOn: 0, dashOff: 0))
         }
         for rim in layout.rims {
             run(rim.flatMap { pieces(tile.walls[$0], cuts).map { SIMD3($0.a.x, $0.a.y, tile.height($0.a)) } }, colour: P.rim, width: M.rimWidth)
@@ -1038,11 +1038,11 @@ enum MapOperationBriefingBuilder {
             }
         }
         // The floor: contours as loose segments, dots on a disc.
-        let contourPoints: [Shaders.LinePoint] = layout.contours.map {
-            Shaders.LinePoint(x: Float($0.x), y: Float($0.y), z: Float(floor), along: 0)
+        let contourPoints: [HUDMetalShaders.LinePoint] = layout.contours.map {
+            HUDMetalShaders.LinePoint(x: Float($0.x), y: Float($0.y), z: Float(floor), along: 0)
         }
-        let contourRun = Shaders.LineRun(start: 0, count: UInt32(contourPoints.count), closed: 0,
-                                         colour: Shaders.packed(input.contour.copy(alpha: P.contourAlpha) ?? input.contour),
+        let contourRun = HUDMetalShaders.LineRun(start: 0, count: UInt32(contourPoints.count), closed: 0,
+                                         colour: HUDMetalShaders.packed(input.contour.copy(alpha: P.contourAlpha) ?? input.contour),
                                          width: M.contourWidth, dashOn: 0, dashOff: 0, pairs: 1)
         var dots: [Float] = []
         let spacing = tile.size * M.dotSpacing, rings = M.dotRings
@@ -1053,7 +1053,7 @@ enum MapOperationBriefingBuilder {
               let dotBuffer = HUDMetalFrames.buffer(dots, device: device) else { return nil }
         let floorLines = HUDMetalFrames.buffer(contourPoints, device: device)
             .map { MapOperationBriefingScene.Lines(points: $0, runs: [contourRun]) }
-        let dotStyle = Shaders.DotStyle(colour: Shaders.packed(P.dots), worldSize: Float(tile.size * M.dotSize),
+        let dotStyle = Shaders.DotStyle(colour: HUDMetalShaders.packed(P.dots), worldSize: Float(tile.size * M.dotSize),
                                         minimum: M.dotPixels.lowerBound, maximum: M.dotPixels.upperBound)
 
         // The sites.
@@ -1099,7 +1099,7 @@ enum MapOperationBriefingBuilder {
             (1..<(polygon.count - 1)).flatMap { [vertex(polygon[0], colour), vertex(polygon[$0], colour), vertex(polygon[$0 + 1], colour)] }
         }
         var buildings: [Shaders.ModelVertex] = [], windows: [Shaders.ModelVertex] = []
-        let windowColour = Shaders.packed(P.windows)
+        let windowColour = HUDMetalShaders.packed(P.windows)
         for part in shot.parts {
             for face in faces(of: part, size: tile.size) {
                 let normal = simd_normalize(simd_cross(face.points[1] - face.points[0], face.points[2] - face.points[0]))
@@ -1123,18 +1123,18 @@ enum MapOperationBriefingBuilder {
             let a = Double(k) / Double(segments) * 2 * .pi
             return SIMD3(shot.centre.x + cos(a) * shot.radius, shot.centre.y + sin(a) * shot.radius, shot.base)
         }
-        let padColour = Shaders.packed(tint(input.colour, P.padTint, P.padFill))
+        let padColour = HUDMetalShaders.packed(tint(input.colour, P.padTint, P.padFill))
         let pad = fan(ring, padColour)
         var along: Float = 0
-        var rimPoints: [Shaders.LinePoint] = []
+        var rimPoints: [HUDMetalShaders.LinePoint] = []
         for (index, p) in ring.enumerated() {
             if index > 0 { along += Float(simd_distance(p, ring[index - 1])) }
-            rimPoints.append(Shaders.LinePoint(x: Float(p.x), y: Float(p.y), z: Float(p.z), along: along))
+            rimPoints.append(HUDMetalShaders.LinePoint(x: Float(p.x), y: Float(p.y), z: Float(p.z), along: along))
         }
         // The dash is demo px seen from the shot's own camera.
         let perPixel = Float(shot.camera.distance / Double(M.focal))
-        let rimRun = Shaders.LineRun(start: 0, count: UInt32(rimPoints.count), closed: 1,
-                                     colour: Shaders.packed(tint(input.colour, P.padTint, P.padRim)), width: M.padRimWidth,
+        let rimRun = HUDMetalShaders.LineRun(start: 0, count: UInt32(rimPoints.count), closed: 1,
+                                     colour: HUDMetalShaders.packed(tint(input.colour, P.padTint, P.padRim)), width: M.padRimWidth,
                                      dashOn: Float(M.padDash.on) * perPixel, dashOff: Float(M.padDash.off) * perPixel)
         guard let buildingDraw = MapOperationBriefingScene.draw(buildings, device: device),
               let padDraw = MapOperationBriefingScene.draw(pad, device: device),
@@ -1186,7 +1186,7 @@ enum MapOperationBriefingBuilder {
                     Shaders.PictureVertex(x: x1, y: y1, z: z, u: 1, v: 1), Shaders.PictureVertex(x: x0, y: y0, z: z, u: 0, v: 0),
                     Shaders.PictureVertex(x: x1, y: y1, z: z, u: 1, v: 1), Shaders.PictureVertex(x: x0, y: y1, z: z, u: 0, v: 1)]
         guard let draw = MapOperationBriefingScene.draw(quad, device: programs.device) else { return nil }
-        return MapOperationBriefingScene.Picture(texture: texture, quad: draw, colour: Shaders.packed(P.shadow))
+        return MapOperationBriefingScene.Picture(texture: texture, quad: draw, colour: HUDMetalShaders.packed(P.shadow))
     }
 
     /// The block reveal's random values (the demo's `mulberry(77)` sequence,

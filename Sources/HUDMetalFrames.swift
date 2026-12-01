@@ -251,3 +251,157 @@ class HUDMetalTargets {
         return device.makeTexture(descriptor: descriptor)
     }
 }
+
+/// The shader pieces the briefing and the 3D Map share, compiled into each
+/// one's library (MSL 2.0 at run time): screen-width lines with dashes and
+/// mitred joins, the anti-aliased fragment they need, screen-aligned squares
+/// and flat shapes in device px, premultiplied colours. Also the Swift side
+/// of the line layouts and the colour packing the shaders read.
+enum HUDMetalShaders {
+    /// Lines: the anti-aliased fringe beyond half the width (device px), and
+    /// the sharpest join kept mitred (the cosine of half its turn; sharper
+    /// joins are clipped to this).
+    enum Line {
+        static let feather: Float = 1
+        static let miterCosine: Float = 0.25
+    }
+
+    /// A line's point: its position and its distance along the line (for dashes).
+    struct LinePoint { var x, y, z: Float; var along: Float }
+    /// One connected line, drawn as `count` points from `start` (closed: the
+    /// last joins the first), `width` wide, dashed when `dashOn` > 0. With
+    /// `pairs` set the points are loose segments, two by two, with no joins.
+    struct LineRun {
+        var start: UInt32, count: UInt32, closed: UInt32, colour: UInt32
+        var width: Float, dashOn: Float, dashOff: Float, pairs: UInt32 = 0
+        var segments: Int { Int(pairs != 0 ? count / 2 : closed != 0 ? count : count - 1) }
+    }
+    /// How a view measures its lines: device px per width unit, dash units
+    /// per unit along the line, device px per dash unit, and the clip w under
+    /// which a segment is left out (behind a perspective's near clip).
+    struct StrokeScale { var width, along, dash, minimumW: Float }
+
+    /// `colour` in sRGB as the shaders unpack it (`unpack_unorm4x8_to_float`:
+    /// red in the low byte), straight alpha.
+    static func packed(_ colour: CGColor) -> UInt32 {
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let parts = colour.converted(to: space, intent: .defaultIntent, options: nil)?.components ?? [0, 0, 0, 1]
+        func byte(_ value: CGFloat) -> UInt32 { UInt32((min(1, max(0, value)) * 255).rounded()) }
+        let rgb = parts.count >= 3 ? (parts[0], parts[1], parts[2]) : (parts[0], parts[0], parts[0])
+        return byte(rgb.0) | byte(rgb.1) << 8 | byte(rgb.2) << 16 | byte(parts.last ?? 1) << 24
+    }
+
+    /// `colour` as a pass's clear colour (sRGB values, as the target stores them).
+    static func clearColour(_ colour: CGColor) -> MTLClearColor {
+        let value = unpack(packed(colour))
+        return MTLClearColor(red: Double(value.x), green: Double(value.y), blue: Double(value.z), alpha: Double(value.w))
+    }
+
+    /// `colour` with its alpha scaled by `fade` (0 to 1).
+    static func faded(_ colour: UInt32, by fade: Float) -> UInt32 {
+        guard fade < 1 else { return colour }
+        let alpha = UInt32((Float(colour >> 24) * max(0, fade)).rounded())
+        return colour & 0x00FF_FFFF | alpha << 24
+    }
+
+    static func unpack(_ colour: UInt32) -> SIMD4<Float> {
+        SIMD4(Float(colour & 255), Float(colour >> 8 & 255), Float(colour >> 16 & 255), Float(colour >> 24 & 255)) / 255
+    }
+
+    static var common: String {
+        """
+        #include <metal_stdlib>
+        using namespace metal;
+
+        constant float lineFeather = \(Line.feather);
+        constant float miterCosine = \(Line.miterCosine);
+
+        struct LinePoint { packed_float3 position; float along; };
+        struct LineRun { uint start; uint count; uint closed; uint colour; float width; float dashOn; float dashOff; uint pairs; };
+        struct StrokeScale { float width; float along; float dash; float minimumW; };
+
+        struct Shaded { float4 position [[position]]; float4 colour; };
+        struct Textured { float4 position [[position]]; float2 uv; float4 colour; };
+        struct Stroke {
+            float4 position [[position]];
+            float4 colour [[flat]];
+            float across [[center_no_perspective]];
+            float halfWidth [[flat]];
+            float along;
+            float dashOn [[flat]];
+            float dashOff [[flat]];
+        };
+
+        // Two triangles of the unit square: x picks a line's end, y its side.
+        constant float2 unitQuad[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1) };
+
+        static float4 premultiplied(uint colour) {
+            float4 c = unpack_unorm4x8_to_float(colour);
+            return float4(c.rgb * c.a, c.a);
+        }
+        // Device px (y down) to clip space.
+        static float2 pixelClip(float2 px, float2 viewport) { return float2(px.x / viewport.x * 2 - 1, 1 - px.y / viewport.y * 2); }
+        static float2 pixels(float4 clip, float2 viewport) { return clip.xy / clip.w * 0.5 * viewport; }
+        static float2 direction(float2 v, float2 fallback) {
+            float l = length(v);
+            return l > 1e-4 ? v / l : fallback;
+        }
+        static float2 normalTo(float2 d) { return float2(-d.y, d.x); }
+        // A screen-aligned square `side` device px wide around `clip`: corner `vid` of `unitQuad`.
+        static float4 screenSquare(float4 clip, float side, float2 viewport, uint vid) {
+            clip.xy += (unitQuad[vid] - 0.5) * side / viewport * 2 * clip.w;
+            return clip;
+        }
+
+        // Lines: each segment a screen-space quad, mitred against its
+        // neighbours so joined segments share their join edge exactly (no
+        // gap, no overlap); the fragment computes the pixel's coverage.
+        static Stroke strokeCorner(uint vid, uint iid, float4x4 viewProjection, float2 viewport, StrokeScale scale,
+                                   const device LinePoint* points, constant LineRun& run) {
+            uint n = run.count;
+            bool closed = run.closed != 0, pairs = run.pairs != 0;
+            uint k0 = pairs ? iid * 2 : iid, k1 = pairs ? k0 + 1 : closed ? (iid + 1) % n : iid + 1;
+            uint kp = pairs ? k0 : k0 > 0 ? k0 - 1 : (closed ? n - 1 : k0);
+            uint kn = pairs ? k1 : k1 + 1 < n ? k1 + 1 : (closed ? (k1 + 1) % n : k1);
+            float4 c0 = viewProjection * float4(float3(points[run.start + k0].position), 1);
+            float4 c1 = viewProjection * float4(float3(points[run.start + k1].position), 1);
+            float4 cp = viewProjection * float4(float3(points[run.start + kp].position), 1);
+            float4 cn = viewProjection * float4(float3(points[run.start + kn].position), 1);
+            float2 s0 = pixels(c0, viewport), s1 = pixels(c1, viewport);
+            float2 d = direction(s1 - s0, float2(1, 0));
+            float2 dp = kp == k0 ? d : direction(s0 - pixels(cp, viewport), d);
+            float2 dn = kn == k1 ? d : direction(pixels(cn, viewport) - s1, d);
+            float2 n0 = normalTo(d);
+            bool end = unitQuad[vid].x > 0.5;
+            float side = unitQuad[vid].y * 2 - 1;
+            float2 miter = direction(normalTo(end ? dn : dp) + n0, n0);
+            float halfWidth = run.width * scale.width * 0.5;
+            float reach = (halfWidth + lineFeather) / max(dot(miter, n0), miterCosine);
+            float4 clip = end ? c1 : c0;
+            float2 at = (end ? s1 : s0) + side * miter * reach;
+            Stroke out;
+            out.position = float4(at / (0.5 * viewport) * clip.w, clip.z, clip.w);
+            // A segment reaching behind a perspective's near clip is left out.
+            if (c0.w < scale.minimumW || c1.w < scale.minimumW) out.position = float4(0, 0, 0, 1);
+            out.colour = premultiplied(run.colour);
+            out.across = side * (halfWidth + lineFeather);
+            out.halfWidth = halfWidth;
+            out.along = points[run.start + (end ? k1 : k0)].along * scale.along;
+            out.dashOn = run.dashOn * scale.dash;
+            out.dashOff = run.dashOff * scale.dash;
+            return out;
+        }
+
+        fragment float4 hudShadedFragment(Shaded in [[stage_in]]) { return in.colour; }
+        fragment float4 hudCoverageFragment(Textured in [[stage_in]], texture2d<float> coverage [[texture(0)]], sampler s [[sampler(0)]]) {
+            return in.colour * coverage.sample(s, in.uv).r;
+        }
+        fragment float4 hudLineFragment(Stroke in [[stage_in]]) {
+            if (in.dashOn > 0 && fmod(in.along, in.dashOn + in.dashOff) > in.dashOn) discard_fragment();
+            float e = abs(in.across);
+            float cover = clamp(min(in.halfWidth, e + 0.5) - max(-in.halfWidth, e - 0.5), 0.0, 1.0);
+            return in.colour * cover;
+        }
+        """
+    }
+}

@@ -4,11 +4,12 @@ import QuartzCore
 import simd
 
 /// The briefing's Metal programs (MAC-PLAN Phase 7, part A): the shader
-/// source, the vertex layouts and buffer indices it reads (fixed, so no
-/// pipeline is ever built with reflection: the NVK crash path), and the
-/// compiled pipelines. The source is compiled at run time (D91: the
-/// Command Line Tools this app builds with have no offline Metal compiler)
-/// against MSL 2.0, so this Mac checks the same language a 10.15 Mac runs.
+/// source (after the shared pieces, `HUDMetalShaders.common`), the vertex
+/// layouts and buffer indices it reads (fixed, so no pipeline is ever built
+/// with reflection: the NVK crash path), and the compiled pipelines. The
+/// source is compiled at run time (D91: the Command Line Tools this app
+/// builds with have no offline Metal compiler) against MSL 2.0, so this Mac
+/// checks the same language a 10.15 Mac runs.
 enum MapOperationBriefingShaders {
     /// Vertex-stage buffer slots.
     enum VertexBuffer { static let uniforms = 0, vertices = 1, style = 2 }
@@ -28,17 +29,6 @@ enum MapOperationBriefingShaders {
     struct ModelVertex { var x, y, z: Float; var colour: UInt32 }
     /// A textured decal (a site's shadow picture): world position and picture uv.
     struct PictureVertex { var x, y, z, u, v: Float }
-    /// A line's point: world position and its distance along the line (world units, for dashes).
-    struct LinePoint { var x, y, z: Float; var along: Float }
-    /// One connected line, drawn as `count` points from `start` (closed: the
-    /// last joins the first), `width` demo px wide, dashed when `dashOn` > 0
-    /// (world units on and off). With `pairs` set the points are loose
-    /// segments, two by two, with no joins (the floor's contours).
-    struct LineRun {
-        var start: UInt32, count: UInt32, closed: UInt32, colour: UInt32
-        var width: Float, dashOn: Float, dashOff: Float, pairs: UInt32 = 0
-        var segments: Int { Int(pairs != 0 ? count / 2 : closed != 0 ? count : count - 1) }
-    }
     /// The floor dots: world size, clamped to `minimum`...`maximum` demo px on screen.
     struct DotStyle { var colour: UInt32; var worldSize, minimum, maximum: Float }
     /// A glyph quad's corner: world position (or demo px for screen text,
@@ -56,41 +46,10 @@ enum MapOperationBriefingShaders {
     /// spread (one standard deviation) and the glow's peak alpha.
     struct ScanStyle { var y, thickness, sigma, glowPeak: Float; var colour: UInt32 }
 
-    /// `colour` in sRGB as the shaders unpack it (`unpack_unorm4x8_to_float`:
-    /// red in the low byte), straight alpha.
-    static func packed(_ colour: CGColor) -> UInt32 {
-        let space = CGColorSpace(name: CGColorSpace.sRGB)!
-        let parts = colour.converted(to: space, intent: .defaultIntent, options: nil)?.components ?? [0, 0, 0, 1]
-        func byte(_ value: CGFloat) -> UInt32 { UInt32((min(1, max(0, value)) * 255).rounded()) }
-        let rgb = parts.count >= 3 ? (parts[0], parts[1], parts[2]) : (parts[0], parts[0], parts[0])
-        return byte(rgb.0) | byte(rgb.1) << 8 | byte(rgb.2) << 16 | byte(parts.last ?? 1) << 24
-    }
-
-    /// `colour` as a pass's clear colour (sRGB values, as the target stores them).
-    static func clearColour(_ colour: CGColor) -> MTLClearColor {
-        let value = unpack(packed(colour))
-        return MTLClearColor(red: Double(value.x), green: Double(value.y), blue: Double(value.z), alpha: Double(value.w))
-    }
-
-    /// `colour` with its alpha scaled by `fade` (0 to 1).
-    static func faded(_ colour: UInt32, by fade: Float) -> UInt32 {
-        guard fade < 1 else { return colour }
-        let alpha = UInt32((Float(colour >> 24) * max(0, fade)).rounded())
-        return colour & 0x00FF_FFFF | alpha << 24
-    }
-
-    static func unpack(_ colour: UInt32) -> SIMD4<Float> {
-        SIMD4(Float(colour & 255), Float(colour >> 8 & 255), Float(colour >> 16 & 255), Float(colour >> 24 & 255)) / 255
-    }
-
     static var source: String {
         let metric = MapOperationMetric.Briefing.self
-        return """
-        #include <metal_stdlib>
-        using namespace metal;
+        return HUDMetalShaders.common + """
 
-        constant float lineFeather = \(metric.lineFeather);
-        constant float miterCosine = \(metric.miterCosine);
         constant int revealTaps = \(metric.revealTaps);
         constant float glowReach = \(metric.glowReach);
         constant float minimumNear = \(metric.minimumNear);
@@ -98,8 +57,6 @@ enum MapOperationBriefingShaders {
         struct Uniforms { float4x4 viewProjection; float2 viewport; float pixelsPerDemo; float focal; };
         struct ModelVertex { packed_float3 position; uint colour; };
         struct PictureVertex { packed_float3 position; packed_float2 uv; };
-        struct LinePoint { packed_float3 position; float along; };
-        struct LineRun { uint start; uint count; uint closed; uint colour; float width; float dashOn; float dashOff; uint pairs; };
         struct DotStyle { uint colour; float worldSize; float minimum; float maximum; };
         struct GlyphVertex { packed_float3 position; packed_float2 uv; uint colour; };
         struct ShapeVertex { packed_float2 position; uint colour; };
@@ -107,38 +64,11 @@ enum MapOperationBriefingShaders {
         struct VignetteStyle { float centreX; float centreY; float radius; float inner; float outer; uint colour; };
         struct ScanStyle { float y; float thickness; float sigma; float glowPeak; uint colour; };
 
-        struct Shaded { float4 position [[position]]; float4 colour; };
-        struct Textured { float4 position [[position]]; float2 uv; float4 colour; };
-        struct Stroke {
-            float4 position [[position]];
-            float4 colour [[flat]];
-            float across [[center_no_perspective]];
-            float halfWidth [[flat]];
-            float along;
-            float dashOn [[flat]];
-            float dashOff [[flat]];
-        };
         struct Plain { float4 position [[position]]; };
         struct Band { float4 position [[position]]; float offset [[center_no_perspective]]; };
 
-        // Two triangles of the unit square: x picks a line's end, y its side.
-        constant float2 unitQuad[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1) };
-
-        static float4 premultiplied(uint colour) {
-            float4 c = unpack_unorm4x8_to_float(colour);
-            return float4(c.rgb * c.a, c.a);
-        }
         // Demo px (y down) to clip space.
-        static float2 screenClip(constant Uniforms& u, float2 demo) {
-            float2 px = demo * u.pixelsPerDemo;
-            return float2(px.x / u.viewport.x * 2 - 1, 1 - px.y / u.viewport.y * 2);
-        }
-        static float2 pixels(float4 clip, float2 viewport) { return clip.xy / clip.w * 0.5 * viewport; }
-        static float2 direction(float2 v, float2 fallback) {
-            float l = length(v);
-            return l > 1e-4 ? v / l : fallback;
-        }
-        static float2 normalTo(float2 d) { return float2(-d.y, d.x); }
+        static float2 screenClip(constant Uniforms& u, float2 demo) { return pixelClip(demo * u.pixelsPerDemo, u.viewport); }
 
         // `fade` scales a draw's colours (a site's pad tint fading in); models pass 1.
         vertex Shaded briefingModelVertex(uint vid [[vertex_id]], constant Uniforms& u [[buffer(0)]],
@@ -149,7 +79,6 @@ enum MapOperationBriefingShaders {
             out.colour = premultiplied(v.colour) * fade;
             return out;
         }
-        fragment float4 briefingShadedFragment(Shaded in [[stage_in]]) { return in.colour; }
 
         vertex Textured briefingPictureVertex(uint vid [[vertex_id]], constant Uniforms& u [[buffer(0)]],
                                               const device PictureVertex* vertices [[buffer(1)]], constant uint& tint [[buffer(2)]]) {
@@ -159,10 +88,6 @@ enum MapOperationBriefingShaders {
             out.uv = float2(v.uv);
             out.colour = premultiplied(tint);
             return out;
-        }
-        fragment float4 briefingCoverageFragment(Textured in [[stage_in]], texture2d<float> coverage [[texture(0)]],
-                                                 sampler s [[sampler(0)]]) {
-            return in.colour * coverage.sample(s, in.uv).r;
         }
 
         vertex Textured briefingWorldGlyphVertex(uint vid [[vertex_id]], constant Uniforms& u [[buffer(0)]],
@@ -199,7 +124,7 @@ enum MapOperationBriefingShaders {
                                         const device packed_float3* centres [[buffer(1)]], constant DotStyle& style [[buffer(2)]]) {
             float4 clip = u.viewProjection * float4(float3(centres[iid]), 1);
             float side = clamp(style.worldSize * u.focal / clip.w, style.minimum, style.maximum) * u.pixelsPerDemo;
-            clip.xy += (unitQuad[vid] - 0.5) * side / u.viewport * 2 * clip.w;
+            clip = screenSquare(clip, side, u.viewport, vid);
             if (clip.w < minimumNear) clip = float4(0, 0, 0, 1);
             Shaded out;
             out.position = clip;
@@ -207,49 +132,10 @@ enum MapOperationBriefingShaders {
             return out;
         }
 
-        // Lines: each segment a screen-space quad, mitred against its
-        // neighbours so joined segments share their join edge exactly (no
-        // gap, no overlap); the fragment computes the pixel's coverage.
         vertex Stroke briefingLineVertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant Uniforms& u [[buffer(0)]],
                                          const device LinePoint* points [[buffer(1)]], constant LineRun& run [[buffer(2)]]) {
-            uint n = run.count;
-            bool closed = run.closed != 0, pairs = run.pairs != 0;
-            uint k0 = pairs ? iid * 2 : iid, k1 = pairs ? k0 + 1 : closed ? (iid + 1) % n : iid + 1;
-            uint kp = pairs ? k0 : k0 > 0 ? k0 - 1 : (closed ? n - 1 : k0);
-            uint kn = pairs ? k1 : k1 + 1 < n ? k1 + 1 : (closed ? (k1 + 1) % n : k1);
-            float4 c0 = u.viewProjection * float4(float3(points[run.start + k0].position), 1);
-            float4 c1 = u.viewProjection * float4(float3(points[run.start + k1].position), 1);
-            float4 cp = u.viewProjection * float4(float3(points[run.start + kp].position), 1);
-            float4 cn = u.viewProjection * float4(float3(points[run.start + kn].position), 1);
-            float2 s0 = pixels(c0, u.viewport), s1 = pixels(c1, u.viewport);
-            float2 d = direction(s1 - s0, float2(1, 0));
-            float2 dp = kp == k0 ? d : direction(s0 - pixels(cp, u.viewport), d);
-            float2 dn = kn == k1 ? d : direction(pixels(cn, u.viewport) - s1, d);
-            float2 n0 = normalTo(d);
-            bool end = unitQuad[vid].x > 0.5;
-            float side = unitQuad[vid].y * 2 - 1;
-            float2 miter = direction(normalTo(end ? dn : dp) + n0, n0);
-            float halfWidth = run.width * u.pixelsPerDemo * 0.5;
-            float reach = (halfWidth + lineFeather) / max(dot(miter, n0), miterCosine);
-            float4 clip = end ? c1 : c0;
-            float2 at = (end ? s1 : s0) + side * miter * reach;
-            Stroke out;
-            out.position = float4(at / (0.5 * u.viewport) * clip.w, clip.z, clip.w);
-            // A segment reaching behind the demo's clip is left out (the demo skips it).
-            if (c0.w < minimumNear || c1.w < minimumNear) out.position = float4(0, 0, 0, 1);
-            out.colour = premultiplied(run.colour);
-            out.across = side * (halfWidth + lineFeather);
-            out.halfWidth = halfWidth;
-            out.along = points[run.start + (end ? k1 : k0)].along;
-            out.dashOn = run.dashOn;
-            out.dashOff = run.dashOff;
-            return out;
-        }
-        fragment float4 briefingLineFragment(Stroke in [[stage_in]]) {
-            if (in.dashOn > 0 && fmod(in.along, in.dashOn + in.dashOff) > in.dashOn) discard_fragment();
-            float e = abs(in.across);
-            float cover = clamp(min(in.halfWidth, e + 0.5) - max(-in.halfWidth, e - 0.5), 0.0, 1.0);
-            return in.colour * cover;
+            StrokeScale scale = { u.pixelsPerDemo, 1, 1, minimumNear };
+            return strokeCorner(vid, iid, u.viewProjection, u.viewport, scale, points, run);
         }
 
         vertex Plain briefingFullScreenVertex(uint vid [[vertex_id]]) {
@@ -320,13 +206,13 @@ final class MapOperationBriefingPrograms {
         }
         fileprivate var functions: (vertex: String, fragment: String) {
             switch self {
-            case .model, .decal: return ("briefingModelVertex", "briefingShadedFragment")
-            case .picture: return ("briefingPictureVertex", "briefingCoverageFragment")
-            case .lineDepth, .lineFlat, .overlayLine: return ("briefingLineVertex", "briefingLineFragment")
-            case .dots: return ("briefingDotVertex", "briefingShadedFragment")
-            case .titleGlyph, .screenGlyph: return ("briefingScreenGlyphVertex", "briefingCoverageFragment")
-            case .worldGlyph, .invertedGlyph: return ("briefingWorldGlyphVertex", "briefingCoverageFragment")
-            case .shape: return ("briefingShapeVertex", "briefingShadedFragment")
+            case .model, .decal: return ("briefingModelVertex", "hudShadedFragment")
+            case .picture: return ("briefingPictureVertex", "hudCoverageFragment")
+            case .lineDepth, .lineFlat, .overlayLine: return ("briefingLineVertex", "hudLineFragment")
+            case .dots: return ("briefingDotVertex", "hudShadedFragment")
+            case .titleGlyph, .screenGlyph: return ("briefingScreenGlyphVertex", "hudCoverageFragment")
+            case .worldGlyph, .invertedGlyph: return ("briefingWorldGlyphVertex", "hudCoverageFragment")
+            case .shape: return ("briefingShapeVertex", "hudShadedFragment")
             case .reveal: return ("briefingFullScreenVertex", "briefingRevealFragment")
             case .vignette: return ("briefingFullScreenVertex", "briefingVignetteFragment")
             case .scan: return ("briefingScanVertex", "briefingScanFragment")

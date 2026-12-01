@@ -225,7 +225,7 @@ final class MapOperationBriefingScript {
         }
         self.pools = pools
         digits = Dictionary(uniqueKeysWithValues: Array("0123456789:").map { ($0, type.index(of: $0, .digits)) })
-        let dark = HUDTheme.dark, colour = input.colour, packedColour = Shaders.packed
+        let dark = HUDTheme.dark, colour = input.colour, packedColour = HUDMetalShaders.packed
         func tint(_ amount: CGFloat, _ alpha: CGFloat = 1) -> UInt32 { packedColour(MapOperationBriefingBuilder.tint(colour, amount, alpha)) }
         colours = Colours(title: packedColour(dark.titleText), code: packedColour(dark.segmentedText),
                           darkDigits: packedColour(HUDColor.microTagBlack), lightDigits: packedColour(dark.titleText),
@@ -976,8 +976,8 @@ final class MapOperationBriefingScript {
     /// through the line shader's coverage (smooth however thin).
     private func overlayLine(_ points: [SIMD3<Double>], colour: UInt32, width: Float, pairs: Bool = false, into frame: inout MapOperationBriefingFrame) {
         let first = frame.overlayPoints.count
-        for p in points { frame.overlayPoints.append(Shaders.LinePoint(x: Float(p.x), y: Float(p.y), z: Float(p.z), along: 0)) }
-        frame.overlayRuns.append(Shaders.LineRun(start: UInt32(first), count: UInt32(points.count), closed: 0, colour: colour, width: width,
+        for p in points { frame.overlayPoints.append(HUDMetalShaders.LinePoint(x: Float(p.x), y: Float(p.y), z: Float(p.z), along: 0)) }
+        frame.overlayRuns.append(HUDMetalShaders.LineRun(start: UInt32(first), count: UInt32(points.count), closed: 0, colour: colour, width: width,
                                                  dashOn: 0, dashOff: 0, pairs: pairs ? 1 : 0))
     }
     private func rect(_ r: CGRect, colour: UInt32, into out: inout [Shaders.ShapeVertex]) {
@@ -999,7 +999,7 @@ final class MapOperationBriefingScript {
     private func composeTitle(at t: TimeInterval, into frame: inout MapOperationBriefingFrame) {
         guard Self.titleShows(at: t), !title.isEmpty else { return }
         let alpha = Self.clamp((D.opening - t) / D.titleFade)
-        let colour = Shaders.faded(colours.title, by: Float(alpha))
+        let colour = HUDMetalShaders.faded(colours.title, by: Float(alpha))
         for (i, line) in title.enumerated() {
             let start = D.titleLineDelay + Double(i) * D.titleLineStep
             guard t >= start else { continue }
@@ -1009,7 +1009,7 @@ final class MapOperationBriefingScript {
         }
         if let code, let first = title.first {
             screenText(code, at: CGPoint(x: M.centre.x, y: CGFloat(first.y - first.size * M.codeLift)), size: M.codeSize, align: .centre,
-                       colour: Shaders.faded(colours.code, by: Float(alpha)), into: &frame.titleGlyphs)
+                       colour: HUDMetalShaders.faded(colours.code, by: Float(alpha)), into: &frame.titleGlyphs)
         }
     }
 
@@ -1077,11 +1077,11 @@ final class MapOperationBriefingScript {
         let shadow = origin + Self.timerShadowOffset(drop: (timer.origin.z - timer.ground) * e), strength = Float(Self.timerShadowStrength(timer))
         if strength > 0 {
             quads(run, glyphs: shown, origin: shadow, across: across, down: toward, start: 0, baseline: 0, size: fs,
-                  colour: Shaders.faded(colours.shadow, by: alpha * strength), into: &frame.worldGlyphs)
+                  colour: HUDMetalShaders.faded(colours.shadow, by: alpha * strength), into: &frame.worldGlyphs)
         }
         quads(run, glyphs: shown, origin: origin, across: across, down: toward, start: 0, baseline: 0, size: fs,
-              colour: Shaders.faded(timer.dark ? colours.darkDigits : colours.lightDigits, by: alpha), into: &frame.worldGlyphs)
-        let labelColour = Shaders.faded(timer.dark ? colours.labelDark : colours.labelLight, by: alpha), labelSize = fs * M.timerLabel.size
+              colour: HUDMetalShaders.faded(timer.dark ? colours.darkDigits : colours.lightDigits, by: alpha), into: &frame.worldGlyphs)
+        let labelColour = HUDMetalShaders.faded(timer.dark ? colours.labelDark : colours.labelLight, by: alpha), labelSize = fs * M.timerLabel.size
         if let label {
             quads(label, glyphs: decoded(label, since: ti, over: D.labelDecode), origin: origin, across: across, down: toward,
                   start: fs * M.timerLabel.inset, baseline: -fs * M.timerLabel.lift, size: labelSize, colour: labelColour, into: &frame.worldGlyphs)
@@ -1345,21 +1345,21 @@ final class MapOperationBriefingScript {
         let site = sites[k], base = SIMD3(site.centre.x, site.centre.y, site.base)
         let top = Self.markerTop(centre: site.centre, base: site.base, scale: site.scale, size: size)
         // The marker: a glowing stick with a white tip.
-        overlayLine([base, top], colour: Shaders.faded(colours.glow, by: Float(marker)), width: M.markerGlow, into: &frame)
-        overlayLine([base, top], colour: Shaders.faded(colours.stick, by: Float(marker)), width: M.markerStick, into: &frame)
+        overlayLine([base, top], colour: HUDMetalShaders.faded(colours.glow, by: Float(marker)), width: M.markerGlow, into: &frame)
+        overlayLine([base, top], colour: HUDMetalShaders.faded(colours.stick, by: Float(marker)), width: M.markerStick, into: &frame)
         let tipPoint = camera.project(top)
         if let tip = tipPoint {
             let half = M.markerTip / 2
             rect(CGRect(x: Double(tip.x) - half, y: Double(tip.y) - half, width: M.markerTip, height: M.markerTip),
-                 colour: Shaders.faded(colours.tip, by: Float(marker)), into: &frame.shapes)
+                 colour: HUDMetalShaders.faded(colours.tip, by: Float(marker)), into: &frame.shapes)
         }
         if live {
             // The wireframe frame, its number and micro codes by the top corner chosen for them (`frameLabelSpot`).
             let corners = Self.frameCorners(centre: site.centre, radius: site.radius, base: site.base, top: site.top), high = corners.high
-            overlayLine(Self.frameEdges(corners), colour: Shaders.faded(colours.frame, by: framing), width: M.frameLine, pairs: true, into: &frame)
+            overlayLine(Self.frameEdges(corners), colour: HUDMetalShaders.faded(colours.frame, by: framing), width: M.frameLine, pairs: true, into: &frame)
             let spot = frameLabels[k]
             if let corner = camera.project(high[spot.corner]) {
-                let number = M.frameNumber, small = M.frameMicro, colour = Shaders.faded(spot.dark ? colours.frameTextDark : colours.frameText, by: framing)
+                let number = M.frameNumber, small = M.frameMicro, colour = HUDMetalShaders.faded(spot.dark ? colours.frameTextDark : colours.frameText, by: framing)
                 let origin = Self.frameLabel(at: corner, left: spot.left, number: frameNumbers[k], micro: micro).origin
                 screenText(frameNumbers[k], at: origin, size: number.size, colour: colour, into: &frame.screenGlyphs)
                 if let micro {
@@ -1373,24 +1373,24 @@ final class MapOperationBriefingScript {
         // white model a half-clear plate let the land through, and its dimmed words all but vanished.
         if let tip = tipPoint {
             let tag = M.tag, alpha = Float(marker), short = shorts[k], plate = Self.tagPlate(at: tip, short: short, spot: tags[k])
-            rect(plate, colour: Shaders.faded(colours.plate, by: Float(a)), into: &frame.shapes)
-            rect(CGRect(x: plate.minX, y: plate.minY, width: tag.box, height: tag.height), colour: Shaders.faded(colours.numberBox, by: alpha), into: &frame.shapes)
+            rect(plate, colour: HUDMetalShaders.faded(colours.plate, by: Float(a)), into: &frame.shapes)
+            rect(CGRect(x: plate.minX, y: plate.minY, width: tag.box, height: tag.height), colour: HUDMetalShaders.faded(colours.numberBox, by: alpha), into: &frame.shapes)
             let connector = M.tagConnector, from = SIMD2(Double(tip.x), Double(tip.y)), to = from + SIMD2(tags[k].left ? -connector.x : connector.x, connector.y - (tags[k].raised ? M.tagRaise : 0))
             let along = simd_normalize(to - from), side = SIMD2(-along.y, along.x) * connector.width / 2
             let quad = [from + side, to + side, from - side, from - side, to + side, to - side]
-            let colour = Shaders.faded(colours.connector, by: alpha)
+            let colour = HUDMetalShaders.faded(colours.connector, by: alpha)
             frame.shapes += quad.map { Shaders.ShapeVertex(x: Float($0.x), y: Float($0.y), colour: colour) }
             screenText(numbers[k], at: CGPoint(x: plate.minX + tag.number, y: plate.minY + tag.baseline), size: tag.size,
-                       colour: Shaders.faded(colours.numberText, by: alpha), into: &frame.screenGlyphs)
+                       colour: HUDMetalShaders.faded(colours.numberText, by: alpha), into: &frame.screenGlyphs)
             if let short {
                 screenText(short, at: CGPoint(x: plate.minX + tag.text, y: plate.minY + tag.baseline), size: tag.size,
-                           colour: Shaders.faded(colours.shortText, by: alpha), into: &frame.screenGlyphs)
+                           colour: HUDMetalShaders.faded(colours.shortText, by: alpha), into: &frame.screenGlyphs)
             }
         }
         // The task's text, fixed in the world; standing text inverts what is behind it. No line under it (D87).
         guard live else { return }
         let placement = placements[k], fs = placement.size, since = t - start
-        let colour = Shaders.faded(placement.standing ? colours.standing : colours.lying, by: framing)
+        let colour = HUDMetalShaders.faded(placement.standing ? colours.standing : colours.lying, by: framing)
         for (index, run) in placement.lines.enumerated() {
             let chosen = leaving > 0 ? scrambled(run, leaving: leaving) : decoded(run, since: since - Double(index) * D.textLineStep, over: D.textDecode)
             let width = Double(run.width) * fs

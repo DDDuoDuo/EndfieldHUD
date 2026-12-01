@@ -34,7 +34,7 @@ final class MapOperationBriefingScene {
     /// `count` vertices (or instances) in `buffer`.
     struct Draw { let buffer: MTLBuffer; let count: Int }
     /// Connected lines over one point buffer.
-    struct Lines { let points: MTLBuffer; let runs: [Shaders.LineRun] }
+    struct Lines { let points: MTLBuffer; let runs: [HUDMetalShaders.LineRun] }
     /// A shadow picture drawn as one decal quad (six vertices) in `colour`.
     struct Picture { let texture: MTLTexture; let quad: Draw; let colour: UInt32 }
     struct Dots { let centres: Draw; let style: Shaders.DotStyle }

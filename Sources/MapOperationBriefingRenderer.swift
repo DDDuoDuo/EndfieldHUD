@@ -42,8 +42,8 @@ struct MapOperationBriefingFrame {
     var sites: [Float?] = []
     /// World lines over the models (the markers and the wireframe frames):
     /// their points and runs (`start` counted in `overlayPoints`).
-    var overlayPoints: [Shaders.LinePoint] = []
-    var overlayRuns: [Shaders.LineRun] = []
+    var overlayPoints: [HUDMetalShaders.LinePoint] = []
+    var overlayRuns: [HUDMetalShaders.LineRun] = []
     /// The vignette over everything, and the scan line's centre (demo px from the top) while it sweeps.
     var vignette = false
     var scan: Double?
@@ -103,7 +103,7 @@ final class MapOperationBriefingRenderer: HUDMetalRenderer {
         let overlayPoints = place(frame.overlayPoints, whole: 1)
         let overlayRuns = frame.overlayRuns.filter { Int($0.start + $0.count) <= overlayPoints.count && $0.count >= 2 }
 
-        let floor = Shaders.clearColour(MapOperationPalette.Briefing.floor)
+        let floor = HUDMetalShaders.clearColour(MapOperationPalette.Briefing.floor)
         let revealingTile = frame.tileReveal < 1 && scene.reveal != nil
         let revealingSite = revealingTile ? nil : frame.sites.indices.first { index in
             frame.sites[index].map { $0 < 1 } ?? false && scene.reveal != nil && index < scene.sites.count
@@ -199,7 +199,7 @@ final class MapOperationBriefingRenderer: HUDMetalRenderer {
             overlay.setRenderPipelineState(programs.pipeline(.overlayLine))
             overlay.setVertexBuffer(buffer, offset: overlayPoints.offset, index: Shaders.VertexBuffer.vertices)
             for var run in overlayRuns {
-                overlay.setVertexBytes(&run, length: MemoryLayout<Shaders.LineRun>.stride, index: Shaders.VertexBuffer.style)
+                overlay.setVertexBytes(&run, length: MemoryLayout<HUDMetalShaders.LineRun>.stride, index: Shaders.VertexBuffer.style)
                 overlay.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: run.segments)
             }
         }
@@ -218,7 +218,7 @@ final class MapOperationBriefingRenderer: HUDMetalRenderer {
         }
         if let scan = frame.scan {
             var style = Shaders.ScanStyle(y: Float(scan) * pixels, thickness: Float(metric.scanCore) * pixels, sigma: Float(metric.scanSigma) * pixels,
-                                          glowPeak: metric.scanGlow, colour: Shaders.packed(MapOperationPalette.Briefing.scan))
+                                          glowPeak: metric.scanGlow, colour: HUDMetalShaders.packed(MapOperationPalette.Briefing.scan))
             overlay.setRenderPipelineState(programs.pipeline(.scan))
             overlay.setVertexBytes(&style, length: MemoryLayout<Shaders.ScanStyle>.stride, index: Shaders.VertexBuffer.style)
             overlay.setFragmentBytes(&style, length: MemoryLayout<Shaders.ScanStyle>.stride, index: Shaders.FragmentBuffer.style)
@@ -234,7 +234,7 @@ final class MapOperationBriefingRenderer: HUDMetalRenderer {
         let centre = CGPoint(x: metric.vignetteCentre.x * full, y: metric.vignetteCentre.y * full)
         let radius = hypot(max(centre.x, full - centre.x), max(centre.y, full - centre.y))
         return Shaders.VignetteStyle(centreX: Float(centre.x), centreY: Float(centre.y), radius: Float(radius), inner: Float(metric.vignetteRamp.inner),
-                                     outer: Float(metric.vignetteRamp.outer), colour: Shaders.packed(MapOperationPalette.Briefing.vignette))
+                                     outer: Float(metric.vignetteRamp.outer), colour: HUDMetalShaders.packed(MapOperationPalette.Briefing.vignette))
     }
 
     /// The block reveal's values for a progress (the demo's `pixReveal`):
@@ -286,7 +286,7 @@ final class MapOperationBriefingRenderer: HUDMetalRenderer {
             encoder.setRenderPipelineState(programs.pipeline(.picture))
             encoder.setFragmentSamplerState(programs.mipmapSampler, index: 0)
             for (picture, fade) in pictures {
-                var colour = Shaders.faded(picture.colour, by: fade)
+                var colour = HUDMetalShaders.faded(picture.colour, by: fade)
                 encoder.setVertexBuffer(picture.quad.buffer, offset: 0, index: Shaders.VertexBuffer.vertices)
                 encoder.setVertexBytes(&colour, length: MemoryLayout<UInt32>.stride, index: Shaders.VertexBuffer.style)
                 encoder.setFragmentTexture(picture.texture, index: 0)
@@ -335,8 +335,8 @@ final class MapOperationBriefingRenderer: HUDMetalRenderer {
         if pipeline.scenePass { encoder.setDepthStencilState(programs.depth(depth)) }
         encoder.setVertexBuffer(lines.points, offset: 0, index: Shaders.VertexBuffer.vertices)
         for var run in lines.runs where run.count >= 2 {
-            run.colour = Shaders.faded(run.colour, by: fade)
-            encoder.setVertexBytes(&run, length: MemoryLayout<Shaders.LineRun>.stride, index: Shaders.VertexBuffer.style)
+            run.colour = HUDMetalShaders.faded(run.colour, by: fade)
+            encoder.setVertexBytes(&run, length: MemoryLayout<HUDMetalShaders.LineRun>.stride, index: Shaders.VertexBuffer.style)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: run.segments)
         }
     }

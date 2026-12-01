@@ -234,7 +234,7 @@ struct MapOperationBriefingTileCover {
         }
         let land = corners.count / 3
         let floor = tile.floor, stop = Double(MapOperationPalette.Briefing.wallDarkStop), eye = SIMD2(camera.eye.x, camera.eye.y)
-        let bottom = Double(MapOperationBriefingShaders.packed(MapOperationPalette.Briefing.floor) & 0xFF)
+        let bottom = Double(HUDMetalShaders.packed(MapOperationPalette.Briefing.floor) & 0xFF)
         for whole in tile.walls {
             let pieces = Builder.pieces(whole, max(1, tile.subdivision))
             let facing = pieces.map { simd_dot($0.normal, eye - $0.a) > 0 }
