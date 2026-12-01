@@ -25,10 +25,11 @@ struct OEMAgreedRole: Codable, Hashable {
 struct OEMProgressState: Equatable, Codable {
     /// Collected point IDs.
     var collected: Set<String> = []
-    /// The shown types' keys, nil until the user first changes them (then
-    /// every type of `OEMRules.Panel.firstOpenSections` shows, D8). Keys the
-    /// shown release does not know are kept: a later release may bring them back.
-    var shownTypes: [String]?
+    /// The hidden types' keys (D8): every other type shows, so a first open
+    /// shows every type, and a type a later release adds shows until it is
+    /// hidden. Keys the shown release does not know are kept (a type that
+    /// leaves and comes back stays hidden) while they fit under the cap.
+    var hiddenTypes: [String] = []
     /// The filter panel's open cards (sub-categories), remembered between launches (Q13).
     var openSections: [String]?
     var hidesCollected = false
@@ -38,19 +39,20 @@ struct OEMProgressState: Equatable, Codable {
 
     init() {}
 
-    /// The shown types among `types`.
+    /// The shown types among `types`: every one that is not hidden.
     func shown(in types: OEMTypes) -> Set<String> {
-        guard let shownTypes else {
-            return Set(types.all.values.filter { OEMRules.Panel.firstOpenSections.contains($0.sub) }.map(\.key))
-        }
-        return Set(shownTypes.filter { types[$0] != nil })
+        Set(types.all.keys).subtracting(hiddenTypes)
     }
 
-    /// Shows `shown` among `types` (sorted, so equal sets save equal files),
-    /// keeping the keys `types` does not know.
+    /// Shows `shown` among `types` and hides the rest (sorted, so equal sets
+    /// save equal files). Hidden keys `types` does not know are kept after
+    /// them and dropped first, so the list never passes
+    /// `OEMRules.Progress.maximumFilters` (which would make the whole file,
+    /// Collected ticks included, read-only).
     mutating func setShown(_ shown: Set<String>, in types: OEMTypes) {
-        let unknown = (shownTypes ?? []).filter { types[$0] == nil }
-        shownTypes = shown.filter { types[$0] != nil && Self.isValidTag($0) }.sorted() + unknown
+        let hidden = types.all.keys.filter { !shown.contains($0) && Self.isValidTag($0) }.sorted()
+        let unknown = hiddenTypes.filter { types[$0] == nil }
+        hiddenTypes = Array((hidden + unknown).prefix(OEMRules.Progress.maximumFilters))
     }
 
     func isOpen(_ section: String) -> Bool { openSections?.contains(section) ?? false }
@@ -75,7 +77,7 @@ struct OEMProgressState: Equatable, Codable {
     /// characters without spaces, and bounded counts.
     var isValid: Bool {
         collected.count <= OEMRules.Progress.maximumCollected && collected.allSatisfy(Self.isValidTag)
-            && (shownTypes?.count ?? 0) <= OEMRules.Progress.maximumFilters && (shownTypes ?? []).allSatisfy(Self.isValidTag)
+            && Self.isValidFilter(hiddenTypes)
             && (openSections?.count ?? 0) <= OEMRules.Progress.maximumOpenSections && (openSections ?? []).allSatisfy(Self.isValidTag)
             && agreedRoles.count <= OEMRules.Progress.maximumRoles && agreedRoles.allSatisfy(\.isValid)
             && Set(agreedRoles).count == agreedRoles.count
@@ -85,16 +87,26 @@ struct OEMProgressState: Equatable, Codable {
         (1...64).contains(value.utf8.count) && value.unicodeScalars.allSatisfy { $0.value > 0x20 && $0.value < 0x7F }
     }
 
+    /// A hidden-types list within the file's limits.
+    static func isValidFilter(_ keys: [String]) -> Bool {
+        keys.count <= OEMRules.Progress.maximumFilters && keys.allSatisfy(isValidTag)
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case version, collected, shownTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
+        case version, collected, hiddenTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
     }
 
     /// Fields a file lacks keep their defaults and unknown fields are ignored,
-    /// so a later version-1 build can add optional fields.
+    /// so a later version-1 build can add optional fields. The shown-type
+    /// list of earlier test builds (`shownTypes`) is one of them: such a file
+    /// shows every type once.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         collected = Set(try container.decodeIfPresent([String].self, forKey: .collected) ?? [])
-        shownTypes = try container.decodeIfPresent([String].self, forKey: .shownTypes)
+        // A malformed hidden list shows every type instead of making the
+        // file, and so its Collected ticks, unreadable.
+        let hidden = (try? container.decodeIfPresent([String].self, forKey: .hiddenTypes)) ?? []
+        hiddenTypes = Self.isValidFilter(hidden) ? hidden : []
         openSections = try container.decodeIfPresent([String].self, forKey: .openSections)
         hidesCollected = try container.decodeIfPresent(Bool.self, forKey: .hidesCollected) ?? false
         sharesLiveLocation = try container.decodeIfPresent(Bool.self, forKey: .sharesLiveLocation) ?? false
@@ -105,7 +117,7 @@ struct OEMProgressState: Equatable, Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(OEMRules.Progress.fileVersion, forKey: .version)
         try container.encode(collected.sorted(), forKey: .collected)
-        try container.encodeIfPresent(shownTypes, forKey: .shownTypes)
+        try container.encode(hiddenTypes, forKey: .hiddenTypes)
         try container.encodeIfPresent(openSections, forKey: .openSections)
         try container.encode(hidesCollected, forKey: .hidesCollected)
         try container.encode(sharesLiveLocation, forKey: .sharesLiveLocation)

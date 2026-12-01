@@ -364,9 +364,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     private var region: OEMRegion? { regionID.flatMap { release?.manifest.region($0) } }
 
-    /// The surface shows the chosen region and its points once they are here.
+    /// The surface shows the chosen region and its points once they are here,
+    /// and never before the saved filters have loaded (a failed load counts:
+    /// it loads the defaults), so hidden types never flash on the map.
     private func showRegionIfNeeded() {
-        guard phase == .ready, let release, let region else { return }
+        guard phase == .ready, progress.isLoaded, let release, let region else { return }
         if surface.region?.id != region.id {
             surface.show(region: region, types: release.types, places: release.places, camera: cameras[region.id])
             applyFilter()
@@ -1027,6 +1029,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if ticksChanged { collectedCounts = [:]; countedCollected = progress.state.collected }
         applyFilter()
         syncSharing()
+        // The first load shows the region a landed release waits with, as
+        // `releaseLanded` does. Never on a later edit: placing the player and
+        // the camera again would cut a running Follow glide short.
+        if surface.region == nil, phase == .ready, progress.isLoaded, isActive, !inputSuspended, !isTransitioning {
+            showRegionIfNeeded()
+            applyPosition(animated: false)
+        }
         // D13: a progress that loaded after OEM opened decides Follow, unless a manual move did first.
         if !followDecided, progress.isLoaded, isActive, !inputSuspended, !isTransitioning {
             followDecided = true

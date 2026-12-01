@@ -359,8 +359,6 @@ enum OEMRules {
         static let prefetchRows = 2
         /// OEM's card order (Atlos `markFilter` sections); a category OEM adds later goes after, by key.
         static let sectionOrder = ["collection", "archives", "exploration", "natural", "valuable", "combat", "npc", "facility", "mob", "boss"]
-        /// The first open shows every type of these (D8 kept, Q10).
-        static let firstOpenSections: Set<String> = ["collection", "exploration", "combat", "archives"]
         /// The card (OEM's Archives) whose header has OEM's Intel Hub button,
         /// which opens `Channel.pointLinkBase` + `intelHubPath`.
         static let intelHubSection = "archives"
@@ -407,7 +405,7 @@ enum OEMRules {
         /// Far above OEM's 12,536 points today.
         static let maximumCollected = 100_000
         static let maximumRoles = 32
-        /// Shown type keys (221 types today, 614 in Atlos).
+        /// Hidden type keys, unknown ones dropped first (221 types today, 614 in Atlos).
         static let maximumFilters = 1024
         static let maximumOpenSections = 16
         static let saveMergeWindow = MapOperationRules.saveMergeWindow
