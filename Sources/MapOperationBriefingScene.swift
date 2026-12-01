@@ -68,7 +68,7 @@ final class MapOperationBriefingScene {
         /// inside the box). A close shot's eye comes near the box's top, but
         /// what lies under it is out of the view, so the near plane stays
         /// with what shows. Never nearer than the demo's clip.
-        func depthRange(from view: MapOperationBriefingView) -> (near: Float, far: Float) {
+        func depthRange(from view: HUDMetalView) -> (near: Float, far: Float) {
             let metric = MapOperationMetric.Briefing.self, eye = view.eye
             let canvas = Float(MapOperationMetric.demoDisc), focal = Float(metric.focal)
             let centre = SIMD2(Float(metric.centre.x), Float(metric.centre.y))

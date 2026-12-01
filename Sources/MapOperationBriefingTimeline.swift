@@ -11,14 +11,14 @@ struct MapOperationBriefingCamera {
     var yaw: Double
     var pitch: Double
 
-    var view: MapOperationBriefingView {
+    var view: HUDMetalView {
         let cp = cos(pitch), sp = sin(pitch)
         let eye = target + SIMD3(distance * cp * sin(yaw), distance * cp * cos(yaw), distance * sp)
         let forward = simd_normalize(target - eye)
         var right = SIMD2(-forward.y, forward.x)
         right = simd_length(right) > 0 ? simd_normalize(right) : SIMD2(1, 0)
         let side = SIMD3(right.x, right.y, 0)
-        return MapOperationBriefingView(eye: SIMD3<Float>(eye), forward: SIMD3<Float>(forward), right: SIMD3<Float>(side),
+        return HUDMetalView(eye: SIMD3<Float>(eye), forward: SIMD3<Float>(forward), right: SIMD3<Float>(side),
                                         up: SIMD3<Float>(simd_cross(forward, side)))
     }
 
@@ -43,7 +43,7 @@ struct MapOperationBriefingCamera {
 struct MapOperationBriefingProjection {
     let eye: SIMD3<Double>, forward: SIMD3<Double>, right: SIMD3<Double>, up: SIMD3<Double>
 
-    init(_ view: MapOperationBriefingView) {
+    init(_ view: HUDMetalView) {
         eye = SIMD3<Double>(view.eye); forward = SIMD3<Double>(view.forward); right = SIMD3<Double>(view.right); up = SIMD3<Double>(view.up)
     }
 

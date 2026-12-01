@@ -3,16 +3,11 @@ import CoreGraphics
 import Foundation
 import simd
 
-/// A briefing camera as the demo's `bcam` makes it (world x east, y south,
-/// z up): the eye and an orthonormal basis, `up` = `forward` x `right`.
-struct MapOperationBriefingView {
-    var eye: SIMD3<Float>
-    var forward: SIMD3<Float>
-    var right: SIMD3<Float>
-    var up: SIMD3<Float>
-
-    /// The demo's projection (focal length and centre on its 850 px canvas)
-    /// with near and far fitted to `box`, as one clip-space matrix.
+/// The briefing's camera, as the demo's `bcam` makes it (world x east, y
+/// south, z up; `up` = `forward` x `right`), seen through the demo's
+/// perspective (focal length and centre on its 850 px canvas) with near and
+/// far fitted to `box`, as one clip-space matrix.
+extension HUDMetalView {
     func viewProjection(box: MapOperationBriefingScene.Box) -> simd_float4x4 {
         let metric = MapOperationMetric.Briefing.self, canvas = Float(MapOperationMetric.demoDisc)
         let (near, far) = box.depthRange(from: self)
@@ -21,10 +16,7 @@ struct MapOperationBriefingView {
         let depth = far / (far - near)
         let projection = simd_float4x4(columns: (SIMD4(scale, 0, 0, 0), SIMD4(0, scale, 0, 0),
                                                  SIMD4(shiftX, shiftY, depth, 1), SIMD4(0, 0, -near * depth, 0)))
-        let view = simd_float4x4(columns: (SIMD4(right.x, up.x, forward.x, 0), SIMD4(right.y, up.y, forward.y, 0),
-                                           SIMD4(right.z, up.z, forward.z, 0),
-                                           SIMD4(-simd_dot(right, eye), -simd_dot(up, eye), -simd_dot(forward, eye), 1)))
-        return projection * view
+        return projection * matrix
     }
 }
 
@@ -34,7 +26,7 @@ struct MapOperationBriefingView {
 /// C add the timeline's values.
 struct MapOperationBriefingFrame {
     typealias Shaders = MapOperationBriefingShaders
-    var view: MapOperationBriefingView
+    var view: HUDMetalView
     /// The title card, in demo px, drawn first in the scene pass so the models stand in front of it.
     var titleGlyphs: [Shaders.GlyphVertex] = []
     /// Over the finished models: world text, standing text that inverts

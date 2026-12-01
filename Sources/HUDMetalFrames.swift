@@ -1,6 +1,7 @@
 import Metal
 import QuartzCore
 import CoreGraphics
+import simd
 
 /// The Metal frame pieces the map's briefing and the OEM 3D Map share, on
 /// the app's one device and queue (`HUDMetalDevice`): the drawable's formats
@@ -62,6 +63,23 @@ extension HUDMetalFrames {
     struct Target {
         let texture: MTLTexture
         let present: ((MTLCommandBuffer) -> Void)?
+    }
+}
+
+/// A camera's eye and orthonormal basis. Its view matrix puts x along
+/// `right`, y along `up` and the depth along `forward` from the eye; the
+/// briefing pairs it with its perspective, the 3D Map with an orthographic
+/// projection.
+struct HUDMetalView {
+    var eye: SIMD3<Float>
+    var forward: SIMD3<Float>
+    var right: SIMD3<Float>
+    var up: SIMD3<Float>
+
+    var matrix: simd_float4x4 {
+        simd_float4x4(columns: (SIMD4(right.x, up.x, forward.x, 0), SIMD4(right.y, up.y, forward.y, 0),
+                                SIMD4(right.z, up.z, forward.z, 0),
+                                SIMD4(-simd_dot(right, eye), -simd_dot(up, eye), -simd_dot(forward, eye), 1)))
     }
 }
 
