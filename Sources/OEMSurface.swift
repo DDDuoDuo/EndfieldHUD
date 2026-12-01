@@ -173,14 +173,21 @@ final class OEMSurface {
     private var contentRevision = 0
     /// Raised by what decides the filtered points (data, groups, hidden collected points).
     private var filterRevision = 0
-    /// Icons in memory by path, as they land (the loader holds them too).
+    /// The region's icons by path, held while the page shows (the panel and
+    /// the card reuse them; tile churn in the loader's memory never evicts them).
     private var icons: [String: CGImage] = [:]
-    /// Icon requests by key: the path they bring.
+    /// Icons found nowhere on this Mac (newer than the built-in copy and
+    /// never downloaded): the network is asked for these only.
+    private var iconMisses: [(request: OEMImageRequest, path: String, type: String)] = []
+    /// Network icon requests by key: the path they bring.
     private var iconRequests: [String: String] = [:]
-    /// The region's types by filter group (from its points), for the icons to
-    /// ask for; worked out once per region and release (`groupedTypes`).
-    private var typesByGroup: [OEMFilterGroup: [String]] = [:]
-    private var groupedTypes: [String: [OEMFilterGroup: [String]]] = [:]
+    /// Raised by a region change and a release of the images: a batch of
+    /// icons or stand-ins asked for before lands only while it is current.
+    private var localToken = 0
+    /// Built-in stand-in tiles asked for and not landed yet.
+    private var standInsAsked: Set<String> = []
+    /// The icons landed (in one batch, or one from the network): the panel and the card follow.
+    var onIconsLanded: (() -> Void)?
 
     // MARK: State: tiles
 
@@ -274,11 +281,10 @@ final class OEMSurface {
     /// floor, with no points until `setContent`. Its tiles start loading.
     func show(region next: OEMRegion, types: OEMTypes, places: OEMPlaces?, camera start: OEMCamera? = nil) {
         moveToken += 1; moving = false; drag = nil
-        // Another release's types group the points anew.
-        if types != self.types { groupedTypes = [:] }
+        localToken += 1; standInsAsked = []; iconMisses = []
         region = next; self.types = types; self.places = places
         floorID = next.mainFloor.id
-        content = nil; typesByGroup = [:]
+        content = nil
         contentRevision += 1; filterRevision += 1
         hovered = nil; selected = nil; shown = nil; spread = nil
         HUDMotion.perform {
@@ -302,22 +308,49 @@ final class OEMSurface {
     func setContent(_ next: OEMRegionContent) {
         guard let region, next.regionID == region.id else { return }
         content = next
-        if let known = groupedTypes[next.regionID] { typesByGroup = known } else {
-            // The loader gathered the region's types (sorted) where it parsed
-            // the points, and each type's group came with `type.json`: a few
-            // dozen lookups here, never one per point.
-            var byGroup: [OEMFilterGroup: [String]] = [:]
-            for key in next.typeKeys {
-                if let group = types[key]?.group { byGroup[group, default: []].append(key) }
-            }
-            typesByGroup = byGroup
-            groupedTypes[next.regionID] = byGroup
-        }
         contentRevision += 1; filterRevision += 1
         buildLabels(next.labels, region: region)
         scheduleLabels()
         painter.invalidate()
-        pushWanted()
+        loadIcons()
+    }
+
+    /// The decoded size of an icon: the map's bare icon at the backing scale
+    /// (the panel and the card draw the same copy smaller).
+    private var iconPixels: Int { Int((OEMRules.Marker.bareSize.width * contentsScale).rounded(.up)) }
+
+    /// Every icon and sub icon of the region's types in one batch, from
+    /// memory, the built-in copy or the disk; it lands once, merged in one
+    /// step with one paint. What is found nowhere waits for the network
+    /// (`pushWanted`), the shown types first.
+    private func loadIcons() {
+        guard isActive, !imagesReleased, let region, let content else { return }
+        let token = localToken, regionID = region.id, pixels = iconPixels
+        var paths: [String: String] = [:], owners: [String: String] = [:], requests: [OEMImageRequest] = []
+        for key in content.typeKeys {
+            guard let type = types[key] else { continue }
+            // The icons' addresses were checked with `type.json` (`OEMType.iconURL`).
+            func ask(_ path: String, _ url: URL) {
+                guard icons[path] == nil else { return }
+                let request = OEMImageRequest.icon(url, maximumPixelSize: pixels)
+                guard paths[request.key] == nil else { return }
+                paths[request.key] = path; owners[request.key] = key; requests.append(request)
+            }
+            ask(type.icon, type.iconURL)
+            if let path = type.subIcon, let url = type.subIconURL { ask(path, url) }
+        }
+        guard !requests.isEmpty else { return }
+        loader.loadLocal(requests) { [weak self] found, misses in
+            guard let self, self.localToken == token, self.isActive, !self.imagesReleased, self.region?.id == regionID else { return }
+            for (key, image) in found { if let path = paths[key] { self.icons[path] = image } }
+            self.iconMisses = misses.compactMap { request in paths[request.key].map { (request, $0, owners[request.key] ?? "") } }
+            if !found.isEmpty {
+                self.contentRevision += 1
+                self.painter.requestPaint()
+                self.onIconsLanded?()
+            }
+            self.pushWanted()
+        }
     }
 
     private var labelsWork: DispatchWorkItem?
@@ -403,7 +436,8 @@ final class OEMSurface {
         isActive = true
         loader.onImage = { [weak self] request, result in self?.imageLanded(request, result) }
         if imagesReleased { restoreImages() }
-        // The icons the loader still holds come back before the first paint.
+        // The icons a module leave let go of (or that landed while inactive) come back in one batch.
+        loadIcons()
         refreshTiles()
         painter.activate()
         settleLabels()
@@ -431,6 +465,7 @@ final class OEMSurface {
     func releaseImages() {
         guard !isActive, !imagesReleased else { return }
         imagesReleased = true
+        localToken += 1; standInsAsked = []
         paintCache.release(on: Self.paintQueue)
         installQueue = []; installWork?.cancel(); installWork = nil
         HUDMotion.perform {
@@ -438,7 +473,7 @@ final class OEMSurface {
             labels.forEach { $0.mark?.sublayers?.forEach { $0.contents = nil } }
             hoverMark.hide(); selectedMark.hide()
         }
-        icons = [:]; iconRequests = [:]
+        icons = [:]; iconRequests = [:]; iconMisses = []
         shown = nil
     }
 
@@ -874,12 +909,14 @@ final class OEMSurface {
 
     /// The view's tiles: the loader is asked for them (with the icons), the
     /// ones in memory are installed (a few per frame), a coarser tile held in
-    /// memory stands under each missing one, and every other tile is let go.
+    /// memory stands under each missing one (else the built-in coarser one,
+    /// read in one batch), and every other tile is let go.
     func refreshTiles() {
         tileRefresh?.cancel(); tileRefresh = nil
         guard isActive, !imagesReleased, let region else { return }
         lastTileRefresh = CACurrentMediaTime()
         var next: [TileKey: Wanted] = [:], order: [TileKey] = [], requests: [String: (key: TileKey, wanted: Wanted)] = [:]
+        var standIns: [StandIn] = []
         for set in tileSets {
             for tile in OEMProjection.tiles(region, layer: set.layer, camera: camera) {
                 let pixels = OEMProjection.tilePixels(region, layer: set.layer, z: tile.z, contentsScale: contentsScale)
@@ -888,21 +925,30 @@ final class OEMSurface {
                 next[key] = item; order.append(key); requests[request.key] = (key, item)
                 if tiles[key]?.loaded != true, loader.image(for: request) == nil {
                     // A coarser tile in memory stands under the missing one.
+                    var covered = false
                     for levels in 1...OEMRules.Tile.fallbackLevels where tile.z - levels >= 0 {
                         let parent = OEMTile(z: tile.z - levels, x: tile.x >> levels, y: tile.y >> levels)
                         let parentKey = Self.key(parent, of: set.layer)
-                        if tiles[parentKey]?.loaded == true { break }
+                        if tiles[parentKey]?.loaded == true { covered = true; break }
                         let parentPixels = OEMProjection.tilePixels(region, layer: set.layer, z: parent.z, contentsScale: contentsScale)
                         guard let held = OEMImageRequest.tile(parent, of: set.layer, maximumPixelSize: parentPixels),
                               loader.image(for: held) != nil else { continue }
                         requests[held.key] = (parentKey, Wanted(request: held, base: set.base, rect: region.tileRect(parent)))
                         if !installQueue.contains(parentKey) { installQueue.append(parentKey) }
+                        covered = true
                         break
+                    }
+                    // Else the built-in coarser one, read from disk.
+                    if !covered, let standIn = builtInStandIn(for: tile, of: set, region: region, coarsest: false),
+                       requests[standIn.request.key] == nil {
+                        requests[standIn.request.key] = (standIn.key, standIn.wanted)
+                        standIns.append(standIn)
                     }
                 }
             }
         }
         wanted = next; wantedOrder = order; requestTiles = requests
+        loadStandIns(standIns)
         for key in order where tiles[key]?.loaded != true && !installQueue.contains(key) {
             if let item = next[key], loader.image(for: item.request) != nil { installQueue.append(key) }
         }
@@ -912,6 +958,62 @@ final class OEMSurface {
         scheduleInstalls()
     }
 
+    /// A built-in coarser tile asked for under a missing one.
+    private struct StandIn {
+        let request: OEMImageRequest
+        let key: TileKey
+        let wanted: Wanted
+        let tile: OEMTile
+        let set: (layer: OEMTileLayer, base: Bool)
+    }
+
+    /// The built-in coarser tile under `tile` (the finest built-in zoom, or
+    /// the coarsest with `coarsest`), unless one stands there already or the
+    /// tile itself is built in; nil when none can be.
+    private func builtInStandIn(for tile: OEMTile, of set: (layer: OEMTileLayer, base: Bool), region: OEMRegion, coarsest: Bool) -> StandIn? {
+        let zooms = OEMRules.Bundle.tileZooms
+        guard !set.layer.isSatellite, tile.z > zooms.upperBound else { return nil }
+        let z = coarsest ? zooms.lowerBound : zooms.upperBound, levels = tile.z - z
+        let parent = OEMTile(z: z, x: tile.x >> levels, y: tile.y >> levels)
+        let key = Self.key(parent, of: set.layer)
+        guard tiles[key]?.loaded != true else { return nil }
+        let pixels = OEMProjection.tilePixels(region, layer: set.layer, z: parent.z, contentsScale: contentsScale)
+        guard let request = OEMImageRequest.tile(parent, of: set.layer, maximumPixelSize: pixels), request.local != nil,
+              loader.image(for: request) == nil else { return nil }
+        return StandIn(request: request, key: key, wanted: Wanted(request: request, base: set.base, rect: region.tileRect(parent)), tile: tile, set: set)
+    }
+
+    /// Reads built-in stand-ins in one batch; they install as they land
+    /// while still wanted (a later view's request may drop them). A stand-in
+    /// the built-in copy lost (stale after an OEM release) is asked again at
+    /// the coarsest built-in zoom.
+    private func loadStandIns(_ asked: [StandIn]) {
+        let batch = asked.filter { !standInsAsked.contains($0.request.key) }
+        guard !batch.isEmpty, let region else { return }
+        let token = localToken, regionID = region.id
+        batch.forEach { standInsAsked.insert($0.request.key) }
+        loader.loadLocal(batch.map(\.request)) { [weak self] found, misses in
+            guard let self else { return }
+            batch.forEach { self.standInsAsked.remove($0.request.key) }
+            guard self.localToken == token, self.isActive, !self.imagesReleased, let region = self.region, region.id == regionID else { return }
+            for item in batch where found[item.request.key] != nil {
+                guard let entry = self.requestTiles[item.request.key], !self.installQueue.contains(entry.key) else { continue }
+                self.installQueue.append(entry.key)
+            }
+            let missed = Set(misses.map(\.key))
+            var coarser: [StandIn] = []
+            for item in batch where missed.contains(item.request.key) && item.request.local != nil {
+                guard self.requestTiles[item.request.key] != nil,
+                      let next = self.builtInStandIn(for: item.tile, of: item.set, region: region, coarsest: true),
+                      next.request.key != item.request.key, self.requestTiles[next.request.key] == nil else { continue }
+                self.requestTiles[next.request.key] = (next.key, next.wanted)
+                coarser.append(next)
+            }
+            self.loadStandIns(coarser)
+            self.scheduleInstalls()
+        }
+    }
+
     private func scheduleInstalls() {
         guard installWork == nil, !installQueue.isEmpty else { return }
         let work = DispatchWorkItem { [weak self] in self?.installWork = nil; self?.drainInstalls() }
@@ -919,46 +1021,38 @@ final class OEMSurface {
         DispatchQueue.main.asyncAfter(deadline: .now() + OEMRules.Budget.installFrame, execute: work)
     }
 
-    /// The loader's wanted list: the other floor's tiles, the icons of the
-    /// types in view, the base tiles, then the region's other shown icons.
+    /// The loader's wanted list: the other floor's tiles, the missing icons
+    /// of the types in view, the base tiles, then the missing icons of the
+    /// other shown types and of the rest (for the panel). Built-in and kept
+    /// icons never enter it (`loadIcons` found them).
     private func pushWanted() {
         guard isActive, !imagesReleased else { return }
         let floor = wantedOrder.compactMap { key in wanted[key].flatMap { $0.base ? nil : $0.request } }
         let base = wantedOrder.compactMap { key in wanted[key].flatMap { $0.base ? $0.request : nil } }
         let inView = shown?.typesInView ?? []
-        var near: [OEMImageRequest] = [], far: [OEMImageRequest] = []
-        var paths: [String: String] = [:], held = false
-        let pixels = Int((OEMRules.Marker.bareSize.width * contentsScale).rounded(.up))
-        for group in OEMFilterGroup.allCases where filter.groups.contains(group) {
-            for key in typesByGroup[group] ?? [] {
-                guard let type = types[key] else { continue }
-                // The icons' addresses were checked with `type.json` (`OEMType.iconURL`).
-                func ask(_ path: String, _ url: URL) {
-                    guard icons[path] == nil else { return }
-                    let request = OEMImageRequest.icon(url, maximumPixelSize: pixels)
-                    guard paths[request.key] == nil else { return }
-                    // An icon the loader already holds is never reported again.
-                    if let image = loader.image(for: request) { icons[path] = image; held = true; return }
-                    paths[request.key] = path
-                    if inView.contains(key) { near.append(request) } else { far.append(request) }
-                }
-                ask(type.icon, type.iconURL)
-                if let path = type.subIcon, let url = type.subIconURL { ask(path, url) }
-            }
+        var near: [OEMImageRequest] = [], far: [OEMImageRequest] = [], rest: [OEMImageRequest] = [], paths: [String: String] = [:]
+        for miss in iconMisses where icons[miss.path] == nil {
+            paths[miss.request.key] = miss.path
+            if inView.contains(miss.type) { near.append(miss.request) }
+            else if types[miss.type].map(shows) == true { far.append(miss.request) }
+            else { rest.append(miss.request) }
         }
         iconRequests = paths
-        loader.setWanted(floor + near + base + far)
-        if held { contentRevision += 1; painter.requestPaint() }
+        loader.setWanted(floor + near + base + far + rest)
     }
+
+    /// The filters show this type's points.
+    private func shows(_ type: OEMType) -> Bool { type.group.map(filter.groups.contains) ?? false }
 
     private func imageLanded(_ request: OEMImageRequest, _ result: Result<CGImage, OEMLoadError>) {
         guard isActive, !imagesReleased else { return }
         if let path = iconRequests[request.key] {
-            guard case .success(let image) = result else { return }
+            guard case .success(let image) = result, region != nil else { return }
             icons[path] = image
             // The picture is painted again with it once the current paint lands (never cancelled).
             contentRevision += 1
             painter.requestPaint()
+            onIconsLanded?()
             return
         }
         guard let found = requestTiles[request.key], case .success = result else { return }
@@ -1144,6 +1238,8 @@ final class OEMSurface {
     /// The tile sets (floors, the satellite view) with a tile layer.
     var heldTileSets: Set<String> { Set(tiles.keys.map(\.layer)) }
     var loadedTileCount: Int { tiles.values.filter(\.loaded).count }
+    /// The zooms of the images installed (a coarser stand-in's included).
+    var loadedTileZooms: Set<Int> { Set(tiles.filter { $0.value.loaded }.map(\.key.tile.z)) }
     var wantedTileCount: Int { wanted.count }
     var wantedTiles: [OEMTile] { wantedOrder.map(\.tile) }
     /// The wanted tiles' addresses, in priority order (another floor's first).

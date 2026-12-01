@@ -102,6 +102,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var hidesCollectedToggle: HUDToggle?
     private var shareToggle: HUDToggle?
     private var collectedToggle: HUDToggle?
+    /// The open card's icon, filled when the icon lands after the card opened.
+    private var cardIcon: (layer: CALayer, path: String)?
     /// Areas over the map that take presses themselves (box px).
     private var chromeRects: [CGRect] = []
     private(set) var isFilterPanelOpen = false
@@ -137,6 +139,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         gesture.onBegin = { [weak self] in self?.context.onLockParallax?() }
         gesture.onEnd = { [weak self] commit in self?.gestureEnded(commit: commit) }
         surface.onPicture = { [weak self] in self?.pictureLanded() }
+        surface.onIconsLanded = { [weak self] in self?.iconsLanded() }
         progress.onChange = { [weak self] in self?.progressChanged() }
         positionObserver = account.observePosition { [weak self] in self?.positionChanged() }
         accountObserver = account.observe { [weak self] in self?.accountChanged() }
@@ -440,13 +443,17 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         filter.place(at: OEMRules.Layout.filterButton)
         filterButton = filter
         let credit = makeCredit(manifest, locale: locale)
+        // Q19: OEM published data this build cannot read; the last release it reads stays, with a note.
+        let notice = release?.updateNeeded == true ? makeUpdateNotice() : nil
         HUDMotion.perform {
             [floorHost, lowerHost].forEach(page.layer.addSublayer)
             page.layer.addSublayer(filter.layer)
             page.layer.addSublayer(credit.layer)
+            notice.map { page.layer.addSublayer($0.layer) }
             [emptyHost, panelHost, cardHost].forEach(page.layer.addSublayer)
         }
         [floorHost, filter.layer, lowerHost, credit.layer].forEach(page.stagger)
+        notice.map { page.stagger($0.layer) }
         if let satelliteSwitch { page.add(satelliteSwitch.segments) }
         page.add(tabs.controls)
         buildRegionChrome(on: page)
@@ -502,6 +509,18 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let size = chip.layer.bounds.size
         HUDMotion.perform {
             chip.layer.frame.origin = CGPoint(x: ((HUDMetric.box.width - size.width) / 2).rounded(), y: OEMRules.Layout.creditCentreY - size.height / 2)
+        }
+        return chip
+    }
+
+    /// "Map data needs an app update" while the map shows the last release
+    /// this build reads: a dark chip centred on the Filter and Follow row.
+    private func makeUpdateNotice() -> HUDChip {
+        let chip = HUDChip(L10n.text("Map data needs an app update", "地图数据需要新版应用"), variant: .dark, env: env)
+        let size = chip.layer.bounds.size, layout = OEMRules.Layout.self
+        HUDMotion.perform {
+            chip.layer.frame.origin = CGPoint(x: ((HUDMetric.box.width - size.width) / 2).rounded(),
+                                              y: layout.followTop + (HUDButton.Size.small.height - size.height) / 2)
         }
         return chip
     }
@@ -893,7 +912,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface.select(nil)
         HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         cardControls.forEach { $0.clearInteractionState() }
-        cardControls = []; collectedToggle = nil
+        cardControls = []; collectedToggle = nil; cardIcon = nil
         syncControls(page)
     }
 
@@ -901,7 +920,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// area, the Collected switch and Open in OEM (D12, D15).
     private func buildCard(_ index: Int) {
         HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
-        cardControls = []; collectedToggle = nil
+        cardControls = []; collectedToggle = nil; cardIcon = nil
         guard let point = point(index), let release, let region else { return }
         let layout = OEMRules.Layout.self, size = layout.cardSize, inset = layout.cardInset
         let type = release.types[point.type]
@@ -947,6 +966,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         env.applyScale(to: plate)
         collectedToggle = toggle
+        cardIcon = type.map { (icon, $0.icon) }
         cardControls = [toggle, open]
     }
 
@@ -1131,6 +1151,14 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     // MARK: Points
+
+    /// Icons landed after the card opened: its icon fills in (the page may be leaving: the next showing builds with them).
+    private func iconsLanded() {
+        guard !inputSuspended, !isTransitioning, phase == .ready else { return }
+        if let cardIcon, cardIcon.layer.contents == nil, let image = surface.icon(cardIcon.path) {
+            HUDMotion.perform { cardIcon.layer.contents = image }
+        }
+    }
 
     /// A points picture landed: the filters' line, and the card of a point the filters now hide closes.
     private func pictureLanded() {
