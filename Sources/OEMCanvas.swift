@@ -98,9 +98,15 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The line pointing to Account (a dark chip, legible over bright images).
     private(set) var accountLine: HUDChip?
     private(set) var progressChips: [HUDChip] = []
-    private var groupToggles: [OEMFilterGroup: HUDToggle] = [:]
-    private var hidesCollectedToggle: HUDToggle?
-    private var shareToggle: HUDToggle?
+    /// The open filter panel.
+    private(set) var panel: OEMFilterPanel?
+    /// The panel's open cards: the saved ones once the progress loaded,
+    /// kept here too so a read-only progress still opens and closes them.
+    private var openSections: Set<String>?
+    /// Collected points per type in the shown region, counted for the cells
+    /// built and dropped when the ticks or the region change.
+    private var collectedCounts: [String: Int] = [:]
+    private var countedCollected: Set<String> = []
     private var collectedToggle: HUDToggle?
     /// The open card's icon, filled when the icon lands after the card opened.
     private var cardIcon: (layer: CALayer, path: String)?
@@ -370,7 +376,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             // The leaving page keeps what it shows; the next showing installs it.
             guard !self.inputSuspended, !self.isTransitioning, self.regionID == region.id else { return }
             if let content = self.contents[region.id] { self.surface.setContent(content) }
+            self.collectedCounts = [:]
             self.refreshEmptyLine()
+            if self.isFilterPanelOpen { self.reloadPanel(offset: 0) }
         }
     }
 
@@ -387,8 +395,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if let regionID, surface.region?.id == regionID { cameras[regionID] = surface.camera }
         regionID = id
         closeCard()
+        collectedCounts = [:]
         showRegionIfNeeded()
         buildRegionChrome()
+        // The open panel lists the new region's cards from the top, the open cards kept.
+        if isFilterPanelOpen { reloadPanel(offset: 0) }
     }
 
     // MARK: Page
@@ -461,7 +472,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if let satelliteSwitch { page.add(satelliteSwitch.segments) }
         page.add(tabs.controls)
         buildRegionChrome(on: page)
-        if isFilterPanelOpen { buildPanel() }
+        // A Theme or language rebuild keeps the panel's scroll position.
+        if isFilterPanelOpen { buildPanel(offset: panel?.offset ?? 0) }
         if let cardPoint { buildCard(cardPoint) }
         syncControls(page)
     }
@@ -646,9 +658,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The line at the disc's centre while the filters hide every point of
     /// a region that has some, or while the region's points could not load
-    /// (nothing kept offline); above the filter panel while it is open.
+    /// (nothing kept offline). The open filter panel shows both in its grid.
     private func refreshEmptyLine() {
         HUDMotion.perform { emptyHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
+        guard !isFilterPanelOpen else { return }
         let message: String
         if surface.content == nil, let regionID, let failure = regionFailures[regionID] {
             message = failure == .updateNeeded ? L10n.text("Map data needs an app update", "地图数据需要新版应用")
@@ -660,9 +673,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         let layout = OEMRules.Layout.self, style = HUDType.labelCJK.colored(HUDTheme.dark.textOnDark)
         let plate = HUDLayer.plain("oem.empty.plate"), text = HUDTextLayer(message, style: style, alignment: .center)
-        let height = style.size * 2
-        let centre = isFilterPanelOpen
-            ? CGPoint(x: HUDCentreBackdrop.centre.x, y: layout.filterPanel.minY - layout.panelInset - height / 2) : HUDCentreBackdrop.centre
+        let height = style.size * 2, centre = HUDCentreBackdrop.centre
         HUDMotion.perform {
             plate.frame = CGRect(x: centre.x - layout.emptyLineWidth / 2, y: centre.y - height / 2, width: layout.emptyLineWidth, height: height)
             plate.backgroundColor = HUDColor.counterBackground
@@ -697,7 +708,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if let floorArea { rects.append(floorArea.layer.frame) }
         if let filterButton { rects.append(filterButton.layer.frame) }
         rects += lowerControls.map(\.layer.frame) + progressChips.filter { !$0.layer.isHidden }.map(\.layer.frame)
-        if isFilterPanelOpen { rects.append(OEMRules.Layout.filterPanel) }
+        if isFilterPanelOpen { rects.append(OEMRules.Panel.frame) }
         if let card = cardHost.sublayers?.first { rects.append(card.frame) }
         chromeRects = rects
     }
@@ -736,7 +747,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if cardPoint != nil { closeCard() }
         isFilterPanelOpen = true
         restyleFilterButton()
-        buildPanel()
+        buildPanel(offset: 0)
         panelChanged()
     }
 
@@ -746,7 +757,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         restyleFilterButton()
         HUDMotion.perform { panelHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         panelControls.forEach { $0.clearInteractionState() }
-        panelControls = []; groupToggles = [:]; hidesCollectedToggle = nil; shareToggle = nil
+        panelControls = []; panel = nil
         panelChanged()
     }
 
@@ -758,74 +769,67 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The panel opened or closed: the progress chips under it hide, the
-    /// filters' line moves above it, and the controls follow.
+    /// filters' line goes, and the controls follow.
     private func panelChanged() {
         HUDMotion.perform { progressChips.forEach { $0.layer.isHidden = isFilterPanelOpen } }
         refreshEmptyLine()
         syncControls(page)
     }
 
-    /// The filter panel (it follows Theme): the ten groups in two columns,
-    /// then Hide collected and Share live location, each a switch.
-    private func buildPanel() {
+    /// The panel's state from the progress, the account and the region's points.
+    private var panelModel: OEMFilterPanel.Model {
+        let state = progress.state, locale = OEMLocale.requested()
+        var sections: [OEMFilterPanel.Section] = [], message: String?
+        if let content = surface.content, let release {
+            sections = OEMFilterPanel.sections(content, release: release, locale: locale)
+        } else if let regionID, let failure = regionFailures[regionID] {
+            message = failure == .updateNeeded ? L10n.text("Map data needs an app update", "地图数据需要新版应用")
+                : L10n.text("Connect to the internet to download the map", "连接网络以下载地图")
+        } else {
+            message = L10n.text("Loading…", "正在载入…")
+        }
+        return OEMFilterPanel.Model(sections: sections, message: message, open: currentOpenSections, shown: shownTypes, editable: progressEditable,
+                                    hidesCollected: state.hidesCollected, sharing: isSharing, canShare: canShare)
+    }
+
+    private var currentOpenSections: Set<String> { openSections ?? Set(progress.state.openSections ?? []) }
+
+    /// The types the filters show, among the release's.
+    private var shownTypes: Set<String> { release.map { progress.state.shown(in: $0.types) } ?? [] }
+
+    /// The filter panel (it follows Theme), scrolled to `offset`.
+    private func buildPanel(offset: CGFloat) {
         HUDMotion.perform { panelHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
-        let layout = OEMRules.Layout.self, frame = layout.filterPanel, inset = layout.panelInset, pitch = layout.panelRow
-        let plate = HUDLayer.plain("oem.panel.plate")
-        let title = HUDTextLayer(L10n.text("FILTERS", "筛选"), style: HUDType.label)
-        let rowStyle = HUDType.dropdownValue
-        var controls: [HUDControl] = []
-        let state = progress.state, editable = progressEditable
-        groupToggles = [:]
-        /// One switch with its label in a cell of the panel (box px inside the plate).
-        func cell(_ id: String, _ text: String, in rect: CGRect, on: Bool, enabled: Bool = true, change: @escaping (Bool) -> Void) -> HUDToggle {
-            let label = HUDTextLayer(text, style: rowStyle)
-            label.lineFrame = CGRect(x: rect.minX, y: rect.midY - rowStyle.size / 2, width: rect.width - inset - HUDToggle.size.width,
-                                     height: rowStyle.size)
-            let toggle = HUDToggle(id: id, label: text, isOn: on, env: env)
-            toggle.isEnabled = enabled
-            toggle.layer.frame.origin = CGPoint(x: rect.maxX - HUDToggle.size.width, y: rect.midY - HUDToggle.size.height / 2)
-            toggle.onChange = change
-            plate.addSublayer(label); plate.addSublayer(toggle.layer)
-            controls.append(toggle)
-            return toggle
-        }
-        let top = inset + layout.panelTitleHeight
-        let columns = layout.panelColumns, rows = (OEMFilterGroup.allCases.count + columns - 1) / columns
-        let columnWidth = (frame.width - CGFloat(columns + 1) * inset) / CGFloat(columns)
-        let separator = top + CGFloat(rows) * pitch + layout.panelSeparator / 2
-        HUDMotion.perform {
-            plate.frame = frame
-            plate.backgroundColor = HUDColor.panel
-            plate.borderWidth = 1; plate.borderColor = HUDColor.ringField
-            title.lineFrame = CGRect(x: inset, y: inset, width: frame.width - 2 * inset, height: HUDType.label.size)
-            plate.addSublayer(title)
-            for (index, group) in OEMFilterGroup.allCases.enumerated() {
-                let column = index / rows, row = index % rows
-                let rect = CGRect(x: inset + CGFloat(column) * (columnWidth + inset), y: top + CGFloat(row) * pitch, width: columnWidth, height: pitch)
-                groupToggles[group] = cell("oem.filter." + group.rawValue, Self.title(of: group), in: rect, on: state.shownGroups.contains(group),
-                                           enabled: editable) { [weak self] on in
-                    self?.setGroup(group, shown: on)
-                }
-            }
-            let line = HUDLayer.plain("oem.panel.separator")
-            line.frame = CGRect(x: inset, y: separator, width: frame.width - 2 * inset, height: 1)
-            line.backgroundColor = HUDColor.separator
-            plate.addSublayer(line)
-            let wide = { (row: Int) in
-                CGRect(x: inset, y: separator + layout.panelSeparator / 2 + CGFloat(row) * pitch, width: frame.width - 2 * inset, height: pitch)
-            }
-            hidesCollectedToggle = cell("oem.filter.hideCollected", L10n.text("Hide collected", "隐藏已收集"), in: wide(0), on: state.hidesCollected,
-                                        enabled: editable) { [weak self] on in
-                self?.setHidesCollected(on)
-            }
-            shareToggle = cell("oem.filter.share", L10n.text("Share live location", "共享实时位置"), in: wide(1), on: isSharing,
-                               enabled: canShare) { [weak self] on in
-                self?.shareChanged(on)
-            }
-            panelHost.addSublayer(plate)
-        }
-        env.applyScale(to: plate)
-        panelControls = controls
+        panelControls.forEach { $0.clearInteractionState() }
+        let locale = OEMLocale.requested()
+        let built = OEMFilterPanel(
+            model: panelModel, offset: offset,
+            names: { [weak self] key in self?.release?.typeName(key, locale: locale) ?? OEMText.display(key) },
+            totals: { [weak self] key in self?.surface.content?.totals[key] ?? 0 },
+            collected: { [weak self] key in self?.collectedCount(key) ?? 0 },
+            icon: { [weak self] key in self?.release?.types[key].flatMap { self?.surface.icon($0.icon) } }, env: env)
+        built.onToggleType = { [weak self] key in self?.toggleType(key) }
+        built.onSetSection = { [weak self] sub, shown in self?.setSection(sub, shown: shown) }
+        built.onToggleOpen = { [weak self] sub in self?.toggleOpen(sub) }
+        built.onHideCollected = { [weak self] on in self?.setHidesCollected(on) }
+        built.onShare = { [weak self] on in self?.shareChanged(on) }
+        built.onOpenIntelHub = { [weak self] in self?.openIntelHub() }
+        built.onControlsChanged = { [weak self] in self?.panelControlsChanged() }
+        HUDMotion.perform { panelHost.addSublayer(built.layer) }
+        panel = built
+        panelControls = built.controls
+    }
+
+    /// The open panel lays its cards out again (a region, its points landing, a card opened or closed).
+    private func reloadPanel(offset: CGFloat) {
+        guard isFilterPanelOpen, let panel else { return }
+        panel.reload(panelModel, offset: offset)
+    }
+
+    private func panelControlsChanged() {
+        guard let panel, isFilterPanelOpen else { return }
+        panelControls = panel.controls
+        syncControls(page)
     }
 
     /// The progress takes edits: loaded, and not read-only (a failed write
@@ -836,19 +840,55 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// switch, an Endfield role is linked, and no consent POST is running.
     private var canShare: Bool { progressEditable && account.record.linked && account.oemRole != nil && !agreeing }
 
-    /// The open panel's switches follow the progress and the account in
-    /// place: the pressed switch keeps its slide and hover, nothing is built.
-    private func syncPanel() {
-        guard isFilterPanelOpen else { return }
-        let state = progress.state, editable = progressEditable
-        for (group, toggle) in groupToggles {
-            toggle.setOn(state.shownGroups.contains(group), animated: false)
-            toggle.isEnabled = editable
-        }
-        hidesCollectedToggle?.setOn(state.hidesCollected, animated: false)
-        hidesCollectedToggle?.isEnabled = editable
-        shareToggle?.setOn(isSharing, animated: false)
-        shareToggle?.isEnabled = canShare
+    /// The open panel follows the progress and the account in place: the
+    /// pressed cell or switch keeps its look and hover, nothing is built.
+    private func syncPanel(counts: Bool = false) {
+        guard isFilterPanelOpen, let panel else { return }
+        panel.sync(shown: shownTypes, editable: progressEditable, hidesCollected: progress.state.hidesCollected, sharing: isSharing,
+                   canShare: canShare, counts: counts)
+    }
+
+    /// A type's points ticked Collected in the shown region (counted once per change of the ticks).
+    private func collectedCount(_ key: String) -> Int {
+        if let known = collectedCounts[key] { return known }
+        guard let content = surface.content else { return 0 }
+        let collected = progress.state.collected
+        let count = (content.indicesByType[key] ?? []).reduce(0) { $0 + (collected.contains(content.points[$1].id) ? 1 : 0) }
+        collectedCounts[key] = count
+        return count
+    }
+
+    /// A cell: its type shows or hides on the map (saved).
+    private func toggleType(_ key: String) {
+        guard !isTransitioning, phase == .ready, let release else { return }
+        var shown = shownTypes
+        if shown.contains(key) { shown.remove(key) } else { shown.insert(key) }
+        if !progress.edit({ $0.setShown(shown, in: release.types) }) { applyFilter(); syncPanel() }
+    }
+
+    /// A card's eye: every type of the card in this region shows, or hides.
+    private func setSection(_ sub: String, shown on: Bool) {
+        guard !isTransitioning, phase == .ready, let release, let types = surface.content?.sections[sub] else { return }
+        var shown = shownTypes
+        if on { shown.formUnion(types) } else { shown.subtract(types) }
+        if !progress.edit({ $0.setShown(shown, in: release.types) }) { applyFilter(); syncPanel() }
+    }
+
+    /// A card's header opens or closes it (remembered between launches, Q13).
+    private func toggleOpen(_ sub: String) {
+        guard !isTransitioning, phase == .ready, let panel else { return }
+        var open = currentOpenSections
+        let opens = !open.contains(sub)
+        if opens { open.insert(sub) } else { open.remove(sub) }
+        openSections = open
+        if progressEditable { progress.edit { $0.setOpen(sub, opens) } }
+        panel.reload(panelModel, offset: panel.offset)
+    }
+
+    /// The Archives card's OEM Intel Hub, in the browser (as Open in OEM, D15).
+    private func openIntelHub() {
+        guard !isTransitioning, phase == .ready, let url = URL(string: OEMRules.Channel.pointLinkBase + OEMRules.Panel.intelHubPath) else { return }
+        openURL(url)
     }
 
     /// A filter group's name (OEM's categories; its type names are not published yet).
@@ -867,27 +907,22 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
-    private func setGroup(_ group: OEMFilterGroup, shown: Bool) {
-        guard !isTransitioning else { return }
-        var groups = progress.state.shownGroups
-        if shown { groups.insert(group) } else { groups.remove(group) }
-        if !progress.edit({ $0.show(groups) }) { applyFilter(); syncPanel() }
-    }
-
     private func setHidesCollected(_ on: Bool) {
-        guard !isTransitioning else { return }
+        guard !isTransitioning, phase == .ready else { return }
         if !progress.edit({ $0.hidesCollected = on }) { applyFilter(); syncPanel() }
     }
 
     /// The surface shows the saved filters and Collected ticks.
     private func applyFilter() {
         let state = progress.state
-        surface.setFilter(OEMSurface.Filter(groups: state.shownGroups, collected: state.collected, hidesCollected: state.hidesCollected))
+        surface.setFilter(OEMSurface.Filter(types: shownTypes, collected: state.collected, hidesCollected: state.hidesCollected))
     }
 
     /// The progress loaded or changed: the map follows at once; the panel's
     /// and the card's switches follow unless the page may be leaving.
     private func progressChanged() {
+        let ticksChanged = progress.state.collected != countedCollected
+        if ticksChanged { collectedCounts = [:]; countedCollected = progress.state.collected }
         applyFilter()
         syncSharing()
         // D13: a progress that loaded after OEM opened decides Follow, unless a manual move did first.
@@ -896,7 +931,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             if isSharing { setFollowing(true); applyPosition(animated: false) }
         }
         guard renderedLanguage != nil, !inputSuspended, !isTransitioning, phase == .ready else { return }
-        syncPanel()
+        syncPanel(counts: ticksChanged)
         if let cardPoint, let point = point(cardPoint) {
             collectedToggle?.setOn(progress.state.collected.contains(point.id), animated: false)
             collectedToggle?.isEnabled = progressEditable
@@ -1030,10 +1065,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func shareChanged(_ on: Bool) {
         guard !isTransitioning else { return }
         guard on else { setSharing(false); return }
-        guard let role = account.oemRole, let agreed = agreedRole(role) else { shareToggle?.setOn(false, animated: true); return }
+        guard let role = account.oemRole, let agreed = agreedRole(role) else { syncPanel(); return }
         if progress.state.hasAgreed(agreed) { setSharing(true); return }
         // The switch waits off for the answer.
-        shareToggle?.setOn(false, animated: false)
+        syncPanel()
         askConsent(role, agreed: agreed)
     }
 
@@ -1054,7 +1089,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func agree(_ role: HypergryphRole, agreed: OEMAgreedRole) {
         guard !agreeing, progressEditable else { return }
         agreeing = true
-        shareToggle?.isEnabled = false
+        syncPanel()
         let progress = self.progress
         account.agreeMapPolicy(role: role) { [weak self] result in
             if case .success = result { progress.edit { $0.agree(agreed) } }
@@ -1075,7 +1110,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     private func setSharing(_ on: Bool) {
         guard progress.state.sharesLiveLocation != on || isSharing != on else { return }
-        guard progress.edit({ $0.sharesLiveLocation = on }) else { shareToggle?.setOn(isSharing, animated: false); return }
+        guard progress.edit({ $0.sharesLiveLocation = on }) else { syncPanel(); return }
         syncSharing()
         account.onEvent?("settings")
         setFollowing(on && isSharing)
@@ -1170,6 +1205,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Icons landed after the card opened: its icon fills in (the page may be leaving: the next showing builds with them).
     private func iconsLanded() {
         guard !inputSuspended, !isTransitioning, phase == .ready else { return }
+        panel?.refreshIcons()
         if let cardIcon, cardIcon.layer.contents == nil, let image = surface.icon(cardIcon.path) {
             HUDMotion.perform { cardIcon.layer.contents = image }
         }
@@ -1179,10 +1215,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func pictureLanded() {
         guard !inputSuspended, !isTransitioning, phase == .ready else { return }
         refreshEmptyLine()
-        if let cardPoint, let point = point(cardPoint), let type = release?.types[point.type] {
+        if let cardPoint, let point = point(cardPoint) {
             let state = progress.state
-            let hidden = !(type.group.map(state.shownGroups.contains) ?? false) || (state.hidesCollected && state.collected.contains(point.id))
-            if hidden { closeCard() }
+            if !shownTypes.contains(point.type) || (state.hidesCollected && state.collected.contains(point.id)) { closeCard() }
         }
     }
 
@@ -1246,8 +1281,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface.hover(at: point.flatMap { onMap($0) ? local($0) : nil })
     }
 
-    /// The wheel zooms at the pointer; over the floor strip it scrolls the strip.
+    /// The wheel zooms at the pointer; over the floor strip or the open panel it scrolls them.
     override func handleScroll(at point: CGPoint, delta: CGPoint, event: NSEvent?) -> Bool {
+        if isFilterPanelOpen, let panel, panel.frame.contains(point), !gesture.isHeld {
+            guard !isTransitioning else { return true }
+            panel.scroll(by: delta.y)
+            return true
+        }
         if let floorArea, floorArea.layer.frame.contains(point), !gesture.isHeld {
             floorArea.scroll(by: delta.y)
             return true

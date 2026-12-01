@@ -116,9 +116,9 @@ final class OEMSurface {
     /// The OEM map's own paint queue: the points picture never waits on Map's.
     static let paintQueue = DispatchQueue(label: "EndfieldHUD.OEM-paint", qos: .userInitiated)
 
-    /// What the filter panel and the Collected ticks show.
+    /// What the filter panel and the Collected ticks show: the types drawn.
     struct Filter: Equatable {
-        var groups: Set<OEMFilterGroup> = OEMFilterGroup.firstOpen
+        var types: Set<String> = []
         var collected: Set<String> = []
         var hidesCollected = false
     }
@@ -171,7 +171,7 @@ final class OEMSurface {
     private(set) var shown: OEMPointsPicture?
     /// Raised by anything the picture shows (data, filters, floor, icons, style).
     private var contentRevision = 0
-    /// Raised by what decides the filtered points (data, groups, hidden collected points).
+    /// Raised by what decides the filtered points (data, shown types, hidden collected points).
     private var filterRevision = 0
     /// The region's icons by path, held while the page shows (the panel and
     /// the card reuse them; tile churn in the loader's memory never evicts them).
@@ -378,14 +378,14 @@ final class OEMSurface {
 
     func setFilter(_ next: Filter) {
         guard next != filter else { return }
-        let refilters = next.groups != filter.groups || next.hidesCollected != filter.hidesCollected
+        let refilters = next.types != filter.types || next.hidesCollected != filter.hidesCollected
             || (next.hidesCollected && next.collected != filter.collected)
-        let groupsChanged = next.groups != filter.groups
+        let typesChanged = next.types != filter.types
         filter = next
         contentRevision += 1
         if refilters { filterRevision += 1; spread = nil }
         painter.invalidate()
-        if groupsChanged { pushWanted() }
+        if typesChanged { pushWanted() }
     }
 
     /// Another floor: its images over the dimmed main floor, points on other floors grey.
@@ -1042,7 +1042,7 @@ final class OEMSurface {
     }
 
     /// The filters show this type's points.
-    private func shows(_ type: OEMType) -> Bool { type.group.map(filter.groups.contains) ?? false }
+    private func shows(_ type: OEMType) -> Bool { filter.types.contains(type.key) }
 
     private func imageLanded(_ request: OEMImageRequest, _ result: Result<CGImage, OEMLoadError>) {
         guard isActive, !imagesReleased else { return }
@@ -1455,10 +1455,11 @@ enum OEMPointsPainter {
             cache.sprites = [:]; cache.badges = [:]; cache.accent = r.accent
         }
         if cache.filterRevision != r.filterRevision {
-            let groups = r.filter.groups, hides = r.filter.hidesCollected
+            let shown = r.filter.types, hides = r.filter.hidesCollected
             cache.filtered = r.points.indices.filter { index in
                 let point = r.points[index]
-                guard let group = r.types[point.type]?.group, groups.contains(group) else { return false }
+                // A type missing from `type.json` has no icon and is never drawn.
+                guard shown.contains(point.type), r.types[point.type] != nil else { return false }
                 return !(hides && r.filter.collected.contains(point.id))
             }
             cache.groups = [:]
