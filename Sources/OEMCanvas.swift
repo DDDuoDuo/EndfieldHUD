@@ -534,13 +534,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         return control
     }
 
-    /// The credit line along the lower rim, OEM's map data and HYPERGRYPH's
-    /// game imagery: a dark chip, legible over bright images and markers.
+    /// The credit line along the lower rim, OEM's map data in OEM's own
+    /// name (HYPERGRYPH's game imagery is credited in CREDITS.md): a dark
+    /// chip, legible over bright images and markers.
     private func makeCredit(_ manifest: OEMManifest, locale: String) -> HUDChip {
         let brand = manifest.controls?[locale]?.brandName ?? manifest.controls?[OEMRules.Channel.fallbackLocale]?.brandName
             ?? OEMRules.Channel.brandName
-        let chip = HUDChip(L10n.text("Map data \(OEMText.display(brand)) / Game imagery HYPERGRYPH",
-                                     "地图数据 \(OEMText.display(brand)) / 游戏图像 HYPERGRYPH"), variant: .dark, env: env)
+        let chip = HUDChip(L10n.text("Map data \(OEMText.display(brand))", "地图数据 \(OEMText.display(brand))"), variant: .dark, env: env)
         let size = chip.layer.bounds.size
         HUDMotion.perform {
             chip.layer.frame.origin = CGPoint(x: ((HUDMetric.box.width - size.width) / 2).rounded(), y: OEMRules.Layout.creditCentreY - size.height / 2)
