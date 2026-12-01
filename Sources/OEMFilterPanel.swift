@@ -8,8 +8,10 @@ import QuartzCore
 /// words, an eye that shows or hides the whole card, the yellow caret; the
 /// Archives card also opens OEM's Intel Hub) and, when open, a grid of the
 /// region's types: icon, name and collected / total. A cell shows or hides
-/// its type; hidden cells keep OEM's look (no fill, not dimmed). Hide
-/// collected and Share live location sit in one pinned row at the bottom.
+/// its type; hidden cells keep OEM's look (no fill, not dimmed). The pinned
+/// footer holds OEM's three map switches in one row (Stack markers, Area
+/// borders, Place names: 点位聚合, 地区边界显示, 地区名称显示), each a label
+/// over its switch, and under them Hide collected and Share live location.
 ///
 /// The cards scroll with the wheel; only the cell rows in view (plus
 /// `OEMRules.Panel.prefetchRows` either side) are built, the rest dropped as
@@ -33,6 +35,8 @@ final class OEMFilterPanel {
         var open: Set<String>
         var shown: Set<String>
         var editable: Bool
+        /// The map switches.
+        var display: OEMDisplay
         var hidesCollected: Bool
         var sharing: Bool
         var canShare: Bool
@@ -99,12 +103,18 @@ final class OEMFilterPanel {
     private var cells: [String: OEMTypeCell] = [:]
     private let cardsLayer = HUDLayer.plain("oem.panel.cards")
     private let message: HUDTextLayer
+    /// The map switches, in the footer's order.
+    private let stacksSwitch: HUDToggle
+    private let bordersSwitch: HUDToggle
+    private let namesSwitch: HUDToggle
     private let hidesCollected: HUDToggle
     private let share: HUDToggle
 
     var onToggleType: ((String) -> Void)?
     var onSetSection: ((String, Bool) -> Void)?
     var onToggleOpen: ((String) -> Void)?
+    /// A map switch pressed: the switches as they would be.
+    var onSetDisplay: ((OEMDisplay) -> Void)?
     var onHideCollected: ((Bool) -> Void)?
     var onShare: ((Bool) -> Void)?
     var onOpenIntelHub: (() -> Void)?
@@ -116,22 +126,38 @@ final class OEMFilterPanel {
     init(model: Model, offset: CGFloat, names: @escaping (String) -> String, totals: @escaping (String) -> Int,
          collected: @escaping (String) -> Int, icon: @escaping (String) -> CGImage?, env: HUDDesignEnvironment) {
         self.model = model; self.names = names; self.totals = totals; self.collected = collected; self.icon = icon; self.env = env
-        let rules = OEMRules.Panel.self, frame = rules.frame
+        let rules = OEMRules.Panel.self, frame = rules.frame, gap = HUDMetric.rowGap, rowStyle = HUDType.dropdownValue
+        // The footer from the bottom: Hide collected and Share live location,
+        // then the map switches' row (their switches, and their labels over them).
         let footerTop = frame.height - rules.inset - HUDToggle.size.height
+        let switchTop = footerTop - gap - HUDToggle.size.height, switchLabelTop = switchTop - gap - rowStyle.size
         area = HUDScrollArea(frame: CGRect(x: rules.inset, y: rules.inset, width: frame.width - 2 * rules.inset,
-                                           height: footerTop - rules.separator - rules.inset))
+                                           height: switchLabelTop - rules.separator - rules.inset))
         message = HUDTextLayer(model.message ?? "", style: HUDType.labelCJK.colored(HUDColor.caption), alignment: .center)
+        stacksSwitch = HUDToggle(id: "oem.filter.stacks", label: L10n.text("Stack markers", "点位聚合"), isOn: model.display.stacks, env: env)
+        bordersSwitch = HUDToggle(id: "oem.filter.borders", label: L10n.text("Area borders", "地区边界显示"), isOn: model.display.showsBorders, env: env)
+        namesSwitch = HUDToggle(id: "oem.filter.names", label: L10n.text("Place names", "地区名称显示"), isOn: model.display.showsNames, env: env)
         hidesCollected = HUDToggle(id: "oem.filter.hideCollected", label: L10n.text("Hide collected", "隐藏已收集"), isOn: model.hidesCollected, env: env)
         share = HUDToggle(id: "oem.filter.share", label: L10n.text("Share live location", "共享实时位置"), isOn: model.sharing, env: env)
         let line = HUDLayer.plain("oem.panel.separator")
-        // The footer: two halves, each a label and its switch.
-        let half = (frame.width - 2 * rules.inset - HUDMetric.rowGap) / 2, rowStyle = HUDType.dropdownValue
         var footerLayers: [CALayer] = []
-        for (index, (toggle, text)) in [(hidesCollected, hidesCollected.label), (share, share.label)].enumerated() {
-            let left = rules.inset + CGFloat(index) * (half + HUDMetric.rowGap)
-            let label = HUDTextLayer(text, style: rowStyle)
+        // The map switches: equal columns, each a label (shrunk a little before it is cut) over its switch.
+        let columns = CGFloat(rules.switchColumns), column = (frame.width - 2 * rules.inset - (columns - 1) * gap) / columns
+        for (index, toggle) in [stacksSwitch, bordersSwitch, namesSwitch].enumerated() {
+            let left = rules.inset + CGFloat(index) * (column + gap)
+            let label = HUDTextLayer(toggle.label, style: rowStyle)
+            label.minimumScale = HUDMetric.denseRowSublabelMinimumScale
+            label.lineFrame = CGRect(x: left, y: switchLabelTop, width: column, height: rowStyle.size)
+            toggle.layer.frame.origin = CGPoint(x: left, y: switchTop)
+            footerLayers += [label, toggle.layer]
+        }
+        // Then two halves, each a label and its switch.
+        let half = (frame.width - 2 * rules.inset - gap) / 2
+        for (index, toggle) in [hidesCollected, share].enumerated() {
+            let left = rules.inset + CGFloat(index) * (half + gap)
+            let label = HUDTextLayer(toggle.label, style: rowStyle)
             label.lineFrame = CGRect(x: left, y: footerTop + (HUDToggle.size.height - rowStyle.size) / 2,
-                                     width: half - HUDToggle.size.width - HUDMetric.rowGap, height: rowStyle.size)
+                                     width: half - HUDToggle.size.width - gap, height: rowStyle.size)
             toggle.layer.frame.origin = CGPoint(x: left + half - HUDToggle.size.width, y: footerTop)
             footerLayers += [label, toggle.layer]
         }
@@ -139,7 +165,7 @@ final class OEMFilterPanel {
             layer.frame = frame
             layer.backgroundColor = HUDColor.panel
             layer.borderWidth = 1; layer.borderColor = HUDColor.ringField
-            line.frame = CGRect(x: rules.inset, y: footerTop - rules.separator / 2, width: frame.width - 2 * rules.inset, height: 1)
+            line.frame = CGRect(x: rules.inset, y: switchLabelTop - rules.separator / 2, width: frame.width - 2 * rules.inset, height: 1)
             line.backgroundColor = HUDColor.separator
             area.content.addSublayer(cardsLayer)
             [area.layer, line].forEach(layer.addSublayer)
@@ -148,6 +174,9 @@ final class OEMFilterPanel {
                                        height: message.textStyle.size)
             area.layer.addSublayer(message)
         }
+        stacksSwitch.onChange = { [weak self] on in self?.setDisplay { $0.stacks = on } }
+        bordersSwitch.onChange = { [weak self] on in self?.setDisplay { $0.showsBorders = on } }
+        namesSwitch.onChange = { [weak self] on in self?.setDisplay { $0.showsNames = on } }
         hidesCollected.onChange = { [weak self] on in self?.onHideCollected?(on) }
         share.onChange = { [weak self] on in self?.onShare?(on) }
         build(offset: offset)
@@ -173,17 +202,27 @@ final class OEMFilterPanel {
     }
 
     /// The canvas's state changed in place (a type shown or hidden, a tick,
-    /// the progress turned read-only, sharing): the built cells, the eyes and
-    /// the switches follow; nothing is built.
-    func sync(shown: Set<String>, editable: Bool, hidesCollected hides: Bool, sharing: Bool, canShare: Bool, counts: Bool) {
-        model.shown = shown; model.editable = editable; model.hidesCollected = hides; model.sharing = sharing; model.canShare = canShare
+    /// a map switch, the progress turned read-only, sharing): the built
+    /// cells, the eyes and the switches follow; nothing is built.
+    func sync(shown: Set<String>, editable: Bool, display: OEMDisplay, hidesCollected hides: Bool, sharing: Bool, canShare: Bool, counts: Bool) {
+        model.shown = shown; model.editable = editable; model.display = display
+        model.hidesCollected = hides; model.sharing = sharing; model.canShare = canShare
         for (key, cell) in cells {
             cell.set(shown: shown.contains(key), collected: counts ? collected(key) : cell.collected, total: cell.total)
             cell.isEnabled = editable
         }
         for section in model.sections { syncEye(section) }
-        hidesCollected.setOn(hides, animated: false); hidesCollected.isEnabled = editable
+        for (toggle, on) in [(stacksSwitch, display.stacks), (bordersSwitch, display.showsBorders), (namesSwitch, display.showsNames), (hidesCollected, hides)] {
+            toggle.setOn(on, animated: false); toggle.isEnabled = editable
+        }
         share.setOn(sharing, animated: false); share.isEnabled = canShare
+    }
+
+    /// One map switch pressed: the canvas saves the switches (and may refuse, then `sync` puts them back).
+    private func setDisplay(_ change: (inout OEMDisplay) -> Void) {
+        var next = model.display
+        change(&next)
+        onSetDisplay?(next)
     }
 
     /// Scrolls a card's header and its first row of cells into view (a card
@@ -303,8 +342,9 @@ final class OEMFilterPanel {
         for (section, _) in zip(model.message == nil ? model.sections : [], cards) {
             next += section.types.compactMap { cells[$0] }
         }
-        next += [hidesCollected, share]
-        hidesCollected.isEnabled = model.editable; share.isEnabled = model.canShare
+        next += [stacksSwitch, bordersSwitch, namesSwitch, hidesCollected, share]
+        [stacksSwitch, bordersSwitch, namesSwitch, hidesCollected].forEach { $0.isEnabled = model.editable }
+        share.isEnabled = model.canShare
         controls = next
         if changed, notify { onControlsChanged?() }
     }

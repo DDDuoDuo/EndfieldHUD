@@ -934,7 +934,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             message = L10n.text("Loading…", "正在载入…")
         }
         return OEMFilterPanel.Model(sections: sections, message: message, open: currentOpenSections, shown: shownTypes, editable: progressEditable,
-                                    hidesCollected: state.hidesCollected, sharing: isSharing, canShare: canShare)
+                                    display: state.display, hidesCollected: state.hidesCollected, sharing: isSharing, canShare: canShare)
     }
 
     private var currentOpenSections: Set<String> { openSections ?? Set(progress.state.openSections ?? []) }
@@ -956,6 +956,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         built.onToggleType = { [weak self] key in self?.toggleType(key) }
         built.onSetSection = { [weak self] sub, shown in self?.setSection(sub, shown: shown) }
         built.onToggleOpen = { [weak self] sub in self?.toggleOpen(sub) }
+        built.onSetDisplay = { [weak self] display in self?.setDisplay(display) }
         built.onHideCollected = { [weak self] on in self?.setHidesCollected(on) }
         built.onShare = { [weak self] on in self?.shareChanged(on) }
         built.onOpenIntelHub = { [weak self] in self?.openIntelHub() }
@@ -989,8 +990,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// pressed cell or switch keeps its look and hover, nothing is built.
     private func syncPanel(counts: Bool = false) {
         guard isFilterPanelOpen, let panel else { return }
-        panel.sync(shown: shownTypes, editable: progressEditable, hidesCollected: progress.state.hidesCollected, sharing: isSharing,
-                   canShare: canShare, counts: counts)
+        panel.sync(shown: shownTypes, editable: progressEditable, display: progress.state.display, hidesCollected: progress.state.hidesCollected,
+                   sharing: isSharing, canShare: canShare, counts: counts)
     }
 
     /// A type's points ticked Collected in the shown region (counted once per change of the ticks).
@@ -1043,12 +1044,21 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if !progress.edit({ $0.hidesCollected = on }) { applyFilter(); syncPanel() }
     }
 
-    /// The surface shows the saved filters and point states, and the open
-    /// card's route ends (X6).
+    /// A map switch (stacking, area borders, place names): saved, and the map follows.
+    private func setDisplay(_ next: OEMDisplay) {
+        guard !isTransitioning, phase == .ready else { return }
+        if !progress.edit({ $0.display = next }) { applyFilter(); syncPanel() }
+    }
+
+    /// The surface shows the saved filters, point states and map switches,
+    /// and the open card's route ends (X6). Borders and names change only
+    /// when their switch does, so this runs on every click.
     private func applyFilter() {
         let state = progress.state
         surface.setFilter(OEMSurface.Filter(types: shownTypes, collected: state.collected, hidesCollected: state.hidesCollected,
-                                            goals: state.goals, extras: cardEnds))
+                                            goals: state.goals, stacks: state.display.stacks, extras: cardEnds))
+        surface.setBorders(state.display.showsBorders)
+        surface.setShowsNames(state.display.showsNames)
     }
 
     /// The progress loaded or changed: the map follows at once; the panel's
