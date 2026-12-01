@@ -163,6 +163,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The region tabs and the floor strip (tests).
     var regionTabsForTesting: HUDTabs? { regionTabs }
     var floorStripForTesting: HUDSegmentedControl? { floorStrip }
+    var satelliteSwitchForTesting: HUDSegmentedControl? { satelliteSwitch }
 
     // MARK: HUDDiscMapContent
 
@@ -421,8 +422,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         // Region names are OEM's data, in the place-name locale for the UI language.
         let locale = manifest.locale(for: OEMLocale.requested())
         let regions = manifest.regions
-        let tabs = HUDTabs(id: "oem.region", titles: regions.map { ($0.name(locale: locale), nil) },
-                           selectedIndex: regions.firstIndex { $0.id == regionID } ?? 0, width: HUDMetric.box.width, staysOnDark: true, env: env)
+        // OEM's region logos beside the names; every tab takes the compact titles when one name does not fit.
+        let titles = regions.map { ($0.name(locale: locale), OEMGlyphs.regionLogo($0.id)) }, logo = OEMRules.Layout.regionLogoSize
+        let tabs = HUDTabs(id: "oem.region", titles: titles, selectedIndex: regions.firstIndex { $0.id == regionID } ?? 0, width: HUDMetric.box.width,
+                           compact: HUDTabs.needsCompact(titles, width: HUDMetric.box.width, keycaps: true, iconSize: logo),
+                           staysOnDark: true, iconSize: logo, env: env)
         tabs.onSelect = { [weak self] index, _ in self?.selectRegion(at: index) }
         HUDMotion.perform { tabs.layer.frame.origin = CGPoint(x: 0, y: HUDMetric.headerHeight); page.layer.addSublayer(tabs.layer) }
         page.tabs = tabs; page.stagger(tabs.layer)
@@ -437,7 +441,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
                                                    shoulder: (metric.headerVeilShoulderRise * metric.demoScale, metric.headerVeilShoulderAlpha)) {
             surface.setHeaderScrim(scrim.image, frame: scrim.frame)
         }
-        let filter = HUDButton(id: "oem.filter", title: L10n.text("FILTERS", "筛选"), icon: .eye, kind: isFilterPanelOpen ? .primary : .secondary,
+        let filter = HUDButton(id: "oem.filter", title: L10n.text("FILTERS", "筛选"), icon: .filter, kind: isFilterPanelOpen ? .primary : .secondary,
                                size: .small, staysOnDark: true, env: env)
         filter.onActivate = { [weak self] in self?.toggleFilterPanel() }
         filter.place(at: OEMRules.Layout.filterButton)
@@ -487,15 +491,19 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         chromeRects = []
     }
 
-    /// The satellite switch where the region has the view; it works on the main floor only.
+    /// The switch between OEM's map and its satellite view, with OEM's layer
+    /// and globe icons, where the region has the view. Satellite shows on
+    /// the main floor only, so pressing it on another floor goes to the main
+    /// floor (OEM's way); Map, pressed again while another floor shows it,
+    /// turns the satellite choice off.
     private func makeSatelliteSwitch() -> HUDSegmentedControl? {
         guard let region, region.satellite != nil else { return nil }
         let control = HUDSegmentedControl(id: "oem.satellite", label: L10n.text("Satellite", "卫星"),
-                                          options: [L10n.text("Map", "地图"), L10n.text("Satellite", "卫星")],
-                                          selectedIndex: surface.satellite ? 1 : 0, width: OEMRules.Layout.satelliteWidth, staysOnDark: true, env: env)
+                                          options: [L10n.text("Map", "地图"), L10n.text("Satellite", "卫星")], icons: [.oemLayer, .oemSatellite],
+                                          selectedIndex: surface.showsSatellite ? 1 : 0, width: OEMRules.Layout.satelliteWidth, fitsLabels: true,
+                                          staysOnDark: true, env: env)
         control.onChange = { [weak self] index in self?.setSatellite(index == 1) }
-        let enabled = surface.floorID == region.mainFloor.id
-        control.segments.forEach { $0.isEnabled = enabled }
+        control.onReselect = { [weak self] index in if index == 0 { self?.setSatellite(false) } }
         return control
     }
 
@@ -697,16 +705,23 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     // MARK: Floors and satellite
 
     /// Another floor: its images over the dimmed main floor; points on other
-    /// floors turn grey. The satellite view works on the main floor only.
+    /// floors turn grey. The satellite view shows on the main floor only: the
+    /// switch shows Map elsewhere.
     private func setFloor(_ id: String) {
-        guard !isTransitioning, let region else { return }
+        guard !isTransitioning, phase == .ready else { return }
         surface.setFloor(id)
-        satelliteSwitch?.segments.forEach { $0.isEnabled = surface.floorID == region.mainFloor.id }
+        satelliteSwitch?.select(surface.showsSatellite ? 1 : 0, notify: false)
     }
 
+    /// Satellite on another floor goes to the main floor first (OEM).
     private func setSatellite(_ on: Bool) {
-        guard !isTransitioning else { return }
+        guard !isTransitioning, phase == .ready, let region else { return }
+        if on, surface.floorID != region.mainFloor.id {
+            surface.setFloor(region.mainFloor.id)
+            if let index = region.floors.firstIndex(where: { $0.id == region.mainFloor.id }) { floorStrip?.select(index, notify: false) }
+        }
         surface.setSatellite(on)
+        satelliteSwitch?.select(surface.showsSatellite ? 1 : 0, notify: false)
     }
 
     // MARK: Filter panel
