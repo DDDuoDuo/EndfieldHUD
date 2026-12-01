@@ -4,14 +4,9 @@ import simd
 
 /// The briefing's render targets, made on the worker with the scene and let
 /// go with it: the scene pass's multisampled colour and depth (the colour
-/// resolved into the drawable) and the block reveal's picture. Both passes
-/// clear the multisampled colour and only resolve out of it, so on Apple GPUs
-/// it lives in tile memory alone (memoryless); depth stays private, since the
-/// site reveal loads the scene pass's.
-final class MapOperationBriefingTargets {
-    let side: Int
-    let colour: MTLTexture
-    let depth: MTLTexture
+/// resolved into the drawable; the depth kept, since the site reveal loads
+/// the scene pass's) and the block reveal's picture.
+final class MapOperationBriefingTargets: HUDMetalTargets {
     let reveal: MTLTexture
 
     /// The drawable's side for a HUD drawn at `renderScale`: the demo's
@@ -21,45 +16,19 @@ final class MapOperationBriefingTargets {
         return Int((metric.demoDisc * min(renderScale * metric.demoScale, metric.Briefing.density)).rounded())
     }
 
-    /// Where the multisampled colour lives: tile memory on Apple GPUs, private elsewhere.
-    static func colourStorage(_ device: MTLDevice) -> MTLStorageMode {
-        if #available(macOS 11.0, *), device.supportsFamily(.apple1) { return .memoryless }
-        return .private
-    }
-
-    /// The layer's drawables on `device`: a third one only where the
-    /// multisampled colour costs no video memory (D107).
-    static func drawableCount(_ device: MTLDevice) -> Int {
-        let counts = MapOperationMetric.Briefing.drawableCounts
-        return colourStorage(device) == .private ? counts.videoMemory : counts.tileMemory
-    }
-
     init?(device: MTLDevice, side: Int) {
-        func texture(_ format: MTLPixelFormat, multisampled: Bool, storage: MTLStorageMode = .private, usage: MTLTextureUsage) -> MTLTexture? {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: side, height: side, mipmapped: false)
-            if multisampled {
-                descriptor.textureType = .type2DMultisample
-                descriptor.sampleCount = MapOperationMetric.Briefing.sampleCount
-            }
-            descriptor.storageMode = storage
-            descriptor.usage = usage
-            return device.makeTexture(descriptor: descriptor)
-        }
-        guard let colour = texture(HUDMetalFrames.colourFormat, multisampled: true, storage: Self.colourStorage(device), usage: .renderTarget),
-              let depth = texture(HUDMetalFrames.depthFormat, multisampled: true, usage: .renderTarget),
-              let reveal = texture(HUDMetalFrames.colourFormat, multisampled: false, usage: [.renderTarget, .shaderRead]) else { return nil }
-        self.side = side
-        self.colour = colour
-        self.depth = depth
+        guard let reveal = Self.texture(device, HUDMetalFrames.colourFormat, side: side, sampleCount: 1, storage: .private,
+                                        usage: [.renderTarget, .shaderRead]) else { return nil }
         self.reveal = reveal
+        super.init(device: device, side: side, sampleCount: MapOperationMetric.Briefing.sampleCount, keepsDepth: true)
     }
 
-    var allocatedBytes: Int { colour.allocatedSize + depth.allocatedSize + reveal.allocatedSize }
+    override var allocatedBytes: Int { super.allocatedBytes + reveal.allocatedSize }
 }
 
 /// What the briefing draws: immutable GPU buffers and textures per kind,
 /// made on the worker (part B's builder fills it) and only read by the
-/// renderer. Static meshes are managed buffers written once.
+/// renderer. Static meshes are buffers written once (`HUDMetalFrames.buffer`).
 final class MapOperationBriefingScene {
     typealias Shaders = MapOperationBriefingShaders
     /// `count` vertices (or instances) in `buffer`.
@@ -179,13 +148,8 @@ final class MapOperationBriefingScene {
         self.script = script
     }
 
-    /// A managed buffer holding `items`, written once.
-    static func buffer<T>(_ items: [T], device: MTLDevice) -> MTLBuffer? {
-        guard !items.isEmpty else { return nil }
-        return items.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeManaged) }
-    }
     static func draw<T>(_ items: [T], device: MTLDevice) -> Draw? {
-        buffer(items, device: device).map { Draw(buffer: $0, count: items.count) }
+        HUDMetalFrames.buffer(items, device: device).map { Draw(buffer: $0, count: items.count) }
     }
 
     var allocatedBytes: Int {

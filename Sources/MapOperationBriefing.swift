@@ -130,7 +130,7 @@ final class MapOperationBriefing {
         offscreen = hooks.target?(programs.device, scene.targets.side)
         HUDMotion.perform {
             metal.device = programs.device
-            metal.maximumDrawableCount = MapOperationBriefingTargets.drawableCount(programs.device)
+            metal.maximumDrawableCount = HUDMetalFrames.drawableCount(programs.device, counts: MapOperationMetric.Briefing.drawableCounts)
             metal.isHidden = false
         }
         state = .playing

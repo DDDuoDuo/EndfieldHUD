@@ -32,6 +32,30 @@ enum HUDMetalFrames {
 }
 
 extension HUDMetalFrames {
+    /// Where a multisampled target that is cleared and only resolved lives on
+    /// `device`: in tile memory alone on Apple GPUs (memoryless, no video
+    /// memory), private elsewhere.
+    static func targetStorage(_ device: MTLDevice) -> MTLStorageMode {
+        if #available(macOS 11.0, *), device.supportsFamily(.apple1) { return .memoryless }
+        return .private
+    }
+
+    /// A layer's drawables on `device`: `counts.tileMemory` where the
+    /// multisampled targets cost no video memory, else `counts.videoMemory` (D107).
+    static func drawableCount(_ device: MTLDevice, counts: (tileMemory: Int, videoMemory: Int)) -> Int {
+        targetStorage(device) == .private ? counts.videoMemory : counts.tileMemory
+    }
+
+    /// A buffer holding `items`, written once on a worker and then only read:
+    /// shared storage where the GPU reads system memory (Apple GPUs and Intel's
+    /// own), managed where it has its own memory, so it is not read across the
+    /// bus every frame.
+    static func buffer<T>(_ items: [T], device: MTLDevice) -> MTLBuffer? {
+        guard !items.isEmpty else { return nil }
+        let storage: MTLResourceOptions = device.hasUnifiedMemory ? .storageModeShared : .storageModeManaged
+        return items.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: storage) }
+    }
+
     typealias Executor = (@escaping () -> Void) -> Void
 
     /// A frame's colour target and, for a drawable, how it is presented.
@@ -170,5 +194,42 @@ final class HUDMetalPresenter<Renderer: HUDMetalRenderer> {
             commands.commit()
         }
         return true
+    }
+}
+
+/// A frame's multisampled colour and depth, `side` px square, `sampleCount`
+/// samples. Every pass clears the colour and only resolves out of it, so on
+/// Apple GPUs it lives in tile memory alone (memoryless), private elsewhere;
+/// the depth too, unless a later pass loads it (`keepsDepth`).
+class HUDMetalTargets {
+    let side: Int
+    let sampleCount: Int
+    let colour: MTLTexture
+    let depth: MTLTexture
+
+    init?(device: MTLDevice, side: Int, sampleCount: Int, keepsDepth: Bool) {
+        let tile = HUDMetalFrames.targetStorage(device)
+        guard let colour = Self.texture(device, HUDMetalFrames.colourFormat, side: side, sampleCount: sampleCount, storage: tile, usage: .renderTarget),
+              let depth = Self.texture(device, HUDMetalFrames.depthFormat, side: side, sampleCount: sampleCount, storage: keepsDepth ? .private : tile,
+                                       usage: .renderTarget) else { return nil }
+        self.side = side
+        self.sampleCount = sampleCount
+        self.colour = colour
+        self.depth = depth
+    }
+
+    var allocatedBytes: Int { colour.allocatedSize + depth.allocatedSize }
+
+    /// A `side` px square texture, multisampled when `sampleCount` is over 1.
+    static func texture(_ device: MTLDevice, _ format: MTLPixelFormat, side: Int, sampleCount: Int, storage: MTLStorageMode,
+                        usage: MTLTextureUsage) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: side, height: side, mipmapped: false)
+        if sampleCount > 1 {
+            descriptor.textureType = .type2DMultisample
+            descriptor.sampleCount = sampleCount
+        }
+        descriptor.storageMode = storage
+        descriptor.usage = usage
+        return device.makeTexture(descriptor: descriptor)
     }
 }

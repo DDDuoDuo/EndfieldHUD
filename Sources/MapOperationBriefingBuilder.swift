@@ -1049,9 +1049,9 @@ enum MapOperationBriefingBuilder {
         for j in -rings...rings { for i in -rings...rings where i * i + j * j <= rings * rings {
             dots += [Float(tile.centre.x + Double(i) * spacing), Float(tile.centre.y + Double(j) * spacing), Float(floor)]
         } }
-        guard !isCancelled(), let tileLinePoints = MapOperationBriefingScene.buffer(linePoints, device: device),
-              let dotBuffer = MapOperationBriefingScene.buffer(dots, device: device) else { return nil }
-        let floorLines = MapOperationBriefingScene.buffer(contourPoints, device: device)
+        guard !isCancelled(), let tileLinePoints = HUDMetalFrames.buffer(linePoints, device: device),
+              let dotBuffer = HUDMetalFrames.buffer(dots, device: device) else { return nil }
+        let floorLines = HUDMetalFrames.buffer(contourPoints, device: device)
             .map { MapOperationBriefingScene.Lines(points: $0, runs: [contourRun]) }
         let dotStyle = Shaders.DotStyle(colour: Shaders.packed(P.dots), worldSize: Float(tile.size * M.dotSize),
                                         minimum: M.dotPixels.lowerBound, maximum: M.dotPixels.upperBound)
@@ -1138,7 +1138,7 @@ enum MapOperationBriefingBuilder {
                                      dashOn: Float(M.padDash.on) * perPixel, dashOff: Float(M.padDash.off) * perPixel)
         guard let buildingDraw = MapOperationBriefingScene.draw(buildings, device: device),
               let padDraw = MapOperationBriefingScene.draw(pad, device: device),
-              let rimBuffer = MapOperationBriefingScene.buffer(rimPoints, device: device) else { return nil }
+              let rimBuffer = HUDMetalFrames.buffer(rimPoints, device: device) else { return nil }
         return MapOperationBriefingScene.Site(buildings: buildingDraw, windows: MapOperationBriefingScene.draw(windows, device: device), pad: padDraw,
                                               rim: MapOperationBriefingScene.Lines(points: rimBuffer, runs: [rimRun]),
                                               shadow: shadow(shot, programs: programs))
@@ -1196,7 +1196,7 @@ enum MapOperationBriefingBuilder {
         let columns = (side + block - 1) / block, count = columns * columns * 2
         var random = SeededRandom(seed: M.revealSeed)
         let values = (0..<count).map { _ in Float(random.next()) }
-        guard let buffer = MapOperationBriefingScene.buffer(values, device: device) else { return nil }
+        guard let buffer = HUDMetalFrames.buffer(values, device: device) else { return nil }
         return MapOperationBriefingScene.RevealMask(values: buffer, count: count, columns: columns, block: block)
     }
 }
