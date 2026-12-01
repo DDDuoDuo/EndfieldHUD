@@ -177,6 +177,8 @@ final class OEMLoader {
     var onImage: ((OEMImageRequest, Result<CGImage, OEMLoadError>) -> Void)?
 
     let environment: OEMLoaderEnvironment
+    /// The 3D Map's files (OEM's Layered preview), with their own session and pacing.
+    let layers: OEMLayerLoader
     private let transport: OEMTransport
     private let io = DispatchQueue(label: "EndfieldHUD.OEMLoader", qos: .utility)
     /// Used only on `io`.
@@ -215,6 +217,7 @@ final class OEMLoader {
         transport = OEMTransport(configuration: environment.configuration, userAgent: Self.userAgent)
         disk = OEMDiskCache(root: environment.cacheDirectory)
         bundle = environment.bundle
+        layers = OEMLayerLoader(environment: environment)
     }
 
     deinit { transport.invalidate() }
@@ -234,6 +237,7 @@ final class OEMLoader {
         releaseWaiters.removeAll(); regionWaiters.removeAll()
         memory.removeAllObjects()
         transport.invalidate(generation: generation)
+        layers.close()
     }
 
     // MARK: Release and region data
@@ -493,20 +497,29 @@ final class OEMLoader {
     }
 
     /// On `io`: the manifest a channel names (`downloaded`, checked, then
-    /// stored; else built in or kept), or the channel itself when it is the manifest.
+    /// stored; else built in or kept), or the channel itself when it is the
+    /// manifest. Each read also tells the 3D Map's loader whether the channel
+    /// names its files (the `OEMLayerChannelEntry` hook).
     private func manifest(in channel: OEMDiskCache.ChannelRecord, downloaded: Data?) throws -> OEMManifest {
+        let data: Data
         switch try OEMChannel.decode(channel.body) {
-        case .inline: return try OEMManifest.decode(channel.body)
+        case .inline: data = channel.body
         case .pointer(let asset):
             if let downloaded {
                 guard OEMDiskCache.matches(downloaded, asset) else { throw OEMLoadError.invalidData }
-                let manifest = try OEMManifest.decode(downloaded)
-                disk.storeManifest(downloaded, asset: asset)
-                return manifest
+                data = downloaded
+            } else {
+                guard let stored = storedManifest(asset) else { throw OEMLoadError.unavailable }
+                data = stored
             }
-            guard let data = storedManifest(asset) else { throw OEMLoadError.unavailable }
-            return try OEMManifest.decode(data)
+            let manifest = try OEMManifest.decode(data)
+            if downloaded != nil { disk.storeManifest(data, asset: asset) }
+            layers.observeChannel(OEMLayerChannelEntry.find(channel: channel.body, manifest: data))
+            return manifest
         }
+        let manifest = try OEMManifest.decode(data)
+        layers.observeChannel(OEMLayerChannelEntry.find(channel: channel.body, manifest: nil))
+        return manifest
     }
 
     /// On `io`: a manifest built in, else kept on disk.
