@@ -829,9 +829,10 @@ enum OEMGrouping {
         pow(2, max(minimumZoom, Double(level) - OEMRules.Cluster.levelEdge))
     }
 
-    /// A marker's width (its hit square's side): framed or bare.
+    /// A marker's drawn width: a framed marker's ring, or a bare icon's
+    /// square (its hit square), so two markers of a type one width apart never touch.
     static func width(_ type: OEMType?) -> Double {
-        Double(type?.noFrame == true ? OEMRules.Marker.bareHitSize : OEMRules.Marker.framedHitSize)
+        Double(type?.noFrame == true ? OEMRules.Marker.bareHitSize : OEMRules.Marker.framedWidth)
     }
 
     /// The markers of `indices` (into `points`) at `scale`, each type's

@@ -171,6 +171,8 @@ enum OEMRules {
         /// above the point; a bare icon's on the point.
         static let framedHitSize: CGFloat = 32
         static let bareHitSize: CGFloat = 50
+        /// A framed marker's drawn width: its ring's outer edge on both sides.
+        static let framedWidth: CGFloat = 2 * (ringRadius + ringWidth / 2)
     }
 
     /// The floor badge on points off the main floor: the floor ID in a pill.
@@ -229,7 +231,7 @@ enum OEMRules {
     }
 
     /// One marker per type per spot, at every zoom (`OEMGrouping`); a
-    /// marker's width is `Marker.framedHitSize` or `bareHitSize`.
+    /// marker's width is `Marker.framedWidth` or `bareHitSize`.
     enum Cluster {
         /// Distances are measured at a level's lowest zoom: the level less this.
         static let levelEdge = 0.5

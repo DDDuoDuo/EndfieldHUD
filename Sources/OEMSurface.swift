@@ -1584,7 +1584,8 @@ enum OEMPointsPainter {
         var ring: [(OEMPointsPicture.Marker, Look)] = [], lines: [(CGPoint, CGPoint)] = []
         if let spread = r.spread, !ringed.isEmpty {
             let members = spread.members.filter(ringed.contains)
-            let width = CGFloat(OEMGrouping.width(r.types[r.points[members[0]].type]))
+            // Neighbours a marker's width and a gap apart, so no two touch.
+            let width = CGFloat(OEMGrouping.width(r.types[r.points[members[0]].type])) + HUDMetric.rowGap
             for (index, offset) in zip(members, ringOffsets(count: members.count, width: width)) {
                 let spot = CGPoint(x: spread.anchor.x + offset.x / r.scale, y: spread.anchor.y + offset.y / r.scale)
                 guard let entry = single(index, at: spot) else { continue }
