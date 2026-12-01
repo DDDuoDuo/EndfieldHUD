@@ -1301,7 +1301,7 @@ final class OEMSurface {
     private func showFocus(_ focus: Focus, _ marker: OEMPointsPicture.Marker, lift: Bool = false) {
         let look = self.look(of: marker)
         guard let shown, let sprite = shown.sprites[OEMPointsPicture.SpriteKey(type: marker.type, look: look)]
-                ?? types[marker.type].flatMap({ OEMPointsPainter.picture($0, look: look, icons: icons, accent: accent, pixels: shown.pixelsPerPoint) }) else {
+                ?? types[marker.type].flatMap({ OEMPointsPainter.picture($0, look: look, icons: icons, accent: accent, pixels: shown.density) }) else {
             HUDMotion.perform { focus.hide() }
             return
         }
@@ -1312,7 +1312,7 @@ final class OEMSurface {
         HUDMotion.perform {
             focus.show(at: marker.plane, sprite: sprite, look: look,
                        badge: badge.map { ($0, OEMPointsPainter.badgeRect($0.rect.size, framed: marker.framed, cluster: cluster)) },
-                       ring: ring, alpha: look.collected ? (marker.framed ? m.collectedAlpha : m.collectedIconAlpha) : 1,
+                       ring: ring, fade: look.collected ? (marker.framed ? m.collectedAlpha : m.collectedIconAlpha) : 1,
                        lift: raise, counter: Self.counterScale(scale))
         }
     }
@@ -1743,6 +1743,10 @@ final class OEMSurface {
             + icons.values.reduce(0) { $0 + $1.bytesPerRow * $1.height }
     }
 
+    /// Bytes of the paint queue's marker and badge pictures (`OEMPointsPainter.Cache`;
+    /// benchmarks: it waits for a paint running).
+    var paintCacheBytes: Int { Self.paintQueue.sync { paintCache.bytes } }
+
     /// Bytes of the names' glyph buffers (bounds × backing scale², 4 bytes a pixel).
     var labelGlyphBytes: Int {
         shownLabels.reduce(0) { total, index in
@@ -1758,7 +1762,8 @@ final class OEMSurface {
 
 /// The hovered or the selected marker: its picture in its look, its badge
 /// and, while hovered, OEM's ring under them, in a counter-scaled mark at its
-/// point; a collected marker's whole mark at its faded alpha.
+/// point; a collected marker's badge and ring at its fade (its picture
+/// carries its own, `OEMPointsPainter.sprite`).
 private final class Focus {
     let mark: CALayer
     private let ring = HUDLayer.shape("oem.focus.ring")
@@ -1779,11 +1784,11 @@ private final class Focus {
 
     /// Inside a `HUDMotion.perform`. `ring` circles the frame's centre (box px).
     func show(at plane: CGPoint, sprite picture: TerraMarkPicture, look: OEMPointsPainter.Look, badge: (TerraMarkPicture, CGRect)?,
-              ring circle: (radius: CGFloat, alpha: CGFloat)?, alpha: CGFloat, lift: CGFloat, counter: CATransform3D) {
+              ring circle: (radius: CGFloat, alpha: CGFloat)?, fade: CGFloat, lift: CGFloat, counter: CATransform3D) {
         mark.position = plane
         mark.transform = counter
-        mark.opacity = Float(alpha)
         mark.isHidden = false
+        self.badge.opacity = Float(fade); ring.opacity = Float(fade)
         sprite.frame = picture.rect.offsetBy(dx: 0, dy: -lift)
         sprite.contents = picture.image
         badge.map { self.badge.frame = $0.1.offsetBy(dx: 0, dy: -lift) }
@@ -1847,18 +1852,20 @@ struct OEMPointsPicture {
     let revision: Int
     let image: CGImage?
     /// Its plane rectangle, the scale it was painted for (surface px per
-    /// plane unit) and its pixels per surface px.
+    /// plane unit), the pixels per surface px it was asked for, and the
+    /// pixels per box px its marker pictures are drawn at (`density`, within the pixel cap).
     let rect: CGRect
     let scale: CGFloat
     let pixelsPerPoint: CGFloat
+    let density: CGFloat
     /// The grouping level it was painted at (`OEMGrouping.level`).
     let level: Int
     let markers: [Marker]
     let grid: [Cell: [Int]]
     let cell: CGFloat
-    /// The hovered and selected marks' pictures (at the asked pixels): every
-    /// type and look drawn, and the card's point's type in each of its three
-    /// states. Badge pictures by key. Box px, relative to the anchor.
+    /// The hovered and selected marks' pictures (the picture's own, at
+    /// `density`): every type and look drawn, and the card's point's type in
+    /// each of its three states. Badge pictures by key. Box px, relative to the anchor.
     let sprites: [SpriteKey: TerraMarkPicture]
     let badges: [String: TerraMarkPicture]
     let typesInView: Set<String>
@@ -1908,9 +1915,9 @@ enum OEMPointsPainter {
         /// Surface px per plane unit.
         let scale: CGFloat
         let rect: CGRect
-        /// Pixels per surface px the picture is asked for (the hovered and
-        /// selected marks' pictures are drawn at it), and the picture's own
-        /// (`OEMSurface.pictureDensity`, within the pixel cap; its markers are drawn at it).
+        /// Pixels per surface px the picture is asked for, and the picture's
+        /// own (`OEMSurface.pictureDensity`, within the pixel cap): its marker
+        /// and badge pictures are drawn at it, and the marks reuse them.
         let pixels: CGFloat
         let density: CGFloat
         let icons: [String: CGImage]
@@ -1930,10 +1937,10 @@ enum OEMPointsPainter {
     /// Worker-confined caches: the filtered points by type, the groups per
     /// level and type and, with stacking off, per type (a filter change
     /// regroups only the types whose points it changed: a type shown or
-    /// hidden, or a type's collected points hidden), and the marker and badge
-    /// pictures for the current accent, at each scale they were drawn at (a
-    /// gesture's lower scale and the settled one keep theirs, so neither is
-    /// drawn again on every gesture).
+    /// hidden, or a type's collected points hidden), and the shown region's
+    /// marker and badge pictures for the current accent, at each density they
+    /// were drawn at (a gesture's lower one and the settled one keep theirs,
+    /// so neither is drawn again on every gesture).
     final class Cache {
         fileprivate var dataRevision = -1, filterRevision = -1
         fileprivate var filtered: [Int] = []
@@ -1947,6 +1954,9 @@ enum OEMPointsPainter {
         fileprivate var sprites: [SpriteKey: TerraMarkPicture] = [:]
         fileprivate var badges: [BadgeKey: TerraMarkPicture] = [:]
         fileprivate var accent: CGColor?
+
+        /// The marker and badge pictures held (bytes); on the paint queue only.
+        var bytes: Int { sprites.values.reduce(0) { $0 + $1.byteCount } + badges.values.reduce(0) { $0 + $1.byteCount } }
 
         /// Drops everything on `queue` (the page let go of its images).
         func release(on queue: DispatchQueue) {
@@ -2009,7 +2019,9 @@ enum OEMPointsPainter {
             cache.sprites = [:]; cache.badges = [:]; cache.accent = r.accent
         }
         if cache.dataRevision != r.dataRevision {
-            cache.byType = [:]; cache.typeOrder = []; cache.groups = [:]; cache.spots = [:]
+            // Another region (or new points): its groups and its marker pictures start over, so the
+            // pictures held stay one region's (`Cache.bytes`).
+            cache.byType = [:]; cache.typeOrder = []; cache.groups = [:]; cache.spots = [:]; cache.sprites = [:]; cache.badges = [:]
             cache.dataRevision = r.dataRevision; cache.filterRevision = -1
         }
         if cache.filterRevision != r.filterRevision {
@@ -2129,45 +2141,49 @@ enum OEMPointsPainter {
         }
         let ordered = [beneath, middle, top, raised].flatMap { $0.sorted { $0.0.plane.y < $1.0.plane.y } } + ring
         guard !isCancelled() else { return nil }
-        let density = r.scale * r.density
         var image: CGImage?
         var typesInView = Set<String>(), omitted: Int?
         if !ordered.isEmpty {
-            guard let ctx = TerraOutlinePainter.context(for: r.rect, density: density) else { return nil }
-            ctx.interpolationQuality = .medium
+            guard let ctx = TerraOutlinePainter.context(for: r.rect, density: r.scale * r.density) else { return nil }
+            // Drawn in the context's own pixels: every marker and badge picture is drawn at the picture's
+            // density, so each lands pixel for pixel at a whole-pixel origin, a straight blend with no
+            // resampling (thousands of markers with stacking off far out).
+            let device = ctx.ctm
+            ctx.concatenate(device.inverted())
+            ctx.interpolationQuality = .none
+            /// A picture whose `rect` (box px, y down) hangs from `anchor` (pixels, y up).
+            func blit(_ image: CGImage, _ rect: CGRect, from anchor: CGPoint) {
+                let left = (anchor.x + rect.minX * r.density).rounded(), top = (anchor.y - rect.minY * r.density).rounded()
+                ctx.draw(image, in: CGRect(x: left, y: top - CGFloat(image.height), width: CGFloat(image.width), height: CGFloat(image.height)))
+            }
             for (index, entry) in ordered.enumerated() {
                 if index % 64 == 0, isCancelled() { return nil }
                 if index == ordered.count - ring.count, !lines.isEmpty {
-                    ctx.saveGState()
                     ctx.setStrokeColor(r.accent.copy(alpha: OEMRules.Cluster.ringLineAlpha) ?? r.accent)
-                    ctx.setLineWidth(OEMRules.Cluster.ringLineWidth / r.scale)
-                    for (from, to) in lines { ctx.move(to: from); ctx.addLine(to: to) }
+                    ctx.setLineWidth(OEMRules.Cluster.ringLineWidth * r.density)
+                    for (from, to) in lines { ctx.move(to: from.applying(device)); ctx.addLine(to: to.applying(device)) }
                     ctx.strokePath()
-                    ctx.restoreGState()
                 }
                 let (marker, look) = entry
                 typesInView.insert(marker.type)
                 // The card's point is drawn by its mark alone (drawn twice, a collected one would read darker).
                 if marker.members.count == 1, marker.members[0] == r.selected { omitted = r.selected; continue }
-                guard let type = r.types[marker.type], let sprite = self.sprite(type, look: look, r: r, cache: cache, pixels: r.density) else { continue }
-                ctx.saveGState()
-                ctx.translateBy(x: marker.plane.x, y: marker.plane.y)
-                ctx.scaleBy(x: 1 / r.scale, y: 1 / r.scale)
-                if look.collected {
-                    ctx.setAlpha(type.noFrame ? OEMRules.Marker.collectedIconAlpha : OEMRules.Marker.collectedAlpha)
+                guard let type = r.types[marker.type], let sprite = self.sprite(type, look: look, r: r, cache: cache) else { continue }
+                // A collected marker's picture carries its fade (`sprite`); its badge is drawn faded here.
+                let anchor = marker.plane.applying(device)
+                blit(sprite.image, sprite.rect, from: anchor)
+                if let key = marker.badge, let badge = self.badge(key, r: r, cache: cache) {
+                    if look.collected { ctx.setAlpha(fade(type)) }
+                    blit(badge.image, badgeRect(badge.rect.size, framed: marker.framed, cluster: marker.members.count > 1), from: anchor)
+                    ctx.setAlpha(1)
                 }
-                drawUpright(sprite.image, in: sprite.rect, ctx: ctx)
-                if let key = marker.badge, let badge = self.badge(key, r: r, cache: cache, pixels: r.density) {
-                    drawUpright(badge.image, in: badgeRect(badge.rect.size, framed: marker.framed, cluster: marker.members.count > 1), ctx: ctx)
-                }
-                ctx.restoreGState()
             }
             guard !isCancelled() else { return nil }
             image = ctx.makeImage()
         }
-        // The marks' pictures: every type and look drawn, and the card's point's
-        // type in each state at its floor's look, so a click, the tick or Space
-        // shows the point's next state before the next picture lands.
+        // The marks' pictures, the picture's own: every type and look drawn, and
+        // the card's point's type in each state at its floor's look, so a click,
+        // the tick or Space shows the point's next state before the next picture lands.
         var keys = Set<OEMPointsPicture.SpriteKey>(), badges: [String: TerraMarkPicture] = [:]
         for (marker, look) in ordered {
             keys.insert(OEMPointsPicture.SpriteKey(type: marker.type, look: look))
@@ -2181,15 +2197,14 @@ enum OEMPointsPainter {
             }
         }
         var sprites: [OEMPointsPicture.SpriteKey: TerraMarkPicture] = [:]
-        for (index, key) in keys.enumerated() {
-            if index % 64 == 0, isCancelled() { return nil }
-            if let type = r.types[key.type], let sprite = self.sprite(type, look: key.look, r: r, cache: cache, pixels: r.pixels) { sprites[key] = sprite }
+        for key in keys {
+            if let type = r.types[key.type], let sprite = self.sprite(type, look: key.look, r: r, cache: cache) { sprites[key] = sprite }
         }
         // The hit grid, in cells of `OEMRules.Points.hitCell` box px at this scale.
         let cell = OEMRules.Points.hitCell / r.scale
         var grid: [OEMPointsPicture.Cell: [Int]] = [:]
         for (index, entry) in ordered.enumerated() { grid[OEMPointsPicture.Cell(plane: entry.0.plane, size: cell), default: []].append(index) }
-        return OEMPointsPicture(revision: r.revision, image: image, rect: r.rect, scale: r.scale, pixelsPerPoint: r.pixels, level: level,
+        return OEMPointsPicture(revision: r.revision, image: image, rect: r.rect, scale: r.scale, pixelsPerPoint: r.pixels, density: r.density, level: level,
                                 markers: ordered.map(\.0), grid: grid, cell: cell, sprites: sprites, badges: badges,
                                 typesInView: typesInView, filteredCount: cache.filtered.count, pulled: pulled, pulledGroup: pulledGroup,
                                 omitted: omitted, ringCount: ring.count)
@@ -2229,18 +2244,20 @@ enum OEMPointsPainter {
 
     // MARK: Marker pictures
 
-    /// A marker's picture at `pixels` per box px: the picture's own density
-    /// for the markers it draws (one pixel per pixel, no resampling), the
-    /// requested one for the hovered and selected marks' layers.
-    private static func sprite(_ type: OEMType, look asked: Look, r: Request, cache: Cache, pixels: CGFloat) -> TerraMarkPicture? {
+    /// A marker's picture at the picture's own density (`Request.density`),
+    /// cached: the picture draws it pixel for pixel, and the hovered and
+    /// selected marks show the same picture. A collected one is faded as a
+    /// whole (`fade`), so it too is drawn at full alpha.
+    private static func sprite(_ type: OEMType, look asked: Look, r: Request, cache: Cache) -> TerraMarkPicture? {
         let look = drawnLook(type, asked)
         let icon = r.icons[type.icon], sub = type.subIcon.flatMap { r.icons[$0] }
-        let key = Cache.SpriteKey(type: type.key, look: look, icon: icon != nil, subIcon: sub != nil, pixels: pixels)
+        let key = Cache.SpriteKey(type: type.key, look: look, icon: icon != nil, subIcon: sub != nil, pixels: r.density)
         if let cached = cache.sprites[key] { return cached }
         var colour = look; colour.offFloor = false
-        let made = look.offFloor
-            ? sprite(type, look: colour, r: r, cache: cache, pixels: pixels).flatMap(greyed)
-            : draw(type, icon: icon, subIcon: sub, look: look, accent: r.accent, pixels: pixels)
+        // Another floor's grey reuses the coloured picture, unless it is faded (`finished`).
+        let made = look.offFloor && !look.collected
+            ? sprite(type, look: colour, r: r, cache: cache).flatMap(greyed)
+            : finished(draw(type, icon: icon, subIcon: sub, look: colour, accent: r.accent, pixels: r.density), type, look)
         cache.sprites[key] = made
         return made
     }
@@ -2248,12 +2265,34 @@ enum OEMPointsPainter {
     /// One marker picture drawn now, with no cache: the main thread's marks
     /// use it for a look the shown picture has no picture of (a first
     /// click's next state, before the picture with it lands). The same
-    /// drawing as the painter's (`draw`, grey on another floor).
+    /// picture as the painter's.
     static func picture(_ type: OEMType, look asked: Look, icons: [String: CGImage], accent: CGColor, pixels: CGFloat) -> TerraMarkPicture? {
         let look = drawnLook(type, asked)
         var colour = look; colour.offFloor = false
-        let made = draw(type, icon: icons[type.icon], subIcon: type.subIcon.flatMap { icons[$0] }, look: colour, accent: accent, pixels: pixels)
-        return look.offFloor ? made.flatMap(greyed) : made
+        return finished(draw(type, icon: icons[type.icon], subIcon: type.subIcon.flatMap { icons[$0] }, look: colour, accent: accent, pixels: pixels),
+                        type, look)
+    }
+
+    /// A drawn marker picture in its look: grey on another floor, then a
+    /// collected one faded as a whole (grey first: `grey` keeps a picture's own alpha).
+    private static func finished(_ drawn: TerraMarkPicture?, _ type: OEMType, _ look: Look) -> TerraMarkPicture? {
+        let shown = look.offFloor ? drawn.flatMap(greyed) : drawn
+        return look.collected ? shown.flatMap { faded($0, fade(type)) } : shown
+    }
+
+    /// A collected marker's alpha (OEM's): a framed one's, a bare icon's.
+    static func fade(_ type: OEMType) -> CGFloat {
+        type.noFrame ? OEMRules.Marker.collectedIconAlpha : OEMRules.Marker.collectedAlpha
+    }
+
+    /// A picture drawn whole at `alpha` (as OEM fades the whole marker).
+    private static func faded(_ picture: TerraMarkPicture, _ alpha: CGFloat) -> TerraMarkPicture? {
+        let image = picture.image
+        guard let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: TerraOutlinePainter.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.setAlpha(alpha)
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return ctx.makeImage().map { TerraMarkPicture(image: $0, rect: picture.rect) }
     }
 
     /// The look a marker is drawn in: a bare goal stays in colour on another floor (OEM).
@@ -2368,9 +2407,9 @@ enum OEMPointsPainter {
         return ctx.makeImage()
     }
 
-    /// A floor badge ("floor:L2") or a group's count ("count:12:false"), cached.
-    private static func badge(_ key: String, r: Request, cache: Cache, pixels: CGFloat) -> TerraMarkPicture? {
-        let cacheKey = Cache.BadgeKey(key: key, pixels: pixels)
+    /// A floor badge ("floor:L2") or a group's count ("count:12:false") at the picture's density, cached.
+    private static func badge(_ key: String, r: Request, cache: Cache) -> TerraMarkPicture? {
+        let pixels = r.density, cacheKey = Cache.BadgeKey(key: key, pixels: pixels)
         if let cached = cache.badges[cacheKey] { return cached }
         let parts = key.split(separator: ":").map(String.init)
         let made: TerraMarkPicture?
