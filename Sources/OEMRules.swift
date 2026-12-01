@@ -180,6 +180,140 @@ enum OEMRules {
         static let channelKey = "layer"
     }
 
+    /// The 3D Map's scene (`OEMScene3D`), as OEM's Layered preview draws its
+    /// Region mode (`LayerSurface`'s `Ln`, `hd`, `Cp`, `Lf`, `s0`, `Tw` and
+    /// `aT`): scene units are game metres with heights stretched; sizes on
+    /// screen are box px. Colours are OEM's dark-theme ones (the map is dark
+    /// in both Themes, D17).
+    enum Scene {
+        /// Heights are stretched this much (`Ln`).
+        static let heightStretch: Double = 1.6
+
+        /// A level whose heights between `from` and `to` (metres) are
+        /// squeezed into `kept` before the stretch (`Cw`): Marker Stone's
+        /// inside level stacks two far-apart parts.
+        struct Squeeze: Equatable {
+            let from: Double
+            let to: Double
+            let kept: Double
+
+            func squeezed(_ y: Double) -> Double {
+                y <= from ? y : y >= to ? y - (to - from - kept) : from + (y - from) * kept / (to - from)
+            }
+
+            func unsqueezed(_ y: Double) -> Double {
+                y <= from ? y : y >= from + kept ? y + (to - from - kept) : from + (y - from) * (to - from) / kept
+            }
+        }
+        static let squeezes = ["indie_dg007": Squeeze(from: 300, to: 2140, kept: 100)]
+
+        /// Floors take their colour from their height over the level's
+        /// `elevation` (`hd`): purple, blue at `rampMidAt`, gold.
+        static let rampLow: UInt32 = 0x9B72AC
+        static let rampMid: UInt32 = 0x567FBA
+        static let rampHigh: UInt32 = 0xDFAD65
+        static let rampMidAt = 0.52
+        /// The open ground (batch 0) is darker.
+        static let groundShade = 0.9
+        /// Each open floor edge hangs a skirt this deep (scene units), its
+        /// top and bottom rows darker by these shares (`Nw`).
+        static let skirtDepth: Float = 1.25
+        static let skirtTop: Float = 0.72
+        static let skirtBottom: Float = 0.43
+
+        /// Landmarks: white, see-through (`Lf`).
+        static let landmarkTint: UInt32 = 0xFFFFFF
+        static let landmarkAlpha: Float = 0.48
+
+        /// A link's end mark, its side in box px (`i0`).
+        enum EndMark: UInt32 {
+            case triangle, circle, square
+
+            var size: Float {
+                switch self {
+                case .triangle: return 8
+                case .circle: return 7
+                case .square: return 5.5
+                }
+            }
+        }
+        struct LinkStyle {
+            let colour: UInt32
+            let dashed: Bool
+            let end: EndMark
+        }
+        /// OEM's links (`i0`, dark theme); bridges are drawn as decks in `bridgeInk`.
+        static let links: [String: LinkStyle] = [
+            "rope": LinkStyle(colour: 0xFFFC51, dashed: false, end: .triangle),
+            "lift": LinkStyle(colour: 0xFFA232, dashed: false, end: .circle),
+            "waterLift": LinkStyle(colour: 0xFFE524, dashed: false, end: .triangle),
+            "launch": LinkStyle(colour: 0xAC9CE0, dashed: true, end: .square),
+            "jumpMachine": LinkStyle(colour: 0xD96248, dashed: true, end: .square),
+            "zipline": LinkStyle(colour: 0xFFC428, dashed: true, end: .circle),
+        ]
+        static let bridgeInk: UInt32 = 0xE4E4E4
+        /// Mechanisms (`aT`): their paths and bodies.
+        static let mechanismPath: UInt32 = 0xA3F2EF
+        static let rockBody: UInt32 = 0xC2B4A5
+        static let lotusBody: UInt32 = 0x83E2CA
+        static let boardBody: UInt32 = 0xB7CAD6
+
+        /// A line's width, dash and gap in box px (OEM's 1.3 and 1.5 CSS px looked thin in the disc).
+        struct Stroke {
+            let width: Float
+            let dash: Float
+            let gap: Float
+        }
+        static let solidLine = Stroke(width: 2, dash: 0, gap: 0)
+        static let dashedLine = Stroke(width: 2.2, dash: 4, gap: 3)
+        static let mechanismLine = Stroke(width: 2.2, dash: 4, gap: 2)
+
+        /// Launch and two-point jump arcs (`n0`): samples, and the rise over
+        /// the higher end when a link gives no apex (metres).
+        static let arcSamples = 25
+        static let arcLift = 3.0
+        /// A one-point jump machine's ring (scene units), its points (closed) and lift.
+        static let jumpRingRadius: Float = 6
+        static let jumpRingPoints = 17
+        static let jumpRingLift: Float = 0.75
+        /// Zipline ends are raised (metres).
+        static let ziplineLift = 0.25
+        /// Two launch arcs with ends and apex this close (metres) are drawn once.
+        static let linkMatch = 0.15
+
+        /// A centre-line bridge's deck (`yp`): width and side depth (scene
+        /// units); points closer on x–z are dropped; joins are mitred, at
+        /// most twice as wide (`bridgeMitreLimit`, the mitre's cosine), and a
+        /// U-turn's join (`bridgeMinimumMitre`, squared) is squared off.
+        static let bridgeWidth: Float = 3.2
+        static let bridgeSide: Float = 0.8
+        static let bridgeMinimumStep: Float = 1e-4
+        static let bridgeMinimumMitre: Float = 1e-6
+        static let bridgeMitreLimit: Float = 0.5
+        /// A closed bridge deck's bottom lies this far under its top (metres, `Og`).
+        static let deckDrop = 0.5
+
+        /// OEM's water wheels (`sT`, three.js shapes): the rims' tube (at
+        /// least `tubeMinimum`, else `tubeShare` of the radius) with
+        /// `tubeSides` and `rimSegments`, `spokes` spokes and paddles
+        /// `paddleShare` of the radius tall; the path circle's points.
+        enum Wheel {
+            static let tubeMinimum: Float = 0.16
+            static let tubeShare: Float = 0.033
+            static let tubeSides = 6
+            static let rimSegments = 48
+            static let spokes = 8
+            static let paddleShare: Float = 0.14
+            static let pathPoints = 65
+        }
+
+        /// Site names stand this far over their point (metres).
+        static let siteNameLift = 1.4
+
+        /// The 3D Map's whole GPU memory; a level that would pass it alone is refused.
+        static let gpuBudget = 64 * 1024 * 1024
+    }
+
     enum Tile {
         /// OEM's tile images are this many pixels square, drawn into the
         /// region's `tileSize` (200) map pixels.
