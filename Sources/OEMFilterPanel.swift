@@ -156,6 +156,8 @@ final class OEMFilterPanel {
 
     var frame: CGRect { layer.frame }
     var offset: CGFloat { area.offset }
+    /// The part of the cards in view, in their own coordinates (tests).
+    var visibleRect: CGRect { CGRect(x: 0, y: area.offset, width: area.layer.bounds.width, height: area.layer.bounds.height) }
     /// The cells built now, and those still waiting for their icon (tests and the benchmark).
     var builtCellCount: Int { cells.count }
     var cellsWithoutIcon: Int { cells.values.filter { !$0.hasIcon }.count }
@@ -182,6 +184,15 @@ final class OEMFilterPanel {
         for section in model.sections { syncEye(section) }
         hidesCollected.setOn(hides, animated: false); hidesCollected.isEnabled = editable
         share.setOn(sharing, animated: false); share.isEnabled = canShare
+    }
+
+    /// Scrolls a card's header and its first row of cells into view (a card
+    /// opened near the bottom).
+    func reveal(_ sub: String) {
+        guard let card = cards.first(where: { $0.sub == sub }) else { return }
+        let before = area.offset
+        area.reveal(CGRect(x: 0, y: card.header.minY, width: card.frame.width, height: (card.cells.first?.maxY ?? card.header.maxY) - card.header.minY))
+        if area.offset != before { updateRows(notify: true) }
     }
 
     /// Icons that landed after the panel was built fill the cells in view.
@@ -234,7 +245,7 @@ final class OEMFilterPanel {
             }
             headers.append(header); eyes[section.sub] = eye
             syncEye(section)
-            if section.sub == "archives" {
+            if section.sub == OEMRules.Panel.intelHubSection {
                 // OEM's Intel Hub beside the Archives title; it never opens or closes the card.
                 let hub = HUDButton(id: "oem.filter.intel", title: L10n.text("OEM Intel Hub", "收集专题"), icon: .ext, kind: .secondary, size: .small, env: env)
                 hub.onActivate = { [weak self] in self?.onOpenIntelHub?() }
@@ -287,7 +298,7 @@ final class OEMFilterPanel {
         for (index, header) in headers.enumerated() {
             next.append(header)
             if model.sections.indices.contains(index), let eye = eyes[model.sections[index].sub] { next.append(eye) }
-            if model.sections.indices.contains(index), model.sections[index].sub == "archives", let intelHub { next.append(intelHub) }
+            if model.sections.indices.contains(index), model.sections[index].sub == OEMRules.Panel.intelHubSection, let intelHub { next.append(intelHub) }
         }
         for (section, _) in zip(model.message == nil ? model.sections : [], cards) {
             next += section.types.compactMap { cells[$0] }
@@ -306,6 +317,8 @@ final class OEMSectionHeader: HUDControl {
     private let glyph: HUDIconLayer
     private let title: HUDTextLayer
     private let caret: CAShapeLayer
+    /// The whole row lightens on hover, as the HUD's tabs do.
+    private let hoverFill = HUDLayer.plain("oem.panel.header.hover")
     private let open: Bool
     /// The eye button's top-left corner in the header.
     let eyeOrigin: CGPoint
@@ -325,9 +338,11 @@ final class OEMSectionHeader: HUDControl {
         let textX = gap + rules.cellPadding + OEMRules.Layout.cardIcon + gap
         HUDMotion.perform {
             layer.bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            hoverFill.frame = layer.bounds
+            hoverFill.backgroundColor = HUDColor.foreground(0.06); hoverFill.opacity = 0
             glyph.position = CGPoint(x: gap + rules.cellPadding + OEMRules.Layout.cardIcon / 2, y: height / 2)
             title.lineFrame = CGRect(x: textX, y: (height - style.size) / 2, width: max(0, eyeOrigin.x - gap - textX), height: style.size)
-            [glyph, title, caret].forEach(layer.addSublayer)
+            [hoverFill, glyph, title, caret].forEach(layer.addSublayer)
         }
         HUDDropdown.renderCaret(caret, open: open, hovered: false, env: env)
         setTarget(layer.bounds)
@@ -343,7 +358,11 @@ final class OEMSectionHeader: HUDControl {
         return CGPoint(x: start + titleWidth + gap, y: 0)
     }
 
-    override func hoverChanged() { HUDDropdown.renderCaret(caret, open: open, hovered: isHovered && isEnabled, env: env) }
+    override func hoverChanged() {
+        let on = isHovered && isEnabled
+        HUDMotion.animate(hoverFill, "opacity", to: Float(on ? 1 : 0), duration: HUDDuration.hover, timing: HUDEasing.ease, env: env)
+        HUDDropdown.renderCaret(caret, open: open, hovered: on, env: env)
+    }
     override var accessibilityRole: HUDAccessibilityItem.Role? { .toggle(open) }
 }
 
@@ -380,6 +399,8 @@ final class OEMTypeCell: HUDControl {
             iconLayer.frame = CGRect(x: rules.cellPadding, y: (size.height - side) / 2, width: side, height: side)
             iconLayer.contentsGravity = .resizeAspect
             iconLayer.contents = icon
+            // OEM's icons are drawn for its dark map: on the light Theme's cells they sit on the map's dark well.
+            iconLayer.backgroundColor = HUDColor.isLight ? WorldMapCanvas.well : nil
             name.lineFrame = CGRect(x: textX, y: top, width: textWidth, height: nameStyle.size)
             count.lineFrame = CGRect(x: textX, y: top + nameStyle.size + rules.cellPadding, width: textWidth, height: countStyle.size)
             [fill, progress, bar, iconLayer, name, count].forEach(layer.addSublayer)

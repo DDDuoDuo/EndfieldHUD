@@ -361,7 +361,9 @@ enum OEMRules {
         static let sectionOrder = ["collection", "archives", "exploration", "natural", "valuable", "combat", "npc", "facility", "mob", "boss"]
         /// The first open shows every type of these (D8 kept, Q10).
         static let firstOpenSections: Set<String> = ["collection", "exploration", "combat", "archives"]
-        /// The Archives card's OEM Intel Hub button opens `Channel.pointLinkBase` + this.
+        /// The card (OEM's Archives) whose header has OEM's Intel Hub button,
+        /// which opens `Channel.pointLinkBase` + `intelHubPath`.
+        static let intelHubSection = "archives"
         static let intelHubPath = "intel"
     }
 

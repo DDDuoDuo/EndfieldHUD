@@ -989,7 +989,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if !progress.edit({ $0.setShown(shown, in: release.types) }) { applyFilter(); syncPanel() }
     }
 
-    /// A card's header opens or closes it (remembered between launches, Q13).
+    /// A card's header opens or closes it (remembered between launches,
+    /// Q13); an opened card scrolls into view with its first row.
     private func toggleOpen(_ sub: String) {
         guard !isTransitioning, phase == .ready, let panel else { return }
         var open = currentOpenSections
@@ -998,6 +999,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         openSections = open
         if progressEditable { progress.edit { $0.setOpen(sub, opens) } }
         panel.reload(panelModel, offset: panel.offset)
+        if opens { panel.reveal(sub) }
     }
 
     /// The Archives card's OEM Intel Hub, in the browser (as Open in OEM, D15).
