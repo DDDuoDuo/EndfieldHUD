@@ -386,7 +386,7 @@ final class MapOperationBriefingPrograms {
         work {
             let made = HUDMetalDevice.shared.flatMap { try? MapOperationBriefingPrograms(device: $0.device, queue: $0.queue) }
             // Core Animation's Metal support loads here too, not on the first DEPLOY (its layer is made on the main thread).
-            if made != nil { _ = MapOperationBriefing.makeLayer(side: MapOperationBriefingTargets.side(renderScale: 1)) }
+            if made != nil { _ = HUDMetalFrames.makeLayer(side: MapOperationBriefingTargets.side(renderScale: 1), opaque: true) }
             lock.lock(); current = made.map(State.ready) ?? .failed
             let waiters = waiting; waiting = []
             lock.unlock()
@@ -430,9 +430,9 @@ final class MapOperationBriefingPrograms {
             descriptor.vertexFunction = vertex
             descriptor.fragmentFunction = fragment
             descriptor.rasterSampleCount = pipeline.scenePass ? metric.sampleCount : 1
-            if pipeline.scenePass { descriptor.depthAttachmentPixelFormat = MapOperationBriefingTargets.depthFormat }
+            if pipeline.scenePass { descriptor.depthAttachmentPixelFormat = HUDMetalFrames.depthFormat }
             let colour = descriptor.colorAttachments[0]!
-            colour.pixelFormat = MapOperationBriefingTargets.colourFormat
+            colour.pixelFormat = HUDMetalFrames.colourFormat
             switch pipeline.blend {
             case .opaque: colour.isBlendingEnabled = false
             case .premultiplied:

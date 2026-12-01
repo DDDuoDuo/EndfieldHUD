@@ -86,7 +86,7 @@ final class MapOperationBriefing {
          time: @escaping () -> String, env: HUDDesignEnvironment) {
         self.input = input; self.operation = operation; self.summary = summary; self.hooks = hooks; self.interval = interval
         self.time = time; self.env = env
-        metal = Self.makeLayer(side: input.side)
+        metal = HUDMetalFrames.makeLayer(side: input.side, opaque: true)
         HUDMotion.perform {
             host.frame = HUDCentreBackdrop.frame
             host.backgroundColor = MapOperationPalette.Briefing.floor
@@ -96,23 +96,6 @@ final class MapOperationBriefing {
             metal.frame = host.bounds
             host.addSublayer(metal)
         }
-    }
-
-    /// The briefing's Metal layer for a `side` px drawable, hidden until its
-    /// first frame. The first one a process makes loads Core Animation's
-    /// Metal support (about 1 to 5 ms on this M2), so the programs' compile
-    /// at the Map's open makes one first, off the DEPLOY click.
-    static func makeLayer(side: Int) -> CAMetalLayer {
-        let metal = CAMetalLayer()
-        HUDMotion.perform {
-            metal.pixelFormat = MapOperationBriefingTargets.colourFormat
-            metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-            metal.framebufferOnly = true
-            metal.isOpaque = true
-            metal.drawableSize = CGSize(width: side, height: side)
-            metal.isHidden = true
-        }
-        return metal
     }
 
     /// Waits for the programs (never compiles them itself), then builds the

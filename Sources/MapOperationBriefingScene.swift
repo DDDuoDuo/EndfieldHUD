@@ -9,9 +9,6 @@ import simd
 /// it lives in tile memory alone (memoryless); depth stays private, since the
 /// site reveal loads the scene pass's.
 final class MapOperationBriefingTargets {
-    static let colourFormat = MTLPixelFormat.bgra8Unorm
-    static let depthFormat = MTLPixelFormat.depth16Unorm
-
     let side: Int
     let colour: MTLTexture
     let depth: MTLTexture
@@ -48,9 +45,9 @@ final class MapOperationBriefingTargets {
             descriptor.usage = usage
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let colour = texture(Self.colourFormat, multisampled: true, storage: Self.colourStorage(device), usage: .renderTarget),
-              let depth = texture(Self.depthFormat, multisampled: true, usage: .renderTarget),
-              let reveal = texture(Self.colourFormat, multisampled: false, usage: [.renderTarget, .shaderRead]) else { return nil }
+        guard let colour = texture(HUDMetalFrames.colourFormat, multisampled: true, storage: Self.colourStorage(device), usage: .renderTarget),
+              let depth = texture(HUDMetalFrames.depthFormat, multisampled: true, usage: .renderTarget),
+              let reveal = texture(HUDMetalFrames.colourFormat, multisampled: false, usage: [.renderTarget, .shaderRead]) else { return nil }
         self.side = side
         self.colour = colour
         self.depth = depth
