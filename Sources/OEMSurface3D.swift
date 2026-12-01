@@ -202,7 +202,8 @@ final class OEMSurface3D {
         guard let place, let region, !programsFailed else { refreshStatus(); return }
         request += 1
         let token = request
-        hooks.cancelLoad()
+        // Only a load of this surface's is dropped: the loader's cancel drops every waiter, the page's index read too.
+        if loading { hooks.cancelLoad() }
         cache.cancel()
         if let kept = cache.scene(level: place.level, landmarks: landmarks) { install(kept); return }
         loading = true
