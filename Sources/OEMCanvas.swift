@@ -18,7 +18,7 @@ import QuartzCore
 /// A click on any point's icon moves the point to its next state, as on
 /// OEM's site (not collected, next goal, collected, then not collected
 /// again), and opens its card; the card's tick collects or uncollects it,
-/// and Space on the open card does what the click does.
+/// and Space and VoiceOver's marker items do what the click does.
 ///
 /// The loader and the progress outlive each HUD (`OverlayController` owns
 /// them); the canvas asks for the release when it is first shown. Regions,
@@ -1219,7 +1219,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The card's tick, state and counts follow its point (a click, the
-    /// tick, Space); the tick takes presses while the progress does.
+    /// tick, Space, VoiceOver); the tick takes presses while the progress does.
     private func refreshCard(_ index: Int, animated: Bool) {
         guard let cardState, let point = point(index) else { return }
         let state = progress.state.state(of: point.id), counts = typeCounts(point), status = Self.statusText(state)
@@ -1235,7 +1235,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
-    /// A point's state in words (the card's status line).
+    /// A point's state in words (the card's status line, VoiceOver's markers).
     private static func statusText(_ state: OEMPointState) -> String {
         switch state {
         case .notCollected: return L10n.text("Not collected", "未收集")
@@ -1514,7 +1514,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
-    /// A point's icon pressed (or Space on its card), as on
+    /// A point's icon pressed (or Space on its card, or VoiceOver), as on
     /// OEM's site: in one edit its type shows again if it was hidden (a
     /// route's far end, X6; OEM's `CB`) and it moves to its next state (not
     /// collected, next goal, collected, then not collected again); its card
@@ -1646,6 +1646,56 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         return surface.hovered != nil ? .pointingHand : .openHand
     }
 
+    // MARK: VoiceOver
+
+    private static let pointItem = "oem.point:", groupItem = "oem.group:"
+
+    /// The map's markers are drawn by the map rather than controls: the ones
+    /// on the disc and clear of the page's overlays, nearest the centre first
+    /// (at most `OEMRules.Points.accessibilityItems`), are buttons too. A
+    /// single reads its type and state and moves to its next state; a group
+    /// reads its type and count and zooms in or spreads, as their clicks.
+    override var accessibilityItems: [HUDAccessibilityItem] {
+        var items = super.accessibilityItems
+        guard isActive, !isTransitioning, phase == .ready, let shown = surface.shown, let content = surface.content, let release else { return items }
+        let origin = WorldMapCanvas.mapFrame.origin, centre = OEMProjection.centre, overlays = chromeRects
+        var near: [(marker: OEMPointsPicture.Marker, at: CGPoint, distance: CGFloat)] = []
+        for marker in shown.markers {
+            let at = surface.surfacePoint(marker.plane), onPage = CGPoint(x: at.x + origin.x, y: at.y + origin.y)
+            guard WorldMapCanvas.onMap(onPage), !overlays.contains(where: { $0.contains(onPage) }) else { continue }
+            near.append((marker, onPage, hypot(at.x - centre.x, at.y - centre.y)))
+        }
+        near.sort { $0.distance < $1.distance }
+        let locale = OEMLocale.requested(), state = progress.state
+        for (marker, at, _) in near.prefix(OEMRules.Points.accessibilityItems) {
+            guard let first = marker.members.first, content.points.indices.contains(first) else { continue }
+            let name = release.typeName(marker.type, locale: locale), rect = OEMPointsPainter.hitBox(framed: marker.framed).offsetBy(dx: at.x, dy: at.y)
+            if marker.members.count == 1 {
+                let words = Self.statusText(state.state(of: content.points[first].id))
+                items.append(HUDAccessibilityItem(id: Self.pointItem + String(first), label: name + ", " + words, role: .button, rect: rect))
+            } else {
+                let count = marker.members.count
+                items.append(HUDAccessibilityItem(id: Self.groupItem + String(first), label: name + ", " + L10n.text("\(count) points", "\(count) 个点位"),
+                                                  role: .button, rect: rect))
+            }
+        }
+        return items
+    }
+
+    /// A marker's item runs its click (on the marker the shown picture has for it now).
+    override func performAccessibilityAction(_ id: String) {
+        let markers = surface.shown?.markers ?? []
+        if id.hasPrefix(Self.pointItem), let index = Int(id.dropFirst(Self.pointItem.count)) {
+            if markers.contains(where: { $0.members == [index] }) { advance(index) }
+            return
+        }
+        if id.hasPrefix(Self.groupItem), let index = Int(id.dropFirst(Self.groupItem.count)) {
+            guard !isTransitioning, phase == .ready, let marker = markers.first(where: { $0.members.count > 1 && $0.members.contains(index) }) else { return }
+            clickGroup(marker)
+            return
+        }
+        super.performAccessibilityAction(id)
+    }
 }
 
 /// The point card's Collected tick, OEM's: the point's icon (at

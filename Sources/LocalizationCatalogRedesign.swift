@@ -806,6 +806,8 @@ extension LocalizationCatalog {
         R("Stack markers", "点位聚合", "點位聚合", "マーカーをまとめる", "마커 묶기"),
         R("Area borders", "地区边界显示", "地區邊界顯示", "エリアの境界", "구역 경계"),
         R("Place names", "地区名称显示", "地區名稱顯示", "地名", "지명"),
+        // A group of points on OEM's map, as VoiceOver reads it
+        R("{0} points", "{0} 个点位", "{0} 個點位", "{0} 地点", "지점 {0}개"),
         R("FOLLOW", "跟随", "跟隨", "追従", "따라가기"),
         R("Link an account", "关联账号", "連結帳號", "アカウントを連携", "계정 연결"),
         R("No Endfield role on this account", "此账号没有终末地角色", "此帳號沒有終末地角色", "このアカウントにはエンドフィールドのキャラクターがありません",
