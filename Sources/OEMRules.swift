@@ -465,10 +465,16 @@ enum OEMRules {
         /// The only route data this build reads (anything else shows no routes).
         static let schemaVersion = 6
         static let encoding = "tuple-v1"
-        /// A record past these limits is left out.
+        /// A record past these limits, or with a position outside its
+        /// region's map bounds (`OEMRegion.bounds`), is left out.
         static let maximumPoints = 4096
         static let maximumStages = 64
         static let maximumLines = 256
+        /// One point's routes draw at most this many lines (and unlock bubbles)
+        /// and dots, in draw order. The heaviest real point, the WL_5 chest
+        /// `23200100105`, draws about 16 lines.
+        static let maximumSceneLines = 64
+        static let maximumSceneDots = 256
         /// A Locked Crate's unlock bubbles.
         static let helpers = 3
         /// Trail points closer than this (plane units) merge before the spline.

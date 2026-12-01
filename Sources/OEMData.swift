@@ -1172,9 +1172,9 @@ enum OEMBehaviorRecord: Equatable {
 /// A position `[a, b]` is ordered like a point row's (`[id, z, x, …]`), so it
 /// is the map point (x b, z a). A record that breaks a rule (an unknown
 /// letter or mode, an ID of another length than a point's, a position that is
-/// not two finite numbers, a list past `OEMRules.Behavior`'s limits, a branch
-/// without its centre, a trail of fewer than two points) is left out alone;
-/// a file that is no array is invalid.
+/// not two finite numbers or lies outside the region's map bounds, a list
+/// past `OEMRules.Behavior`'s limits, a branch without its centre, a trail of
+/// fewer than two points) is left out alone; a file that is no array is invalid.
 enum OEMBehaviors {
     static func decode(_ data: Data, index: OEMBehaviorIndex, region: OEMRegion) throws -> [OEMBehaviorRecord] {
         let decoder = JSONDecoder()
@@ -1202,7 +1202,9 @@ enum OEMBehaviors {
             guard let kind = context.kinds[try tuple.decode(String.self)] else { throw OEMLoadError.invalidData }
             func position(_ value: [Double]) throws -> CGPoint {
                 guard value.count == 2, value.allSatisfy(\.isFinite) else { throw OEMLoadError.invalidData }
-                return context.region.plane(OEMMapPoint(x: value[1], z: value[0]))
+                let plane = context.region.plane(OEMMapPoint(x: value[1], z: value[0]))
+                guard context.region.bounds.contains(plane) else { throw OEMLoadError.invalidData }
+                return plane
             }
             func line(_ values: [[Double]], minimum: Int) throws -> [CGPoint] {
                 guard (minimum...rules.maximumPoints).contains(values.count) else { throw OEMLoadError.invalidData }
@@ -1403,9 +1405,13 @@ struct OEMRouteIndex {
 /// relations' butterflies, in file order; so a chest shows its butterfly's
 /// link and route. Built for the open card's point and the hovered one (X5)
 /// from the index's lookups and prebuilt trails; the same point gives the
-/// same scene (`pointID`), so a hovered route's layers can serve its card.
+/// same scene (`pointID`, `indices`), so a hovered route's layers can serve
+/// its card, and a hovered point's scene can leave out what the card's
+/// already draws (a chest's card and its butterfly share their link and route).
 struct OEMRouteScene {
     let pointID: String
+    /// The records' places in the region's index (`OEMRouteIndex.records`), in draw order.
+    let indices: [Int]
     let records: [OEMBehaviorRecord]
     /// Trails by position in `records`.
     let trails: [Int: OEMRouteIndex.Trail]
@@ -1415,7 +1421,8 @@ struct OEMRouteScene {
 
     var isEmpty: Bool { records.isEmpty }
 
-    static func make(for id: String, in routes: OEMRouteIndex) -> OEMRouteScene {
+    /// The scene of `id`, without the records in `drawn` (another scene's `indices`).
+    static func make(for id: String, in routes: OEMRouteIndex, leaving drawn: Set<Int> = []) -> OEMRouteScene {
         var picked = Set<Int>(), order: [Int] = []
         for index in ((routes.byAnchor[id] ?? []) + (routes.relationsByTarget[id] ?? [])).sorted() where picked.insert(index).inserted {
             order.append(index)
@@ -1431,9 +1438,10 @@ struct OEMRouteScene {
             guard case .butterflyPath = routes.records[index] else { return false }
             return !picked.contains(index)
         }.sorted()
+        if !drawn.isEmpty { order.removeAll(where: drawn.contains) }
         var trails: [Int: OEMRouteIndex.Trail] = [:]
         for (position, index) in order.enumerated() { trails[position] = routes.trails[index] }
-        return OEMRouteScene(pointID: id, records: order.map { routes.records[$0] }, trails: trails, ends: ends)
+        return OEMRouteScene(pointID: id, indices: order, records: order.map { routes.records[$0] }, trails: trails, ends: ends)
     }
 }
 

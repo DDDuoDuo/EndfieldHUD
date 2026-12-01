@@ -1012,26 +1012,35 @@ final class OEMSurface {
         syncRoutes()
     }
 
-    /// The points whose routes show: the open card's and the hovered one's.
-    private var wantedRoutes: [String] {
-        var wanted = selected.flatMap(routePoint).map { [$0] } ?? []
-        if let hoverRoutePoint, !wanted.contains(hoverRoutePoint) { wanted.append(hoverRoutePoint) }
-        return wanted
+    /// The routes that show (OEM's scene rule, `OEMRouteScene`): the open
+    /// card's point's, then the hovered point's less what the card's already
+    /// draws (a chest's card and its butterfly under the pointer share their
+    /// link and route), so no line is drawn twice. Lookups only (hover stays
+    /// within its budget).
+    private var wantedScenes: [OEMRouteScene] {
+        guard let content else { return [] }
+        var scenes: [OEMRouteScene] = []
+        if let id = selected.flatMap(routePoint) { scenes.append(OEMRouteScene.make(for: id, in: content.routes)) }
+        if let hoverRoutePoint, hoverRoutePoint != scenes.first?.pointID {
+            let scene = OEMRouteScene.make(for: hoverRoutePoint, in: content.routes, leaving: Set(scenes.first?.indices ?? []))
+            if !scene.isEmpty { scenes.append(scene) }
+        }
+        return scenes.filter { !$0.isEmpty }
     }
 
-    /// Routes no longer wanted go at once; wanted ones not drawn yet are
-    /// built on the next run-loop turn (a cancellable item, checked again
-    /// when it runs), never inside the click or hover that asked. A point's
-    /// routes drawn while hovered are kept when its card opens, and the
-    /// other way round.
+    /// Routes no longer wanted, or no longer drawing what their point's scene
+    /// asks now, go at once; wanted ones not drawn yet are built on the next
+    /// run-loop turn (a cancellable item, checked again when it runs), never
+    /// inside the click or hover that asked. A point's routes drawn while
+    /// hovered are kept when its card opens, and the other way round.
     private func syncRoutes() {
-        let wanted = wantedRoutes
-        for (id, drawing) in routeDrawings where !wanted.contains(id) {
+        let wanted = wantedScenes
+        for (id, drawing) in routeDrawings where !wanted.contains(where: { $0.pointID == id && $0.indices == drawing.layout.indices }) {
             drawing.remove()
             routeDrawings[id] = nil
         }
         routeWork?.cancel(); routeWork = nil
-        guard isActive, wanted.contains(where: { routeDrawings[$0] == nil }) else { return }
+        guard isActive, wanted.contains(where: { routeDrawings[$0.pointID] == nil }) else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.routeWork = nil
             self?.buildRoutes()
@@ -1040,14 +1049,13 @@ final class OEMSurface {
         DispatchQueue.main.async(execute: work)
     }
 
-    /// Builds the wanted routes not drawn yet (OEM's scene rule, `OEMRouteScene`).
-    /// They draw in unless their point is collected (OEM) or Reduce Motion
-    /// is on (X7); Aurylene bands run once their trail is drawn.
+    /// Builds the wanted routes not drawn yet. They draw in unless their
+    /// point is collected (OEM) or Reduce Motion is on (X7); Aurylene bands
+    /// run once their trail is drawn.
     private func buildRoutes() {
         guard isActive, let region, let content else { return }
-        for id in wantedRoutes where routeDrawings[id] == nil {
-            let scene = OEMRouteScene.make(for: id, in: content.routes)
-            guard !scene.isEmpty else { continue }
+        for scene in wantedScenes where routeDrawings[scene.pointID] == nil {
+            let id = scene.pointID
             let drawing = OEMRouteDrawing(scene: scene, pixelScale: region.pixelScale, colour: routeColour)
             HUDMotion.perform { routeHost.addSublayer(drawing.group) }
             routeDrawings[id] = drawing
@@ -2500,6 +2508,8 @@ struct OEMRouteLayout {
     }
 
     let pointID: String
+    /// The scene's records (`OEMRouteScene.indices`): another scene with the same draws the same.
+    let indices: [Int]
     let lines: [Line]
     let dots: [Dot]
     /// A Locked Crate's unlock bubbles.
@@ -2507,6 +2517,8 @@ struct OEMRouteLayout {
     /// The whole draw-in (seconds).
     let duration: TimeInterval
 
+    /// At most `Behavior.maximumSceneLines` lines and bubbles and
+    /// `maximumSceneDots` dots, in draw order (far above any real point's).
     init(scene: OEMRouteScene, pixelScale: Double) {
         let rules = OEMRules.Behavior.self
         var lines: [Line] = [], dots: [Dot] = [], bubbles: [CGPoint] = []
@@ -2518,10 +2530,12 @@ struct OEMRouteLayout {
             path.addLines(between: points)
             return path
         }
+        var full: Bool { lines.count >= rules.maximumSceneLines }
+        func dot(_ item: Dot) { if dots.count < rules.maximumSceneDots { dots.append(item) } }
         // OEM's `Lo`: a line after the ones before; one of no length is left out.
         func next(_ path: CGPath, length: Double, time: TimeInterval? = nil, style: OEMRules.Behavior.Line, role: Role,
                   drawIn: OEMRules.Behavior.DrawIn, trail: CGFloat? = nil) {
-            guard length > 0 else { return }
+            guard length > 0, !full else { return }
             let time = time ?? drawIn.duration(mapLength: length)
             lines.append(Line(path: path, style: style, role: role, begin: timeline, duration: time, trailLength: trail))
             timeline += time
@@ -2529,7 +2543,7 @@ struct OEMRouteLayout {
         // OEM's `kh`: lines drawn together; the next starts after the longest.
         func together(_ items: [[CGPoint]], style: OEMRules.Behavior.Line, role: Role, drawIn: OEMRules.Behavior.DrawIn) {
             var longest: TimeInterval = 0
-            for points in items {
+            for points in items where !full {
                 let size = length(points)
                 guard size > 0 else { continue }
                 let time = drawIn.duration(mapLength: size)
@@ -2586,20 +2600,20 @@ struct OEMRouteLayout {
                 }
             }
             for stage in stages {
-                dots += stage.points.map { Dot(point: $0, style: rules.butterflyDot, role: .butterfly) }
-                if stage.mode == .branch, let centre = stage.centre { dots.append(Dot(point: centre, style: rules.branchDot, role: .butterfly)) }
+                stage.points.forEach { dot(Dot(point: $0, style: rules.butterflyDot, role: .butterfly)) }
+                if stage.mode == .branch, let centre = stage.centre { dot(Dot(point: centre, style: rules.branchDot, role: .butterfly)) }
             }
         }
-        for (position, record) in scene.records.enumerated() {
+        for (position, record) in scene.records.enumerated() where !full {
             switch record {
             case .relation(let anchor, _, let from, let to):
                 next(polyline([from, to]), length: distance(from, to), style: rules.relationLine, role: .relation, drawIn: rules.relationDrawIn)
-                dots.append(Dot(point: anchor == scene.pointID ? to : from, style: rules.endDot, role: .relation))
+                dot(Dot(point: anchor == scene.pointID ? to : from, style: rules.endDot, role: .relation))
             case .butterflyPath(_, let start, let target, let stages):
                 butterfly(start: start, stages: stages, target: target)
             case .unlockGroup(_, let at, let helpers):
                 together(helpers.map { [at, $0] }, style: rules.unlockLine, role: .unlock, drawIn: rules.unlockDrawIn)
-                bubbles += helpers
+                bubbles += helpers.prefix(rules.maximumSceneLines - bubbles.count)
             case .trajectory:
                 // A trail of no length has no curve and draws nothing (OEM).
                 guard let trail = scene.trails[position] else { continue }
@@ -2610,6 +2624,7 @@ struct OEMRouteLayout {
         // OEM's `MK`: a draw-in past the cap is sped up to fit it.
         let fit = timeline > rules.sequenceCap ? rules.sequenceCap / timeline : 1
         pointID = scene.pointID
+        indices = scene.indices
         self.lines = lines.map { Line(path: $0.path, style: $0.style, role: $0.role, begin: $0.begin * fit, duration: $0.duration * fit, trailLength: $0.trailLength) }
         self.dots = dots
         self.bubbles = bubbles
