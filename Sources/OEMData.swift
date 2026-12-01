@@ -654,9 +654,9 @@ enum OEMLevelTable {
 
 // MARK: - Points and types
 
-/// A point type from `type.json`. Its filter group and its icons' checked
-/// addresses are worked out once, where `type.json` is decoded (off the main
-/// thread), so a region change or a paint only looks them up.
+/// A point type from `type.json`. Its icons' checked addresses are worked
+/// out once, where `type.json` is decoded (off the main thread), so a region
+/// change or a paint only looks them up.
 struct OEMType: Equatable {
     let key: String
     let main: String
@@ -666,7 +666,6 @@ struct OEMType: Equatable {
     /// Drawn as the bare icon (50 × 50) instead of the framed marker.
     let noFrame: Bool
     let subIcon: String?
-    let group: OEMFilterGroup?
     /// `icon` and `subIcon` on the data host (`OEMPath.url`).
     let iconURL: URL
     let subIconURL: URL?
@@ -679,11 +678,7 @@ struct OEMType: Equatable {
         self.key = key; self.main = main; self.sub = sub; self.icon = icon; self.noFrame = noFrame
         self.subIcon = subIconURL == nil ? nil : subIcon
         self.iconURL = iconURL; self.subIconURL = subIconURL
-        group = OEMFilterGroup(main: main, sub: sub)
     }
-
-    /// Whether far-out points of this type gather into clusters.
-    var gathers: Bool { OEMRules.Cluster.subcategories.contains(sub) }
 }
 
 /// Every type of a release by key; entries without a usable icon are left out.
@@ -789,117 +784,15 @@ enum OEMFloorID {
     }
 }
 
-/// The filter panel's groups, each one OEM category (main / sub), in panel order.
-enum OEMFilterGroup: String, CaseIterable, Codable {
-    case collectables, exploration, combat, archives, resources, valuables, enemies, bosses, facilities, npcs
+// MARK: - Groups
 
-    /// The first open shows these (D8).
-    static let firstOpen: Set<OEMFilterGroup> = [.collectables, .exploration, .combat, .archives]
-
-    var category: (main: String, sub: String) {
-        switch self {
-        case .collectables: return ("poi", "collection")
-        case .exploration: return ("poi", "exploration")
-        case .combat: return ("poi", "combat")
-        case .archives: return ("files", "archives")
-        case .resources: return ("resource", "natural")
-        case .valuables: return ("resource", "valuable")
-        case .enemies: return ("enemy", "mob")
-        case .bosses: return ("enemy", "boss")
-        case .facilities: return ("general", "facility")
-        case .npcs: return ("npc", "npc")
-        }
-    }
-
-    /// The group of a category; nil for one no group shows.
-    init?(main: String, sub: String) {
-        guard let group = Self.allCases.first(where: { $0.category == (main, sub) }) else { return nil }
-        self = group
-    }
-}
-
-// MARK: - Clusters
-
-/// A marker on the map: one point, or several points of one type gathered.
+/// A marker on the map: one point, or several points of one type grouped.
 struct OEMCluster: Equatable {
     let type: String
     /// The members' mean position (normalized map coordinates).
     let position: OEMMapPoint
-    /// Indices into the clustered points, in their order.
+    /// Indices into the grouped points, in their order.
     let members: [Int]
-}
-
-/// OEM's clusters: per type, only for types that gather (`OEMRules.Cluster`),
-/// at level = the zoom rounded, none from `OEMRules.Cluster.lastLevel` on.
-/// Points are projected at zoom 0 (x, −z) and gathered greedily, each into the
-/// nearest group whose mean lies within the radius on screen at that level,
-/// found through a grid of radius-sized cells (the nine around the point).
-/// Pure; results depend only on the points, so a caller may keep them per level.
-enum OEMClustering {
-    static func level(zoom: Double) -> Int { Int((zoom + 0.5).rounded(.down)) }
-
-    static func markers(_ points: [OEMPoint], types: OEMTypes, zoom: Double) -> [OEMCluster] {
-        let level = self.level(zoom: zoom)
-        var byType: [String: [Int]] = [:], order: [String] = []
-        var markers: [OEMCluster] = []
-        for (index, point) in points.enumerated() {
-            guard level < OEMRules.Cluster.lastLevel, types[point.type]?.gathers == true else {
-                markers.append(OEMCluster(type: point.type, position: point.position, members: [index]))
-                continue
-            }
-            if byType[point.type] == nil { order.append(point.type) }
-            byType[point.type, default: []].append(index)
-        }
-        let scale = pow(2, Double(level)), radius = OEMRules.Cluster.radius
-        for type in order {
-            markers += gather(byType[type] ?? [], of: points, scale: scale, radius: radius).map {
-                OEMCluster(type: type, position: OEMMapPoint(x: $0.x, z: -$0.y), members: $0.members)
-            }
-        }
-        return markers
-    }
-
-    private struct Cell: Hashable { let x: Int, y: Int }
-    private struct Bucket { var members: [Int]; var x: Double, y: Double, sumX: Double, sumY: Double; var cell: Cell }
-
-    private static func gather(_ indices: [Int], of points: [OEMPoint], scale: Double, radius: Double) -> [Bucket] {
-        var buckets: [Bucket] = [], cells: [Cell: [Int]] = [:]
-        func cell(_ x: Double, _ y: Double) -> Cell {
-            Cell(x: Int((x * scale / radius).rounded(.down)), y: Int((y * scale / radius).rounded(.down)))
-        }
-        for index in indices {
-            let x = points[index].x, y = -points[index].z
-            let home = cell(x, y)
-            var nearest: Int?, distance = radius * radius
-            for dx in -1...1 {
-                for dy in -1...1 {
-                    for candidate in cells[Cell(x: home.x + dx, y: home.y + dy)] ?? [] {
-                        let bucket = buckets[candidate]
-                        let squared = ((x - bucket.x) * (x - bucket.x) + (y - bucket.y) * (y - bucket.y)) * scale * scale
-                        if squared < distance {
-                            distance = squared; nearest = candidate
-                        }
-                    }
-                }
-            }
-            guard let found = nearest else {
-                cells[home, default: []].append(buckets.count)
-                buckets.append(Bucket(members: [index], x: x, y: y, sumX: x, sumY: y, cell: home))
-                continue
-            }
-            buckets[found].members.append(index)
-            buckets[found].sumX += x; buckets[found].sumY += y
-            let count = Double(buckets[found].members.count)
-            buckets[found].x = buckets[found].sumX / count; buckets[found].y = buckets[found].sumY / count
-            let next = cell(buckets[found].x, buckets[found].y)
-            if next != buckets[found].cell {
-                cells[buckets[found].cell]?.removeAll { $0 == found }
-                buckets[found].cell = next
-                cells[next, default: []].append(found)
-            }
-        }
-        return buckets
-    }
 }
 
 /// One marker per type per spot, at every zoom: points of one type whose

@@ -228,18 +228,9 @@ enum OEMRules {
         static let bareAlpha: CGFloat = 0.9
     }
 
-    /// Far out, points of one type gather into one marker (OEM's clusters).
+    /// One marker per type per spot, at every zoom (`OEMGrouping`); a
+    /// marker's width is `Marker.framedHitSize` or `bareHitSize`.
     enum Cluster {
-        /// Only types of these sub-categories gather.
-        static let subcategories: Set<String> = ["boss", "collection", "mob", "natural", "valuable", "exploration"]
-        /// Screen radius of one cluster at its level.
-        static let radius: Double = 60
-        /// Level = the zoom rounded; at this level and above nothing gathers
-        /// (so clusters show below zoom 1.5).
-        static let lastLevel = 2
-
-        // One marker per type per spot, at every zoom (`OEMGrouping`). A
-        // marker's width is `Marker.framedHitSize` or `bareHitSize`.
         /// Distances are measured at a level's lowest zoom: the level less this.
         static let levelEdge = 0.5
         /// The clean-up passes that merge groups whose means drifted within one width.
@@ -305,15 +296,8 @@ enum OEMRules {
         static let areaStrip = CGRect(x: HUDMetric.box.width - floorStrip.maxX, y: floorStrip.minY, width: floorStrip.width, height: floorStrip.height)
         /// OEM's region logos on the region tabs.
         static let regionLogoSize: CGFloat = 18
-        /// The lower-left Filter button and the panel it opens above it: the
-        /// groups in `panelColumns` columns, a separator, then the two switches.
+        /// The lower-left Filter button; its panel stands above it (`Panel`).
         static let filterButton = CGPoint(x: 24, y: 480)
-        static let filterPanel = CGRect(x: 24, y: 214, width: 420, height: 258)
-        static let panelInset: CGFloat = 12
-        static let panelRow: CGFloat = 28
-        static let panelTitleHeight: CGFloat = 24
-        static let panelColumns = 2
-        static let panelSeparator: CGFloat = 14
         /// The lower-right column, right-aligned: the Follow button (or the
         /// line pointing to Account) and the region progress chips above it
         /// (`MapOperationMetric.Location.chipGap` apart).
@@ -332,8 +316,8 @@ enum OEMRules {
         static let cardSides: (left: CGFloat, right: CGFloat) = (HUDMetric.box.width - cardRight - cardSize.width, cardRight)
         static let cardIcon: CGFloat = 36
         /// The line shown when the filters hide every point (or a region's
-        /// points could not load), at the disc's centre; above the filter
-        /// panel while it is open.
+        /// points could not load), at the disc's centre (the open filter
+        /// panel shows it in its grid instead).
         static let emptyLineWidth: CGFloat = 320
         /// The credit line along the lower rim (its centre line), a dark chip.
         static let creditCentreY: CGFloat = 528

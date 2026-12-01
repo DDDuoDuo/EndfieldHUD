@@ -25,10 +25,6 @@ struct OEMAgreedRole: Codable, Hashable {
 struct OEMProgressState: Equatable, Codable {
     /// Collected point IDs.
     var collected: Set<String> = []
-    /// The shown filter groups' raw values, nil until the user first changes
-    /// them (then `OEMFilterGroup.firstOpen` shows, D8). Values this build
-    /// does not know are kept for the build that wrote them.
-    var filters: [String]?
     /// The shown types' keys, nil until the user first changes them (then
     /// every type of `OEMRules.Panel.firstOpenSections` shows, D8). Keys the
     /// shown release does not know are kept: a later release may bring them back.
@@ -41,16 +37,6 @@ struct OEMProgressState: Equatable, Codable {
     var agreedRoles: [OEMAgreedRole] = []
 
     init() {}
-
-    var shownGroups: Set<OEMFilterGroup> {
-        filters.map { Set($0.compactMap(OEMFilterGroup.init(rawValue:))) } ?? OEMFilterGroup.firstOpen
-    }
-
-    /// Shows `groups` (in panel order), keeping values this build does not know.
-    mutating func show(_ groups: Set<OEMFilterGroup>) {
-        let unknown = (filters ?? []).filter { OEMFilterGroup(rawValue: $0) == nil }
-        filters = OEMFilterGroup.allCases.filter(groups.contains).map(\.rawValue) + unknown
-    }
 
     /// The shown types among `types`.
     func shown(in types: OEMTypes) -> Set<String> {
@@ -89,7 +75,6 @@ struct OEMProgressState: Equatable, Codable {
     /// characters without spaces, and bounded counts.
     var isValid: Bool {
         collected.count <= OEMRules.Progress.maximumCollected && collected.allSatisfy(Self.isValidTag)
-            && (filters?.count ?? 0) <= OEMRules.Progress.maximumFilters && (filters ?? []).allSatisfy(Self.isValidTag)
             && (shownTypes?.count ?? 0) <= OEMRules.Progress.maximumFilters && (shownTypes ?? []).allSatisfy(Self.isValidTag)
             && (openSections?.count ?? 0) <= OEMRules.Progress.maximumOpenSections && (openSections ?? []).allSatisfy(Self.isValidTag)
             && agreedRoles.count <= OEMRules.Progress.maximumRoles && agreedRoles.allSatisfy(\.isValid)
@@ -101,7 +86,7 @@ struct OEMProgressState: Equatable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, collected, filters, shownTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
+        case version, collected, shownTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
     }
 
     /// Fields a file lacks keep their defaults and unknown fields are ignored,
@@ -109,7 +94,6 @@ struct OEMProgressState: Equatable, Codable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         collected = Set(try container.decodeIfPresent([String].self, forKey: .collected) ?? [])
-        filters = try container.decodeIfPresent([String].self, forKey: .filters)
         shownTypes = try container.decodeIfPresent([String].self, forKey: .shownTypes)
         openSections = try container.decodeIfPresent([String].self, forKey: .openSections)
         hidesCollected = try container.decodeIfPresent(Bool.self, forKey: .hidesCollected) ?? false
@@ -121,7 +105,6 @@ struct OEMProgressState: Equatable, Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(OEMRules.Progress.fileVersion, forKey: .version)
         try container.encode(collected.sorted(), forKey: .collected)
-        try container.encodeIfPresent(filters, forKey: .filters)
         try container.encodeIfPresent(shownTypes, forKey: .shownTypes)
         try container.encodeIfPresent(openSections, forKey: .openSections)
         try container.encode(hidesCollected, forKey: .hidesCollected)

@@ -777,19 +777,11 @@ extension LocalizationCatalog {
           "OEMにはmacOS 11以降が必要です", "OEM을 사용하려면 macOS 11 이상이 필요합니다"),
         R("Map data needs an app update", "地图数据需要新版应用", "地圖資料需要新版應用程式",
           "地図データを読むにはアプリの更新が必要です", "지도 데이터를 읽으려면 앱 업데이트가 필요합니다"),
-        // OEM's map: the filter panel (OEM's categories), the floor strip, the
-        // satellite switch, the point card, Follow, the region progress chips,
-        // the live location consent and the credit line
+        // OEM's map: the filter panel (its categories and types are OEM's own
+        // words), the floor and area strips, the satellite switch, the point
+        // card, Follow, the region progress chips, the live location consent
+        // and the credit line
         R("FILTERS", "筛选", "篩選", "フィルター", "필터"),
-        R("Collectables", "收集品", "收集品", "収集品", "수집품"),
-        R("Exploration", "探索", "探索", "探索", "탐색"),
-        R("Combat", "战斗", "戰鬥", "戦闘", "전투"),
-        R("Resources", "资源", "資源", "資源", "자원"),
-        R("Valuables", "贵重物品", "貴重物品", "貴重品", "귀중품"),
-        R("Enemies", "敌人", "敵人", "敵", "적"),
-        R("Bosses", "首领", "首領", "ボス", "보스"),
-        R("Facilities", "设施", "設施", "施設", "시설"),
-        R("NPCs", "NPC", "NPC", "NPC", "NPC"),
         R("Show all", "全部显示", "全部顯示", "すべて表示", "모두 표시"),
         R("Hide all", "全部隐藏", "全部隱藏", "すべて非表示", "모두 숨기기"),
         R("OEM Intel Hub", "收集专题", "收集專題", "収集特集を見る", "아카이브 센터"),
