@@ -5,9 +5,11 @@ import Foundation
 /// and cache limits, OEM's marker look, grouping and place-name rules, the
 /// live-position cadence and the performance budgets. Marker geometry comes
 /// from the OEM SDK's marker painter (`docs/oem/research/oem-data-format.md`
-/// section 5), the floor badge colours from OEM's website palette; both stay
-/// the same in both themes (the map is dark in both, D17). Hover, selected, collected and cluster
-/// accents use the theme's `HUDColor.yellow` in place of OEM's fixed gold (D6).
+/// section 5), the floor badge, border and route colours from OEM's website
+/// palette (`Palette`); both stay the same in both themes (the map is dark in
+/// both, D17). Goal, collected and cluster accents, the area borders and the
+/// butterfly routes use the theme's `HUDColor.yellow` in place of OEM's fixed
+/// gold (D6); hover rings and the goal halo use `Marker.discFill`, as OEM's.
 enum OEMRules {
     /// OEM's public data channel (`channels/stable.json` names the current
     /// release's manifest). Only this host is ever contacted, over HTTPS.
@@ -134,6 +136,22 @@ enum OEMRules {
         /// A settled picture counts as covering the disc within this (box px),
         /// so a picture of exactly the disc does through the plane round trip.
         static let coverageTolerance: CGFloat = 0.5
+        /// The most markers offered to VoiceOver, the ones nearest the disc's centre first.
+        static let accessibilityItems = 64
+    }
+
+    /// OEM's primary accents (its website palette, Atlos `canvasMarkerPaint.ts`
+    /// and `canvasMarkerPalette.module.scss`), named once for the floor
+    /// badges, the area borders and the routes. L4 is the mix of L3 and L5.
+    enum Palette {
+        static let l1: UInt32 = 0xFDFF95
+        static let l2: UInt32 = 0xFFE524
+        static let l3: UInt32 = 0xFF8B38
+        static let l4: UInt32 = 0xEC7740
+        static let l5: UInt32 = 0xD96248
+        static let l6: UInt32 = 0xBD1D20
+        /// OEM's relation colour: butterfly links and the area borders' hairline.
+        static let relation: UInt32 = 0xFFFC51
     }
 
     /// The map switches' defaults (OEM's `ui-prefs`: stacking on, area
@@ -175,6 +193,15 @@ enum OEMRules {
         /// Hover lifts a marker (a cluster by half as much).
         static let hoverLift: CGFloat = 5
         static let clusterHoverLift: CGFloat = 2.5
+        /// OEM's rings around a framed marker (radius 15 + its offset), in
+        /// `discFill` at `ringWidth`: a goal's halo (offset 6, full alpha;
+        /// kept while hovered), and the hover ring of a single (offset 8) and
+        /// of a group (offset 10). Bare icons get none.
+        static let goalHaloRadius: CGFloat = 21
+        static let hoverRingRadius: CGFloat = 23
+        static let clusterHoverRingRadius: CGFloat = 25
+        static let hoverRingAlpha: CGFloat = 0.4
+        static let clusterHoverRingAlpha: CGFloat = 0.6
         /// Collected: framed markers draw at this alpha, bare icons and sub
         /// icons at `collectedIconAlpha`.
         static let collectedAlpha: CGFloat = 0.3
@@ -211,9 +238,9 @@ enum OEMRules {
         static let darkText: UInt32 = 0x000000
         static let lightText: UInt32 = 0xF8F8F8
         static let upper: [Colours] = [
-            Colours(fill: 0xFDFF95, text: darkText), Colours(fill: 0xFFE524, text: darkText),
-            Colours(fill: 0xFF8B38, text: darkText), Colours(fill: 0xEC7740, text: darkText),
-            Colours(fill: 0xD96248, text: lightText), Colours(fill: 0xBD1D20, text: lightText)
+            Colours(fill: Palette.l1, text: darkText), Colours(fill: Palette.l2, text: darkText),
+            Colours(fill: Palette.l3, text: darkText), Colours(fill: Palette.l4, text: darkText),
+            Colours(fill: Palette.l5, text: lightText), Colours(fill: Palette.l6, text: lightText)
         ]
         static let lower: [Colours] = [
             Colours(fill: 0x3262C9, text: lightText), Colours(fill: 0x1D48BD, text: lightText),
@@ -331,6 +358,14 @@ enum OEMRules {
         static let cardRight: CGFloat = 306
         static let cardSides: (left: CGFloat, right: CGFloat) = (HUDMetric.box.width - cardRight - cardSize.width, cardRight)
         static let cardIcon: CGFloat = 36
+        /// The card's Collected tick, in the icon's `cardIcon` box: OEM's
+        /// corner brackets (`tickBracket` long, `tickLineWidth` wide) around
+        /// the icon at `tickIconAlpha`; collected, the check stands in front
+        /// at `tickCheckScale` of the box.
+        static let tickBracket: CGFloat = 8
+        static let tickLineWidth: CGFloat = 1.5
+        static let tickCheckScale: CGFloat = 0.8
+        static let tickIconAlpha: CGFloat = 0.8
         /// A type's name too long for the card's title line, even shrunk, wraps onto at most this many lines.
         static let cardTitleLines = 2
         /// The line shown when the filters hide every point (or a region's
@@ -355,6 +390,9 @@ enum OEMRules {
         static let inset: CGFloat = 12
         static let separator: CGFloat = 14
         static let columns = 3
+        /// The map switches (stacking, area borders, place names) side by
+        /// side in one row of the pinned footer.
+        static let switchColumns = 3
         /// The eye button's 30 plus `HUDMetric.rowGap`.
         static let headerHeight: CGFloat = 36
         static let categoryIcon: CGFloat = 16
@@ -395,9 +433,31 @@ enum OEMRules {
         static let nextKeyCode: UInt16 = 30
     }
 
+    /// The area borders switch (OEM's `subregion-boundary` CSS): every area
+    /// of the shown region outlined. The line and the fill use the theme's
+    /// `HUDColor.yellow` (OEM's dark-theme `--boundary`); the fill and the
+    /// hairline share one layer at `fillPathAlpha`, as OEM's one fill path,
+    /// so the fill shows at `fillAlpha` × `fillPathAlpha`. Widths and dashes
+    /// are screen points at every zoom.
+    enum Boundary {
+        static let lineWidth: CGFloat = 2
+        static let lineDash: [CGFloat] = [5, 3]
+        static let lineAlpha: CGFloat = 0.8
+        static let fillAlpha: CGFloat = 0.2
+        static let hairlineWidth: CGFloat = 1
+        static let hairlineDash: [CGFloat] = [2, 2]
+        static let hairline = Palette.relation
+        static let fillPathAlpha: Float = 0.6
+        /// Turning the borders on or off fades them over this long (none under Reduce Motion).
+        static let fade: TimeInterval = 0.3
+    }
+
     /// OEM's per-point routes (the manifest's `behaviors`, `OEMBehaviorIndex`):
     /// Aurylene trails, Guiding Butterflies' routes and links to their chest,
-    /// and a Locked Crate's lines to its unlock bubbles.
+    /// and a Locked Crate's lines to its unlock bubbles, drawn for the point
+    /// whose card is open (and the hovered one). Sizes are screen points at
+    /// every zoom (OEM's canvas pixels); the butterfly colour is the theme's
+    /// `HUDColor.yellow` (D6), the others OEM's own.
     enum Behavior {
         /// The only route data this build reads (anything else shows no routes).
         static let schemaVersion = 6
@@ -412,6 +472,84 @@ enum OEMRules {
         static let mergeDistance: CGFloat = 0.01
         /// A pivot smaller than this leaves a trail's spline unsolved (OEM's `ha`).
         static let solverTolerance = 1e-9
+
+        static let aurylene = Palette.l2
+        static let unlock = Palette.l1
+        static let relation = Palette.relation
+        /// The red band that runs along an Aurylene trail.
+        static let flow = Palette.l6
+
+        struct Line: Equatable {
+            let width: CGFloat
+            /// Empty for a solid line.
+            let dash: [CGFloat]
+            let alpha: CGFloat
+        }
+        static let trailLine = Line(width: 2.5, dash: [], alpha: 1)
+        static let relationLine = Line(width: 2.5, dash: [5, 5], alpha: 1)
+        static let butterflyLine = Line(width: 2.75, dash: [], alpha: 1)
+        static let butterflyDashLine = Line(width: 1.7, dash: [4, 5], alpha: 0.95)
+        static let unlockLine = Line(width: 2, dash: [3, 4], alpha: 1)
+
+        struct Dot: Equatable {
+            let radius: CGFloat
+            let stroke: CGFloat
+            let filled: Bool
+        }
+        /// At a relation's far end.
+        static let endDot = Dot(radius: 5, stroke: 1, filled: true)
+        /// At every butterfly of a route.
+        static let butterflyDot = Dot(radius: 3.5, stroke: 1, filled: false)
+        /// At a branch stage's centre.
+        static let branchDot = Dot(radius: 4, stroke: 1.5, filled: true)
+        /// An unlock bubble's picture (`OEMBehaviorIndex.unlockIcon`), and the dot standing in while it loads.
+        static let bubbleSize: CGFloat = 48
+        static let standInDot = Dot(radius: 5, stroke: 1, filled: true)
+
+        /// OEM's drop shadow (`drop-shadow(0 1px 3px rgba(0,0,0,.9))`), drawn
+        /// as a black casing under each line, `shadowRadius` wider on each
+        /// side and `shadowOffset` lower, at `casingAlpha` (half the shadow's:
+        /// a solid casing reads darker than a blurred shadow).
+        static let shadowAlpha: CGFloat = 0.9
+        static let shadowOffset: CGFloat = 1
+        static let shadowRadius: CGFloat = 1.5
+        static let casingAlpha: CGFloat = 0.45
+
+        /// A line draws in from its start over min(`maximum`, `minimum` + `k`
+        /// × √length in map units) seconds (OEM's `AK`), one after another in
+        /// record order (a branch's members and a crate's three lines together).
+        struct DrawIn: Equatable {
+            let minimum: TimeInterval
+            let maximum: TimeInterval
+            let k: TimeInterval
+
+            func duration(mapLength: Double) -> TimeInterval {
+                min(maximum, minimum + k * max(0, mapLength).squareRoot())
+            }
+        }
+        static let trailDrawIn = DrawIn(minimum: 0.32, maximum: 1.2, k: 0.080)
+        static let butterflyDrawIn = DrawIn(minimum: 0.16, maximum: 0.68, k: 0.042)
+        static let unlockDrawIn = DrawIn(minimum: 0.5, maximum: 1.4, k: 0.090)
+        static let relationDrawIn = DrawIn(minimum: 0.22, maximum: 0.76, k: 0.052)
+        /// Ease-out cubic (`CAMediaTimingFunction` control points).
+        static let drawInCurve: (Float, Float, Float, Float) = (0.215, 0.61, 0.355, 1)
+        /// A whole draw-in longer than this is sped up to fit it.
+        static let sequenceCap: TimeInterval = 9
+
+        /// The red band along an Aurylene trail (OEM's `qd` and `RK`): it runs
+        /// from the trail's start to its end once every `cycle` and wraps; full
+        /// red within ±`core` of the band's length around its middle, the flow
+        /// colour at `shoulderAlpha` to ±`shoulder`. Its length is `share` of
+        /// the trail's on-screen length, kept within `minimum` and `maximum` (pt).
+        enum Band {
+            static let cycle: TimeInterval = 1.55
+            static let core: CGFloat = 0.15
+            static let shoulder: CGFloat = 0.35
+            static let shoulderAlpha: CGFloat = 0.5
+            static let share: CGFloat = 0.15
+            static let minimum: CGFloat = 16
+            static let maximum: CGFloat = 40
+        }
     }
 
     /// Main-thread budgets (seconds) checked by the OEM benchmark rows.
