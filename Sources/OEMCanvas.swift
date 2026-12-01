@@ -649,10 +649,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         gesture.release(commit: false)
         manualMove()
         surface.setCamera(OEMCamera(center: centre, zoom: OEMRules.Subarea.zoom), animated: true)
-        let rings = surface.content?.outlines[area.id] ?? region.planeBounds(of: area).map { rect in
-            [[CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]]
-        } ?? []
-        surface.flashOutline(rings)
+        surface.flashOutline(surface.areaRings(area))
         markedArea = area.id
         if let areaStrip {
             areaStrip.select(index, notify: false)

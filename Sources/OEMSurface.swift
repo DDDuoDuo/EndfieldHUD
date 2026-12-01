@@ -96,11 +96,12 @@ enum OEMProjection {
 ///
 /// Layers (surface px, the backdrop disc's square): the dark floor (the
 /// layer's background), `world` (the base floor's tiles or the satellite
-/// view, a dimming veil and another floor's tiles over it, then the points
-/// picture), the header veil, then `overlay` (the place names, the hovered
-/// and the selected marker, the player). `world` and `overlay` carry the camera's one
-/// affine transform; names and markers keep their size through each mark's
-/// counter-scale, set only when the zoom changes.
+/// view, a dimming veil and another floor's tiles over it, the area borders,
+/// an area's flash, then the points picture), the header veil, then
+/// `overlay` (the place names, the hovered and the selected marker, the
+/// player). `world` and `overlay` carry the camera's one affine transform;
+/// names, markers, line widths and dashes keep their size through
+/// counter-scales set only when the zoom changes.
 ///
 /// Performance: a camera event moves two layers (and, on a zoom, the shown
 /// marks' scales); tiles are worked out at most every
@@ -154,6 +155,8 @@ final class OEMSurface {
     private let baseTiles = HUDLayer.plain("oem.tiles.base")
     private let dim = HUDLayer.plain("oem.tiles.dim")
     private let floorTiles = HUDLayer.plain("oem.tiles.floor")
+    /// The area borders, on the plane under the points picture.
+    private let borderHost = HUDLayer.plain("oem.borders")
     private let scrim = HUDLayer.plain("oem.scrim")
     private let overlay = HUDLayer.plain("oem.overlay")
     private let picture = HUDLayer.plain("oem.points")
@@ -267,6 +270,16 @@ final class OEMSurface {
     private var flashWork: DispatchWorkItem?
     private var playerPlane: CGPoint?
 
+    // MARK: State: map switches
+
+    /// OEM's 地区边界显示 and 地区名称显示 (`setBorders`, `setShowsNames`).
+    private(set) var showsBorders = OEMRules.Display.showsBorders
+    private(set) var showsNames = OEMRules.Display.showsNames
+    /// Every area's outline (the fill with its hairline, and the line), and
+    /// the work that removes them once faded out.
+    private var borders: (group: CALayer, fill: CAShapeLayer, line: CAShapeLayer)?
+    private var bordersWork: DispatchWorkItem?
+
     init(env: HUDDesignEnvironment, loader: OEMLoader, ambient: @escaping () -> Bool = { HUDRuntimeAppearance.ambientEnabled }) {
         self.env = env; self.loader = loader; self.ambient = ambient
         contentsScale = env.renderScale
@@ -276,13 +289,13 @@ final class OEMSurface {
             // The dark floor under the images, in both themes (D17); missing tiles stay transparent over it.
             layer.backgroundColor = WorldMapCanvas.well
             for item in [world, overlay] { item.anchorPoint = .zero; item.position = .zero; item.bounds = .zero }
-            for item in [baseTiles, dim, floorTiles, labelLayer] { item.anchorPoint = .zero; item.bounds = .zero }
+            for item in [baseTiles, dim, floorTiles, borderHost, labelLayer] { item.anchorPoint = .zero; item.bounds = .zero }
             dim.backgroundColor = HUDColor.black(1)
             dim.opacity = Float(1 - OEMRules.Marker.dimmedFloorBrightness)
             dim.isHidden = true
             picture.anchorPoint = .zero; picture.contentsGravity = .resize
             picture.minificationFilter = .linear; picture.magnificationFilter = .linear
-            [baseTiles, dim, floorTiles, picture].forEach(world.addSublayer)
+            [baseTiles, dim, floorTiles, borderHost, picture].forEach(world.addSublayer)
             scrim.contentsGravity = .resize; scrim.isHidden = true
             [labelLayer, leftMark.mark, hoverMark.mark, selectedMark.mark].forEach(overlay.addSublayer)
             // The veil darkens the images and the points under the header;
@@ -297,7 +310,7 @@ final class OEMSurface {
 
     deinit {
         painter.deactivate()
-        installWork?.cancel(); tileRefresh?.cancel(); labelsWork?.cancel()
+        installWork?.cancel(); tileRefresh?.cancel(); labelsWork?.cancel(); bordersWork?.cancel()
     }
 
     // MARK: Data
@@ -313,6 +326,7 @@ final class OEMSurface {
         contentRevision += 1; filterRevision += 1; dataRevision += 1
         hovered = nil; selected = nil; shown = nil; spread = nil
         removeFlash()
+        removeBorders()
         HUDMotion.perform {
             removeTiles()
             [world, overlay].forEach { HUDMotion.removeAnimations(in: $0) }
@@ -337,6 +351,7 @@ final class OEMSurface {
         contentRevision += 1; filterRevision += 1; dataRevision += 1
         buildLabels(next.labels, region: region)
         scheduleLabels()
+        buildBorders(fading: false)
         // The icon batch first: the picture waits for it.
         loadIcons()
         painter.invalidate()
@@ -453,15 +468,17 @@ final class OEMSurface {
         HUDMotion.perform { dim.isHidden = !other; floorTiles.isHidden = !other }
     }
 
-    /// The theme colour the goal, collected and count accents use (D6).
+    /// The theme colour the goal, collected and count accents and the area
+    /// borders use (D6).
     private var accent = HUDColor.yellow
 
-    /// A new theme colour paints the points picture again.
+    /// A new theme colour paints the points picture again and recolours the borders.
     func setAccent(_ value: CGColor) {
         guard value != accent else { return }
         accent = value
         contentRevision += 1
         painter.invalidate()
+        if let borders { HUDMotion.perform { colourBorders(borders) } }
     }
 
     /// The header veil (`WorldMapSurface.headerScrim`) over the images and the points picture, under every name (D47).
@@ -485,10 +502,12 @@ final class OEMSurface {
     }
 
     /// Stops painting, tile work and moves: nothing installs into the page
-    /// while it leaves; an animated move lands where it was going.
+    /// while it leaves; an animated move lands where it was going. Borders
+    /// fading out go at once.
     func deactivate() {
         isActive = false
         removeFlash()
+        if bordersWork != nil { removeBorders() }
         painter.deactivate()
         installWork?.cancel(); installWork = nil; installQueue = []
         tileRefresh?.cancel(); tileRefresh = nil
@@ -507,6 +526,7 @@ final class OEMSurface {
         guard !isActive, !imagesReleased else { return }
         imagesReleased = true
         removeFlash()
+        if bordersWork != nil { removeBorders() }
         localToken += 1; standInsAsked = []; awaitingIcons = false
         paintCache.release(on: Self.paintQueue)
         installQueue = []; installWork?.cancel(); installWork = nil
@@ -611,8 +631,9 @@ final class OEMSurface {
         }
         if appliedScale != k {
             appliedScale = k
-            // The flash's line and glow keep their screen size (it lies in plane units).
+            // The flash's and the borders' lines keep their screen size (they lie in plane units).
             applyFlashScale(k)
+            applyBorderScale(k)
             let counter = Self.counterScale(k)
             for index in shownLabels { labels[index].mark?.transform = counter }
             [hoverMark.mark, selectedMark.mark, leftMark.mark].forEach { $0.transform = counter }
@@ -695,8 +716,8 @@ final class OEMSurface {
 
     /// An area's outline flashes in the theme's yellow after a jump (OEM's
     /// fade in, hold and fade out); under Reduce Motion it shows for the hold
-    /// with no fades. It lies on the map under the points; a region change
-    /// or the page's leave removes it at once.
+    /// with no fades. It lies on the map over the borders, under the points;
+    /// a region change or the page's leave removes it at once.
     func flashOutline(_ rings: [[CGPoint]]) {
         guard isActive, region != nil else { return }
         removeFlash()
@@ -756,6 +777,105 @@ final class OEMSurface {
         guard let flash else { return }
         HUDMotion.perform { flash.layer.removeAllAnimations(); flash.layer.removeFromSuperlayer() }
         self.flash = nil
+    }
+
+    /// An area's outline rings on the plane: its outline, else its bounds
+    /// rectangle (OEM's fallback); none without either.
+    func areaRings(_ area: OEMSubregion) -> [[CGPoint]] {
+        if let rings = content?.outlines[area.id] { return rings }
+        guard let rect = region?.planeBounds(of: area) else { return [] }
+        return [[CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY),
+                 CGPoint(x: rect.minX, y: rect.maxY)]]
+    }
+
+    // MARK: Area borders
+
+    /// Area borders on or off (OEM's 地区边界显示): every area of the shown
+    /// region outlined at once, in OEM's dashed style, faded in or out (at
+    /// once under Reduce Motion). Nothing happens when the value is unchanged,
+    /// so the filters applied on every click never rebuild or refade them.
+    func setBorders(_ on: Bool) {
+        guard on != showsBorders else { return }
+        showsBorders = on
+        if on { buildBorders(fading: true) } else { fadeOutBorders() }
+    }
+
+    /// The borders of the region's areas (`OEMRegion.jumpAreas`: none with
+    /// fewer than `Subarea.minimumAreas`, as OEM) while the switch is on, in
+    /// one path: the fill and its dashed hairline in one layer at
+    /// `Boundary.fillPathAlpha` (OEM's one fill path), the dashed line over it.
+    private func buildBorders(fading: Bool) {
+        removeBorders()
+        guard showsBorders, let region, content != nil else { return }
+        let path = CGMutablePath()
+        for area in region.jumpAreas {
+            for ring in areaRings(area) where ring.count >= 3 { path.addLines(between: ring); path.closeSubpath() }
+        }
+        guard !path.isEmpty else { return }
+        let rules = OEMRules.Boundary.self
+        let group = HUDLayer.plain("oem.borders.areas"), fill = HUDLayer.shape("oem.borders.fill"), line = HUDLayer.shape("oem.borders.line")
+        let made = (group: group, fill: fill, line: line)
+        HUDMotion.perform {
+            fill.path = path
+            fill.opacity = rules.fillPathAlpha
+            line.path = path
+            line.fillColor = nil
+            [fill, line].forEach { $0.lineJoin = .round }
+            colourBorders(made)
+            [fill, line].forEach(group.addSublayer)
+            borderHost.addSublayer(group)
+        }
+        borders = made
+        applyBorderScale(scale)
+        if fading { HUDMotion.animate(group, "opacity", to: Float(1), duration: rules.fade, env: env, key: "oem.borders.fade", shown: Float(0)) }
+    }
+
+    /// Inside a `HUDMotion.perform`.
+    private func colourBorders(_ borders: (group: CALayer, fill: CAShapeLayer, line: CAShapeLayer)) {
+        let rules = OEMRules.Boundary.self
+        borders.fill.fillColor = accent.copy(alpha: rules.fillAlpha)
+        borders.fill.strokeColor = HUDColor.rgb(rules.hairline)
+        borders.line.strokeColor = accent.copy(alpha: rules.lineAlpha)
+    }
+
+    /// The borders fade out and go; at once under Reduce Motion or off the page.
+    private func fadeOutBorders() {
+        guard let borders else { return }
+        bordersWork?.cancel(); bordersWork = nil
+        let fade = OEMRules.Boundary.fade
+        guard isActive, !env.reducesMotion else { removeBorders(); return }
+        HUDMotion.animate(borders.group, "opacity", to: Float(0), duration: fade, env: env, key: "oem.borders.fade")
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isActive else { return }
+            self.bordersWork = nil
+            self.removeBorders()
+        }
+        bordersWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + fade, execute: work)
+    }
+
+    private func removeBorders() {
+        bordersWork?.cancel(); bordersWork = nil
+        guard let borders else { return }
+        HUDMotion.perform { borders.group.removeAllAnimations(); borders.group.removeFromSuperlayer() }
+        self.borders = nil
+    }
+
+    /// The borders' widths and dashes at the scale `k`: OEM's screen sizes at every zoom.
+    private func applyBorderScale(_ k: CGFloat) {
+        guard let borders, k > 0 else { return }
+        let rules = OEMRules.Boundary.self
+        HUDMotion.perform {
+            borders.line.lineWidth = rules.lineWidth / k
+            borders.line.lineDashPattern = Self.dash(rules.lineDash, scale: k)
+            borders.fill.lineWidth = rules.hairlineWidth / k
+            borders.fill.lineDashPattern = Self.dash(rules.hairlineDash, scale: k)
+        }
+    }
+
+    /// A dash pattern in screen points as plane units at the scale `k` (nil for a solid line).
+    private static func dash(_ pattern: [CGFloat], scale k: CGFloat) -> [NSNumber]? {
+        pattern.isEmpty ? nil : pattern.map { NSNumber(value: Double($0 / k)) }
     }
 
     // MARK: Player
@@ -1361,7 +1481,7 @@ final class OEMSurface {
     /// overlaps another (D47, OEM's website): overlapping names read through
     /// each other, and the disc's rim fade is the only fade.
     func settleLabels() {
-        guard isActive, !imagesReleased else { return }
+        guard isActive, !imagesReleased, showsNames else { return }
         let kind: OEMLabel.Kind = camera.zoom <= OEMRules.Labels.subZoom && labels.contains { $0.source.kind == .sub } ? .sub : .site
         let k = scale, radius = OEMProjection.side / 2
         let next = labels.indices.filter { index in
@@ -1399,6 +1519,22 @@ final class OEMSurface {
 
     var shownLabelTexts: [String] { shownLabels.map { labels[$0].text } }
 
+    /// Place names on or off (OEM's 地区名称显示): off hides the area and the
+    /// site names, and no name is laid out or drawn until it is on again.
+    /// Nothing happens when the value is unchanged.
+    func setShowsNames(_ on: Bool) {
+        guard on != showsNames else { return }
+        showsNames = on
+        HUDMotion.perform {
+            labelLayer.isHidden = !on
+            if !on { shownLabels.forEach { labels[$0].mark?.isHidden = true } }
+        }
+        if on { settleLabels() } else { shownLabels = [] }
+    }
+
+    /// Names with a drawn mark (tests: names off builds none).
+    var builtLabelCount: Int { labels.filter { $0.mark != nil }.count }
+
     // MARK: Verification
 
     /// The picture, the tiles and the names are settled for the camera (tests, previews, benchmarks).
@@ -1413,6 +1549,8 @@ final class OEMSurface {
             + "refresh \(tileRefresh != nil), moving \(moving), names \(labelsWork != nil), active \(isActive)"
     }
 
+    /// The area borders' layers while shown (tests).
+    var bordersForVerification: (fill: CAShapeLayer, line: CAShapeLayer)? { borders.map { ($0.fill, $0.line) } }
     /// The hovered, the selected and the left marks: the look shown and the hover ring's radius (tests).
     var hoverMarkForVerification: (look: OEMPointsPainter.Look, ring: CGFloat?)? { hoverMark.shown }
     var selectedMarkForVerification: (look: OEMPointsPainter.Look, ring: CGFloat?)? { selectedMark.shown }
