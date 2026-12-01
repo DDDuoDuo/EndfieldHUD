@@ -200,6 +200,8 @@ final class OEMSurface {
     private struct TileKey: Hashable {
         let layer: String
         let tile: OEMTile
+        /// A satellite image: it draws over the main floor's image of its zoom standing under it.
+        let satellite: Bool
     }
     private final class TileEntry {
         let layer: CALayer
@@ -993,7 +995,7 @@ final class OEMSurface {
     }
 
     private static func key(_ tile: OEMTile, of layer: OEMTileLayer) -> TileKey {
-        TileKey(layer: (layer.isSatellite ? "satellite/" : "") + layer.id, tile: tile)
+        TileKey(layer: (layer.isSatellite ? "satellite/" : "") + layer.id, tile: tile, satellite: layer.isSatellite)
     }
 
     private func scheduleTileRefresh() {
@@ -1007,7 +1009,8 @@ final class OEMSurface {
     /// The view's tiles: the loader is asked for them (with the icons), the
     /// ones in memory are installed (a few per frame), a coarser tile held in
     /// memory stands under each missing one (else the built-in coarser one,
-    /// read in one batch), and every other tile is let go.
+    /// read in one batch; under a satellite image, the main floor's built-in
+    /// one), and every other tile is let go.
     func refreshTiles() {
         tileRefresh?.cancel(); tileRefresh = nil
         guard isActive, !imagesReleased, let region else { return }
@@ -1066,17 +1069,19 @@ final class OEMSurface {
 
     /// The built-in coarser tile under `tile` (the finest built-in zoom, or
     /// the coarsest with `coarsest`), unless one stands there already or the
-    /// tile itself is built in; nil when none can be.
+    /// tile itself is built in; nil when none can be. Satellite images are
+    /// never built in: the main floor's built-in image stands under them (at
+    /// their own zoom when it is built in), so the satellite view offline,
+    /// or while its images download, shows the map rather than a dark disc.
     private func builtInStandIn(for tile: OEMTile, of set: (layer: OEMTileLayer, base: Bool), region: OEMRegion, coarsest: Bool) -> StandIn? {
-        let zooms = OEMRules.Bundle.tileZooms
-        guard !set.layer.isSatellite, tile.z > zooms.upperBound else { return nil }
-        let z = coarsest ? zooms.lowerBound : zooms.upperBound, levels = tile.z - z
+        let zooms = OEMRules.Bundle.tileZooms, layer = set.layer.isSatellite ? region.mainFloor : set.layer
+        guard set.layer.isSatellite || tile.z > zooms.upperBound else { return nil }
+        let z = min(tile.z, coarsest ? zooms.lowerBound : zooms.upperBound), levels = tile.z - z
         let parent = OEMTile(z: z, x: tile.x >> levels, y: tile.y >> levels)
-        let key = Self.key(parent, of: set.layer)
+        let key = Self.key(parent, of: layer)
         guard tiles[key]?.loaded != true else { return nil }
-        let pixels = OEMProjection.tilePixels(region, layer: set.layer, z: parent.z, contentsScale: contentsScale)
-        guard let request = OEMImageRequest.tile(parent, of: set.layer, maximumPixelSize: pixels), request.local != nil,
-              loader.image(for: request) == nil else { return nil }
+        let pixels = OEMProjection.tilePixels(region, layer: layer, z: parent.z, contentsScale: contentsScale)
+        guard let request = OEMImageRequest.tile(parent, of: layer, maximumPixelSize: pixels), request.local != nil else { return nil }
         return StandIn(request: request, key: key, wanted: Wanted(request: request, base: set.base, rect: region.tileRect(parent)), tile: tile, set: set)
     }
 
@@ -1201,8 +1206,11 @@ final class OEMSurface {
         tile.frame = item.rect
         tile.contentsGravity = .resize
         tile.minificationFilter = .linear; tile.magnificationFilter = .linear
-        // Coarser tiles stand under finer ones.
-        tile.zPosition = CGFloat(key.tile.z)
+        // Neighbours meet on whole device pixels: an antialiased edge on a
+        // fractional one let the dark floor show through as a thin seam.
+        tile.edgeAntialiasingMask = []
+        // Coarser tiles stand under finer ones, and the main floor's under satellite images of their zoom.
+        tile.zPosition = CGFloat(key.tile.z) + (key.satellite ? OEMRules.Tile.satelliteRaise : 0)
         (item.base ? baseTiles : floorTiles).addSublayer(tile)
         let entry = TileEntry(layer: tile, rect: item.rect, base: item.base)
         tiles[key] = entry
@@ -1211,12 +1219,15 @@ final class OEMSurface {
 
     /// Lets go of every tile not in the view, except loaded ones still
     /// standing under a wanted tile of their own set (the same floor, or the
-    /// satellite view) that has not loaded: another floor's or the map's
-    /// images never stand in for a missing tile.
+    /// satellite view) that has not loaded, and the main floor's under a
+    /// missing satellite image: another floor's images never stand in for a
+    /// missing tile.
     private func pruneTiles() {
-        let missing = wanted.filter { tiles[$0.key]?.loaded != true }
+        let missing = wanted.filter { tiles[$0.key]?.loaded != true }, main = region?.mainFloor.id
         for (key, entry) in tiles where wanted[key] == nil {
-            let standsIn = entry.loaded && missing.contains { $0.key.layer == key.layer && $0.value.rect.intersects(entry.rect) }
+            let standsIn = entry.loaded && missing.contains {
+                ($0.key.layer == key.layer || $0.key.satellite && key.layer == main) && $0.value.rect.intersects(entry.rect)
+            }
             if !standsIn { removeTile(key) }
         }
     }

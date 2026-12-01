@@ -105,6 +105,9 @@ enum OEMRules {
         static let fallbackLevels = 2
         /// Decoded tile images the map's layers hold at most (the loader's memory budget).
         static let heldBytes = Cache.memoryBytes
+        /// A satellite image's layer order over the main floor's image of the
+        /// same zoom standing under it (orders are the tiles' zooms, coarser under finer).
+        static let satelliteRaise: CGFloat = 0.5
     }
 
     /// The camera: flat and top-down (D7). OEM's zoom Z shows one plane unit
