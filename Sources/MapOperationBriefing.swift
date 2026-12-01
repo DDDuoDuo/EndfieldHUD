@@ -31,7 +31,7 @@ final class MapOperationBriefing {
         var build: Executor = { WorldMapPaintWorker.queue.async(execute: $0) }
         var deliver: Executor = { DispatchQueue.main.async(execute: $0) }
         var later: (TimeInterval, @escaping () -> Void) -> Void = { delay, work in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work) }
-        var render: MapOperationBriefingPresenter.Executor?
+        var render: Executor?
         /// An offscreen colour target instead of the layer's drawables (tests and renders).
         var target: ((MTLDevice, Int) -> MTLTexture?)?
         var prepare: () -> Void = { MapOperationBriefingPrograms.prepare() }
@@ -57,7 +57,7 @@ final class MapOperationBriefing {
     private var timer: WorkModeTimer?
     private var start: TimeInterval?
     private var scene: MapOperationBriefingScene?
-    private var presenter: MapOperationBriefingPresenter?
+    private var presenter: HUDMetalPresenter<MapOperationBriefingRenderer>?
     private var timeline: MapOperationBriefingTimeline?
     private var script: MapOperationBriefingScript?
     private var offscreen: MTLTexture?
@@ -124,7 +124,8 @@ final class MapOperationBriefing {
         guard let layout = scene.layout, let script = scene.script else { finish(); return }
         self.scene = scene
         self.script = script
-        presenter = MapOperationBriefingPresenter(renderer: renderer, render: hooks.render)
+        presenter = HUDMetalPresenter(renderer: renderer, framesInFlight: MapOperationMetric.Briefing.framesInFlight,
+                                      label: "EndfieldHUD.MapOperationBriefing.render", render: hooks.render)
         timeline = MapOperationBriefingTimeline(layout, script: script)
         offscreen = hooks.target?(programs.device, scene.targets.side)
         HUDMotion.perform {
@@ -151,9 +152,9 @@ final class MapOperationBriefing {
         let cancelled = self.cancelled, deliver = hooks.deliver
         let submitted = presenter.submit({ script.frame(at: t, time: digits, timeline: timeline) }, scene: scene, target: {
             guard !cancelled.isCancelled else { return nil }
-            if let offscreen { return MapOperationBriefingPresenter.Target(texture: offscreen, present: nil) }
+            if let offscreen { return HUDMetalFrames.Target(texture: offscreen, present: nil) }
             guard let drawable = metal.nextDrawable() else { return nil }
-            return MapOperationBriefingPresenter.Target(texture: drawable.texture, present: { $0.present(drawable) })
+            return HUDMetalFrames.Target(texture: drawable.texture, present: { $0.present(drawable) })
         }, completed: { [weak self] buffer in
             guard buffer.status == .error else { return }
             deliver { self?.finish() }

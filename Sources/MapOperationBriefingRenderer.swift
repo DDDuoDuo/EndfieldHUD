@@ -63,9 +63,10 @@ struct MapOperationBriefingFrame {
 /// floor, the tile and its decals and lines and resolves into the target;
 /// pass 2 draws over it without multisampling. Used only on the render
 /// queue: its per-frame ring is not locked.
-final class MapOperationBriefingRenderer {
+final class MapOperationBriefingRenderer: HUDMetalRenderer {
     typealias Shaders = MapOperationBriefingShaders
     let programs: MapOperationBriefingPrograms
+    var queue: MTLCommandQueue { programs.queue }
     private let ring: [MTLBuffer]
     private var slot = 0
 
@@ -349,61 +350,4 @@ final class MapOperationBriefingRenderer {
     }
 
     private static func aligned(_ offset: Int) -> Int { (offset + alignment - 1) / alignment * alignment }
-}
-
-/// Frame pacing (D92): the main-thread tick hands a frame over and returns;
-/// one serial render queue waits for a target (the layer's `nextDrawable`
-/// blocks until one is free), encodes, commits and presents, with at most
-/// `framesInFlight` command buffers on the GPU (waited on by the render
-/// queue only). A tick while the previous frame is still on the render
-/// queue is skipped, so the main thread never waits on the GPU or the
-/// compositor. The render executor is injected by tests to run at once.
-final class MapOperationBriefingPresenter {
-    typealias Executor = (@escaping () -> Void) -> Void
-    /// A frame's colour target and, for a drawable, how it is presented.
-    struct Target { let texture: MTLTexture; let present: ((MTLCommandBuffer) -> Void)? }
-
-    let renderer: MapOperationBriefingRenderer
-    private let render: Executor
-    private let inFlight = DispatchSemaphore(value: MapOperationMetric.Briefing.framesInFlight)
-    private let lock = NSLock()
-    private var queued = false
-
-    init(renderer: MapOperationBriefingRenderer, render: Executor? = nil) {
-        self.renderer = renderer
-        let queue = DispatchQueue(label: "EndfieldHUD.MapOperationBriefing.render", qos: .userInteractive)
-        self.render = render ?? { queue.async(execute: $0) }
-    }
-
-    /// Hands a frame to the render queue, made there by `make` (the main
-    /// thread only reads the clock and the time left); false (the tick is
-    /// skipped) while the previous one is still there. `target` runs on the
-    /// render queue (nil skips the frame: the last one stays); `completed`
-    /// runs on the GPU's completion thread.
-    @discardableResult
-    func submit(_ make: @escaping () -> MapOperationBriefingFrame, scene: MapOperationBriefingScene, target: @escaping () -> Target?,
-                completed: ((MTLCommandBuffer) -> Void)? = nil) -> Bool {
-        lock.lock()
-        guard !queued else { lock.unlock(); return false }
-        queued = true
-        lock.unlock()
-        render { [self] in
-            defer { lock.lock(); queued = false; lock.unlock() }
-            inFlight.wait()
-            guard let destination = target(), let commands = renderer.programs.queue.makeCommandBuffer() else { inFlight.signal(); return }
-            renderer.encode(make(), scene: scene, into: destination.texture, commandBuffer: commands)
-            destination.present?(commands)
-            commands.addCompletedHandler { [inFlight] buffer in
-                inFlight.signal()
-                completed?(buffer)
-            }
-            commands.commit()
-        }
-        return true
-    }
-
-    /// Lets go of `objects` on the render queue, after any frame still queued there.
-    func release(_ objects: [AnyObject]) {
-        render { withExtendedLifetime(objects) {} }
-    }
 }
