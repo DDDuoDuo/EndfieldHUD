@@ -1086,8 +1086,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         syncControls(page)
     }
 
-    /// The card follows Theme: the point's icon and type name, its category,
-    /// floor and area, the Collected switch and Open in OEM (D12, D15).
+    /// The card follows Theme: the point's icon and type name, its category
+    /// and floor, its area, the Collected switch and Open in OEM (D12, D15).
     private func buildCard(_ index: Int) {
         HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         cardControls = []; collectedToggle = nil; cardIcon = nil
@@ -1100,13 +1100,20 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let plate = HUDLayer.plain("oem.card.plate"), icon = HUDLayer.plain("oem.card.icon")
         let titleStyle = HUDType.toastTitle
         let detailStyle = HUDType.labelCJK.colored(HUDColor.caption)
-        // The type's own name in OEM's words (Archives and NPC points: their category's), then category / floor / area.
+        // The type's own name in OEM's words (Archives and NPC points: their
+        // category's), shrunk a little to fit, else on two lines (cut only
+        // past them); then category / floor, and the area on a line of its own.
         let requested = OEMLocale.requested(), locale = release.manifest.locale(for: requested)
-        let title = HUDTextLayer(release.typeName(point.type, locale: requested), style: titleStyle)
-        let area = region.subregions.first { $0.id == point.subregion }?.name(locale: locale)
+        let textX = inset + layout.cardIcon + inset, textWidth = size.width - textX - inset
+        let name = release.typeName(point.type, locale: requested), title = HUDTextLayer(name, style: titleStyle)
+        let titleLines = HUDText.width(name, titleStyle) * HUDMetric.denseRowSublabelMinimumScale <= textWidth ? 1
+            : max(1, HUDText.lines(HUDText.attributed([HUDText.Run(name, titleStyle)], language: HUDTextLanguage.tag()), width: textWidth,
+                                   maximumLines: layout.cardTitleLines, truncate: true).count)
+        if titleLines == 1 { title.minimumScale = HUDMetric.denseRowSublabelMinimumScale } else { title.maximumLines = titleLines }
         let floor = L10n.text("Floor \(point.floorID)", "楼层 \(point.floorID)")
         let category = type.map { release.categoryName($0.sub, locale: requested) }
-        let detail = HUDTextLayer(([category, floor, area].compactMap { $0 }).joined(separator: " / "), style: detailStyle)
+        let detail = HUDTextLayer(([category, floor].compactMap { $0 }).joined(separator: " / "), style: detailStyle)
+        let area = region.subregions.first { $0.id == point.subregion }?.name(locale: locale).map { HUDTextLayer($0, style: detailStyle) }
         let rowStyle = HUDType.dropdownValue
         let collectedLabel = HUDTextLayer(L10n.text("Collected", "已收集"), style: rowStyle)
         let toggle = HUDToggle(id: "oem.card.collected", label: L10n.text("Collected", "已收集"), isOn: progress.state.collected.contains(point.id), env: env)
@@ -1115,15 +1122,17 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let open = HUDButton(id: "oem.card.open", title: L10n.text("Open in OEM", "在 OEM 中打开"), icon: .ext, kind: .secondary, size: .small, env: env)
         open.onActivate = { [weak self] in self?.openInOEM(index) }
         open.isEnabled = OEMPointLink.url(for: point.id) != nil
-        let textX = inset + layout.cardIcon + inset, textWidth = size.width - textX - inset
         var y = inset
         HUDMotion.perform {
             icon.frame = CGRect(x: inset, y: y, width: layout.cardIcon, height: layout.cardIcon)
             icon.contents = type.flatMap { surface.icon($0.icon) }
             icon.contentsGravity = .resizeAspect
-            title.lineFrame = CGRect(x: textX, y: y + 2, width: textWidth, height: titleStyle.size)
-            detail.lineFrame = CGRect(x: textX, y: y + 2 + titleStyle.size + 6, width: textWidth, height: detailStyle.size)
-            y += layout.cardIcon + inset
+            // OEM's icons are drawn for its dark map: on the light Theme's card they sit on the map's dark well.
+            icon.backgroundColor = HUDColor.isLight ? WorldMapCanvas.well : nil
+            title.lineFrame = CGRect(x: textX, y: y + 2, width: textWidth, height: titleStyle.size * titleStyle.lineHeight * CGFloat(titleLines))
+            detail.lineFrame = CGRect(x: textX, y: title.lineFrame.maxY + HUDMetric.rowGap, width: textWidth, height: detailStyle.size)
+            area?.lineFrame = CGRect(x: textX, y: detail.lineFrame.maxY + HUDMetric.rowGap / 2, width: textWidth, height: detailStyle.size)
+            y = max(icon.frame.maxY, (area ?? detail).lineFrame.maxY) + inset
             collectedLabel.lineFrame = CGRect(x: inset, y: y + (HUDToggle.size.height - rowStyle.size) / 2,
                                               width: size.width - 3 * inset - HUDToggle.size.width, height: rowStyle.size)
             toggle.layer.frame.origin = CGPoint(x: size.width - inset - HUDToggle.size.width, y: y)
@@ -1133,7 +1142,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             plate.frame = CGRect(x: x, y: layout.cardTop, width: size.width, height: y)
             plate.backgroundColor = HUDColor.panel
             plate.borderWidth = 1; plate.borderColor = HUDColor.ringField
-            [icon, title, detail, collectedLabel, toggle.layer, open.layer].forEach(plate.addSublayer)
+            ([icon, title, detail] + (area.map { [$0] } ?? []) + [collectedLabel, toggle.layer, open.layer]).forEach(plate.addSublayer)
             cardHost.addSublayer(plate)
         }
         env.applyScale(to: plate)

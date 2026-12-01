@@ -320,6 +320,8 @@ enum OEMRules {
         static let cardRight: CGFloat = 306
         static let cardSides: (left: CGFloat, right: CGFloat) = (HUDMetric.box.width - cardRight - cardSize.width, cardRight)
         static let cardIcon: CGFloat = 36
+        /// A type's name too long for the card's title line, even shrunk, wraps onto at most this many lines.
+        static let cardTitleLines = 2
         /// The line shown when the filters hide every point (or a region's
         /// points could not load), at the disc's centre (the open filter
         /// panel shows it in its grid instead).
