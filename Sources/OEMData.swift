@@ -115,9 +115,13 @@ struct OEMManifest: Decodable {
     let locales: [String: OEMAsset]
     let controls: [String: OEMControls]?
     let fallbackLocale: String?
+    /// The route files and how to read them, or nil when the release has
+    /// none this build reads (routes are extras: the release still opens).
+    let behaviors: OEMBehaviorIndex?
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, gameVersion, gameBuild, releaseId, defaultRegionId, regions, types, pointIndex, locales, controls, fallbackLocale
+        case behaviors
     }
 
     init(from decoder: Decoder) throws {
@@ -135,6 +139,7 @@ struct OEMManifest: Decodable {
         locales = ((try? container.decodeIfPresent([String: OEMAsset].self, forKey: .locales)) ?? [:]).filter { $0.value.isValid }
         controls = try? container.decodeIfPresent([String: OEMControls].self, forKey: .controls)
         fallbackLocale = try? container.decodeIfPresent(String.self, forKey: .fallbackLocale)
+        behaviors = try? container.decodeIfPresent(OEMBehaviorIndex.self, forKey: .behaviors)
     }
 
     /// Checks the schema before anything else, then the release's own fields.
@@ -161,10 +166,11 @@ struct OEMManifest: Decodable {
     func region(_ id: String) -> OEMRegion? { regions.first { $0.id == id } }
 
     /// Every JSON file the release names (the types, point index, place
-    /// names, and each region's points, labels and outlines).
+    /// names, each region's points, labels and outlines, and the route files).
     var files: [OEMAsset] {
-        [types] + (pointIndex.map { [$0] } ?? []) + locales.values.sorted { $0.path < $1.path }
-            + regions.flatMap { $0.points + [$0.labels, $0.boundaries].compactMap { $0 } }
+        let release = [types] + (pointIndex.map { [$0] } ?? []) + locales.values.sorted { $0.path < $1.path }
+        let routes: [OEMAsset] = behaviors?.files.values.sorted { $0.path < $1.path } ?? []
+        return release + regions.flatMap { $0.points + [$0.labels, $0.boundaries].compactMap { $0 } } + routes
     }
     /// The manifest's default region when it has it, else its first.
     var defaultRegion: OEMRegion { defaultRegionId.flatMap(region) ?? regions[0] }
@@ -773,7 +779,9 @@ struct OEMPoint: Equatable {
                 type = try object.decode(String.self, forKey: .type)
                 subregion = try? object.decodeIfPresent(String.self, forKey: .subregId)
             }
-            guard x.isFinite, z.isFinite, !id.isEmpty, id.count <= 32, !type.isEmpty, type.count <= 64 else { throw OEMLoadError.invalidData }
+            guard x.isFinite, z.isFinite, OEMRules.Points.idLength.contains(id.count), !type.isEmpty, type.count <= 64 else {
+                throw OEMLoadError.invalidData
+            }
         }
 
         private static func identifier(_ tuple: inout UnkeyedDecodingContainer) throws -> String {
@@ -1068,6 +1076,364 @@ enum OEMBoundaries {
     }
 }
 
+// MARK: - Routes
+
+/// The manifest's route data (`behaviors`): the letter of each record kind
+/// and the number of each butterfly stage mode its files use, one file per
+/// subregion, and the unlock bubble's picture. Decoding fails (so the
+/// manifest has none) unless it is `OEMRules.Behavior.schemaVersion` in
+/// `OEMRules.Behavior.encoding` with every kind and mode named once; routes
+/// are extras, so another schema shows none and never asks for an app update.
+struct OEMBehaviorIndex: Decodable {
+    enum Kind: String, CaseIterable { case relation, butterflyPath, unlockGroup, trajectory }
+
+    let schemaVersion: Int
+    let encoding: String
+    /// Each record kind's letter (`layout.records`).
+    let records: [Kind: String]
+    /// Each stage mode's number (`layout.stageModes`).
+    let stageModes: [OEMBehaviorRecord.Stage.Mode: Int]
+    /// The route files by subregion ID ("WL_2"); entries that fail their checks are left out.
+    let files: [String: OEMAsset]
+    /// The unlock bubble's picture on the data host (`/marker/assets/<sha256>/…`),
+    /// when `OEMPath.url` accepts its path.
+    let unlockIcon: String?
+
+    private enum CodingKeys: String, CodingKey { case schemaVersion, encoding, layout, files, unlockIcon }
+    private struct Layout: Decodable {
+        let records: [String: Failable<String>]
+        let stageModes: [String: Failable<Int>]
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        encoding = try container.decode(String.self, forKey: .encoding)
+        let layout = try container.decode(Layout.self, forKey: .layout)
+        var records: [Kind: String] = [:], stageModes: [OEMBehaviorRecord.Stage.Mode: Int] = [:]
+        for kind in Kind.allCases {
+            if let letter = layout.records[kind.rawValue]?.value, !letter.isEmpty { records[kind] = letter }
+        }
+        for mode in OEMBehaviorRecord.Stage.Mode.allCases { stageModes[mode] = layout.stageModes[mode.rawValue]?.value }
+        self.records = records
+        self.stageModes = stageModes
+        guard schemaVersion == OEMRules.Behavior.schemaVersion, encoding == OEMRules.Behavior.encoding,
+              records.count == Kind.allCases.count, Set(records.values).count == records.count,
+              stageModes.count == OEMBehaviorRecord.Stage.Mode.allCases.count, Set(stageModes.values).count == stageModes.count else {
+            throw OEMLoadError.invalidData
+        }
+        files = ((try? container.decodeIfPresent([String: Failable<OEMAsset>].self, forKey: .files)) ?? [:])
+            .compactMapValues(\.value).filter { OEMRelease.isSafeIdentifier($0.key) && $0.value.isValid }
+        unlockIcon = (try? container.decodeIfPresent(String.self, forKey: .unlockIcon)).flatMap { OEMPath.url($0) == nil ? nil : $0 }
+    }
+}
+
+/// One record of a route file, on the plane (`OEMRegion.plane`). Each names
+/// the point it belongs to (`anchor`, a point ID).
+enum OEMBehaviorRecord: Equatable {
+    /// One stage of a butterfly route: `collinear` is one line through its
+    /// butterflies, `branch` its butterflies around `centre`, `multiline`
+    /// each line in turn (at least two lines of at least two points).
+    struct Stage: Equatable {
+        enum Mode: String, CaseIterable { case collinear, branch, multiline }
+        let mode: Mode
+        let lines: [[CGPoint]]
+        /// A branch's centre (another mode may carry one; it is not drawn).
+        let centre: CGPoint?
+        /// Every butterfly of the stage, in order.
+        var points: [CGPoint] { lines.flatMap { $0 } }
+    }
+
+    /// A Guiding Butterfly (`anchor`) and the chest it leads to (`target`, a point ID).
+    case relation(anchor: String, target: String, from: CGPoint, to: CGPoint)
+    /// A Guiding Butterfly's route from `start`, stage by stage, into its chest (`target`, when known).
+    case butterflyPath(anchor: String, start: CGPoint, target: CGPoint?, stages: [Stage])
+    /// A Locked Crate at `at` and its unlock bubbles (`OEMRules.Behavior.helpers`).
+    case unlockGroup(anchor: String, at: CGPoint, helpers: [CGPoint])
+    /// An Aurylene's trail: a smooth curve through `points` (`OEMBehaviorPath`), a loop when `closed`.
+    case trajectory(anchor: String, points: [CGPoint], closed: Bool)
+
+    var anchor: String {
+        switch self {
+        case .relation(let anchor, _, _, _), .butterflyPath(let anchor, _, _, _), .unlockGroup(let anchor, _, _),
+             .trajectory(let anchor, _, _): return anchor
+        }
+    }
+}
+
+/// A route file (`behaviors.files`, `tuple-v1`): a JSON array of tuples, the
+/// first element the record's letter (OEM's `wK`):
+/// - relation `[r, anchorId, targetId, anchorPos, targetPos]`
+/// - butterfly path `[b, anchorId, startPos, targetPos or null, [[mode, points, centre?]…]]`
+///   (a multiline stage's points are its lines)
+/// - unlock group `[u, anchorId, anchorPos, [h1, h2, h3]]`
+/// - trajectory `[t, anchorId, points, closed]`
+///
+/// A position `[a, b]` is ordered like a point row's (`[id, z, x, …]`), so it
+/// is the map point (x b, z a). A record that breaks a rule (an unknown
+/// letter or mode, an ID of another length than a point's, a position that is
+/// not two finite numbers, a list past `OEMRules.Behavior`'s limits, a branch
+/// without its centre, a trail of fewer than two points) is left out alone;
+/// a file that is no array is invalid.
+enum OEMBehaviors {
+    static func decode(_ data: Data, index: OEMBehaviorIndex, region: OEMRegion) throws -> [OEMBehaviorRecord] {
+        let decoder = JSONDecoder()
+        // The index names every kind and mode once (`OEMBehaviorIndex`), so the reverse lookups are one to one.
+        decoder.userInfo[Row.context] = Row.Context(kinds: Dictionary(index.records.map { ($0.value, $0.key) }) { first, _ in first },
+                                                    modes: Dictionary(index.stageModes.map { ($0.value, $0.key) }) { first, _ in first },
+                                                    region: region)
+        guard let rows = try? decoder.decode([Failable<Row>].self, from: data) else { throw OEMLoadError.invalidData }
+        return rows.compactMap { $0.value?.record }
+    }
+
+    private struct Row: Decodable {
+        static let context = CodingUserInfoKey(rawValue: "OEMBehaviors.context")!
+        struct Context {
+            let kinds: [String: OEMBehaviorIndex.Kind]
+            let modes: [Int: OEMBehaviorRecord.Stage.Mode]
+            let region: OEMRegion
+        }
+        let record: OEMBehaviorRecord
+
+        init(from decoder: Decoder) throws {
+            guard let context = decoder.userInfo[Self.context] as? Context else { throw OEMLoadError.invalidData }
+            let rules = OEMRules.Behavior.self
+            var tuple = try decoder.unkeyedContainer()
+            guard let kind = context.kinds[try tuple.decode(String.self)] else { throw OEMLoadError.invalidData }
+            func position(_ value: [Double]) throws -> CGPoint {
+                guard value.count == 2, value.allSatisfy(\.isFinite) else { throw OEMLoadError.invalidData }
+                return context.region.plane(OEMMapPoint(x: value[1], z: value[0]))
+            }
+            func line(_ values: [[Double]], minimum: Int) throws -> [CGPoint] {
+                guard (minimum...rules.maximumPoints).contains(values.count) else { throw OEMLoadError.invalidData }
+                return try values.map(position)
+            }
+            func identifier() throws -> String {
+                let id = try (try? tuple.decode(String.self)) ?? String(tuple.decode(UInt64.self))
+                guard OEMRules.Points.idLength.contains(id.count) else { throw OEMLoadError.invalidData }
+                return id
+            }
+            switch kind {
+            case .relation:
+                let anchor = try identifier(), target = try identifier()
+                let from = try position(tuple.decode([Double].self)), to = try position(tuple.decode([Double].self))
+                record = .relation(anchor: anchor, target: target, from: from, to: to)
+            case .butterflyPath:
+                let anchor = try identifier()
+                let start = try position(tuple.decode([Double].self))
+                let target: CGPoint? = try tuple.decodeNil() ? nil : position(tuple.decode([Double].self))
+                var list = try tuple.nestedUnkeyedContainer()
+                var stages: [OEMBehaviorRecord.Stage] = []
+                while !list.isAtEnd {
+                    guard stages.count < rules.maximumStages else { throw OEMLoadError.invalidData }
+                    var stage = try list.nestedUnkeyedContainer()
+                    guard let mode = context.modes[try stage.decode(Int.self)] else { throw OEMLoadError.invalidData }
+                    if mode == .multiline {
+                        let lines = try stage.decode([[[Double]]].self)
+                        guard (2...rules.maximumLines).contains(lines.count) else { throw OEMLoadError.invalidData }
+                        stages.append(OEMBehaviorRecord.Stage(mode: mode, lines: try lines.map { try line($0, minimum: 2) }, centre: nil))
+                        continue
+                    }
+                    let points = try line(stage.decode([[Double]].self), minimum: 1)
+                    let centre: CGPoint? = try stage.isAtEnd ? nil : position(stage.decode([Double].self))
+                    guard mode != .branch || centre != nil else { throw OEMLoadError.invalidData }
+                    stages.append(OEMBehaviorRecord.Stage(mode: mode, lines: [points], centre: centre))
+                }
+                record = .butterflyPath(anchor: anchor, start: start, target: target, stages: stages)
+            case .unlockGroup:
+                let anchor = try identifier()
+                let at = try position(tuple.decode([Double].self))
+                let helpers = try line(tuple.decode([[Double]].self), minimum: rules.helpers)
+                guard helpers.count == rules.helpers else { throw OEMLoadError.invalidData }
+                record = .unlockGroup(anchor: anchor, at: at, helpers: helpers)
+            case .trajectory:
+                let anchor = try identifier()
+                let points = try line(tuple.decode([[Double]].self), minimum: 2)
+                let closed = try tuple.decode(Bool.self)
+                record = .trajectory(anchor: anchor, points: points, closed: closed)
+            }
+        }
+    }
+}
+
+/// OEM's smooth trail (`jK`): a cubic Bézier spline through every point
+/// with continuous first and second derivatives, natural at the ends of an
+/// open trail (the tridiagonal system with diagonals 2, 4 … 4, 7) and
+/// cyclic around a loop. A point within `OEMRules.Behavior.mergeDistance`
+/// of the one before it is dropped, as is a loop's last point on its first.
+/// The curve is linear in its points, so built once on the plane it matches
+/// OEM's, drawn in screen pixels, at every zoom.
+enum OEMBehaviorPath {
+    /// The curve through `points`, ending where it starts when `closed`; two
+    /// points give a straight line; nil with fewer than two distinct points
+    /// (zero length) or a system that cannot be solved.
+    static func spline(_ points: [CGPoint], closed: Bool) -> CGPath? {
+        let merge = OEMRules.Behavior.mergeDistance
+        func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
+        var knots = points.indices.filter { $0 == 0 || distance(points[$0], points[$0 - 1]) > merge }.map { points[$0] }
+        if closed, knots.count > 1, distance(knots[0], knots[knots.count - 1]) < merge { knots.removeLast() }
+        guard knots.count >= 2 else { return nil }
+        let count = closed ? knots.count : knots.count - 1
+        func next(_ index: Int) -> CGPoint { knots[(index + 1) % knots.count] }
+        func firstControls(_ axis: (CGPoint) -> Double) -> [Double]? {
+            if closed {
+                return cyclic(diagonal: Array(repeating: 4, count: count), rhs: (0..<count).map { 4 * axis(knots[$0]) + 2 * axis(next($0)) })
+            }
+            if count == 1 { return [(2 * axis(knots[0]) + axis(knots[1])) / 3] }
+            var diagonal = Array(repeating: 4.0, count: count), lower = Array(repeating: 1.0, count: count - 1)
+            diagonal[0] = 2; diagonal[count - 1] = 7; lower[count - 2] = 2
+            var rhs = (0..<count).map { 4 * axis(knots[$0]) + 2 * axis(knots[$0 + 1]) }
+            rhs[0] = axis(knots[0]) + 2 * axis(knots[1])
+            rhs[count - 1] = 8 * axis(knots[count - 1]) + axis(knots[count])
+            return tridiagonal(lower: lower, diagonal: diagonal, upper: Array(repeating: 1, count: count - 1), rhs: rhs)
+        }
+        guard let xs = firstControls({ Double($0.x) }), let ys = firstControls({ Double($0.y) }) else { return nil }
+        let first = zip(xs, ys).map { CGPoint(x: $0, y: $1) }
+        let path = CGMutablePath()
+        path.move(to: knots[0])
+        for index in 0..<count {
+            let end = next(index)
+            let following: CGPoint? = closed ? first[(index + 1) % count] : (index < count - 1 ? first[index + 1] : nil)
+            let second = following.map { CGPoint(x: 2 * end.x - $0.x, y: 2 * end.y - $0.y) }
+                ?? CGPoint(x: (knots[knots.count - 1].x + first[index].x) / 2, y: (knots[knots.count - 1].y + first[index].y) / 2)
+            path.addCurve(to: end, control1: first[index], control2: second)
+        }
+        return path
+    }
+
+    /// The Thomas algorithm (OEM's `Hu`), or nil on a vanishing pivot.
+    private static func tridiagonal(lower: [Double], diagonal: [Double], upper: [Double], rhs: [Double]) -> [Double]? {
+        let count = rhs.count, tolerance = OEMRules.Behavior.solverTolerance
+        guard count > 0 else { return [] }
+        var b = diagonal, d = rhs
+        for index in 1..<max(1, count) {
+            let pivot = b[index - 1]
+            guard pivot.isFinite, abs(pivot) >= tolerance else { return nil }
+            let factor = lower[index - 1] / pivot
+            b[index] -= factor * upper[index - 1]
+            d[index] -= factor * d[index - 1]
+        }
+        guard b[count - 1].isFinite, abs(b[count - 1]) >= tolerance else { return nil }
+        var x = Array(repeating: 0.0, count: count)
+        x[count - 1] = d[count - 1] / b[count - 1]
+        for index in stride(from: count - 2, through: 0, by: -1) {
+            guard b[index].isFinite, abs(b[index]) >= tolerance else { return nil }
+            x[index] = (d[index] - upper[index] * x[index + 1]) / b[index]
+        }
+        return x.allSatisfy(\.isFinite) ? x : nil
+    }
+
+    /// A cyclic tridiagonal system with every off-diagonal 1 (OEM's `Y2`,
+    /// Sherman-Morrison over `tridiagonal`), or nil when it cannot be solved.
+    private static func cyclic(diagonal: [Double], rhs: [Double]) -> [Double]? {
+        let count = rhs.count, tolerance = OEMRules.Behavior.solverTolerance
+        guard count >= 2 else { return nil }
+        if count == 2 {
+            let determinant = diagonal[0] * diagonal[1] - 4
+            guard abs(determinant) >= tolerance else { return nil }
+            return [(rhs[0] * diagonal[1] - 2 * rhs[1]) / determinant, (diagonal[0] * rhs[1] - 2 * rhs[0]) / determinant]
+        }
+        let gamma = -diagonal[0]
+        guard abs(gamma) >= tolerance else { return nil }
+        var modified = diagonal
+        modified[0] -= gamma
+        modified[count - 1] -= 1 / gamma
+        let ones = Array(repeating: 1.0, count: count - 1)
+        guard let y = tridiagonal(lower: ones, diagonal: modified, upper: ones, rhs: rhs) else { return nil }
+        var u = Array(repeating: 0.0, count: count)
+        u[0] = gamma; u[count - 1] = 1
+        guard let z = tridiagonal(lower: ones, diagonal: modified, upper: ones, rhs: u) else { return nil }
+        let denominator = 1 + z[0] + z[count - 1] / gamma
+        guard denominator.isFinite, abs(denominator) >= tolerance else { return nil }
+        let factor = (y[0] + y[count - 1] / gamma) / denominator
+        let x = zip(y, z).map { $0 - factor * $1 }
+        return x.allSatisfy(\.isFinite) ? x : nil
+    }
+}
+
+/// A region's routes, indexed for the card and hover (built on the loader's
+/// queue with the region's content, `OEMRegionContent.routes`).
+struct OEMRouteIndex {
+    /// An Aurylene trail: its smooth curve on the plane and its length in map
+    /// units (along its points, the measure OEM times its draw-in by).
+    struct Trail {
+        let path: CGPath
+        let length: Double
+    }
+
+    /// Every record of the region's route files, in subregion and file order.
+    let records: [OEMBehaviorRecord]
+    /// Records by the point they belong to, and relations by the point they
+    /// lead to (indices into `records`, in order).
+    let byAnchor: [String: [Int]]
+    let relationsByTarget: [String: [Int]]
+    /// Each trajectory's trail by record index; a trail of zero length has
+    /// none (it draws nothing, as on OEM).
+    let trails: [Int: Trail]
+
+    /// `pixelScale` is the region's plane units per map unit (`OEMRegion.pixelScale`).
+    init(records: [OEMBehaviorRecord] = [], pixelScale: Double = 1) {
+        var byAnchor: [String: [Int]] = [:], byTarget: [String: [Int]] = [:], trails: [Int: Trail] = [:]
+        for (index, record) in records.enumerated() {
+            byAnchor[record.anchor, default: []].append(index)
+            switch record {
+            case .relation(_, let target, _, _): byTarget[target, default: []].append(index)
+            case .trajectory(_, let points, let closed):
+                guard let path = OEMBehaviorPath.spline(points, closed: closed) else { continue }
+                let length = zip(points, points.dropFirst()).reduce(0.0) { $0 + Double(hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y)) }
+                trails[index] = Trail(path: path, length: length / pixelScale)
+            default: break
+            }
+        }
+        self.records = records
+        self.byAnchor = byAnchor
+        relationsByTarget = byTarget
+        self.trails = trails
+    }
+
+    /// Whether `id` has anything to show (a constant-time check, for hover).
+    func hasRoutes(_ id: String) -> Bool { byAnchor[id] != nil || relationsByTarget[id] != nil }
+}
+
+/// The routes shown for one point, by OEM's rule (`EK`): every record of the
+/// point, every relation that leads to it, then the routes of those
+/// relations' butterflies, in file order; so a chest shows its butterfly's
+/// link and route. Built for the open card's point and the hovered one (X5)
+/// from the index's lookups and prebuilt trails; the same point gives the
+/// same scene (`pointID`), so a hovered route's layers can serve its card.
+struct OEMRouteScene {
+    let pointID: String
+    let records: [OEMBehaviorRecord]
+    /// Trails by position in `records`.
+    let trails: [Int: OEMRouteIndex.Trail]
+    /// The points at the other end of its relations, in order, never the
+    /// point itself: shown while the scene is, even when filtered out (X6).
+    let ends: [String]
+
+    var isEmpty: Bool { records.isEmpty }
+
+    static func make(for id: String, in routes: OEMRouteIndex) -> OEMRouteScene {
+        var picked = Set<Int>(), order: [Int] = []
+        for index in ((routes.byAnchor[id] ?? []) + (routes.relationsByTarget[id] ?? [])).sorted() where picked.insert(index).inserted {
+            order.append(index)
+        }
+        var butterflies = Set<String>(), ends: [String] = []
+        for index in order {
+            guard case .relation(let anchor, let target, _, _) = routes.records[index] else { continue }
+            butterflies.insert(anchor)
+            let other = anchor == id ? target : anchor
+            if other != id, !ends.contains(other) { ends.append(other) }
+        }
+        order += butterflies.flatMap { routes.byAnchor[$0] ?? [] }.filter { index in
+            guard case .butterflyPath = routes.records[index] else { return false }
+            return !picked.contains(index)
+        }.sorted()
+        var trails: [Int: OEMRouteIndex.Trail] = [:]
+        for (position, index) in order.enumerated() { trails[position] = routes.trails[index] }
+        return OEMRouteScene(pointID: id, records: order.map { routes.records[$0] }, trails: trails, ends: ends)
+    }
+}
+
 enum OEMLabels {
     /// A region's label file; labels placed in another region are left out.
     static func decode(_ data: Data, regionID: String) throws -> [OEMLabel] {
@@ -1206,9 +1572,11 @@ struct OEMRegionContent {
     let indicesByType: [String: [Int]]
     /// Each area's outline rings on the plane, by area ID (`OEMBoundaries`).
     let outlines: [String: [[CGPoint]]]
+    /// The region's routes (`OEMRouteIndex`), empty when the release has none.
+    let routes: OEMRouteIndex
 
     init(regionID: String, points rows: [OEMPoint], labels: [OEMLabel], types: OEMTypes? = nil, names: OEMTypeNames? = nil,
-         outlines: [String: [[CGPoint]]] = [:]) {
+         outlines: [String: [[CGPoint]]] = [:], routes: OEMRouteIndex = OEMRouteIndex()) {
         struct Spot: Hashable { let type: String, x: UInt64, z: UInt64, height: UInt64?, tier: Int }
         var seen = Set<Spot>(), points: [OEMPoint] = [], indices: [String: [Int]] = [:]
         points.reserveCapacity(rows.count)
@@ -1222,7 +1590,7 @@ struct OEMRegionContent {
         for (sub, keys) in sections {
             sections[sub] = keys.sorted { (names?.rank($0) ?? .max, $0) < (names?.rank($1) ?? .max, $1) }
         }
-        self.regionID = regionID; self.points = points; self.labels = labels; self.outlines = outlines
+        self.regionID = regionID; self.points = points; self.labels = labels; self.outlines = outlines; self.routes = routes
         self.typeKeys = indices.keys.sorted()
         self.sections = sections
         totals = indices.mapValues(\.count)

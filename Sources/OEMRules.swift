@@ -121,6 +121,9 @@ enum OEMRules {
 
     /// The points picture (painted on the map's own paint queue).
     enum Points {
+        /// A point ID's length in characters (OEM's are 9 to 11 digits); route
+        /// records name their points by the same IDs.
+        static let idLength = 1...32
         /// The picture reaches this share of the disc past its edge on every
         /// side while the pixel cap allows, so a short pan uncovers no marker.
         static let padding: CGFloat = 0.125
@@ -390,6 +393,25 @@ enum OEMRules {
         /// The two keys right of P on any layout (`[` and `]` on US): previous and next area, wrapping.
         static let previousKeyCode: UInt16 = 33
         static let nextKeyCode: UInt16 = 30
+    }
+
+    /// OEM's per-point routes (the manifest's `behaviors`, `OEMBehaviorIndex`):
+    /// Aurylene trails, Guiding Butterflies' routes and links to their chest,
+    /// and a Locked Crate's lines to its unlock bubbles.
+    enum Behavior {
+        /// The only route data this build reads (anything else shows no routes).
+        static let schemaVersion = 6
+        static let encoding = "tuple-v1"
+        /// A record past these limits is left out.
+        static let maximumPoints = 4096
+        static let maximumStages = 64
+        static let maximumLines = 256
+        /// A Locked Crate's unlock bubbles.
+        static let helpers = 3
+        /// Trail points closer than this (plane units) merge before the spline.
+        static let mergeDistance: CGFloat = 0.01
+        /// A pivot smaller than this leaves a trail's spline unsolved (OEM's `ha`).
+        static let solverTolerance = 1e-9
     }
 
     /// Main-thread budgets (seconds) checked by the OEM benchmark rows.
