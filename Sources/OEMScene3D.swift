@@ -152,9 +152,11 @@ final class OEMScene3D {
         let top: Span
     }
 
+    /// A mechanism body and its material's roughness (OEM's rock, board and lotus).
     struct Body {
         let tiers: Set<Int>
         let span: Span
+        let roughness: Float
     }
 
     /// A landmark range in its own colour (sRGB) and opacity (OEM's `styles`).
@@ -202,6 +204,9 @@ final class OEMScene3D {
     /// The floors' box in the scene.
     let minimum: SIMD3<Float>
     let maximum: SIMD3<Float>
+    /// The box of everything drawn (skirts, landmarks, arcs and marks
+    /// reach past the floors): a frame's depth range takes it in.
+    let reach: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)
     /// Landmarks show only above this scene height (the floors' lowest).
     let clipHeight: Float
     /// Floor batches (with their skirts), then mechanism bodies.
@@ -209,6 +214,9 @@ final class OEMScene3D {
     let slabs: [Slab]
     let bodies: [Body]
     let landmarks: Landmarks?
+    /// Built with its landmarks (also when its level has none), so a view
+    /// that shows them needs no other build.
+    let withLandmarks: Bool
     /// Mechanism wheels, drawn as landmarks (and shown with them).
     let wheels: Mesh?
     let wheelDraws: [WheelDraw]
@@ -228,14 +236,15 @@ final class OEMScene3D {
     let labelAnchors: [SIMD3<Float>]
     let portalAnchors: [SIMD3<Float>]
 
-    init(level: String, area: String, placement: OEMScenePlacement, minimum: SIMD3<Float>, maximum: SIMD3<Float>, clipHeight: Float,
-         opaque: Mesh, slabs: [Slab], bodies: [Body], landmarks: Landmarks?, wheels: Mesh?, wheelDraws: [WheelDraw],
+    init(level: String, area: String, placement: OEMScenePlacement, minimum: SIMD3<Float>, maximum: SIMD3<Float>,
+         reach: (minimum: SIMD3<Float>, maximum: SIMD3<Float>), clipHeight: Float,
+         opaque: Mesh, slabs: [Slab], bodies: [Body], landmarks: Landmarks?, withLandmarks: Bool, wheels: Mesh?, wheelDraws: [WheelDraw],
          bridges: Mesh?, bridgeDraws: [BridgeDraw], linePoints: MTLBuffer?, lines: [LineGroup], marks: MTLBuffer?, markGroups: [MarkGroup],
          grid: OEMSceneGrid, hull: OEMSceneHull, floorBoxes: [Int: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)],
          labelAnchors: [SIMD3<Float>], portalAnchors: [SIMD3<Float>]) {
         self.level = level; self.area = area; self.placement = placement
-        self.minimum = minimum; self.maximum = maximum; self.clipHeight = clipHeight
-        self.opaque = opaque; self.slabs = slabs; self.bodies = bodies; self.landmarks = landmarks
+        self.minimum = minimum; self.maximum = maximum; self.reach = reach; self.clipHeight = clipHeight
+        self.opaque = opaque; self.slabs = slabs; self.bodies = bodies; self.landmarks = landmarks; self.withLandmarks = withLandmarks
         self.wheels = wheels; self.wheelDraws = wheelDraws; self.bridges = bridges; self.bridgeDraws = bridgeDraws
         self.linePoints = linePoints; self.lines = lines; self.marks = marks; self.markGroups = markGroups
         self.grid = grid; self.hull = hull; self.floorBoxes = floorBoxes
@@ -307,11 +316,13 @@ enum OEMSceneBuilder {
         try check()
 
         var landmarks: OEMScene3D.Landmarks?
+        var reach = Box(opaque.positions)
         if let mesh = area.landmarks, let model = level.landmark {
             var geometry = Geometry()
             let draws = buildLandmarks(model, mesh: mesh, placement: placement, into: &geometry)
             guard let made = geometry.modelMesh(device: device) else { throw OEMSceneBuildError.failed }
             landmarks = OEMScene3D.Landmarks(mesh: made, draws: draws)
+            reach.take(geometry.positions)
         }
         try check()
 
@@ -321,6 +332,10 @@ enum OEMSceneBuilder {
         var points: [HUDMetalShaders.LinePoint] = [], marks: [OEMScene3D.Mark] = []
         let links = buildLinks(level, placement: placement, tierSet: tierSet, points: &points, marks: &marks)
         let paths = buildPaths(level, placement: placement, tierSet: tierSet, points: &points)
+        reach.take(wheelGeometry.positions)
+        reach.take(bridgeGeometry.vertices.map { SIMD3($0.x, $0.y, $0.z) })
+        reach.take(points.map { SIMD3($0.x, $0.y, $0.z) })
+        reach.take(marks.map { SIMD3($0.x, $0.y, $0.z) })
         try check()
 
         let portals = level.portals.map { placement.scene($0.position) }
@@ -346,13 +361,28 @@ enum OEMSceneBuilder {
               points.isEmpty || linePoints != nil, marks.isEmpty || markBuffer != nil else { throw OEMSceneBuildError.failed }
         let a = placement.scene(SIMD3<Double>(floors.minimum)), b = placement.scene(SIMD3<Double>(floors.maximum))
         let low = simd_min(a, b), high = simd_max(a, b)
-        return OEMScene3D(level: level.level, area: area.place.area, placement: placement, minimum: low, maximum: high, clipHeight: low.y,
-                          opaque: opaqueMesh, slabs: slabs, bodies: bodies, landmarks: landmarks, wheels: wheels, wheelDraws: wheelDraws,
+        reach.take([low, high])
+        return OEMScene3D(level: level.level, area: area.place.area, placement: placement, minimum: low, maximum: high,
+                          reach: (reach.minimum, reach.maximum), clipHeight: low.y,
+                          opaque: opaqueMesh, slabs: slabs, bodies: bodies, landmarks: landmarks,
+                          withLandmarks: area.landmarks != nil || level.landmark == nil, wheels: wheels, wheelDraws: wheelDraws,
                           bridges: bridges, bridgeDraws: bridgeDraws, linePoints: linePoints, lines: links.lines + paths, marks: markBuffer,
                           markGroups: links.marks, grid: grid, hull: hull, floorBoxes: boxes, labelAnchors: labels, portalAnchors: portals)
     }
 
     // MARK: Geometry
+
+    /// The box of the points taken so far.
+    struct Box {
+        var minimum = SIMD3<Float>(repeating: .infinity)
+        var maximum = SIMD3<Float>(repeating: -.infinity)
+
+        init(_ points: [SIMD3<Float>]) { take(points) }
+
+        mutating func take(_ points: [SIMD3<Float>]) {
+            for point in points { minimum = simd_min(minimum, point); maximum = simd_max(maximum, point) }
+        }
+    }
 
     /// Placed positions, their normals (area-weighted when not given),
     /// linear colours and triangle indices, before packing.
@@ -448,7 +478,7 @@ enum OEMSceneBuilder {
         for mechanism in level.mechanisms {
             guard let first = mechanism.path.first else { continue }
             let origin = placement.scene(first)
-            let mesh: OEMLayerLevel.InlineMesh, transform: simd_float3x3, scale: SIMD3<Float>, lift: Float, colour: UInt32
+            let mesh: OEMLayerLevel.InlineMesh, transform: simd_float3x3, scale: SIMD3<Float>, lift: Float, colour: UInt32, roughness: Float
             switch mechanism.shape {
             case .body(let body):
                 guard let model = level.rockModels[body.model] else { continue }
@@ -457,13 +487,16 @@ enum OEMSceneBuilder {
                 scale = SIMD3<Float>(body.scale)
                 let top = Float(model.vertices.map(\.y).max() ?? 0)
                 lift = (transform * SIMD3(0, top * scale.y, 0)).y * (stretch - 1)
-                colour = mechanism.kind == "rock" ? rules.rockBody : rules.boardBody
+                let rock = mechanism.kind == "rock"
+                colour = rock ? rules.rockBody : rules.boardBody
+                roughness = rock ? rules.rockRoughness : rules.boardRoughness
             case .mesh(let lotus):
                 mesh = lotus
                 transform = matrix_identity_float3x3
                 scale = SIMD3(1, stretch, 1)
                 lift = 0
                 colour = rules.lotusBody
+                roughness = rules.lotusRoughness
             case .wheel:
                 continue
             }
@@ -479,7 +512,8 @@ enum OEMSceneBuilder {
             let local = mesh.normals.isEmpty ? areaNormals(mesh.vertices.map { SIMD3<Float>($0) }, mesh.indices) : mesh.normals.map { SIMD3<Float>($0) }
             geometry.normals += local.map { mirror * (transform * ($0 / scale)) }
             geometry.colours += [SIMD3<Float>](repeating: SIMD3<Float>(OEMSceneColour.linear(colour)), count: mesh.vertices.count)
-            bodies.append(OEMScene3D.Body(tiers: tierSet(mechanism.floors), span: OEMScene3D.Span(start: start, count: geometry.indices.count - start)))
+            bodies.append(OEMScene3D.Body(tiers: tierSet(mechanism.floors), span: OEMScene3D.Span(start: start, count: geometry.indices.count - start),
+                                          roughness: roughness))
         }
         return bodies
     }
@@ -1129,7 +1163,7 @@ final class OEMSceneCache {
 
     /// The level's scene if kept (with landmarks when `landmarks`), now the most recent.
     func scene(level: String, landmarks: Bool) -> OEMScene3D? {
-        guard let index = scenes.firstIndex(where: { $0.level == level && (!landmarks || $0.landmarks != nil) }) else { return nil }
+        guard let index = scenes.firstIndex(where: { $0.level == level && (!landmarks || $0.withLandmarks) }) else { return nil }
         let scene = scenes.remove(at: index)
         scenes.insert(scene, at: 0)
         return scene
@@ -1162,6 +1196,12 @@ final class OEMSceneCache {
     func removeAll() {
         cancel()
         scenes = []
+    }
+
+    /// Drops every scene but `kept` (the page let go of its frames, and keeps the shown area for a quick return).
+    func removeAll(except kept: OEMScene3D?) {
+        cancel()
+        scenes = scenes.filter { $0 === kept }
     }
 
     /// The newest first; older ones go past `cachedAreas` or `gpuBudget` (the newest always stays).

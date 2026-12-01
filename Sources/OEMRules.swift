@@ -180,11 +180,12 @@ enum OEMRules {
         static let channelKey = "layer"
     }
 
-    /// The 3D Map's scene (`OEMScene3D`), as OEM's Layered preview draws its
-    /// Region mode (`LayerSurface`'s `Ln`, `hd`, `Cp`, `Lf`, `s0`, `Tw` and
-    /// `aT`): scene units are game metres with heights stretched; sizes on
-    /// screen are box px. Colours are OEM's dark-theme ones (the map is dark
-    /// in both Themes, D17).
+    /// The 3D Map's scene (`OEMScene3D`) and its frames (`OEMSceneRenderer`),
+    /// as OEM's Layered preview builds and lights its Region mode
+    /// (`LayerSurface`'s `Ln`, `hd`, `Cp`, `Lf`, `s0`, `Tw`, `aT` and `$A`),
+    /// and its default view: scene units are game metres with heights
+    /// stretched; sizes on screen are box px. Colours are OEM's dark-theme
+    /// ones (the map is dark in both Themes, D17).
     enum Scene {
         /// Heights are stretched this much (`Ln`).
         static let heightStretch: Double = 1.6
@@ -236,6 +237,15 @@ enum OEMRules {
                 case .square: return 5.5
                 }
             }
+
+            /// The shapes on a `canvas` units square (y down): the
+            /// triangle's corners (tip first), the circle's radius about the
+            /// middle; edges are anti-aliased, and less coverage than
+            /// `coverageCut` is left out.
+            static let canvas: Float = 32
+            static let triangleCorners = [SIMD2<Float>(16, 2), SIMD2<Float>(31, 29), SIMD2<Float>(1, 29)]
+            static let circleRadius: Float = 15
+            static let coverageCut: Float = 0.15
         }
         struct LinkStyle {
             let colour: UInt32
@@ -328,6 +338,130 @@ enum OEMRules {
         /// the 3D Map's whole GPU memory; a level that would pass it alone is refused.
         static let cachedAreas = 2
         static let gpuBudget = 64 * 1024 * 1024
+
+        // MARK: Look
+
+        /// OEM's lights (`$A`): a hemisphere light from the sky and the
+        /// ground, a key light that casts the shadow and a fill light, each
+        /// shining from its point toward the scene's centre (scene units).
+        static let skyLight: UInt32 = 0xF5F8FF
+        static let groundLight: UInt32 = 0x8E8A87
+        static let hemisphereStrength = 0.94
+        static let keyLight: UInt32 = 0xFFF8ED
+        static let keyStrength = 2.36
+        static let keyFrom = SIMD3<Float>(-550, 670, 460)
+        static let fillLight: UInt32 = 0xE6F0FF
+        static let fillStrength = 0.43
+        static let fillFrom = SIMD3<Float>(450, 260, -540)
+        /// A scene wider than `keyDistanceFrom` (scene units) moves the key
+        /// light out to `keyReach` times its size, the same way.
+        static let keyDistanceFrom: Float = 1000
+        static let keyReach: Float = 1.85
+        /// three.js's standard material (OEM's `hs`): a non-metal's
+        /// reflectance head-on, and each surface's roughness (`gd`, `Lf`, `aT`).
+        static let reflectance: Float = 0.04
+        static let slabRoughness: Float = 0.86
+        static let landmarkRoughness: Float = 0.9
+        static let rockRoughness: Float = 0.95
+        static let boardRoughness: Float = 0.82
+        static let lotusRoughness: Float = 0.72
+        /// OEM's height lines on the floors (`gd`): every `contourStep` game
+        /// metres, darkening by up to `contourStrength`, a line's half width
+        /// within `contourWidth` (game metres); they show only on slopes,
+        /// fading in over `contourSlope` and out over `contourFade` (game
+        /// metres a pixel spans).
+        static let contourStep: Float = 12
+        static let contourStrength: Float = 0.3
+        static let contourWidth: ClosedRange<Float> = 0.22...1.25
+        static let contourSlope: ClosedRange<Float> = 0.06...0.34
+        static let contourFade: ClosedRange<Float> = 3...8
+        /// The key light's shadow (`$A`, three.js's soft shadows): a depth
+        /// map `shadowMapSide` px square, seen square over `shadowReach` of
+        /// the scene's size either side, from `shadowNear` to `shadowFar`
+        /// times its size; a surface is tested `shadowNormalBias` (scene
+        /// units) off itself and `shadowBias` (depth) nearer, at
+        /// `shadowTaps` filtered points on a disc `shadowRadius` texels
+        /// round, turned by a per-pixel noise; its shadow takes
+        /// `shadowStrength` of the key light. Drawn only when the scene or
+        /// the floors that cast change. OEM's 2048 px (in the previews, 1024
+        /// px blurred the shadows' shapes and left grain at close range).
+        static let shadowMapSide = 2048
+        static let shadowReach: Float = 0.8
+        static let shadowNear: Float = 25
+        static let shadowFar: Float = 4
+        static let shadowNormalBias: Float = 0.36
+        static let shadowBias: Float = -6e-5
+        static let shadowTaps = 5
+        static let shadowRadius: Float = 1
+        static let shadowStrength: Float = 0.76
+        /// With a floor picked, every other floor (the ground too) is this
+        /// see-through: it casts and takes no shadow and hides nothing (`mm`).
+        static let fadedFloorAlpha: Float = 0.13
+        /// Bridges are pulled toward the camera over the floors they lie on
+        /// (OEM's polygon offset): depth bias and slope bias.
+        static let bridgeDepthBias: Float = -1
+        static let bridgeSlopeBias: Float = -1
+
+        /// OEM's deck look (its bridge shader, dark theme): diagonal stripes
+        /// `stripePeriod` apart (scene units) and `stripeShare` of it wide,
+        /// see-through from `stripeOpacity`'s low end (gaps) to its high end
+        /// (stripes), blurring to `blurredOpacity` as a stripe narrows from
+        /// `blurPixels`' low end to its high end (scene units a pixel spans);
+        /// a solid border `border` wide (its edge feathered at most
+        /// `featherLimit`); sides and walls `sideShade` darker at
+        /// `sideAlpha`. A rainbow bridge is tinted by its place: a wave over
+        /// x, z and a slow sine of z (`rainbowWave`: x, z, sine share, sine
+        /// rate), its stripes and border mixed `rainbowStripe` and
+        /// `rainbowBorder` toward it, darker tints at night (`nightLuma`:
+        /// the ink's luminance range), the sides `rainbowSide` of the border.
+        enum Deck {
+            static let stripePeriod: Float = 1.45
+            static let stripeShare: Float = 0.22
+            static let stripeOpacity: ClosedRange<Float> = 0.12...0.87
+            static let blurredOpacity: Float = 0.44
+            static let blurPixels: ClosedRange<Float> = 0.25...0.8
+            static let border: Float = 0.25
+            static let featherLimit: Float = 0.24
+            static let sideShade: Float = 0.65
+            static let sideAlpha: Float = 0.96
+            static let rainbowWave = SIMD4<Float>(0.042, 0.030, 0.10, 0.072)
+            static let rainbowStripe: Float = 0.58
+            static let rainbowBorder: Float = 0.68
+            static let rainbowSide: ClosedRange<Float> = 0.72...0.74
+            static let nightLuma: ClosedRange<Float> = 0.12...0.55
+            /// The tints: dark base plus a share of the hue, by night and by day.
+            static let stripeTint = (night: SIMD2<Float>(0.08, 0.32), day: SIMD2<Float>(0.38, 0.54))
+            static let borderTint = (night: SIMD2<Float>(0.06, 0.38), day: SIMD2<Float>(0.32, 0.62))
+        }
+
+        // MARK: Camera
+
+        /// OEM's default view (`Pw`, `Lw`): toward the camera from the
+        /// target (scene axes), else the level's own direction; the level's
+        /// fit hull fills `fitRadius` of the disc's radius.
+        static let defaultDirection = SIMD3<Float>(0.73, 0.59, 1)
+        static let directionOverrides: [String: SIMD3<Float>] = [
+            "map01_lv003": SIMD3(0.0241, 0.5, 1),
+            "map02_lv002": SIMD3(0.8814, 0.6245, 1),
+            "map02_lv010": SIMD3(-0.3829, 0.7359, 1),
+        ]
+        static let fitRadius: Float = 0.88
+        /// The depth range reaches this far (scene units) past everything drawn.
+        static let depthMargin: Float = 1
+
+        // MARK: Frames
+
+        /// The drawable is the disc at the HUD's scale, at most `density`
+        /// px per box px: sharper where the frame lives in tile memory, the
+        /// briefing's elsewhere until an Intel Mac is measured. Multisampled
+        /// `sampleCount` times (4 always exists; 2 where the GPU has it and
+        /// the samples cost video memory). Drawables and frames in flight as
+        /// the briefing's.
+        static let density = (tileMemory: CGFloat(1.6), videoMemory: MapOperationMetric.Briefing.density)
+        static let sampleCount = (tileMemory: 4, videoMemory: 2)
+        static let fallbackSampleCount = 4
+        static let drawableCounts = MapOperationMetric.Briefing.drawableCounts
+        static let framesInFlight = MapOperationMetric.Briefing.framesInFlight
     }
 
     enum Tile {
