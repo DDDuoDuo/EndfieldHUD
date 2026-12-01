@@ -87,6 +87,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// built again in place (a region, a floor, the account's card).
     private let floorHost = HUDLayer.plain("oem.floors"), areaHost = HUDLayer.plain("oem.areas"), lowerHost = HUDLayer.plain("oem.lower")
     private let emptyHost = HUDLayer.plain("oem.empty"), panelHost = HUDLayer.plain("oem.panel"), cardHost = HUDLayer.plain("oem.card")
+    /// Over everything else: the area chip shows above the point card.
+    private let chipHost = HUDLayer.plain("oem.chip")
     private var regionTabs: HUDTabs?
     private var satelliteSwitch: HUDSegmentedControl?
     private var filterButton: HUDButton?
@@ -108,6 +110,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The line pointing to Account (a dark chip, legible over bright images).
     private(set) var accountLine: HUDChip?
     private(set) var progressChips: [HUDChip] = []
+    /// "Map data needs an app update" over the lower-right column (Q19).
+    private(set) var updateNotice: HUDChip?
     /// The open filter panel.
     private(set) var panel: OEMFilterPanel?
     /// The panel's open cards: the saved ones once the progress loaded,
@@ -165,7 +169,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             disc.mask = discFade
             surface.layer.frame = disc.bounds
             disc.addSublayer(surface.layer)
-            for host in [floorHost, areaHost, lowerHost, emptyHost, panelHost, cardHost] { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
+            for host in [floorHost, areaHost, lowerHost, emptyHost, panelHost, cardHost, chipHost] { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
         }
         if progress.isLoaded { applyFilter() }
     }
@@ -440,7 +444,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         page.stagger(well)
         regionTabs = nil; filterButton = nil; isFilterPanelOpen = isFilterPanelOpen && phase == .ready
         guard phase == .ready, let manifest = release?.manifest else {
-            [floorHost, areaHost, lowerHost, emptyHost, panelHost, cardHost].forEach { host in HUDMotion.perform { host.removeFromSuperlayer() } }
+            [floorHost, areaHost, lowerHost, emptyHost, panelHost, cardHost, chipHost].forEach { host in HUDMotion.perform { host.removeFromSuperlayer() } }
             buildState(page)
             return
         }
@@ -472,17 +476,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         filter.place(at: OEMRules.Layout.filterButton)
         filterButton = filter
         let credit = makeCredit(manifest, locale: locale)
-        // Q19: OEM published data this build cannot read; the last release it reads stays, with a note.
-        let notice = release?.updateNeeded == true ? makeUpdateNotice() : nil
         HUDMotion.perform {
             [floorHost, areaHost, lowerHost].forEach(page.layer.addSublayer)
             page.layer.addSublayer(filter.layer)
             page.layer.addSublayer(credit.layer)
-            notice.map { page.layer.addSublayer($0.layer) }
-            [emptyHost, panelHost, cardHost].forEach(page.layer.addSublayer)
+            [emptyHost, panelHost, cardHost, chipHost].forEach(page.layer.addSublayer)
         }
         [floorHost, areaHost, filter.layer, lowerHost, credit.layer].forEach(page.stagger)
-        notice.map { page.stagger($0.layer) }
         if let satelliteSwitch { page.add(satelliteSwitch.segments) }
         page.add(tabs.controls)
         buildRegionChrome(on: page)
@@ -543,18 +543,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let size = chip.layer.bounds.size
         HUDMotion.perform {
             chip.layer.frame.origin = CGPoint(x: ((HUDMetric.box.width - size.width) / 2).rounded(), y: OEMRules.Layout.creditCentreY - size.height / 2)
-        }
-        return chip
-    }
-
-    /// "Map data needs an app update" while the map shows the last release
-    /// this build reads: a dark chip centred on the Filter and Follow row.
-    private func makeUpdateNotice() -> HUDChip {
-        let chip = HUDChip(L10n.text("Map data needs an app update", "地图数据需要新版应用"), variant: .dark, env: env)
-        let size = chip.layer.bounds.size, layout = OEMRules.Layout.self
-        HUDMotion.perform {
-            chip.layer.frame.origin = CGPoint(x: ((HUDMetric.box.width - size.width) / 2).rounded(),
-                                              y: layout.followTop + (HUDButton.Size.small.height - size.height) / 2)
         }
         return chip
     }
@@ -682,7 +670,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             chip.layer.frame.origin = CGPoint(x: areaScroll.layer.frame.maxX + HUDMetric.rowGap,
                                               y: areaScroll.layer.frame.minY + segment.midY - areaScroll.offset - size.height / 2)
             chip.layer.isHidden = false
-            if chip.layer.superlayer !== areaHost { areaHost.addSublayer(chip.layer) }
+            if chip.layer.superlayer !== chipHost { chipHost.addSublayer(chip.layer) }
         }
         if areaChip == nil { env.applyScale(to: chip.layer); areaChip = chip }
     }
@@ -693,10 +681,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The lower-right column: the region progress chips, and Follow (or the
-    /// line pointing to Account when SKPORT / Skland is not linked).
+    /// line pointing to Account when SKPORT / Skland is not linked); over
+    /// them, while OEM's data needs an app update (Q19), a note saying so.
     private func buildLowerRight() {
         HUDMotion.perform { lowerHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
-        lowerControls = []; followButton = nil; accountLine = nil; progressChips = []
+        lowerControls = []; followButton = nil; accountLine = nil; progressChips = []; updateNotice = nil
         let layout = OEMRules.Layout.self
         if let counts = regionCounts {
             var right = layout.lowerRight
@@ -735,7 +724,25 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             }
             accountLine = line
         }
+        buildUpdateNotice()
         env.applyScale(to: lowerHost)
+    }
+
+    /// "Map data needs an app update" while the map shows the last release
+    /// this build reads: a dark chip, right-aligned one row over the column
+    /// (over the progress chips, else over Follow or the line pointing to
+    /// Account); the open filter panel covers it, as the chips.
+    private func buildUpdateNotice() {
+        guard release?.updateNeeded == true else { return }
+        let layout = OEMRules.Layout.self, row = layout.followTop - layout.chipsTop
+        let notice = HUDChip(L10n.text("Map data needs an app update", "地图数据需要新版应用"), variant: .dark, env: env)
+        let size = notice.layer.bounds.size
+        HUDMotion.perform {
+            notice.layer.frame.origin = CGPoint(x: layout.lowerRight - size.width, y: progressChips.isEmpty ? layout.chipsTop : layout.chipsTop - row)
+            notice.layer.isHidden = isFilterPanelOpen
+            lowerHost.addSublayer(notice.layer)
+        }
+        updateNotice = notice
     }
 
     /// Follow sized to its title, right-aligned in the lower-right column
@@ -807,7 +814,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if let floorArea { rects.append(floorArea.layer.frame) }
         if let areaScroll, showsAreaStrip { rects.append(areaScroll.layer.frame) }
         if let filterButton { rects.append(filterButton.layer.frame) }
-        rects += lowerControls.map(\.layer.frame) + progressChips.filter { !$0.layer.isHidden }.map(\.layer.frame)
+        rects += lowerControls.map(\.layer.frame) + (progressChips + (updateNotice.map { [$0] } ?? [])).filter { !$0.layer.isHidden }.map(\.layer.frame)
         if isFilterPanelOpen { rects.append(OEMRules.Panel.frame) }
         if let card = cardHost.sublayers?.first { rects.append(card.frame) }
         chromeRects = rects
@@ -842,9 +849,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if isFilterPanelOpen { closePanel() } else { openPanel() }
     }
 
-    /// The panel and the card share the disc's left side: each one closes the other.
+    /// The panel and the card share the disc's left side: each one closes
+    /// the other. An open ring closes too (the panel would cover it).
     private func openPanel() {
         if cardPoint != nil { closeCard() }
+        surface.closeSpread()
         isFilterPanelOpen = true
         restyleFilterButton()
         buildPanel(offset: 0)
@@ -873,6 +882,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func panelChanged() {
         HUDMotion.perform {
             progressChips.forEach { $0.layer.isHidden = isFilterPanelOpen }
+            updateNotice?.layer.isHidden = isFilterPanelOpen
             // The panel covers the area strip: it hides while the panel is open.
             areaHost.isHidden = isFilterPanelOpen
         }
@@ -1436,7 +1446,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Esc closes the card, then the ring, then the panel, then (unhandled)
     /// the HUD. Arrows pan and + / − zoom (`HUDMapGestures.keyStep`); Q / E
     /// reach the region tabs; the two keys right of P (`[` / `]` on US)
-    /// jump to the previous or next area, wrapping, where the region has areas.
+    /// jump to the previous or next area, wrapping, while the area strip shows.
     override func handleKey(_ event: NSEvent) -> Bool {
         guard phase == .ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         if event.keyCode == 53 {
@@ -1447,7 +1457,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         let keys = OEMRules.Subarea.self
         if event.keyCode == keys.previousKeyCode || event.keyCode == keys.nextKeyCode {
-            guard !jumpAreas.isEmpty, !isTransitioning, !inputSuspended else { return false }
+            // Only while the strip shows (the open filter panel hides it).
+            guard showsAreaStrip, !jumpAreas.isEmpty, !isTransitioning, !inputSuspended else { return false }
             let count = jumpAreas.count, current = jumpAreas.firstIndex { $0.id == markedArea }
             jump(to: event.keyCode == keys.nextKeyCode ? ((current ?? -1) + 1) % count : ((current ?? count) - 1 + count) % count)
             return true
