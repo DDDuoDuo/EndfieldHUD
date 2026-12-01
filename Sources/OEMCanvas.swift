@@ -1034,16 +1034,37 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         return content.points[index]
     }
 
-    /// The card for a point, on the side of the disc away from it; an open
-    /// filter panel closes for it.
+    /// The card for a point, on the side of the disc away from it (from an
+    /// open ring, away from the ring, which then glides clear of the card);
+    /// an open filter panel closes for it.
     private func openCard(_ index: Int) {
         guard !isTransitioning, point(index) != nil else { return }
         if isFilterPanelOpen { closePanel() }
         cardPoint = index
         surface.select(index)
         buildCard(index)
+        clearRing(of: index)
         syncControls(page)
     }
+
+    /// The open ring around the card's point, on the page (box px), or nil.
+    private func ringFrame(around index: Int) -> CGRect? {
+        guard surface.spread?.members.contains(index) == true else { return nil }
+        return surface.ringFrame?.offsetBy(dx: WorldMapCanvas.mapFrame.minX, dy: WorldMapCanvas.mapFrame.minY)
+    }
+
+    /// A ring the card covers in part glides sideways until it stands clear
+    /// of the card (the zoom stays, so the ring stays open).
+    private func clearRing(of index: Int) {
+        guard let ring = ringFrame(around: index), let card = cardHost.sublayers?.first?.frame,
+              ring.intersects(card.insetBy(dx: -HUDMetric.rowGap, dy: -HUDMetric.rowGap)) else { return }
+        let shift = card.midX > ring.midX ? card.minX - HUDMetric.rowGap - ring.maxX : card.maxX + HUDMetric.rowGap - ring.minX
+        let camera = surface.camera, k = surface.scale
+        surface.setCamera(OEMCamera(center: CGPoint(x: camera.center.x - shift / k, y: camera.center.y), zoom: camera.zoom), animated: true)
+    }
+
+    /// The point card's frame on the page (tests).
+    var cardFrame: CGRect? { cardHost.sublayers?.first?.frame }
 
     func closeCard() {
         guard cardPoint != nil else { return }
@@ -1063,9 +1084,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard let point = point(index), let release, let region else { return }
         let layout = OEMRules.Layout.self, size = layout.cardSize, inset = layout.cardInset
         let type = release.types[point.type]
-        let plane = region.plane(point.position)
-        let onLeft = surface.surfacePoint(plane).x + WorldMapCanvas.mapFrame.minX < HUDCentreBackdrop.centre.x
-        let x = onLeft ? layout.cardSides.right : layout.cardSides.left
+        // The side away from the point, or from the open ring it stands in.
+        let anchor = ringFrame(around: index)?.midX ?? surface.surfacePoint(region.plane(point.position)).x + WorldMapCanvas.mapFrame.minX
+        let x = anchor < HUDCentreBackdrop.centre.x ? layout.cardSides.right : layout.cardSides.left
         let plate = HUDLayer.plain("oem.card.plate"), icon = HUDLayer.plain("oem.card.icon")
         let titleStyle = HUDType.toastTitle
         let detailStyle = HUDType.labelCJK.colored(HUDColor.caption)

@@ -853,30 +853,36 @@ final class OEMSurface {
         shown?.markers.first { $0.members.count == 1 && $0.members[0] == point }
     }
 
-    /// The topmost marker under a surface point (OEM's hit squares: a framed
+    /// The marker under a surface point (OEM's hit squares: a framed
     /// marker's 32 px square above its point, a bare icon's 50 px square on it).
     func marker(at point: CGPoint) -> OEMPointsPicture.Marker? {
         markerIndex(at: point).flatMap { shown?.markers[$0] }
     }
 
-    /// The topmost marker's index in the shown picture, through its hit grid.
+    /// The marker's index in the shown picture, through its hit grid. Where
+    /// hit squares overlap, the one whose centre is nearest the point wins
+    /// (a bare icon's wide, mostly empty square never takes a press aimed at
+    /// a framed neighbour's frame); at equal distances, the one drawn on top.
     func markerIndex(at point: CGPoint) -> Int? {
         guard let shown, point.x.isFinite, point.y.isFinite else { return nil }
         let k = scale, plane = OEMProjection.plane(point, camera: camera, scale: k)
         let reach = max(OEMRules.Marker.framedHitSize, OEMRules.Marker.bareHitSize) / k
         let low = OEMPointsPicture.Cell(plane: CGPoint(x: plane.x - reach, y: plane.y - reach), size: shown.cell)
         let high = OEMPointsPicture.Cell(plane: CGPoint(x: plane.x + reach, y: plane.y + reach), size: shown.cell)
-        var best: Int?
+        var best: (index: Int, distance: CGFloat)?
         for x in low.x...high.x {
             for y in low.y...high.y {
-                for index in shown.grid[OEMPointsPicture.Cell(x: x, y: y)] ?? [] where index > (best ?? -1) {
-                    let marker = shown.markers[index]
+                for index in shown.grid[OEMPointsPicture.Cell(x: x, y: y)] ?? [] {
+                    let marker = shown.markers[index], box = OEMPointsPainter.hitBox(framed: marker.framed)
                     let offset = CGPoint(x: (plane.x - marker.plane.x) * k, y: (plane.y - marker.plane.y) * k)
-                    if OEMPointsPainter.hitBox(framed: marker.framed).contains(offset) { best = index }
+                    guard box.contains(offset) else { continue }
+                    let distance = hypot(offset.x - box.midX, offset.y - box.midY)
+                    if let current = best, distance > current.distance || (distance == current.distance && index < current.index) { continue }
+                    best = (index, distance)
                 }
             }
         }
-        return best
+        return best?.index
     }
 
     /// Hover shows the marker under the pointer as a separate small layer
@@ -910,15 +916,34 @@ final class OEMSurface {
         if let hovered, shown?.markers[hovered].members == [point] { HUDMotion.perform { hoverMark.hide() } }
     }
 
+    /// A marker's points: a group drawn one fewer while its member's card is
+    /// open counts that member again (a click on it closes the card first).
+    private func members(of marker: OEMPointsPicture.Marker) -> [Int] {
+        guard let shown, let pulled = shown.pulled, marker.members.count > 1, !marker.members.contains(pulled),
+              Set(marker.members).isSubset(of: shown.pulledGroup) else { return marker.members }
+        return shown.pulledGroup
+    }
+
     /// Spreads a group's points in a ring around its spot (at the top zoom,
     /// or points that share one spot); each can then be clicked.
     func spread(_ marker: OEMPointsPicture.Marker) {
         guard marker.members.count > 1 else { return }
-        let next = Spread(members: marker.members, anchor: marker.plane)
+        let next = Spread(members: members(of: marker), anchor: marker.plane)
         guard next != spread else { return }
         spread = next
         contentRevision += 1
         painter.invalidate()
+    }
+
+    /// The shown ring's markers on the surface (their hit squares, surface
+    /// px), or nil while no ring shows.
+    var ringFrame: CGRect? {
+        guard let shown, shown.ringCount > 0 else { return nil }
+        let k = scale
+        return shown.markers.suffix(shown.ringCount).reduce(CGRect.null) { frame, marker in
+            let at = OEMProjection.surface(marker.plane, camera: camera, scale: k)
+            return frame.union(OEMPointsPainter.hitBox(framed: marker.framed).offsetBy(dx: at.x, dy: at.y))
+        }
     }
 
     /// Closes the ring (Esc, a click on the empty map); returns whether one was open.
@@ -939,7 +964,7 @@ final class OEMSurface {
     /// region's top zoom), or nil when they never do there.
     func splitZoom(of marker: OEMPointsPicture.Marker) -> Double? {
         guard let region, let content, marker.members.count > 1, camera.zoom < region.maxZoom else { return nil }
-        let level = OEMGrouping.splitLevel(marker.members, of: content.points, width: OEMGrouping.width(types[marker.type]),
+        let level = OEMGrouping.splitLevel(members(of: marker), of: content.points, width: OEMGrouping.width(types[marker.type]),
                                            from: OEMGrouping.level(zoom: camera.zoom) + 1,
                                            maximumLevel: OEMGrouping.level(zoom: region.maxZoom), minimumZoom: region.minZoom)
         return level.map { min(Double($0), region.maxZoom) }
@@ -1425,8 +1450,10 @@ struct OEMPointsPicture {
     let typesInView: Set<String>
     /// Points after the filters (before the view's cull).
     let filteredCount: Int
-    /// The selected point when it was taken out of a group to stand on its own.
+    /// The selected point when it was taken out of a group to stand on its
+    /// own, and that group's members with it (a ring's members left out).
     let pulled: Int?
+    let pulledGroup: [Int]
     /// The spread ring's markers (the last ones drawn).
     let ringCount: Int
 }
@@ -1571,7 +1598,7 @@ enum OEMPointsPainter {
         let area = r.rect.insetBy(dx: -reach, dy: -reach)
         let apart = Set((r.spread?.members ?? []) + (r.selected.map { [$0] } ?? []))
         var beneath: [(OEMPointsPicture.Marker, Look)] = [], middle = beneath, top = beneath
-        var pulled: Int?, selectedShown = false, ringed: [Int] = []
+        var pulled: Int?, pulledGroup: [Int] = [], selectedShown = false, ringed: [Int] = []
         func plane(_ position: OEMMapPoint) -> CGPoint { CGPoint(x: position.x * r.pixelScale, y: -position.z * r.pixelScale) }
         func look(_ members: [Int]) -> Look {
             Look(collected: members.allSatisfy { r.filter.collected.contains(r.points[$0].id) },
@@ -1593,7 +1620,10 @@ enum OEMPointsPainter {
                 kept = group.members.filter { !apart.contains($0) }
                 if let selected = r.selected, group.members.contains(selected) {
                     selectedShown = r.spread?.members.contains(selected) != true
-                    if group.members.count > 1, selectedShown { pulled = selected }
+                    if group.members.count > 1, selectedShown {
+                        pulled = selected
+                        pulledGroup = group.members.filter { r.spread?.members.contains($0) != true }
+                    }
                 }
                 ringed += group.members.filter { r.spread?.members.contains($0) == true }
             }
@@ -1675,7 +1705,7 @@ enum OEMPointsPainter {
         for (index, entry) in ordered.enumerated() { grid[OEMPointsPicture.Cell(plane: entry.0.plane, size: cell), default: []].append(index) }
         return OEMPointsPicture(revision: r.revision, image: image, rect: r.rect, scale: r.scale, pixelsPerPoint: r.pixels, level: level,
                                 markers: ordered.map(\.0), grid: grid, cell: cell, highlights: highlights, badges: badges,
-                                typesInView: typesInView, filteredCount: cache.filtered.count, pulled: pulled,
+                                typesInView: typesInView, filteredCount: cache.filtered.count, pulled: pulled, pulledGroup: pulledGroup,
                                 ringCount: ring.count)
     }
 
