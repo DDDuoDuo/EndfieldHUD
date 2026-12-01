@@ -304,7 +304,7 @@ enum OEMRules {
         /// The lower-left Filter button; its panel stands above it (`Panel`).
         static let filterButton = CGPoint(x: 24, y: 480)
         /// The lower-right column, right-aligned: the Follow button (or the
-        /// line pointing to Account) and the region progress chips above it
+        /// account line) and the region progress chips above it
         /// (`MapOperationMetric.Location.chipGap` apart).
         static let lowerRight: CGFloat = 566
         static let followTop: CGFloat = 480

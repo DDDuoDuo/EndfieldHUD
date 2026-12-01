@@ -7,7 +7,7 @@ import QuartzCore
 /// circle; over it stand the region tabs (Q / E), the floor strip on the
 /// right, the area strip on the left (`[` / `]`), the Filter button and its
 /// panel at the lower left, Follow (or the
-/// line pointing to Account) and the region progress chips at the lower
+/// account line) and the region progress chips at the lower
 /// right, the satellite switch in the header, the point card, and the credit
 /// line along the lower rim. One state line stands in place of the map while
 /// there is none to show (loading, nothing kept offline, an Intel Mac on
@@ -107,7 +107,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var panelControls: [HUDControl] = []
     private var cardControls: [HUDControl] = []
     private(set) var followButton: HUDButton?
-    /// The line pointing to Account (a dark chip, legible over bright images).
+    /// The account line in Follow's place, "Link an account" or no Endfield
+    /// role (a dark chip, legible over bright images).
     private(set) var accountLine: HUDChip?
     private(set) var progressChips: [HUDChip] = []
     /// "Map data needs an app update" over the lower-right column (Q19).
@@ -681,7 +682,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The lower-right column: the region progress chips, and Follow (or the
-    /// line pointing to Account when SKPORT / Skland is not linked); over
+    /// account line when SKPORT / Skland has no Endfield role); over
     /// them, while OEM's data needs an app update (Q19), a note saying so.
     private func buildLowerRight() {
         HUDMotion.perform { lowerHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
@@ -715,7 +716,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         } else {
             // Linked without an Endfield role, the account has nothing OEM can show.
             let text = account.record.linked ? L10n.text("No Endfield role on this account", "此账号没有终末地角色")
-                : L10n.text("Link an account in Account", "请在账户中关联账号")
+                : L10n.text("Link an account", "关联账号")
             let line = HUDChip(text, variant: .dark, env: env)
             let size = line.layer.bounds.size
             HUDMotion.perform {
@@ -730,8 +731,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// "Map data needs an app update" while the map shows the last release
     /// this build reads: a dark chip, right-aligned one row over the column
-    /// (over the progress chips, else over Follow or the line pointing to
-    /// Account); the open filter panel covers it, as the chips.
+    /// (over the progress chips, else over Follow or the account line); the
+    /// open filter panel covers it, as the chips.
     private func buildUpdateNotice() {
         guard release?.updateNeeded == true else { return }
         let layout = OEMRules.Layout.self, row = layout.followTop - layout.chipsTop

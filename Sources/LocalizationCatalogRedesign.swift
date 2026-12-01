@@ -796,7 +796,7 @@ extension LocalizationCatalog {
         R("Collected", "已收集", "已收集", "収集済み", "수집 완료"),
         R("Open in OEM", "在 OEM 中打开", "在 OEM 中開啟", "OEMで開く", "OEM에서 열기"),
         R("FOLLOW", "跟随", "跟隨", "追従", "따라가기"),
-        R("Link an account in Account", "请在账户中关联账号", "請在帳戶中連結帳號", "アカウントで連携してください", "계정에서 계정을 연결하세요"),
+        R("Link an account", "关联账号", "連結帳號", "アカウントを連携", "계정 연결"),
         R("No Endfield role on this account", "此账号没有终末地角色", "此帳號沒有終末地角色", "このアカウントにはエンドフィールドのキャラクターがありません",
           "이 계정에 엔드필드 게임 캐릭터가 없습니다"),
         R("Puzzles", "谜题", "謎題", "パズル", "퍼즐"),
