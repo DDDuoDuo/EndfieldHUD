@@ -240,6 +240,9 @@ final class OEMSurface {
     private(set) var selected: Int?
     /// The open ring: it closes on a zoom, a region, floor or filter change, or `closeSpread`.
     private(set) var spread: Spread?
+    /// An area's outline flashing after a jump, and the work that removes it.
+    private var flash: CAShapeLayer?
+    private var flashWork: DispatchWorkItem?
     private var playerPlane: CGPoint?
 
     init(env: HUDDesignEnvironment, loader: OEMLoader, ambient: @escaping () -> Bool = { HUDRuntimeAppearance.ambientEnabled }) {
@@ -287,6 +290,7 @@ final class OEMSurface {
         content = nil
         contentRevision += 1; filterRevision += 1
         hovered = nil; selected = nil; shown = nil; spread = nil
+        removeFlash()
         HUDMotion.perform {
             removeTiles()
             [world, overlay].forEach { HUDMotion.removeAnimations(in: $0) }
@@ -448,6 +452,7 @@ final class OEMSurface {
     /// while it leaves; an animated move lands where it was going.
     func deactivate() {
         isActive = false
+        removeFlash()
         painter.deactivate()
         installWork?.cancel(); installWork = nil; installQueue = []
         tileRefresh?.cancel(); tileRefresh = nil
@@ -465,6 +470,7 @@ final class OEMSurface {
     func releaseImages() {
         guard !isActive, !imagesReleased else { return }
         imagesReleased = true
+        removeFlash()
         localToken += 1; standInsAsked = []
         paintCache.release(on: Self.paintQueue)
         installQueue = []; installWork?.cancel(); installWork = nil
@@ -569,6 +575,8 @@ final class OEMSurface {
         }
         if appliedScale != k {
             appliedScale = k
+            // The flash's line and glow keep their screen size (it lies in plane units).
+            if let flash { applyFlashScale(flash, k) }
             let counter = Self.counterScale(k)
             for index in shownLabels { labels[index].mark?.transform = counter }
             [hoverMark.mark, selectedMark.mark].forEach { $0.transform = counter }
@@ -645,6 +653,62 @@ final class OEMSurface {
         refreshTiles()
         settleLabels()
         onCameraSettled?()
+    }
+
+    // MARK: Area outline
+
+    /// An area's outline flashes in the theme's yellow after a jump (OEM's
+    /// fade in, hold and fade out); under Reduce Motion it shows for the hold
+    /// with no fades. It lies on the map under the points; a region change
+    /// or the page's leave removes it at once.
+    func flashOutline(_ rings: [[CGPoint]]) {
+        guard isActive, region != nil else { return }
+        removeFlash()
+        let path = CGMutablePath()
+        for ring in rings where ring.count >= 3 { path.addLines(between: ring); path.closeSubpath() }
+        guard !path.isEmpty else { return }
+        let rules = OEMRules.Subarea.self, shape = HUDLayer.shape("oem.flash")
+        let total = env.reducesMotion ? rules.flashHold : rules.flashIn + rules.flashHold + rules.flashOut
+        HUDMotion.perform {
+            shape.path = path
+            shape.strokeColor = accent
+            shape.fillColor = accent.copy(alpha: CGFloat(rules.fillAlpha))
+            shape.lineJoin = .round
+            shape.shadowColor = accent; shape.shadowOpacity = 1; shape.shadowOffset = .zero
+            applyFlashScale(shape, scale)
+            world.insertSublayer(shape, below: picture)
+        }
+        if !env.reducesMotion {
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0, 1, 1, 0]
+            fade.keyTimes = [0, rules.flashIn / total, (rules.flashIn + rules.flashHold) / total, 1].map { NSNumber(value: $0) }
+            fade.duration = total
+            HUDMotion.perform { shape.opacity = 0 }
+            shape.add(fade, forKey: "oem.flash")
+        }
+        flash = shape
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isActive else { return }
+            self.removeFlash()
+        }
+        flashWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + total, execute: work)
+    }
+
+    /// An outline is flashing (tests).
+    var isFlashing: Bool { flash != nil }
+
+    private func applyFlashScale(_ shape: CAShapeLayer, _ k: CGFloat) {
+        guard k > 0 else { return }
+        shape.lineWidth = OEMRules.Subarea.lineWidth / k
+        shape.shadowRadius = OEMRules.Subarea.glowRadius / k
+    }
+
+    private func removeFlash() {
+        flashWork?.cancel(); flashWork = nil
+        guard let flash else { return }
+        HUDMotion.perform { flash.removeAllAnimations(); flash.removeFromSuperlayer() }
+        self.flash = nil
     }
 
     // MARK: Player

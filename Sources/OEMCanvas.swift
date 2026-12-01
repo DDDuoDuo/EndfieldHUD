@@ -5,7 +5,8 @@ import QuartzCore
 /// sections 1 and 2, D3 to D18). The map (`OEMSurface`) fills the disc like
 /// Map's, dark in both themes (D17), and takes input only inside Map's input
 /// circle; over it stand the region tabs (Q / E), the floor strip on the
-/// right, the Filter button and its panel at the lower left, Follow (or the
+/// right, the area strip on the left (`[` / `]`), the Filter button and its
+/// panel at the lower left, Follow (or the
 /// line pointing to Account) and the region progress chips at the lower
 /// right, the satellite switch in the header, the point card, and the credit
 /// line along the lower rim. One state line stands in place of the map while
@@ -84,13 +85,22 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// Page content over the map, each group in its own host so it can be
     /// built again in place (a region, a floor, the account's card).
-    private let floorHost = HUDLayer.plain("oem.floors"), lowerHost = HUDLayer.plain("oem.lower")
+    private let floorHost = HUDLayer.plain("oem.floors"), areaHost = HUDLayer.plain("oem.areas"), lowerHost = HUDLayer.plain("oem.lower")
     private let emptyHost = HUDLayer.plain("oem.empty"), panelHost = HUDLayer.plain("oem.panel"), cardHost = HUDLayer.plain("oem.card")
     private var regionTabs: HUDTabs?
     private var satelliteSwitch: HUDSegmentedControl?
     private var filterButton: HUDButton?
     private var floorStrip: HUDSegmentedControl?
     private var floorArea: HUDScrollArea?
+    /// The area strip on the left (Valley IV, Wuling): OEM's jump to an area.
+    private var areaStrip: HUDSegmentedControl?
+    private var areaScroll: HUDScrollArea?
+    /// The region's areas the strip lists, and the one last jumped to (it
+    /// stays marked until the region changes, OEM's way).
+    private var jumpAreas: [OEMSubregion] = []
+    private(set) var markedArea: String?
+    /// The area's full name beside the strip while the pointer is over its button.
+    private var areaChip: HUDChip?
     private var lowerControls: [HUDControl] = []
     private var panelControls: [HUDControl] = []
     private var cardControls: [HUDControl] = []
@@ -155,7 +165,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             disc.mask = discFade
             surface.layer.frame = disc.bounds
             disc.addSublayer(surface.layer)
-            for host in [floorHost, lowerHost, emptyHost, panelHost, cardHost] { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
+            for host in [floorHost, areaHost, lowerHost, emptyHost, panelHost, cardHost] { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
         }
         if progress.isLoaded { applyFilter() }
     }
@@ -170,6 +180,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     var regionTabsForTesting: HUDTabs? { regionTabs }
     var floorStripForTesting: HUDSegmentedControl? { floorStrip }
     var satelliteSwitchForTesting: HUDSegmentedControl? { satelliteSwitch }
+    var areaStripForTesting: HUDSegmentedControl? { areaStrip }
+    var areaChipForTesting: HUDChip? { areaChip }
 
     // MARK: HUDDiscMapContent
 
@@ -252,6 +264,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// flight lands, and no tile, paint or name work installs into the leaving page.
     override func suspendInput() {
         inputSuspended = true
+        hideAreaChip()
         let ended = [gesture.release(commit: false), surface.cancelDrag()]
         if ended.contains(true) { cameraUnsettled = true }
         if surface.isActive { surface.deactivate() }
@@ -396,6 +409,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         regionID = id
         closeCard()
         collectedCounts = [:]
+        markedArea = nil
         showRegionIfNeeded()
         buildRegionChrome()
         // The open panel lists the new region's cards from the top, the open cards kept.
@@ -426,7 +440,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         page.stagger(well)
         regionTabs = nil; filterButton = nil; isFilterPanelOpen = isFilterPanelOpen && phase == .ready
         guard phase == .ready, let manifest = release?.manifest else {
-            [floorHost, lowerHost, emptyHost, panelHost, cardHost].forEach { host in HUDMotion.perform { host.removeFromSuperlayer() } }
+            [floorHost, areaHost, lowerHost, emptyHost, panelHost, cardHost].forEach { host in HUDMotion.perform { host.removeFromSuperlayer() } }
             buildState(page)
             return
         }
@@ -461,13 +475,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         // Q19: OEM published data this build cannot read; the last release it reads stays, with a note.
         let notice = release?.updateNeeded == true ? makeUpdateNotice() : nil
         HUDMotion.perform {
-            [floorHost, lowerHost].forEach(page.layer.addSublayer)
+            [floorHost, areaHost, lowerHost].forEach(page.layer.addSublayer)
             page.layer.addSublayer(filter.layer)
             page.layer.addSublayer(credit.layer)
             notice.map { page.layer.addSublayer($0.layer) }
             [emptyHost, panelHost, cardHost].forEach(page.layer.addSublayer)
         }
-        [floorHost, filter.layer, lowerHost, credit.layer].forEach(page.stagger)
+        [floorHost, areaHost, filter.layer, lowerHost, credit.layer].forEach(page.stagger)
         notice.map { page.stagger($0.layer) }
         if let satelliteSwitch { page.add(satelliteSwitch.segments) }
         page.add(tabs.controls)
@@ -552,6 +566,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard phase == .ready else { return }
         let page = target ?? self.page
         buildFloorStrip()
+        buildAreaStrip()
         if target == nil {
             // The header's switch follows the region (its text is unchanged).
             let next = makeSatelliteSwitch()
@@ -592,6 +607,89 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if strip.segments.indices.contains(strip.selectedIndex) { area.reveal(strip.segments[strip.selectedIndex].layer.frame) }
         env.applyScale(to: area.layer)
         floorStrip = strip; floorArea = area
+    }
+
+    /// The area strip on the left, the floor strip's mirror: OEM's short
+    /// names (VoiceOver reads the full ones); it scrolls past `floorRows`
+    /// (Wuling's 12). Regions with one area have none (OEM's rule). Hidden
+    /// while the filter panel covers it.
+    private func buildAreaStrip() {
+        hideAreaChip()
+        HUDMotion.perform { areaHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
+        areaStrip = nil; areaScroll = nil; jumpAreas = []
+        guard let region, let manifest = release?.manifest else { return }
+        let areas = region.jumpAreas
+        guard !areas.isEmpty else { return }
+        let locale = manifest.locale(for: OEMLocale.requested()), frame = OEMRules.Layout.areaStrip
+        let shorts = areas.map { $0.shortLabel(locale: locale) }
+        let strip = HUDSegmentedControl(id: "oem.area", label: L10n.text("Areas", "区域"), options: shorts,
+                                        labels: zip(areas, shorts).map { $0.name(locale: locale) ?? $1 },
+                                        selectedIndex: areas.firstIndex { $0.id == markedArea } ?? -1, width: frame.width,
+                                        staysOnDark: true, vertical: true, env: env)
+        strip.onChange = { [weak self] index in self?.jump(to: index) }
+        strip.onReselect = { [weak self] index in self?.jump(to: index) }
+        let height = min(frame.height, strip.layer.bounds.height)
+        let area = HUDScrollArea(frame: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: height))
+        HUDMotion.perform {
+            strip.layer.frame.origin = .zero
+            area.content.addSublayer(strip.layer)
+            areaHost.addSublayer(area.layer)
+            areaHost.isHidden = isFilterPanelOpen
+        }
+        area.setContentHeight(strip.layer.bounds.height)
+        if strip.segments.indices.contains(strip.selectedIndex) { area.reveal(strip.segments[strip.selectedIndex].layer.frame) }
+        env.applyScale(to: area.layer)
+        areaStrip = strip; areaScroll = area; jumpAreas = areas
+    }
+
+    /// The area strip shows (the region has areas and the panel is closed).
+    private var showsAreaStrip: Bool { areaScroll != nil && !isFilterPanelOpen }
+
+    /// Jumps to an area like OEM's website: the card and the ring close,
+    /// Follow turns off, the map glides to the area at OEM's zoom and its
+    /// outline flashes; the area stays marked until the region changes.
+    /// Floor and satellite stay as they are.
+    private func jump(to index: Int) {
+        guard !isTransitioning, !inputSuspended, phase == .ready, let region, jumpAreas.indices.contains(index),
+              let centre = region.centre(of: jumpAreas[index]) else { return }
+        let area = jumpAreas[index]
+        closeCard()
+        surface.closeSpread()
+        gesture.release(commit: false)
+        manualMove()
+        surface.setCamera(OEMCamera(center: centre, zoom: OEMRules.Subarea.zoom), animated: true)
+        let rings = surface.content?.outlines[area.id] ?? region.planeBounds(of: area).map { rect in
+            [[CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]]
+        } ?? []
+        surface.flashOutline(rings)
+        markedArea = area.id
+        if let areaStrip {
+            areaStrip.select(index, notify: false)
+            areaScroll?.reveal(areaStrip.segments[index].layer.frame)
+        }
+    }
+
+    /// The area under the pointer on the strip: its full name in a dark chip beside it.
+    private func updateAreaChip(at point: CGPoint?) {
+        guard let point, showsAreaStrip, let areaStrip, let areaScroll, areaScroll.layer.frame.contains(point) else { hideAreaChip(); return }
+        let local = CGPoint(x: point.x - areaScroll.layer.frame.minX, y: point.y - areaScroll.layer.frame.minY + areaScroll.offset)
+        guard let index = areaStrip.segments.firstIndex(where: { $0.layer.frame.contains(local) }) else { hideAreaChip(); return }
+        let chip = areaChip ?? HUDChip("", variant: .dark, env: env)
+        chip.setTitle(areaStrip.segments[index].label)
+        let segment = areaStrip.segments[index].layer.frame
+        let size = chip.layer.bounds.size
+        HUDMotion.perform {
+            chip.layer.frame.origin = CGPoint(x: areaScroll.layer.frame.maxX + HUDMetric.rowGap,
+                                              y: areaScroll.layer.frame.minY + segment.midY - areaScroll.offset - size.height / 2)
+            chip.layer.isHidden = false
+            if chip.layer.superlayer !== areaHost { areaHost.addSublayer(chip.layer) }
+        }
+        if areaChip == nil { env.applyScale(to: chip.layer); areaChip = chip }
+    }
+
+    private func hideAreaChip() {
+        guard let areaChip, !areaChip.layer.isHidden else { return }
+        HUDMotion.perform { areaChip.layer.isHidden = true }
     }
 
     /// The lower-right column: the region progress chips, and Follow (or the
@@ -690,6 +788,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func syncControls(_ page: HUDDesignPage) {
         var mapControls: [HUDControl] = []
         if let floorStrip { mapControls += floorStrip.segments }
+        if let areaStrip, showsAreaStrip { mapControls += areaStrip.segments }
         if let filterButton { mapControls.append(filterButton) }
         mapControls += lowerControls + panelControls + cardControls
         for control in page.controls where control.id.hasPrefix("oem.") && !(regionTabs?.controls.contains { $0 === control } ?? false)
@@ -706,6 +805,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func syncChromeRects() {
         var rects = [CGRect(x: 0, y: 0, width: HUDMetric.box.width, height: HUDMetric.headerHeight + (regionTabs?.layer.bounds.height ?? 0))]
         if let floorArea { rects.append(floorArea.layer.frame) }
+        if let areaScroll, showsAreaStrip { rects.append(areaScroll.layer.frame) }
         if let filterButton { rects.append(filterButton.layer.frame) }
         rects += lowerControls.map(\.layer.frame) + progressChips.filter { !$0.layer.isHidden }.map(\.layer.frame)
         if isFilterPanelOpen { rects.append(OEMRules.Panel.frame) }
@@ -771,7 +871,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The panel opened or closed: the progress chips under it hide, the
     /// filters' line goes, and the controls follow.
     private func panelChanged() {
-        HUDMotion.perform { progressChips.forEach { $0.layer.isHidden = isFilterPanelOpen } }
+        HUDMotion.perform {
+            progressChips.forEach { $0.layer.isHidden = isFilterPanelOpen }
+            // The panel covers the area strip: it hides while the panel is open.
+            areaHost.isHidden = isFilterPanelOpen
+        }
+        hideAreaChip()
         refreshEmptyLine()
         syncControls(page)
     }
@@ -1265,6 +1370,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     override func handlePointerMoved(at point: CGPoint?) {
         guard phase == .ready, !isTransitioning, !gesture.isHeld else { return }
         surface.hover(at: point.flatMap { onMap($0) ? local($0) : nil })
+        updateAreaChip(at: point)
     }
 
     /// The wheel zooms at the pointer; over the floor strip or the open panel it scrolls them.
@@ -1272,6 +1378,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if isFilterPanelOpen, let panel, panel.frame.contains(point), !gesture.isHeld {
             guard !isTransitioning else { return true }
             panel.scroll(by: delta.y)
+            return true
+        }
+        if showsAreaStrip, let areaScroll, areaScroll.layer.frame.contains(point), !gesture.isHeld {
+            guard !isTransitioning else { return true }
+            areaScroll.scroll(by: delta.y)
+            hideAreaChip()
             return true
         }
         if let floorArea, floorArea.layer.frame.contains(point), !gesture.isHeld {
@@ -1302,7 +1414,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// Esc closes the card, then the ring, then the panel, then (unhandled)
     /// the HUD. Arrows pan and + / − zoom (`HUDMapGestures.keyStep`); Q / E
-    /// reach the region tabs.
+    /// reach the region tabs; the two keys right of P (`[` / `]` on US)
+    /// jump to the previous or next area, wrapping, where the region has areas.
     override func handleKey(_ event: NSEvent) -> Bool {
         guard phase == .ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         if event.keyCode == 53 {
@@ -1310,6 +1423,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             if surface.closeSpread() { return true }
             if isFilterPanelOpen { closePanel(); return true }
             return false
+        }
+        let keys = OEMRules.Subarea.self
+        if event.keyCode == keys.previousKeyCode || event.keyCode == keys.nextKeyCode {
+            guard !jumpAreas.isEmpty, !isTransitioning, !inputSuspended else { return false }
+            let count = jumpAreas.count, current = jumpAreas.firstIndex { $0.id == markedArea }
+            jump(to: event.keyCode == keys.nextKeyCode ? ((current ?? -1) + 1) % count : ((current ?? count) - 1 + count) % count)
+            return true
         }
         switch HUDMapGestures.keyStep(event.keyCode) {
         case .pan(let pan)?:
