@@ -525,7 +525,7 @@ enum OEMRules {
         static let shadowAlpha: CGFloat = 0.9
         static let shadowOffset: CGFloat = 1
         static let shadowRadius: CGFloat = 1.5
-        static let casingAlpha: CGFloat = 0.45
+        static let casingAlpha = shadowAlpha / 2
 
         /// A line draws in from its start over min(`maximum`, `minimum` + `k`
         /// × √length in map units) seconds (OEM's `AK`), one after another in
@@ -550,14 +550,16 @@ enum OEMRules {
 
         /// The red band along an Aurylene trail (OEM's `qd` and `RK`): it runs
         /// from the trail's start to its end once every `cycle` and wraps; full
-        /// red within ±`core` of the band's length around its middle, the flow
-        /// colour at `shoulderAlpha` to ±`shoulder`. Its length is `share` of
-        /// the trail's on-screen length, kept within `minimum` and `maximum` (pt).
+        /// red within ±`core` of the band's length around its middle, fading
+        /// back to the trail's colour with a smoothstep over the next
+        /// `shoulder`, drawn as `steps` even steps of mixed colour (OEM fills
+        /// each short piece with a gradient). Its length is `share` of the
+        /// trail's on-screen length, kept within `minimum` and `maximum` (pt).
         enum Band {
             static let cycle: TimeInterval = 1.55
             static let core: CGFloat = 0.15
             static let shoulder: CGFloat = 0.35
-            static let shoulderAlpha: CGFloat = 0.5
+            static let steps = 5
             static let share: CGFloat = 0.15
             static let minimum: CGFloat = 16
             static let maximum: CGFloat = 40

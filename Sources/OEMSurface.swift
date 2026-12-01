@@ -2643,8 +2643,9 @@ final class OEMRouteDrawing {
     let group = HUDLayer.plain("oem.route")
     /// Each line of `layout.lines` with its casing.
     private var lines: [(line: CAShapeLayer, casing: CAShapeLayer)] = []
-    /// Each trail's band (the shoulder under the core) over a doubled copy of its curve.
-    private var bands: [(core: CAShapeLayer, shoulder: CAShapeLayer, line: Int)] = []
+    /// Each trail's band over a doubled copy of its curve: its steps
+    /// (`bandSteps`), outermost first, each over the one before, the core last.
+    private var bands: [(steps: [CAShapeLayer], line: Int)] = []
     private var dots: [(layer: CAShapeLayer, style: OEMRules.Behavior.Dot, role: OEMRouteLayout.Role, points: [CGPoint])] = []
     /// The dots standing in for the bubbles while their picture is not in memory.
     private let standIns = HUDLayer.shape("oem.route.standin")
@@ -2677,12 +2678,14 @@ final class OEMRouteDrawing {
             for (index, line) in layout.lines.enumerated() where line.trailLength != nil {
                 let doubled = CGMutablePath()
                 doubled.addPath(line.path); doubled.addPath(line.path)
-                let core = stroke("oem.route.band", doubled, cap: .butt), shoulder = stroke("oem.route.band", doubled, cap: .butt)
-                core.strokeColor = HUDColor.rgb(rules.flow)
-                shoulder.strokeColor = HUDColor.rgb(rules.flow, rules.Band.shoulderAlpha)
-                // Empty until a band runs: the trail shows plain.
-                for layer in [core, shoulder] { layer.strokeStart = 0; layer.strokeEnd = 0 }
-                bands.append((core, shoulder, index))
+                let steps = Self.bandSteps.map { step -> CAShapeLayer in
+                    let layer = stroke("oem.route.band", doubled, cap: .butt)
+                    layer.strokeColor = HUDTheme.mixed(HUDColor.rgb(rules.aurylene), HUDColor.rgb(rules.flow), step.flow)
+                    // Empty until a band runs: the trail shows plain.
+                    layer.strokeStart = 0; layer.strokeEnd = 0
+                    return layer
+                }
+                bands.append((steps, index))
             }
             var order: [(OEMRules.Behavior.Dot, OEMRouteLayout.Role)] = [], points: [Int: [CGPoint]] = [:]
             for dot in layout.dots {
@@ -2700,7 +2703,7 @@ final class OEMRouteDrawing {
             }
             lines.forEach { group.addSublayer($0.casing) }
             lines.forEach { group.addSublayer($0.line) }
-            bands.forEach { group.addSublayer($0.shoulder); group.addSublayer($0.core) }
+            bands.forEach { $0.steps.forEach(group.addSublayer) }
             dots.forEach { group.addSublayer($0.layer) }
             group.addSublayer(standIns)
             bubbles.forEach(group.addSublayer)
@@ -2742,7 +2745,7 @@ final class OEMRouteDrawing {
             }
             for band in bands {
                 let width = layout.lines[band.line].style.width / k
-                band.core.lineWidth = width; band.shoulder.lineWidth = width
+                band.steps.forEach { $0.lineWidth = width }
             }
             for dot in dots { dot.layer.path = Self.circles(dot.points, radius: dot.style.radius / k); dot.layer.lineWidth = dot.style.stroke / k }
             standIns.path = hasBubble ? nil : Self.circles(layout.bubbles, radius: rules.standInDot.radius / k)
@@ -2790,13 +2793,24 @@ final class OEMRouteDrawing {
         bandScale = nil
     }
 
+    /// The band's steps, outermost first: each one's reach from the band's
+    /// middle (a share of the band's length) and its share of the flow colour
+    /// (the rest the trail's), from OEM's smoothstep at the step's middle; the core last, all flow.
+    static let bandSteps: [(reach: CGFloat, flow: CGFloat)] = {
+        let band = OEMRules.Behavior.Band.self, count = CGFloat(band.steps)
+        return (0..<band.steps).map { step -> (reach: CGFloat, flow: CGFloat) in
+            let outer = count - CGFloat(step), t = (outer - 0.5) / count
+            return (band.core + band.shoulder * outer / count, 1 - t * t * (3 - 2 * t))
+        } + [(band.core, 1)]
+    }()
+
     /// The bands run (each `Band.share` of its trail's length on screen at
     /// the scale `k`, within `Band.minimum` and `Band.maximum`), keeping their
     /// phase, or stop and leave the trail plain.
     func setBands(running: Bool, scale k: CGFloat) {
         guard !bands.isEmpty else { return }
         guard running, k > 0 else {
-            bands.forEach { band in [band.core, band.shoulder].forEach { $0.removeAnimation(forKey: Self.bandKey) } }
+            bands.forEach { band in band.steps.forEach { $0.removeAnimation(forKey: Self.bandKey) } }
             bandScale = nil
             return
         }
@@ -2808,7 +2822,8 @@ final class OEMRouteDrawing {
             let screen = length * k
             // The band's share of the trail; its middle runs from the start to the end once a cycle and wraps.
             let share = min(1, max(rules.minimum, min(rules.maximum, rules.share * screen)) / screen)
-            for (layer, half) in [(band.shoulder, (rules.core + rules.shoulder) * share), (band.core, rules.core * share)] {
+            for (layer, step) in zip(band.steps, Self.bandSteps) {
+                let half = step.reach * share
                 // On the doubled curve the middle runs from 1/4 to 3/4 (the first copy's middle to the
                 // second's), so the band never leaves it; the phase starts at the trail's start.
                 func move(_ keyPath: String, _ offset: CGFloat) -> CABasicAnimation {
@@ -2829,7 +2844,7 @@ final class OEMRouteDrawing {
     }
 
     /// Bands running (one per trail).
-    var runningBands: Int { bands.filter { $0.core.animation(forKey: Self.bandKey) != nil }.count }
+    var runningBands: Int { bands.filter { $0.steps.last?.animation(forKey: Self.bandKey) != nil }.count }
 
     /// Draw-in animations running (tests).
     var drawingInCount: Int { lines.filter { $0.line.animation(forKey: Self.drawInKey) != nil }.count }
