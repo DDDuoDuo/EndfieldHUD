@@ -10,12 +10,14 @@ enum OEMLoadError: Error, Equatable {
     case unavailable
     /// A file failed its size or SHA-256 check, or could not be read.
     case invalidData
-    /// The address is not on OEM's data host over HTTPS; it is never requested.
+    /// The address is not on OEM's allow-list (`OEMTransport.isAllowed`); it is never requested.
     case refused
     case http(Int)
     case tooLarge
     case redirect
     case transport
+    /// The Mac has no connection (the 3D Map words this one apart).
+    case offline
     case cancelled
 }
 

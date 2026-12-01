@@ -691,13 +691,38 @@ final class OEMLoader {
     }
 }
 
-/// The one long-lived download session: OEM's data host over HTTPS only, no
-/// redirects, cookies, credentials or URL cache, a byte cap per file, the
-/// User-Agent "EndfieldHUD/<version>". Thread-safe; completions run on its
-/// delegate queue.
+/// A long-lived download session: OEM's addresses over HTTPS only
+/// (`isAllowed`), no redirects, cookies, credentials or URL cache, a byte cap
+/// per file, the User-Agent "EndfieldHUD/<version>". Thread-safe; completions
+/// and observers run on its delegate queue.
 final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    enum Kind { case json, image }
-    struct Response { let data: Data; let notModified: Bool; let etag: String? }
+    /// What a file is: it sets the Accept header and the content types accepted.
+    enum Kind {
+        case json, image
+        /// A 3D Map mesh (`application/octet-stream`).
+        case binary
+        /// OEM's home page and its main script, read as text for the 3D
+        /// Map's folder discovery only (`OEMLayerDiscovery`), never run.
+        case page, script
+    }
+    /// A file's last validators: a conditional read sends them, and a 304 keeps what is held.
+    struct Validators: Codable, Equatable {
+        var etag: String?
+        var lastModified: String?
+    }
+    struct Response {
+        let data: Data
+        let notModified: Bool
+        let etag: String?
+        var lastModified: String? = nil
+        var validators: Validators { Validators(etag: etag, lastModified: lastModified) }
+    }
+    /// One download's hooks, on the delegate queue: the server's answer
+    /// before its body (its status, `Retry-After` and length), then the bytes received so far.
+    struct Observer {
+        var answer: ((HTTPURLResponse) -> Void)?
+        var received: ((Int) -> Void)?
+    }
     typealias Completion = (Result<Response, OEMLoadError>) -> Void
 
     /// Cancels its download.
@@ -708,16 +733,17 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     }
 
     private final class Job {
-        let cap: Int, kind: Kind, conditional: Bool
-        var buffer = Data(), etag: String?, notModified = false
+        let cap: Int, kind: Kind, conditional: Bool, observer: Observer?
+        var buffer = Data(), etag: String?, lastModified: String?, notModified = false
         var completion: Completion?
-        init(cap: Int, kind: Kind, conditional: Bool, completion: @escaping Completion) {
-            self.cap = cap; self.kind = kind; self.conditional = conditional; self.completion = completion
+        init(cap: Int, kind: Kind, conditional: Bool, observer: Observer?, completion: @escaping Completion) {
+            self.cap = cap; self.kind = kind; self.conditional = conditional; self.observer = observer; self.completion = completion
         }
     }
 
     private let configuration: () -> URLSessionConfiguration
     private let userAgent: String
+    private let resourceTimeout: TimeInterval
     private let lock = NSLock()
     private var session: URLSession?
     /// The loader's generation the session serves; `invalidate` raises it.
@@ -730,38 +756,86 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         return queue
     }()
 
-    init(configuration: @escaping () -> URLSessionConfiguration, userAgent: String) {
-        self.configuration = configuration; self.userAgent = userAgent
+    /// `resourceTimeout` bounds a whole download (the 3D Map's files are larger than the 2D map's).
+    init(configuration: @escaping () -> URLSessionConfiguration, userAgent: String, resourceTimeout: TimeInterval = OEMRules.Network.timeout) {
+        self.configuration = configuration; self.userAgent = userAgent; self.resourceTimeout = resourceTimeout
     }
 
-    /// HTTPS on OEM's data host, no user, password or other port.
+    /// HTTPS, no user, password or other port, and one of OEM's addresses:
+    /// any path on the data host; on the 3D Map's host the layer folder
+    /// (`OEMRules.Layer.base`) and the main scripts (`scriptPrefix`, one
+    /// ".js" name); OEM's home page ("/" only). Off the data host, no query,
+    /// fragment or ".." segment.
     static func isAllowed(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.lowercased() == OEMRules.Channel.host
-            && url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+              let host = url.host?.lowercased() else { return false }
+        if host == OEMRules.Channel.host { return true }
+        let path = url.path
+        guard url.query == nil, url.fragment == nil, !path.contains("\\"),
+              !path.split(separator: "/", omittingEmptySubsequences: false).contains("..") else { return false }
+        switch host {
+        case OEMRules.Layer.host:
+            let layer = OEMRules.Layer.base.path + "/", script = OEMRules.Layer.scriptPrefix
+            if path.hasPrefix(layer) { return path.count > layer.count }
+            return path.hasPrefix(script) && path.hasSuffix(".js") && path.count > script.count + 3
+                && !path.dropFirst(script.count).contains("/")
+        case OEMRules.Layer.siteHost: return path == "/"
+        default: return false
+        }
     }
 
     /// Starts one GET, or completes at once with `refused` for any other
     /// address, and with `cancelled` for work of a `generation` before the
     /// last `invalidate` (the HUD closed after it was queued: no new session
-    /// opens for it). `etag` asks the server to answer 304 when it still matches.
+    /// opens for it). `etag` and `lastModified` ask the server to answer 304
+    /// when they still match.
     @discardableResult
-    func fetch(_ url: URL, cap: Int, kind: Kind, etag: String? = nil, generation: Int, completion: @escaping Completion) -> Ticket? {
+    func fetch(_ url: URL, cap: Int, kind: Kind, etag: String? = nil, lastModified: String? = nil, generation: Int,
+               observer: Observer? = nil, completion: @escaping Completion) -> Ticket? {
         guard Self.isAllowed(url), cap > 0 else { completion(.failure(.refused)); return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
-        request.setValue(kind == .json ? "application/json" : "image/webp,image/*", forHTTPHeaderField: "Accept")
+        request.setValue(Self.accept(kind), forHTTPHeaderField: "Accept")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        if let lastModified { request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since") }
         lock.lock()
         guard generation == self.generation else { lock.unlock(); completion(.failure(.cancelled)); return nil }
         let session = self.session ?? makeSession()
         self.session = session
         let task = session.dataTask(with: request)
-        jobs[ObjectIdentifier(task)] = Job(cap: cap, kind: kind, conditional: etag != nil, completion: completion)
+        jobs[ObjectIdentifier(task)] = Job(cap: cap, kind: kind, conditional: etag != nil || lastModified != nil, observer: observer,
+                                           completion: completion)
         lock.unlock()
         task.resume()
         return Ticket(task)
+    }
+
+    private static func accept(_ kind: Kind) -> String {
+        switch kind {
+        case .json: return "application/json"
+        case .image: return "image/webp,image/*"
+        case .binary: return "application/octet-stream"
+        case .page: return "text/html"
+        case .script: return "application/javascript, text/javascript"
+        }
+    }
+
+    /// The content types each kind accepts (none, as some hosts send, for JSON, images and binaries).
+    static func accepts(_ mime: String, for kind: Kind) -> Bool {
+        switch kind {
+        case .json: return mime.isEmpty || mime.contains("json") || mime == "text/plain" || mime == "application/octet-stream"
+        case .image: return mime.isEmpty || mime.hasPrefix("image/") || mime == "application/octet-stream"
+        case .binary: return mime.isEmpty || mime == "application/octet-stream"
+        case .page: return mime == "text/html"
+        case .script: return mime == "application/javascript" || mime == "text/javascript"
+        }
+    }
+
+    /// The connection is down (the Mac is offline), as opposed to OEM's server failing.
+    static func isOffline(_ error: URLError) -> Bool {
+        [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff].contains(error.code)
     }
 
     /// Cancels every download and closes the session; the next fetch of
@@ -786,7 +860,7 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         configuration.httpAdditionalHeaders = [:]
         configuration.httpMaximumConnectionsPerHost = OEMRules.Network.concurrency
         configuration.timeoutIntervalForRequest = OEMRules.Network.timeout
-        configuration.timeoutIntervalForResource = OEMRules.Network.timeout
+        configuration.timeoutIntervalForResource = resourceTimeout
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
     }
@@ -813,8 +887,11 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         guard let http = response as? HTTPURLResponse else {
             completionHandler(.cancel); finish(dataTask, .failure(.transport)); return
         }
+        job.observer?.answer?(http)
         if http.statusCode == 304, job.conditional {
-            lock.lock(); job.notModified = true; job.etag = http.value(forHTTPHeaderField: "ETag"); lock.unlock()
+            lock.lock()
+            job.notModified = true; job.etag = http.value(forHTTPHeaderField: "ETag"); job.lastModified = http.value(forHTTPHeaderField: "Last-Modified")
+            lock.unlock()
             completionHandler(.allow); return
         }
         guard (200...299).contains(http.statusCode) else {
@@ -823,12 +900,10 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         guard http.expectedContentLength <= Int64(job.cap) else {
             completionHandler(.cancel); finish(dataTask, .failure(.tooLarge)); return
         }
-        let mime = http.mimeType?.lowercased() ?? ""
-        let accepted = job.kind == .json
-            ? mime.isEmpty || mime.contains("json") || mime == "text/plain" || mime == "application/octet-stream"
-            : mime.isEmpty || mime.hasPrefix("image/") || mime == "application/octet-stream"
-        guard accepted else { completionHandler(.cancel); finish(dataTask, .failure(.invalidData)); return }
-        lock.lock(); job.etag = http.value(forHTTPHeaderField: "ETag"); lock.unlock()
+        guard Self.accepts(http.mimeType?.lowercased() ?? "", for: job.kind) else {
+            completionHandler(.cancel); finish(dataTask, .failure(.invalidData)); return
+        }
+        lock.lock(); job.etag = http.value(forHTTPHeaderField: "ETag"); job.lastModified = http.value(forHTTPHeaderField: "Last-Modified"); lock.unlock()
         completionHandler(.allow)
     }
 
@@ -840,17 +915,20 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
             lock.unlock(); finish(dataTask, .failure(.tooLarge), cancelTask: true); return
         }
         job.buffer.append(data)
+        let received = job.buffer.count, observer = job.observer
         lock.unlock()
+        observer?.received?(received)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
         let job = jobs[ObjectIdentifier(task)]
-        let response = job.map { Response(data: $0.buffer, notModified: $0.notModified, etag: $0.etag) }
+        let response = job.map { Response(data: $0.buffer, notModified: $0.notModified, etag: $0.etag, lastModified: $0.lastModified) }
         lock.unlock()
         guard let response else { return }
         if let error {
-            finish(task, .failure((error as? URLError)?.code == .cancelled ? .cancelled : .transport))
+            let failure: OEMLoadError = (error as? URLError).map { $0.code == .cancelled ? .cancelled : Self.isOffline($0) ? .offline : .transport } ?? .transport
+            finish(task, .failure(failure))
         } else {
             finish(task, .success(response))
         }
