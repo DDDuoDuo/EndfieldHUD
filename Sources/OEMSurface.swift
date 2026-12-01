@@ -117,13 +117,15 @@ final class OEMSurface {
     static let paintQueue = DispatchQueue(label: "EndfieldHUD.OEM-paint", qos: .userInitiated)
 
     /// What the filter panel and the progress ask the map to show: the types
-    /// drawn, the Collected ticks and next goals.
+    /// drawn, the Collected ticks and next goals, and stacking.
     struct Filter: Equatable {
         var types: Set<String> = []
         var collected: Set<String> = []
         var hidesCollected = false
         /// OEM's next goals (point IDs): each stands on its own, in the goal look (X4).
         var goals: Set<String> = []
+        /// Stacking (OEM's 点位聚合): off draws every point on its own.
+        var stacks = OEMRules.Display.stacks
 
         /// Whether the filters draw the point at `index`.
         func shows(_ point: OEMPoint, index: Int) -> Bool {
@@ -402,8 +404,10 @@ final class OEMSurface {
         scheduleLabels()
     }
 
-    /// New filters, ticks or goals. Goals change only the looks and the
-    /// markers (no regroup). The card's point shows its new state at once.
+    /// New filters, ticks, goals or stacking. Goals and stacking change only
+    /// the looks and the markers (no regroup; the groups of each level are
+    /// kept for when stacking comes back). The card's point shows its new
+    /// state at once.
     func setFilter(_ next: Filter) {
         guard next != filter else { return }
         let refilters = next.types != filter.types || next.hidesCollected != filter.hidesCollected
@@ -1576,14 +1580,14 @@ struct OEMPointsPicture {
 }
 
 /// Paints the points picture on the OEM map's paint queue: the filters, one
-/// marker per type per spot (`OEMGrouping`, cached per level and type), the
-/// markers in view in OEM's look (`OEMRules.Marker`, the theme's yellow for
-/// collected, goal and count accents, D6), floor and count badges, and a
-/// spread ring. Markers come from cached pictures per type and look;
-/// collected points draw beneath, groups over the rest, the points standing
-/// on their own (next goals) over the groups, a ring over everything. The
-/// open card's point is left to its mark (`OEMSurface.select`), so it is
-/// drawn once.
+/// marker per type per spot (`OEMGrouping`, cached per level and type; with
+/// stacking off, one per point, `spots`), the markers in view in OEM's look
+/// (`OEMRules.Marker`, the theme's yellow for collected, goal and count
+/// accents, D6), floor and count badges, and a spread ring. Markers come
+/// from cached pictures per type and look; collected points draw beneath,
+/// groups over the rest, the points standing on their own (next goals) over
+/// the groups, a ring over everything. The open card's point is left to its
+/// mark (`OEMSurface.select`), so it is drawn once.
 enum OEMPointsPainter {
     struct Request {
         let revision: Int
@@ -1627,11 +1631,12 @@ enum OEMPointsPainter {
     }
 
     /// Worker-confined caches: the filtered points by type, the groups per
-    /// level and type (a filter change regroups only the types whose points
-    /// it changed: a type shown or hidden, or a type's collected points
-    /// hidden), and the marker and badge pictures for the current accent,
-    /// at each scale they were drawn at (a gesture's lower scale and the
-    /// settled one keep theirs, so neither is drawn again on every gesture).
+    /// level and type and, with stacking off, per type (a filter change
+    /// regroups only the types whose points it changed: a type shown or
+    /// hidden, or a type's collected points hidden), and the marker and badge
+    /// pictures for the current accent, at each scale they were drawn at (a
+    /// gesture's lower scale and the settled one keep theirs, so neither is
+    /// drawn again on every gesture).
     final class Cache {
         fileprivate var dataRevision = -1, filterRevision = -1
         fileprivate var filtered: [Int] = []
@@ -1639,6 +1644,7 @@ enum OEMPointsPainter {
         fileprivate var byType: [String: [Int]] = [:]
         fileprivate var typeOrder: [String] = []
         fileprivate var groups: [Int: [String: [OEMCluster]]] = [:]
+        fileprivate var spots: [String: [OEMCluster]] = [:]
         fileprivate struct SpriteKey: Hashable { let type: String; let look: Look; let icon: Bool; let subIcon: Bool; let pixels: CGFloat }
         fileprivate struct BadgeKey: Hashable { let key: String; let pixels: CGFloat }
         fileprivate var sprites: [SpriteKey: TerraMarkPicture] = [:]
@@ -1648,7 +1654,7 @@ enum OEMPointsPainter {
         /// Drops everything on `queue` (the page let go of its images).
         func release(on queue: DispatchQueue) {
             queue.async { [self] in
-                dataRevision = -1; filterRevision = -1; filtered = []; byType = [:]; typeOrder = []; groups = [:]
+                dataRevision = -1; filterRevision = -1; filtered = []; byType = [:]; typeOrder = []; groups = [:]; spots = [:]
                 sprites = [:]; badges = [:]; accent = nil
             }
         }
@@ -1685,12 +1691,28 @@ enum OEMPointsPainter {
         return cluster ? (m.clusterHoverRingRadius, m.clusterHoverRingAlpha) : (m.hoverRingRadius, m.hoverRingAlpha)
     }
 
+    /// Stacking off: every point its own marker, except points of one type
+    /// on exactly one spot, which stay one group with a count so the ring can
+    /// still reach each (OEM leaves them overlapped, only the top one clickable).
+    static func spots(_ indices: [Int], of points: [OEMPoint]) -> [OEMCluster] {
+        struct Spot: Hashable { let x: UInt64, z: UInt64 }
+        var order: [Spot] = [], members: [Spot: [Int]] = [:]
+        for index in indices {
+            let spot = Spot(x: points[index].x.bitPattern, z: points[index].z.bitPattern)
+            if members[spot] == nil { order.append(spot) }
+            members[spot, default: []].append(index)
+        }
+        return order.compactMap { spot in
+            members[spot].map { OEMCluster(type: points[$0[0]].type, position: points[$0[0]].position, members: $0) }
+        }
+    }
+
     static func paint(_ r: Request, cache: Cache, isCancelled: () -> Bool) -> OEMPointsPicture? {
         if cache.accent != r.accent {
             cache.sprites = [:]; cache.badges = [:]; cache.accent = r.accent
         }
         if cache.dataRevision != r.dataRevision {
-            cache.byType = [:]; cache.typeOrder = []; cache.groups = [:]
+            cache.byType = [:]; cache.typeOrder = []; cache.groups = [:]; cache.spots = [:]
             cache.dataRevision = r.dataRevision; cache.filterRevision = -1
         }
         if cache.filterRevision != r.filterRevision {
@@ -1706,19 +1728,33 @@ enum OEMPointsPainter {
             }
             // Only the types whose points changed are grouped again.
             let changed = Set(byType.keys).union(cache.byType.keys).filter { byType[$0] != cache.byType[$0] }
-            if !changed.isEmpty { for level in Array(cache.groups.keys) { changed.forEach { cache.groups[level]?[$0] = nil } } }
+            if !changed.isEmpty {
+                for level in Array(cache.groups.keys) { changed.forEach { cache.groups[level]?[$0] = nil } }
+                changed.forEach { cache.spots[$0] = nil }
+            }
             cache.byType = byType; cache.typeOrder = order
             cache.filterRevision = r.filterRevision
         }
         guard !isCancelled() else { return nil }
-        let level = OEMGrouping.level(zoom: r.zoom), scale = OEMGrouping.scale(level: level, minimumZoom: r.minimumZoom)
-        var byLevel = cache.groups[level] ?? [:], groups: [OEMCluster] = []
-        for type in cache.typeOrder {
-            let typeGroups = byLevel[type] ?? OEMGrouping.groups(cache.byType[type] ?? [], of: r.points, width: { OEMGrouping.width(r.types[$0]) }, scale: scale)
-            byLevel[type] = typeGroups
-            groups += typeGroups
+        let level = OEMGrouping.level(zoom: r.zoom)
+        var groups: [OEMCluster] = []
+        if r.filter.stacks {
+            let scale = OEMGrouping.scale(level: level, minimumZoom: r.minimumZoom)
+            var byLevel = cache.groups[level] ?? [:]
+            for type in cache.typeOrder {
+                let typeGroups = byLevel[type] ?? OEMGrouping.groups(cache.byType[type] ?? [], of: r.points, width: { OEMGrouping.width(r.types[$0]) },
+                                                                     scale: scale)
+                byLevel[type] = typeGroups
+                groups += typeGroups
+            }
+            cache.groups[level] = byLevel
+        } else {
+            for type in cache.typeOrder {
+                let typeSpots = cache.spots[type] ?? spots(cache.byType[type] ?? [], of: r.points)
+                cache.spots[type] = typeSpots
+                groups += typeSpots
+            }
         }
-        cache.groups[level] = byLevel
         guard !isCancelled() else { return nil }
         // The markers in view, in OEM's order: collected beneath, the rest,
         // groups, the points standing on their own (next goals, X4, and the
