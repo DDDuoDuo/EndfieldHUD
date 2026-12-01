@@ -20,11 +20,32 @@ struct OEMAgreedRole: Codable, Hashable {
     var isValid: Bool { [region, roleID, serverID].allSatisfy(OEMProgressState.isValidTag) }
 }
 
-/// What OEM keeps between launches: the user's Collected ticks, the filter
-/// panel, and live-location consent. Position is never part of it.
+/// A point's state, changed by a click on its map icon as on OEM's site:
+/// not collected, then next goal, then collected, then not collected again.
+enum OEMPointState: Equatable {
+    case notCollected, goal, collected
+}
+
+/// The map switches (OEM's 点位聚合, 地区边界显示 and 地区名称显示).
+struct OEMDisplay: Equatable {
+    /// One marker per type per spot with a count; off, every point is drawn on its own.
+    var stacks = OEMRules.Display.stacks
+    /// Every area of the shown region outlined.
+    var showsBorders = OEMRules.Display.showsBorders
+    /// Area and place names on the map.
+    var showsNames = OEMRules.Display.showsNames
+}
+
+/// What OEM keeps between launches: the points' states, the filter panel,
+/// the map switches and live-location consent. Position is never part of it.
 struct OEMProgressState: Equatable, Codable {
     /// Collected point IDs.
     var collected: Set<String> = []
+    /// Next goals (OEM's `selectedPoints`): never collected as well, and never
+    /// counted as collected.
+    var goals: Set<String> = []
+    /// The map switches.
+    var display = OEMDisplay()
     /// The hidden types' keys (D8): every other type shows, so a first open
     /// shows every type, and a type a later release adds shows until it is
     /// hidden. Keys the shown release does not know are kept (a type that
@@ -63,7 +84,25 @@ struct OEMProgressState: Equatable, Codable {
         openSections = sections
     }
 
+    func state(of id: String) -> OEMPointState {
+        collected.contains(id) ? .collected : goals.contains(id) ? .goal : .notCollected
+    }
+
+    /// The map icon's click (OEM's `TB`): not collected → next goal →
+    /// collected → not collected.
+    mutating func advance(_ id: String) {
+        switch state(of: id) {
+        case .notCollected: goals.insert(id)
+        case .goal: goals.remove(id); collected.insert(id)
+        case .collected: collected.remove(id)
+        }
+    }
+
+    /// The card's tick: collected or not collected, from any state (a next
+    /// goal stops being one). OEM's tick leaves a goal marked while it is
+    /// collected; here collected wins, so a point has one state.
     mutating func setCollected(_ id: String, _ collected: Bool) {
+        goals.remove(id)
         if collected { self.collected.insert(id) } else { self.collected.remove(id) }
     }
 
@@ -74,9 +113,11 @@ struct OEMProgressState: Equatable, Codable {
     }
 
     /// Within the file's limits: IDs and tags of 1 to 64 printable ASCII
-    /// characters without spaces, and bounded counts.
+    /// characters without spaces, bounded counts (collected points and goals
+    /// share one cap), and no point both collected and a goal.
     var isValid: Bool {
-        collected.count <= OEMRules.Progress.maximumCollected && collected.allSatisfy(Self.isValidTag)
+        collected.count + goals.count <= OEMRules.Progress.maximumCollected && collected.allSatisfy(Self.isValidTag)
+            && goals.allSatisfy(Self.isValidTag) && goals.isDisjoint(with: collected)
             && Self.isValidFilter(hiddenTypes)
             && (openSections?.count ?? 0) <= OEMRules.Progress.maximumOpenSections && (openSections ?? []).allSatisfy(Self.isValidTag)
             && agreedRoles.count <= OEMRules.Progress.maximumRoles && agreedRoles.allSatisfy(\.isValid)
@@ -93,16 +134,29 @@ struct OEMProgressState: Equatable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, collected, hiddenTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
+        case version, collected, goals, stacks, showsBorders, showsNames, hiddenTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
     }
 
     /// Fields a file lacks keep their defaults and unknown fields are ignored,
     /// so a later version-1 build can add optional fields. The shown-type
     /// list of earlier test builds (`shownTypes`) is one of them: such a file
-    /// shows every type once.
+    /// shows every type once. Goals and the map switches were added that way:
+    /// a file without them has no goals and OEM's switch defaults.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         collected = Set(try container.decodeIfPresent([String].self, forKey: .collected) ?? [])
+        // Goals and switches never make the file, and so its Collected ticks,
+        // unreadable: a malformed list or switch keeps its default, a bad ID
+        // is dropped, a collected point is no goal, and the goals keep only
+        // the room the shared cap leaves.
+        let room = max(0, OEMRules.Progress.maximumCollected - collected.count)
+        var goals = Set<String>()
+        for id in (try? container.decodeIfPresent([String].self, forKey: .goals)) ?? []
+        where goals.count < room && Self.isValidTag(id) && !collected.contains(id) { goals.insert(id) }
+        self.goals = goals
+        display = OEMDisplay(stacks: (try? container.decodeIfPresent(Bool.self, forKey: .stacks)) ?? OEMRules.Display.stacks,
+                             showsBorders: (try? container.decodeIfPresent(Bool.self, forKey: .showsBorders)) ?? OEMRules.Display.showsBorders,
+                             showsNames: (try? container.decodeIfPresent(Bool.self, forKey: .showsNames)) ?? OEMRules.Display.showsNames)
         // A malformed hidden list shows every type instead of making the
         // file, and so its Collected ticks, unreadable.
         let hidden = (try? container.decodeIfPresent([String].self, forKey: .hiddenTypes)) ?? []
@@ -117,6 +171,10 @@ struct OEMProgressState: Equatable, Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(OEMRules.Progress.fileVersion, forKey: .version)
         try container.encode(collected.sorted(), forKey: .collected)
+        try container.encode(goals.sorted(), forKey: .goals)
+        try container.encode(display.stacks, forKey: .stacks)
+        try container.encode(display.showsBorders, forKey: .showsBorders)
+        try container.encode(display.showsNames, forKey: .showsNames)
         try container.encode(hiddenTypes, forKey: .hiddenTypes)
         try container.encodeIfPresent(openSections, forKey: .openSections)
         try container.encode(hidesCollected, forKey: .hidesCollected)

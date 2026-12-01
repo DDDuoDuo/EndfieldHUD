@@ -133,6 +133,14 @@ enum OEMRules {
         static let coverageTolerance: CGFloat = 0.5
     }
 
+    /// The map switches' defaults (OEM's `ui-prefs`: stacking on, area
+    /// borders off, place names on), used until the user changes one.
+    enum Display {
+        static let stacks = true
+        static let showsBorders = false
+        static let showsNames = true
+    }
+
     /// OEM's marker, in its canvas units (screen points, y down, origin at the
     /// anchor). Markers keep this size at every zoom.
     enum Marker {
@@ -397,12 +405,14 @@ enum OEMRules {
         static let installFrame: TimeInterval = 1.0 / 60
     }
 
-    /// `OEM/progress.json`: Collected ticks, filters, open panel cards and agreed roles.
+    /// `OEM/progress.json`: point states, filters, map switches, open panel cards and agreed roles.
     enum Progress {
         static let fileName = "progress.json"
         static let fileVersion = 1
         static let maximumFileBytes = 2 * 1024 * 1024
-        /// Far above OEM's 12,536 points today.
+        /// Collected points and next goals together (one cap for both lists,
+        /// so the file stays under `maximumFileBytes`); far above OEM's 12,536
+        /// points today.
         static let maximumCollected = 100_000
         static let maximumRoles = 32
         /// Hidden type keys, unknown ones dropped first (221 types today, 614 in Atlos).
