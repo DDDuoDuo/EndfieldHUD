@@ -307,10 +307,26 @@ enum OEMRules {
             static let pathPoints = 65
         }
 
+        /// The triangle grid's cells on scene x and z.
+        static let gridCell: Float = 8
+        /// A point counts as on a triangle this far outside it (barycentric).
+        static let surfaceTolerance: Float = 1e-6
+        /// The floor rule (the plan's rule C): a top within this band under
+        /// and over a game point (metres), else an edge within `edgeSearch`
+        /// on x–z (scene units).
+        static let floorBandBelow = 3.0
+        static let floorBandAbove = 1.5
+        static let edgeSearch: Float = 5
+        /// The fit hull's directions round (and its steps pole to pole, half as many).
+        static let hullDirections = 16
+        /// Areas whose fit leaves out the landmarks' fit points (`Iw`'s `terrainOnly`).
+        static let terrainOnlyAreas: Set<String> = ["WL_2", "WL_4", "WL_10"]
         /// Site names stand this far over their point (metres).
         static let siteNameLift = 1.4
 
-        /// The 3D Map's whole GPU memory; a level that would pass it alone is refused.
+        /// Built scenes kept in memory (the shown one and the one before), and
+        /// the 3D Map's whole GPU memory; a level that would pass it alone is refused.
+        static let cachedAreas = 2
         static let gpuBudget = 64 * 1024 * 1024
     }
 

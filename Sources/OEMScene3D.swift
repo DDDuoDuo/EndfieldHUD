@@ -107,8 +107,8 @@ enum OEMSceneColour {
 /// One level's 3D Map scene, built once on `buildQueue` from its checked
 /// files (`OEMLayerArea`) by `OEMSceneBuilder` and never changed: the GPU's
 /// buffers (shared storage on unified memory, managed elsewhere) and what the
-/// CPU works with (the floors' boxes and the names' anchors), all in placed
-/// scene units. Draws are grouped by the
+/// CPU works with (the triangle grid, the fit hull, the floors' boxes and the
+/// names' anchors), all in placed scene units. Draws are grouped by the
 /// floor tiers they belong to (0 is M), so a picked tier shows its own and
 /// fades or hides the rest.
 final class OEMScene3D {
@@ -219,6 +219,8 @@ final class OEMScene3D {
     let lines: [LineGroup]
     let marks: MTLBuffer?
     let markGroups: [MarkGroup]
+    let grid: OEMSceneGrid
+    let hull: OEMSceneHull
     /// Each floor id's box (its top surface), for its name and a tier's fit.
     let floorBoxes: [Int: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)]
     /// The level's labels and portals placed, in their JSON order (site
@@ -229,14 +231,14 @@ final class OEMScene3D {
     init(level: String, area: String, placement: OEMScenePlacement, minimum: SIMD3<Float>, maximum: SIMD3<Float>, clipHeight: Float,
          opaque: Mesh, slabs: [Slab], bodies: [Body], landmarks: Landmarks?, wheels: Mesh?, wheelDraws: [WheelDraw],
          bridges: Mesh?, bridgeDraws: [BridgeDraw], linePoints: MTLBuffer?, lines: [LineGroup], marks: MTLBuffer?, markGroups: [MarkGroup],
-         floorBoxes: [Int: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)],
+         grid: OEMSceneGrid, hull: OEMSceneHull, floorBoxes: [Int: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)],
          labelAnchors: [SIMD3<Float>], portalAnchors: [SIMD3<Float>]) {
         self.level = level; self.area = area; self.placement = placement
         self.minimum = minimum; self.maximum = maximum; self.clipHeight = clipHeight
         self.opaque = opaque; self.slabs = slabs; self.bodies = bodies; self.landmarks = landmarks
         self.wheels = wheels; self.wheelDraws = wheelDraws; self.bridges = bridges; self.bridgeDraws = bridgeDraws
         self.linePoints = linePoints; self.lines = lines; self.marks = marks; self.markGroups = markGroups
-        self.floorBoxes = floorBoxes
+        self.grid = grid; self.hull = hull; self.floorBoxes = floorBoxes
         self.labelAnchors = labelAnchors; self.portalAnchors = portalAnchors
     }
 
@@ -245,6 +247,16 @@ final class OEMScene3D {
         var total = opaque.allocatedBytes + (landmarks?.mesh.allocatedBytes ?? 0) + (wheels?.allocatedBytes ?? 0) + (bridges?.allocatedBytes ?? 0)
         total += (linePoints?.allocatedSize ?? 0) + (marks?.allocatedSize ?? 0)
         return total
+    }
+
+    /// The floor under a game point by the floor rule (`OEMSceneGrid.floor`):
+    /// the band runs `floorBandBelow` under to `floorBandAbove` over it, both
+    /// ends placed, so a squeezed level is measured in its own heights.
+    func floor(atGame point: SIMD3<Double>) -> (floor: Int, height: Float)? {
+        let rules = OEMRules.Scene.self
+        guard [point.x, point.y, point.z].allSatisfy({ $0.isFinite && abs($0) <= OEMRules.Layer.coordinateLimit }) else { return nil }
+        let band = placement.height(point.y - rules.floorBandBelow)...placement.height(point.y + rules.floorBandAbove)
+        return grid.floor(at: placement.scene(point), band: band, reach: rules.edgeSearch)
     }
 }
 
@@ -271,7 +283,7 @@ enum OEMSceneBuildError: Error, Equatable {
 /// - Links: ropes, lifts and water lifts solid, launches, jump machines and
 ///   ziplines dashed, with their arcs, rings and end marks; mechanism paths
 ///   dashed; bridges as OEM's decks.
-/// - The floors' boxes and the anchors.
+/// - The triangle grid, the fit hull, the floors' boxes and the anchors.
 /// `cancelled` is asked between stages; a cancelled build makes nothing.
 enum OEMSceneBuilder {
     static func build(_ area: OEMLayerArea, device: MTLDevice, cancelled: () -> Bool = { false }) throws -> OEMScene3D {
@@ -289,6 +301,7 @@ enum OEMSceneBuilder {
 
         var opaque = Geometry()
         let (slabs, tops) = buildSlabs(level, floors: floors, placement: placement, tiers: tiers, into: &opaque)
+        let grid = OEMSceneGrid(positions: opaque.positions, indices: opaque.indices, slabs: slabs)
         try check()
         let bodies = buildBodies(level, placement: placement, tierSet: tierSet, into: &opaque)
         try check()
@@ -311,6 +324,9 @@ enum OEMSceneBuilder {
         try check()
 
         let portals = level.portals.map { placement.scene($0.position) }
+        var fit = tops.flatMap { opaque.positions[$0.vertices] }
+        if !rules.terrainOnlyAreas.contains(area.place.area) { fit += (level.landmark?.fitPoints ?? []).map(placement.scene) }
+        let hull = OEMSceneHull(fit + portals)
         var boxes: [Int: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)] = [:]
         for top in tops where top.floor != 0 && !top.vertices.isEmpty {
             let box = opaque.positions[top.vertices].reduce((minimum: opaque.positions[top.vertices.lowerBound],
@@ -333,7 +349,7 @@ enum OEMSceneBuilder {
         return OEMScene3D(level: level.level, area: area.place.area, placement: placement, minimum: low, maximum: high, clipHeight: low.y,
                           opaque: opaqueMesh, slabs: slabs, bodies: bodies, landmarks: landmarks, wheels: wheels, wheelDraws: wheelDraws,
                           bridges: bridges, bridgeDraws: bridgeDraws, linePoints: linePoints, lines: links.lines + paths, marks: markBuffer,
-                          markGroups: links.marks, floorBoxes: boxes, labelAnchors: labels, portalAnchors: portals)
+                          markGroups: links.marks, grid: grid, hull: hull, floorBoxes: boxes, labelAnchors: labels, portalAnchors: portals)
     }
 
     // MARK: Geometry
@@ -843,5 +859,315 @@ enum OEMSceneBuilder {
         let y = simd_float3x3(simd_quatf(angle: r.y, axis: SIMD3(0, 1, 0)))
         let z = simd_float3x3(simd_quatf(angle: r.z, axis: SIMD3(0, 0, 1)))
         return y * x * z
+    }
+}
+
+// MARK: - Triangle grid
+
+/// The floors' triangles as placed (tops and skirts), filed in
+/// `OEMRules.Scene.gridCell` cells on scene x and z, so a ray or a point
+/// looks at a few hundred triangles, not the level's tens of thousands. It
+/// works in placed scene space, where an orthographic ray is straight (in a
+/// squeezed level's game heights it bends): the orbit's pivot, the icons'
+/// and picking's rays, portal anchors and the player's floor. Read-only once
+/// made, so any thread may ask.
+struct OEMSceneGrid {
+    struct Hit: Equatable {
+        /// Along the ray, in units of its direction's length.
+        let distance: Float
+        let triangle: Int
+        let floor: Int
+    }
+
+    let positions: [SIMD3<Float>]
+    let triangles: [SIMD3<UInt32>]
+    let floors: [Int32]
+    /// A floor's top (true) or one of its skirts.
+    let tops: [Bool]
+    /// Cell (0, 0)'s corner on scene x and z, and the cells across x (`columns`) and z (`rows`).
+    let origin: SIMD2<Float>
+    let columns: Int
+    let rows: Int
+    /// Each cell's triangles: `entries[starts[cell]..<starts[cell + 1]]`, cells row by row.
+    private let starts: [Int32]
+    private let entries: [Int32]
+
+    init(positions: [SIMD3<Float>], indices: [UInt32], slabs: [OEMScene3D.Slab]) {
+        let cell = OEMRules.Scene.gridCell
+        var triangles: [SIMD3<UInt32>] = [], floors: [Int32] = [], tops: [Bool] = []
+        for slab in slabs {
+            for t in stride(from: slab.span.start, to: slab.span.start + slab.span.count, by: 3) {
+                triangles.append(SIMD3(indices[t], indices[t + 1], indices[t + 2]))
+                floors.append(Int32(slab.floor))
+                tops.append(t < slab.top.start + slab.top.count)
+            }
+        }
+        var low = SIMD2<Float>(repeating: .infinity), high = SIMD2<Float>(repeating: -.infinity)
+        for p in positions { low = simd_min(low, SIMD2(p.x, p.z)); high = simd_max(high, SIMD2(p.x, p.z)) }
+        if triangles.isEmpty { low = .zero; high = .zero }
+        let columns = max(1, Int(((high.x - low.x) / cell).rounded(.down)) + 1), rows = max(1, Int(((high.y - low.y) / cell).rounded(.down)) + 1)
+        func cells(_ t: SIMD3<UInt32>) -> (x: ClosedRange<Int>, z: ClosedRange<Int>) {
+            let a = positions[Int(t.x)], b = positions[Int(t.y)], c = positions[Int(t.z)]
+            let lo = (simd_min(simd_min(SIMD2(a.x, a.z), SIMD2(b.x, b.z)), SIMD2(c.x, c.z)) - low) / cell
+            let hi = (simd_max(simd_max(SIMD2(a.x, a.z), SIMD2(b.x, b.z)), SIMD2(c.x, c.z)) - low) / cell
+            return (min(columns - 1, Int(lo.x))...min(columns - 1, Int(hi.x)), min(rows - 1, Int(lo.y))...min(rows - 1, Int(hi.y)))
+        }
+        var counts = [Int32](repeating: 0, count: columns * rows + 1)
+        for t in triangles {
+            let (xs, zs) = cells(t)
+            for z in zs { for x in xs { counts[z * columns + x + 1] += 1 } }
+        }
+        for k in 1..<counts.count { counts[k] += counts[k - 1] }
+        var fill = counts, entries = [Int32](repeating: 0, count: Int(counts[counts.count - 1]))
+        for (k, t) in triangles.enumerated() {
+            let (xs, zs) = cells(t)
+            for z in zs { for x in xs { entries[Int(fill[z * columns + x])] = Int32(k); fill[z * columns + x] += 1 } }
+        }
+        self.positions = positions; self.triangles = triangles; self.floors = floors; self.tops = tops
+        origin = low; self.columns = columns; self.rows = rows; starts = counts; self.entries = entries
+    }
+
+    /// Scene coordinates a query may use: finite and inside the layer's coordinate limit (so a cell index never overflows).
+    private static let limit = Float(OEMRules.Layer.coordinateLimit) * Float(OEMRules.Scene.heightStretch)
+    private static func isUsable(_ p: SIMD3<Float>) -> Bool { p.x.isFinite && p.y.isFinite && p.z.isFinite && simd_reduce_max(simd_abs(p)) <= limit }
+
+    /// The column of scene x, the row of scene z (outside the grid too).
+    private func column(_ x: Float) -> Int { Int(((x - origin.x) / OEMRules.Scene.gridCell).rounded(.down)) }
+    private func row(_ z: Float) -> Int { Int(((z - origin.y) / OEMRules.Scene.gridCell).rounded(.down)) }
+
+    private func cell(_ x: Float, _ z: Float) -> (x: Int, z: Int)? {
+        guard Self.isUsable(SIMD3(x, 0, z)) else { return nil }
+        let cx = column(x), cz = row(z)
+        return (0..<columns).contains(cx) && (0..<rows).contains(cz) ? (cx, cz) : nil
+    }
+
+    private func triangles(inColumn x: Int, row z: Int) -> ArraySlice<Int32> {
+        let k = z * columns + x
+        return entries[Int(starts[k])..<Int(starts[k + 1])]
+    }
+
+    /// The first triangle a ray meets (either face): from `origin` along
+    /// `direction`, at most `limit` direction lengths. `floors` keeps only
+    /// those floors' triangles (nil: every floor). The cells are walked along
+    /// the ray's x–z track, nearest first.
+    func hit(from start: SIMD3<Float>, along direction: SIMD3<Float>, within limit: Float = .greatestFiniteMagnitude,
+             floors kept: Set<Int>? = nil) -> Hit? {
+        guard Self.isUsable(start), Self.isUsable(direction), direction != .zero, !limit.isNaN else { return nil }
+        let size = OEMRules.Scene.gridCell
+        let low = origin, high = origin + SIMD2(Float(columns), Float(rows)) * size
+        var enter: Float = 0, leave = limit
+        for (o, d, a, b) in [(start.x, direction.x, low.x, high.x), (start.z, direction.z, low.y, high.y)] {
+            if d == 0 {
+                if o < a || o > b { return nil }
+            } else {
+                let t0 = (a - o) / d, t1 = (b - o) / d
+                enter = max(enter, min(t0, t1)); leave = min(leave, max(t0, t1))
+            }
+        }
+        guard enter <= leave else { return nil }
+        let first = start + direction * enter
+        var cx = min(columns - 1, max(0, column(first.x))), cz = min(rows - 1, max(0, row(first.z)))
+        let stepX = direction.x > 0 ? 1 : -1, stepZ = direction.z > 0 ? 1 : -1
+        func boundary(_ c: Int, _ step: Int, _ o: Float, _ d: Float, _ base: Float) -> Float {
+            d == 0 ? .infinity : (base + Float(c + (step > 0 ? 1 : 0)) * size - o) / d
+        }
+        var nextX = boundary(cx, stepX, start.x, direction.x, low.x), nextZ = boundary(cz, stepZ, start.z, direction.z, low.y)
+        let acrossX = direction.x == 0 ? Float.infinity : size / abs(direction.x), acrossZ = direction.z == 0 ? Float.infinity : size / abs(direction.z)
+        var best: Hit?
+        while true {
+            for index in triangles(inColumn: cx, row: cz) {
+                let k = Int(index)
+                if let kept, !kept.contains(Int(floors[k])) { continue }
+                guard let t = intersect(k, start, direction), t >= 0, t <= limit, t < (best?.distance ?? .infinity) else { continue }
+                best = Hit(distance: t, triangle: k, floor: Int(floors[k]))
+            }
+            let exit = min(nextX, nextZ, leave)
+            if let best, best.distance <= exit { return best }
+            if exit >= leave { return best }
+            if nextX < nextZ { cx += stepX; nextX += acrossX } else { cz += stepZ; nextZ += acrossZ }
+            guard (0..<columns).contains(cx), (0..<rows).contains(cz) else { return best }
+        }
+    }
+
+    /// Möller–Trumbore, both faces: the distance along `direction`, or nil.
+    private func intersect(_ k: Int, _ start: SIMD3<Float>, _ direction: SIMD3<Float>) -> Float? {
+        let t = triangles[k]
+        let a = positions[Int(t.x)], e1 = positions[Int(t.y)] - a, e2 = positions[Int(t.z)] - a
+        let p = simd_cross(direction, e2), det = simd_dot(e1, p)
+        guard det != 0 else { return nil }
+        let s = start - a, u = simd_dot(s, p) / det
+        guard u >= 0, u <= 1 else { return nil }
+        let q = simd_cross(s, e1), v = simd_dot(direction, q) / det
+        guard v >= 0, u + v <= 1 else { return nil }
+        return simd_dot(e2, q) / det
+    }
+
+    /// The floors' tops over the scene point (`x`, `z`): each one's height there and floor.
+    func surfaces(x: Float, z: Float) -> [(height: Float, floor: Int)] {
+        guard let (cx, cz) = cell(x, z) else { return [] }
+        var found: [(height: Float, floor: Int)] = []
+        for index in triangles(inColumn: cx, row: cz) where tops[Int(index)] {
+            let t = triangles[Int(index)]
+            let a = positions[Int(t.x)], b = positions[Int(t.y)], c = positions[Int(t.z)]
+            let d = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z)
+            guard d != 0 else { continue }
+            let l1 = ((b.z - c.z) * (x - c.x) + (c.x - b.x) * (z - c.z)) / d
+            let l2 = ((c.z - a.z) * (x - c.x) + (a.x - c.x) * (z - c.z)) / d
+            let l3 = 1 - l1 - l2, edge = -OEMRules.Scene.surfaceTolerance
+            guard l1 >= edge, l2 >= edge, l3 >= edge else { continue }
+            found.append((l1 * a.y + l2 * b.y + l3 * c.y, Int(floors[Int(index)])))
+        }
+        return found
+    }
+
+    /// The floor rule for a scene point (the plan's rule C): the floor top
+    /// nearest in height over it within `band` (scene heights); else the
+    /// top's edge nearest on x–z within `reach` whose height there lies in
+    /// the band (the closer in height on a tie).
+    func floor(at point: SIMD3<Float>, band: ClosedRange<Float>, reach: Float) -> (floor: Int, height: Float)? {
+        guard Self.isUsable(point), reach.isFinite, abs(reach) <= Self.limit else { return nil }
+        if let over = surfaces(x: point.x, z: point.z).filter({ band.contains($0.height) }).min(by: { abs($0.height - point.y) < abs($1.height - point.y) }) {
+            return (over.floor, over.height)
+        }
+        let x0 = max(0, column(point.x - reach)), x1 = min(columns - 1, column(point.x + reach))
+        let z0 = max(0, row(point.z - reach)), z1 = min(rows - 1, row(point.z + reach))
+        guard x0 <= x1, z0 <= z1 else { return nil }
+        let xs = x0...x1, zs = z0...z1
+        var best: (distance: Float, gap: Float, floor: Int, height: Float)?
+        var seen = Set<Int32>()
+        for z in zs {
+            for x in xs {
+                for index in triangles(inColumn: x, row: z) where tops[Int(index)] && seen.insert(index).inserted {
+                    let t = triangles[Int(index)]
+                    let corners = [positions[Int(t.x)], positions[Int(t.y)], positions[Int(t.z)]]
+                    for (a, b) in [(corners[0], corners[1]), (corners[1], corners[2]), (corners[2], corners[0])] {
+                        let d = SIMD2(b.x - a.x, b.z - a.z), length = simd_length_squared(d)
+                        let along = length == 0 ? 0 : min(1, max(0, simd_dot(SIMD2(point.x - a.x, point.z - a.z), d) / length))
+                        let distance = simd_length_squared(SIMD2(point.x - a.x - d.x * along, point.z - a.z - d.y * along))
+                        guard distance <= reach * reach else { continue }
+                        let height = a.y + (b.y - a.y) * along, gap = abs(point.y - height)
+                        guard band.contains(height) else { continue }
+                        if best.map({ (distance, gap) < ($0.distance, $0.gap) }) ?? true {
+                            best = (distance, gap, Int(floors[Int(index)]), height)
+                        }
+                    }
+                }
+            }
+        }
+        return best.map { ($0.floor, $0.height) }
+    }
+}
+
+// MARK: - Fit hull
+
+/// The points that matter for fitting a level into the disc from any side:
+/// of the floors' vertices, the landmarks' fit points (not in OEM's
+/// terrain-only areas) and the portals (OEM's `S0` and `VA`), only the
+/// farthest along each of a sphere of directions, `hullDirections` round and
+/// as many steps from pole to pole. A fit for any yaw and tilt then projects
+/// a hundred points, not the level's every vertex.
+struct OEMSceneHull {
+    let points: [SIMD3<Float>]
+
+    init(_ all: [SIMD3<Float>]) {
+        let round = OEMRules.Scene.hullDirections, step = 2 * Float.pi / Float(round)
+        var directions: [SIMD3<Float>] = [SIMD3(0, 1, 0), SIMD3(0, -1, 0)]
+        for ring in 1..<(round / 2) {
+            let elevation = Float(ring) * step - .pi / 2
+            for k in 0..<round {
+                let azimuth = Float(k) * step
+                directions.append(SIMD3(cos(elevation) * cos(azimuth), sin(elevation), cos(elevation) * sin(azimuth)))
+            }
+        }
+        var best = [Float](repeating: -.infinity, count: directions.count), chosen = [Int](repeating: -1, count: directions.count)
+        for (k, p) in all.enumerated() {
+            for (d, direction) in directions.enumerated() {
+                let reach = simd_dot(p, direction)
+                if reach > best[d] { best[d] = reach; chosen[d] = k }
+            }
+        }
+        points = Set(chosen.filter { $0 >= 0 }).sorted().map { all[$0] }
+    }
+
+    /// The fit seen along a view whose screen axes are `right` and `up`: the
+    /// middle of the points' box on the screen plane, as a scene point, and
+    /// the farthest point's distance from it there.
+    func fit(right: SIMD3<Float>, up: SIMD3<Float>) -> (centre: SIMD3<Float>, radius: Float) {
+        guard !points.isEmpty else { return (.zero, 0) }
+        var low = SIMD2<Float>(repeating: .infinity), high = SIMD2<Float>(repeating: -.infinity)
+        let flat = points.map { SIMD2(simd_dot($0, right), simd_dot($0, up)) }
+        for q in flat { low = simd_min(low, q); high = simd_max(high, q) }
+        let middle = (low + high) / 2
+        return (right * middle.x + up * middle.y, flat.map { simd_distance($0, middle) }.max() ?? 0)
+    }
+}
+
+// MARK: - Memory
+
+/// Built scenes kept for a quick way back (main thread): the shown level's
+/// and the one before (`cachedAreas`), together within `gpuBudget`; and the
+/// one build under way on `OEMScene3D.buildQueue`. A newer build, `cancel`
+/// or `removeAll` drops an unfinished one: it stops at its next stage and
+/// installs nothing. The page drops them all when it leaves.
+final class OEMSceneCache {
+    typealias Executor = HUDMetalFrames.Executor
+
+    private let work: Executor
+    private let deliver: Executor
+    /// Most recently used first.
+    private(set) var scenes: [OEMScene3D] = []
+    private var building: WorldMapPaintScheduler<OEMScene3D>.Cancellation?
+
+    init(work: @escaping Executor = { OEMScene3D.buildQueue.async(execute: $0) },
+         deliver: @escaping Executor = { DispatchQueue.main.async(execute: $0) }) {
+        self.work = work
+        self.deliver = deliver
+    }
+
+    var isBuilding: Bool { building != nil }
+    var allocatedBytes: Int { scenes.reduce(0) { $0 + $1.allocatedBytes } }
+
+    /// The level's scene if kept (with landmarks when `landmarks`), now the most recent.
+    func scene(level: String, landmarks: Bool) -> OEMScene3D? {
+        guard let index = scenes.firstIndex(where: { $0.level == level && (!landmarks || $0.landmarks != nil) }) else { return nil }
+        let scene = scenes.remove(at: index)
+        scenes.insert(scene, at: 0)
+        return scene
+    }
+
+    /// Builds `area`'s scene and keeps it; `landed` gets it (or why there is
+    /// none) on the main thread, unless the build is dropped first.
+    func build(_ area: OEMLayerArea, device: MTLDevice, landed: @escaping (Result<OEMScene3D, OEMSceneBuildError>) -> Void) {
+        cancel()
+        let token = WorldMapPaintScheduler<OEMScene3D>.Cancellation()
+        building = token
+        let deliver = self.deliver
+        work {
+            let result = Result { try OEMSceneBuilder.build(area, device: device, cancelled: { token.isCancelled }) }
+                .mapError { $0 as? OEMSceneBuildError ?? .failed }
+            deliver { [weak self] in
+                guard let self, !token.isCancelled, self.building === token else { return }
+                self.building = nil
+                if case .success(let scene) = result { self.keep(scene) }
+                landed(result)
+            }
+        }
+    }
+
+    func cancel() {
+        building?.cancel()
+        building = nil
+    }
+
+    func removeAll() {
+        cancel()
+        scenes = []
+    }
+
+    /// The newest first; older ones go past `cachedAreas` or `gpuBudget` (the newest always stays).
+    private func keep(_ scene: OEMScene3D) {
+        scenes.removeAll { $0.level == scene.level }
+        scenes.insert(scene, at: 0)
+        while scenes.count > 1, scenes.count > OEMRules.Scene.cachedAreas || allocatedBytes > OEMRules.Scene.gpuBudget { scenes.removeLast() }
     }
 }
