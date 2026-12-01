@@ -248,8 +248,9 @@ final class OEMSurface {
     private(set) var selected: Int?
     /// The open ring: it closes on a zoom, a region, floor or filter change, or `closeSpread`.
     private(set) var spread: Spread?
-    /// An area's outline flashing after a jump, and the work that removes it.
-    private var flash: CAShapeLayer?
+    /// An area's outline flashing after a jump (its fill and its glowing
+    /// line in one layer), and the work that removes it.
+    private var flash: (layer: CALayer, line: CAShapeLayer)?
     private var flashWork: DispatchWorkItem?
     private var playerPlane: CGPoint?
 
@@ -586,7 +587,7 @@ final class OEMSurface {
         if appliedScale != k {
             appliedScale = k
             // The flash's line and glow keep their screen size (it lies in plane units).
-            if let flash { applyFlashScale(flash, k) }
+            applyFlashScale(k)
             let counter = Self.counterScale(k)
             for index in shownLabels { labels[index].mark?.transform = counter }
             [hoverMark.mark, selectedMark.mark].forEach { $0.transform = counter }
@@ -677,26 +678,32 @@ final class OEMSurface {
         let path = CGMutablePath()
         for ring in rings where ring.count >= 3 { path.addLines(between: ring); path.closeSubpath() }
         guard !path.isEmpty else { return }
-        let rules = OEMRules.Subarea.self, shape = HUDLayer.shape("oem.flash")
+        let rules = OEMRules.Subarea.self
+        // The fill on its own; the glow is the outline's only (OEM's), cast
+        // from a shadow path, so nothing is drawn offscreen while it fades.
+        let group = HUDLayer.plain("oem.flash"), fill = HUDLayer.shape("oem.flash.fill"), line = HUDLayer.shape("oem.flash.line")
         let total = env.reducesMotion ? rules.flashHold : rules.flashIn + rules.flashHold + rules.flashOut
         HUDMotion.perform {
-            shape.path = path
-            shape.strokeColor = accent
-            shape.fillColor = accent.copy(alpha: CGFloat(rules.fillAlpha))
-            shape.lineJoin = .round
-            shape.shadowColor = accent; shape.shadowOpacity = 1; shape.shadowOffset = .zero
-            applyFlashScale(shape, scale)
-            world.insertSublayer(shape, below: picture)
+            fill.path = path
+            fill.fillColor = accent.copy(alpha: CGFloat(rules.fillAlpha))
+            line.path = path
+            line.fillColor = nil
+            line.strokeColor = accent
+            line.lineJoin = .round
+            line.shadowColor = accent; line.shadowOpacity = 1; line.shadowOffset = .zero
+            [fill, line].forEach(group.addSublayer)
+            world.insertSublayer(group, below: picture)
         }
+        flash = (group, line)
+        applyFlashScale(scale)
         if !env.reducesMotion {
             let fade = CAKeyframeAnimation(keyPath: "opacity")
             fade.values = [0, 1, 1, 0]
             fade.keyTimes = [0, rules.flashIn / total, (rules.flashIn + rules.flashHold) / total, 1].map { NSNumber(value: $0) }
             fade.duration = total
-            HUDMotion.perform { shape.opacity = 0 }
-            shape.add(fade, forKey: "oem.flash")
+            HUDMotion.perform { group.opacity = 0 }
+            group.add(fade, forKey: "oem.flash")
         }
-        flash = shape
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.isActive else { return }
             self.removeFlash()
@@ -708,16 +715,21 @@ final class OEMSurface {
     /// An outline is flashing (tests).
     var isFlashing: Bool { flash != nil }
 
-    private func applyFlashScale(_ shape: CAShapeLayer, _ k: CGFloat) {
-        guard k > 0 else { return }
-        shape.lineWidth = OEMRules.Subarea.lineWidth / k
-        shape.shadowRadius = OEMRules.Subarea.glowRadius / k
+    /// The outline's line, glow and the glow's path at the scale `k`.
+    private func applyFlashScale(_ k: CGFloat) {
+        guard let line = flash?.line, k > 0, let path = line.path else { return }
+        let width = OEMRules.Subarea.lineWidth / k
+        HUDMotion.perform {
+            line.lineWidth = width
+            line.shadowRadius = OEMRules.Subarea.glowRadius / k
+            line.shadowPath = path.copy(strokingWithWidth: width, lineCap: .butt, lineJoin: .round, miterLimit: line.miterLimit)
+        }
     }
 
     private func removeFlash() {
         flashWork?.cancel(); flashWork = nil
         guard let flash else { return }
-        HUDMotion.perform { flash.removeAllAnimations(); flash.removeFromSuperlayer() }
+        HUDMotion.perform { flash.layer.removeAllAnimations(); flash.layer.removeFromSuperlayer() }
         self.flash = nil
     }
 
