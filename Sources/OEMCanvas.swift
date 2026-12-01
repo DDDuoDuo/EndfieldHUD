@@ -11,7 +11,9 @@ import QuartzCore
 /// right, the satellite switch in the header, the point card, and the credit
 /// line along the lower rim. One state line stands in place of the map while
 /// there is none to show (loading, nothing kept offline, an Intel Mac on
-/// macOS 10.15 (D3), a manifest this build cannot read).
+/// macOS 10.15 (D3), a manifest this build cannot read). Whatever stands over
+/// the map takes presses, hover, the wheel and pinches before a marker under
+/// it (`chromeRects`).
 ///
 /// The loader and the progress outlive each HUD (`OverlayController` owns
 /// them); the canvas asks for the release when it is first shown. Regions,
@@ -89,6 +91,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private let emptyHost = HUDLayer.plain("oem.empty"), panelHost = HUDLayer.plain("oem.panel"), cardHost = HUDLayer.plain("oem.card")
     /// Over everything else: the area chip shows above the point card.
     private let chipHost = HUDLayer.plain("oem.chip")
+    /// The hosts, each the whole box: their layers stand over the map one by one.
+    private var hosts: [CALayer] { [floorHost, areaHost, lowerHost, emptyHost, panelHost, cardHost, chipHost] }
     private var regionTabs: HUDTabs?
     private var satelliteSwitch: HUDSegmentedControl?
     private var filterButton: HUDButton?
@@ -125,8 +129,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var collectedToggle: HUDToggle?
     /// The open card's icon, filled when the icon lands after the card opened.
     private var cardIcon: (layer: CALayer, path: String)?
-    /// Areas over the map that take presses themselves (box px).
-    private var chromeRects: [CGRect] = []
+    /// The page's layer holding the map; every other layer of the page stands over it.
+    private var well: CALayer?
     private(set) var isFilterPanelOpen = false
     /// The point whose card is open (an index into the region's points).
     private(set) var cardPoint: Int?
@@ -170,7 +174,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             disc.mask = discFade
             surface.layer.frame = disc.bounds
             disc.addSublayer(surface.layer)
-            for host in [floorHost, areaHost, lowerHost, emptyHost, panelHost, cardHost, chipHost] { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
+            for host in hosts { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
         }
         if progress.isLoaded { applyFilter() }
     }
@@ -444,10 +448,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             well.addSublayer(disc)
             page.layer.addSublayer(well)
         }
+        self.well = well
         page.stagger(well)
         regionTabs = nil; filterButton = nil; isFilterPanelOpen = isFilterPanelOpen && phase == .ready
         guard phase == .ready, let manifest = release?.manifest else {
-            [floorHost, areaHost, lowerHost, emptyHost, panelHost, cardHost, chipHost].forEach { host in HUDMotion.perform { host.removeFromSuperlayer() } }
+            hosts.forEach { host in HUDMotion.perform { host.removeFromSuperlayer() } }
             buildState(page)
             return
         }
@@ -517,7 +522,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             page.layer.addSublayer(state)
         }
         page.stagger(state)
-        chromeRects = []
     }
 
     /// The switch between OEM's map and its satellite view, with OEM's layer
@@ -803,21 +807,27 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             page.remove(control)
         }
         page.add(mapControls)
-        syncChromeRects()
         refreshRouter()
     }
 
-    /// The areas over the map that take their own presses (their frames
-    /// change in place too: a restyled button).
-    private func syncChromeRects() {
+    /// Every layer drawn over the map, in box px (the owner's layer rule:
+    /// it takes presses, hover, the wheel and pinches before any marker
+    /// under it): the header with the region tabs, each shown layer the page
+    /// stacks over the map's well (Filter, the credit line), and each shown
+    /// layer of the hosts (the strips, the area chip, the lower-right column,
+    /// the empty line, the panel, the card). Read from the layers at every
+    /// use, so an overlay added later is covered without being listed, and a
+    /// frame changed in place (a restyled button) is never stale.
+    private var chromeRects: [CGRect] {
+        guard phase == .ready else { return [] }
         var rects = [CGRect(x: 0, y: 0, width: HUDMetric.box.width, height: HUDMetric.headerHeight + (regionTabs?.layer.bounds.height ?? 0))]
-        if let floorArea { rects.append(floorArea.layer.frame) }
-        if let areaScroll, showsAreaStrip { rects.append(areaScroll.layer.frame) }
-        if let filterButton { rects.append(filterButton.layer.frame) }
-        rects += lowerControls.map(\.layer.frame) + (progressChips + (updateNotice.map { [$0] } ?? [])).filter { !$0.layer.isHidden }.map(\.layer.frame)
-        if isFilterPanelOpen { rects.append(OEMRules.Panel.frame) }
-        if let card = cardHost.sublayers?.first { rects.append(card.frame) }
-        chromeRects = rects
+        let pageLayer = page.layer, hosts = self.hosts
+        for layer in pageLayer.sublayers ?? [] where layer !== well && layer.isVisible(in: pageLayer) {
+            guard hosts.contains(where: { $0 === layer }) else { rects.append(layer.frame); continue }
+            // A host fills the box at its origin: its layers' frames are box px.
+            rects += (layer.sublayers ?? []).filter { $0.isVisible(in: pageLayer) }.map(\.frame)
+        }
+        return rects
     }
 
     // MARK: Floors and satellite
@@ -1276,7 +1286,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard let followButton, !isTransitioning, !inputSuspended else { return }
         followButton.restyle(kind: following ? .primary : .secondary, title: L10n.text("FOLLOW", "跟随"))
         placeFollowButton(followButton)
-        syncChromeRects()
     }
 
     /// Any manual move turns Follow off (D13) and decides it for this showing.
@@ -1367,7 +1376,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         CGPoint(x: point.x - WorldMapCanvas.mapFrame.minX, y: point.y - WorldMapCanvas.mapFrame.minY)
     }
 
-    /// Inside Map's input circle and off the controls drawn over the map.
+    /// Inside Map's input circle and off every layer drawn over the map.
     private func onMap(_ point: CGPoint) -> Bool {
         phase == .ready && WorldMapCanvas.onMap(point) && !chromeRects.contains { $0.contains(point) }
     }
@@ -1416,10 +1425,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
+    /// The area chip follows the pointer first, so the hover sees the
+    /// overlays as they stand after the move (a marker under the chip is
+    /// hovered only once the chip has gone).
     override func handlePointerMoved(at point: CGPoint?) {
         guard phase == .ready, !isTransitioning, !gesture.isHeld else { return }
-        surface.hover(at: point.flatMap { onMap($0) ? local($0) : nil })
         updateAreaChip(at: point)
+        surface.hover(at: point.flatMap { onMap($0) ? local($0) : nil })
     }
 
     /// The wheel zooms at the pointer; over the floor strip or the open panel it scrolls them.
