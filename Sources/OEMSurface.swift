@@ -110,7 +110,7 @@ enum OEMProjection {
 /// queue (`OEMSurface.paintQueue`, never Map's, which `releaseSharedData`
 /// drains) through `WorldMapPaintScheduler`, at a lower scale during a gesture
 /// and sharp at settle. Names are drawn once at their fixed size; at settle
-/// the names that fit are shown, the rest hidden, with no fade (D47).
+/// every name on the disc shows, overlapping or not (D47).
 final class OEMSurface {
     typealias Painter = WorldMapPaintScheduler<OEMPointsPicture>
     /// The OEM map's own paint queue: the points picture never waits on Map's.
@@ -1237,22 +1237,18 @@ final class OEMSurface {
         return size
     }
 
-    /// The names that fit the settled view: OEM's zoom rule picks sub-area or
-    /// site names; those on the disc are shown in order, each one that would
-    /// touch an earlier one hidden (no fade, D47).
+    /// The names of the settled view: OEM's zoom rule picks sub-area or site
+    /// names, and every one on the disc shows. A name never hides because it
+    /// overlaps another (D47, OEM's website): overlapping names read through
+    /// each other, and the disc's rim fade is the only fade.
     func settleLabels() {
         guard isActive, !imagesReleased else { return }
         let kind: OEMLabel.Kind = camera.zoom <= OEMRules.Labels.subZoom && labels.contains { $0.source.kind == .sub } ? .sub : .site
         let k = scale, radius = OEMProjection.side / 2
-        var accepted: [CGRect] = [], next: [Int] = []
-        for index in labels.indices where labels[index].source.kind == kind {
+        let next = labels.indices.filter { index in
+            guard labels[index].source.kind == kind else { return false }
             let point = OEMProjection.surface(labels[index].plane, camera: camera, scale: k)
-            guard hypot(point.x - OEMProjection.centre.x, point.y - OEMProjection.centre.y) <= radius else { continue }
-            let size = labelSize(index)
-            let box = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height)
-                .insetBy(dx: -OEMRules.Labels.gap, dy: -OEMRules.Labels.gap)
-            guard !accepted.contains(where: { $0.intersects(box) }) else { continue }
-            accepted.append(box); next.append(index)
+            return hypot(point.x - OEMProjection.centre.x, point.y - OEMProjection.centre.y) <= radius
         }
         let showing = Set(next), counter = Self.counterScale(k)
         HUDMotion.perform {

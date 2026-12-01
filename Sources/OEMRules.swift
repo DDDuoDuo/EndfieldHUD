@@ -269,8 +269,6 @@ enum OEMRules {
         /// The hard shadow under a name (its own glyph buffer), for OEM's text shadow.
         static let shadowOffset = CGSize(width: 0, height: 1.5)
         static let shadowAlpha: CGFloat = 0.85
-        /// Names closer than this (box px) give way to the earlier one.
-        static let gap: CGFloat = 4
         /// A name wraps onto at most this many lines.
         static let maximumLines = 2
     }
