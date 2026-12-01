@@ -173,6 +173,8 @@ final class OEMSurface {
     private var contentRevision = 0
     /// Raised by what decides the filtered points (data, shown types, hidden collected points).
     private var filterRevision = 0
+    /// Raised by another region or its points landing (the painter's groups all go).
+    private var dataRevision = 0
     /// The region's icons by path, held while the page shows (the panel and
     /// the card reuse them; tile churn in the loader's memory never evicts them).
     private var icons: [String: CGImage] = [:]
@@ -186,6 +188,10 @@ final class OEMSurface {
     private var localToken = 0
     /// Built-in stand-in tiles asked for and not landed yet.
     private var standInsAsked: Set<String> = []
+    /// The region's icon batch is out: the points picture waits for it, so
+    /// markers never draw for a moment without their icons (a first open, a
+    /// return to the module after its images were let go).
+    private var awaitingIcons = false
     /// The icons landed (in one batch, or one from the network): the panel and the card follow.
     var onIconsLanded: (() -> Void)?
 
@@ -267,7 +273,7 @@ final class OEMSurface {
             // the names, the hovered and selected markers and the player stand over it (D47).
             [world, scrim, overlay].forEach(layer.addSublayer)
         }
-        painter.hasData = { [unowned self] in region != nil && content != nil }
+        painter.hasData = { [unowned self] in region != nil && content != nil && !awaitingIcons }
         painter.needsPaint = { [unowned self] in pointsNeedPaint }
         painter.prepare = { [unowned self] job in preparePoints(job) }
         painter.install = { [unowned self] output, job in installPoints(output, job: job) }
@@ -284,11 +290,11 @@ final class OEMSurface {
     /// floor, with no points until `setContent`. Its tiles start loading.
     func show(region next: OEMRegion, types: OEMTypes, places: OEMPlaces?, camera start: OEMCamera? = nil) {
         moveToken += 1; moving = false; drag = nil
-        localToken += 1; standInsAsked = []; iconMisses = []
+        localToken += 1; standInsAsked = []; iconMisses = []; awaitingIcons = false
         region = next; self.types = types; self.places = places
         floorID = next.mainFloor.id
         content = nil
-        contentRevision += 1; filterRevision += 1
+        contentRevision += 1; filterRevision += 1; dataRevision += 1
         hovered = nil; selected = nil; shown = nil; spread = nil
         removeFlash()
         HUDMotion.perform {
@@ -312,11 +318,12 @@ final class OEMSurface {
     func setContent(_ next: OEMRegionContent) {
         guard let region, next.regionID == region.id else { return }
         content = next
-        contentRevision += 1; filterRevision += 1
+        contentRevision += 1; filterRevision += 1; dataRevision += 1
         buildLabels(next.labels, region: region)
         scheduleLabels()
-        painter.invalidate()
+        // The icon batch first: the picture waits for it.
         loadIcons()
+        painter.invalidate()
     }
 
     /// The decoded size of an icon: the map's bare icon at the backing scale
@@ -325,8 +332,8 @@ final class OEMSurface {
 
     /// Every icon and sub icon of the region's types in one batch, from
     /// memory, the built-in copy or the disk; it lands once, merged in one
-    /// step with one paint. What is found nowhere waits for the network
-    /// (`pushWanted`), the shown types first.
+    /// step with one paint (the points picture waits for it). What is found
+    /// nowhere waits for the network (`pushWanted`), the shown types first.
     private func loadIcons() {
         guard isActive, !imagesReleased, let region, let content else { return }
         let token = localToken, regionID = region.id, pixels = iconPixels
@@ -343,16 +350,17 @@ final class OEMSurface {
             ask(type.icon, type.iconURL)
             if let path = type.subIcon, let url = type.subIconURL { ask(path, url) }
         }
+        awaitingIcons = !requests.isEmpty
         guard !requests.isEmpty else { return }
         loader.loadLocal(requests) { [weak self] found, misses in
             guard let self, self.localToken == token, self.isActive, !self.imagesReleased, self.region?.id == regionID else { return }
+            self.awaitingIcons = false
             for (key, image) in found { if let path = paths[key] { self.icons[path] = image } }
             self.iconMisses = misses.compactMap { request in paths[request.key].map { (request, $0, owners[request.key] ?? "") } }
-            if !found.isEmpty {
-                self.contentRevision += 1
-                self.painter.requestPaint()
-                self.onIconsLanded?()
-            }
+            if !found.isEmpty { self.contentRevision += 1 }
+            // The picture that waited for the batch is painted now, with its icons.
+            self.painter.requestPaint()
+            if !found.isEmpty { self.onIconsLanded?() }
             self.pushWanted()
         }
     }
@@ -471,7 +479,7 @@ final class OEMSurface {
         guard !isActive, !imagesReleased else { return }
         imagesReleased = true
         removeFlash()
-        localToken += 1; standInsAsked = []
+        localToken += 1; standInsAsked = []; awaitingIcons = false
         paintCache.release(on: Self.paintQueue)
         installQueue = []; installWork?.cancel(); installWork = nil
         HUDMotion.perform {
@@ -647,7 +655,7 @@ final class OEMSurface {
     var canZoomIn: Bool { region.map { camera.zoom < $0.maxZoom } ?? false }
     var canZoomOut: Bool { region.map { camera.zoom > $0.minZoom } ?? false }
 
-    /// The camera came to rest: the sharp picture, the view's tiles and the names that fit.
+    /// The camera came to rest: the sharp picture, the view's tiles and the names on the disc.
     func endGesture() {
         painter.finishGesture(exact: true)
         refreshTiles()
@@ -816,7 +824,7 @@ final class OEMSurface {
         let k = scale, square = Self.pictureRect(pixels: pixels, padded: true)
         let rect = OEMProjection.plane(square, camera: camera, scale: k)
         let request = OEMPointsPainter.Request(
-            revision: contentRevision, filterRevision: filterRevision, points: content.points, types: types, filter: filter,
+            revision: contentRevision, dataRevision: dataRevision, filterRevision: filterRevision, points: content.points, types: types, filter: filter,
             floorID: floorID, pixelScale: region.pixelScale, zoom: camera.zoom, minimumZoom: region.minZoom, selected: selected,
             spread: spread, scale: k, rect: rect, pixels: pixels,
             density: Self.pictureDensity(pixels: pixels, rect: square), icons: icons, accent: accent, language: HUDTextLanguage.tag())
@@ -1424,7 +1432,7 @@ struct OEMPointsPicture {
 }
 
 /// Paints the points picture on the OEM map's paint queue: the filters, one
-/// marker per type per spot (`OEMGrouping`, cached per level), the markers
+/// marker per type per spot (`OEMGrouping`, cached per level and type), the markers
 /// in view in OEM's look (`OEMRules.Marker`, the theme's yellow for
 /// collected, selected and count accents, D6), floor and count badges, and a
 /// spread ring. Markers come from cached pictures per type and look;
@@ -1432,6 +1440,8 @@ struct OEMPointsPicture {
 enum OEMPointsPainter {
     struct Request {
         let revision: Int
+        /// Raised by new points or another region (every cached group goes).
+        let dataRevision: Int
         let filterRevision: Int
         let points: [OEMPoint]
         let types: OEMTypes
@@ -1466,14 +1476,19 @@ enum OEMPointsPainter {
         var highlighted = false
     }
 
-    /// Worker-confined caches: the filtered points, the groups per level,
-    /// and the marker and badge pictures for the current accent, at each
-    /// scale they were drawn at (a gesture's lower scale and the settled
-    /// one keep theirs, so neither is drawn again on every gesture).
+    /// Worker-confined caches: the filtered points by type, the groups per
+    /// level and type (a filter change regroups only the types whose points
+    /// it changed: a type shown or hidden, or a type's collected points
+    /// hidden), and the marker and badge pictures for the current accent,
+    /// at each scale they were drawn at (a gesture's lower scale and the
+    /// settled one keep theirs, so neither is drawn again on every gesture).
     final class Cache {
-        fileprivate var filterRevision = -1
+        fileprivate var dataRevision = -1, filterRevision = -1
         fileprivate var filtered: [Int] = []
-        fileprivate var groups: [Int: [OEMCluster]] = [:]
+        /// The filtered points of each type (data order), the types in order of first appearance.
+        fileprivate var byType: [String: [Int]] = [:]
+        fileprivate var typeOrder: [String] = []
+        fileprivate var groups: [Int: [String: [OEMCluster]]] = [:]
         fileprivate struct SpriteKey: Hashable { let type: String; let look: Look; let icon: Bool; let subIcon: Bool; let pixels: CGFloat }
         fileprivate struct BadgeKey: Hashable { let key: String; let pixels: CGFloat }
         fileprivate var sprites: [SpriteKey: TerraMarkPicture] = [:]
@@ -1483,7 +1498,8 @@ enum OEMPointsPainter {
         /// Drops everything on `queue` (the page let go of its images).
         func release(on queue: DispatchQueue) {
             queue.async { [self] in
-                filterRevision = -1; filtered = []; groups = [:]; sprites = [:]; badges = [:]; accent = nil
+                dataRevision = -1; filterRevision = -1; filtered = []; byType = [:]; typeOrder = []; groups = [:]
+                sprites = [:]; badges = [:]; accent = nil
             }
         }
     }
@@ -1514,6 +1530,10 @@ enum OEMPointsPainter {
         if cache.accent != r.accent {
             cache.sprites = [:]; cache.badges = [:]; cache.accent = r.accent
         }
+        if cache.dataRevision != r.dataRevision {
+            cache.byType = [:]; cache.typeOrder = []; cache.groups = [:]
+            cache.dataRevision = r.dataRevision; cache.filterRevision = -1
+        }
         if cache.filterRevision != r.filterRevision {
             let shown = r.filter.types, hides = r.filter.hidesCollected
             cache.filtered = r.points.indices.filter { index in
@@ -1522,17 +1542,27 @@ enum OEMPointsPainter {
                 guard shown.contains(point.type), r.types[point.type] != nil else { return false }
                 return !(hides && r.filter.collected.contains(point.id))
             }
-            cache.groups = [:]
+            var byType: [String: [Int]] = [:], order: [String] = []
+            for index in cache.filtered {
+                let type = r.points[index].type
+                if byType[type] == nil { order.append(type) }
+                byType[type, default: []].append(index)
+            }
+            // Only the types whose points changed are grouped again.
+            let changed = Set(byType.keys).union(cache.byType.keys).filter { byType[$0] != cache.byType[$0] }
+            if !changed.isEmpty { for level in Array(cache.groups.keys) { changed.forEach { cache.groups[level]?[$0] = nil } } }
+            cache.byType = byType; cache.typeOrder = order
             cache.filterRevision = r.filterRevision
         }
         guard !isCancelled() else { return nil }
-        let level = OEMGrouping.level(zoom: r.zoom)
-        let groups: [OEMCluster]
-        if let cached = cache.groups[level] { groups = cached } else {
-            let scale = OEMGrouping.scale(level: level, minimumZoom: r.minimumZoom)
-            groups = OEMGrouping.groups(cache.filtered, of: r.points, width: { OEMGrouping.width(r.types[$0]) }, scale: scale)
-            cache.groups[level] = groups
+        let level = OEMGrouping.level(zoom: r.zoom), scale = OEMGrouping.scale(level: level, minimumZoom: r.minimumZoom)
+        var byLevel = cache.groups[level] ?? [:], groups: [OEMCluster] = []
+        for type in cache.typeOrder {
+            let typeGroups = byLevel[type] ?? OEMGrouping.groups(cache.byType[type] ?? [], of: r.points, width: { OEMGrouping.width(r.types[$0]) }, scale: scale)
+            byLevel[type] = typeGroups
+            groups += typeGroups
         }
+        cache.groups[level] = byLevel
         guard !isCancelled() else { return nil }
         // The markers in view, in OEM's order: collected beneath, the rest,
         // groups on top, then a spread ring. The selected point and a ring's
