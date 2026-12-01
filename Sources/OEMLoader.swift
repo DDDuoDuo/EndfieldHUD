@@ -953,9 +953,10 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     }
 }
 
-/// OEM's downloads on disk (one folder, D4). Not thread-safe: the loader
-/// uses it on one serial queue only. Files of the built-in snapshot are never
-/// written here (`OEMBundle`).
+/// OEM's downloads on disk (one folder, D4). Not thread-safe: each loader
+/// uses its own instance on one serial queue only (the 2D loader never
+/// touches `layer/`, the 3D Map's loader only `layer/`). Files of the
+/// built-in snapshot are never written here (`OEMBundle`).
 ///
 /// - `channel.bin`: the last good channel file, its ETag and when it was last checked.
 /// - `manifests/<sha256>.json`: that channel's manifest.
@@ -964,11 +965,17 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
 ///   change is kept; files the current manifest does not name are dropped.
 /// - `images/<aa>/<sha256 of the store key>.bin`: downloaded images by
 ///   `OEMImageRequest.storeKey`, evicted oldest first above the image budget.
+/// - `layer/`: the 3D Map's files within their own budget
+///   (`OEMRules.Layer.diskBytes`): `record.bin` (where the files are and the
+///   last discovery, `OEMLayerRecord`), `json/<name>.bin` (`index.json` and
+///   each level's JSON with its validators) and `bin/<name>.bin` (meshes by
+///   their content-addressed names). The area used longest ago goes first,
+///   its JSON and meshes together; the record and the index stay.
 ///
-/// JSON is checked against its SHA-256 and size on every read. Images and the
-/// channel are kept in `TerraFogCache`'s manner: a magic header, the format
-/// version, the key, the length and a CRC-32 of the bytes, written atomically,
-/// so a damaged, swapped or foreign file is never used.
+/// JSON is checked against its SHA-256 and size on every read. Images, the
+/// channel and the 3D files are kept in `TerraFogCache`'s manner: a magic
+/// header, the format version, the key, the length and a CRC-32 of the bytes,
+/// written atomically, so a damaged, swapped or foreign file is never used.
 final class OEMDiskCache {
     struct ChannelRecord: Codable, Equatable {
         let etag: String?
@@ -982,27 +989,40 @@ final class OEMDiskCache {
         var newerSchema = false
     }
 
+    /// A 3D Map JSON file as kept: the source it came from (`OEMLayerSource.key`),
+    /// its validators, when it was last checked and its body.
+    struct LayerJSON: Equatable {
+        let source: String
+        let validators: OEMTransport.Validators
+        let checked: Date
+        let body: Data
+    }
+
     static let magic = Data("EHUDOEM1".utf8)
     static let formatVersion: UInt32 = 1
     static let channelKey = "channel"
+    static let layerRecordKey = "layer.record"
 
     let root: URL
     let imageBudget: Int
     let dataBudget: Int
-    private struct Entry { var size: Int; var date: Date }
-    private var index: [String: Entry]?
-    private var imageBytes = 0
-    private var images: URL { root.appendingPathComponent("images", isDirectory: true) }
+    let layerBudget: Int
+    private var images: Shelf
+    private var layer: Shelf
     private var manifests: URL { root.appendingPathComponent("manifests", isDirectory: true) }
     private var data: URL { root.appendingPathComponent("data", isDirectory: true) }
 
     init(root: URL, imageBudget: Int = OEMRules.Cache.diskBytes - OEMRules.Cache.dataReserveBytes,
-         dataBudget: Int = OEMRules.Cache.dataReserveBytes) {
-        self.root = root; self.imageBudget = imageBudget; self.dataBudget = dataBudget
+         dataBudget: Int = OEMRules.Cache.dataReserveBytes, layerBudget: Int = OEMRules.Layer.diskBytes) {
+        self.root = root; self.imageBudget = imageBudget; self.dataBudget = dataBudget; self.layerBudget = layerBudget
+        images = Shelf(folder: root.appendingPathComponent("images", isDirectory: true))
+        layer = Shelf(folder: root.appendingPathComponent("layer", isDirectory: true))
     }
 
     /// The bytes held for images (from a scan of the folder on first use).
-    var imageBytesHeld: Int { loadIndex(); return imageBytes }
+    var imageBytesHeld: Int { images.load(); return images.bytes }
+    /// The bytes held for the 3D Map (from a scan of `layer/` on first use).
+    var layerBytesHeld: Int { layer.load(); return layer.bytes }
 
     static func sha256(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -1072,60 +1092,202 @@ final class OEMDiskCache {
     // MARK: Images
 
     func image(for key: String) -> Data? {
-        let (url, name) = location(for: key)
-        guard let payload = read(url, key: key, maximum: OEMRules.Network.imageMaximumBytes) else { return nil }
-        // The file's date is its last use, so eviction drops the least recently used first.
-        let now = Date()
-        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
-        index?[name]?.date = now
+        let name = imageName(for: key)
+        guard let payload = read(images.url(name), key: key, maximum: OEMRules.Network.imageMaximumBytes) else { return nil }
+        images.touch(name)
         return payload
     }
 
     func storeImage(_ data: Data, for key: String) {
         guard !data.isEmpty, data.count <= OEMRules.Network.imageMaximumBytes else { return }
-        let (url, name) = location(for: key)
-        loadIndex()
-        guard let size = write(data, key: key, to: url) else { return }
-        imageBytes += size - (index?[name]?.size ?? 0)
-        index?[name] = Entry(size: size, date: Date())
-        evictIfNeeded()
+        let name = imageName(for: key)
+        images.load()
+        guard let size = write(data, key: key, to: images.url(name)) else { return }
+        images.stored(name, size: size)
+        images.evict(budget: imageBudget)
     }
 
-    /// Oldest first, down to `OEMRules.Cache.evictionTarget` of the budget.
-    private func evictIfNeeded() {
-        guard imageBytes > imageBudget, let entries = index else { return }
-        let target = Int(Double(imageBudget) * OEMRules.Cache.evictionTarget)
-        for (name, entry) in entries.sorted(by: { $0.value.date < $1.value.date }) {
-            guard imageBytes > target else { break }
-            try? FileManager.default.removeItem(at: images.appendingPathComponent(name))
-            index?[name] = nil
-            imageBytes -= entry.size
+    private func imageName(for key: String) -> String {
+        let hash = Self.sha256(Data(key.utf8))
+        return String(hash.prefix(2)) + "/" + hash + ".bin"
+    }
+
+    // MARK: Layer (3D Map)
+
+    /// Where the 3D files are and the last discovery, or nil when nothing is kept.
+    func layerRecord() -> OEMLayerRecord? {
+        guard let payload = read(layer.url(Self.layerRecordName), key: Self.layerRecordKey, maximum: OEMRules.Layer.siteMaximumBytes) else { return nil }
+        return try? JSONDecoder().decode(OEMLayerRecord.self, from: payload)
+    }
+
+    /// Overwrites the record in place; nil drops it (the data channel names the files).
+    func storeLayerRecord(_ record: OEMLayerRecord?) {
+        layer.load()
+        guard let record else {
+            try? FileManager.default.removeItem(at: layer.url(Self.layerRecordName))
+            layer.removed(Self.layerRecordName)
+            return
         }
+        guard let payload = try? JSONEncoder().encode(record),
+              let size = write(payload, key: Self.layerRecordKey, to: layer.url(Self.layerRecordName)) else { return }
+        layer.stored(Self.layerRecordName, size: size)
     }
 
-    private func loadIndex() {
-        guard index == nil else { return }
-        var entries: [String: Entry] = [:], total = 0
-        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
-        let prefix = images.standardizedFileURL.path + "/"
-        if let walk = FileManager.default.enumerator(at: images, includingPropertiesForKeys: keys) {
-            for case let url as URL in walk {
-                guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
-                let path = url.standardizedFileURL.path
-                guard path.hasPrefix(prefix) else { continue }
-                let size = values.fileSize ?? 0
-                entries[String(path.dropFirst(prefix.count))] = Entry(size: size, date: values.contentModificationDate ?? .distantPast)
-                total += size
+    /// `name` is `index` or a level id.
+    func layerJSON(_ name: String) -> LayerJSON? {
+        guard Self.isLayerName(name) else { return nil }
+        let file = "json/" + name + ".bin"
+        guard let payload = read(layer.url(file), key: "layer.json." + name, maximum: OEMRules.Layer.jsonMaximumBytes + OEMRules.Layer.siteMaximumBytes + 4) else {
+            return nil
+        }
+        var reader = WorldMapBinaryReader(data: payload, offset: 0, failure: OEMLoadError.invalidData)
+        guard let length = try? reader.uint32(), Int(length) <= payload.count - reader.offset,
+              let header = try? JSONDecoder().decode(LayerJSONHeader.self, from: Data(payload[reader.offset..<(reader.offset + Int(length))])) else { return nil }
+        layer.touch(file)
+        return LayerJSON(source: header.source, validators: header.validators, checked: header.checked,
+                         body: Data(payload.suffix(from: reader.offset + Int(length))))
+    }
+
+    /// Keeps a level's JSON (or the index); a level's meshes other than
+    /// `meshes` (the ones its new JSON names) are dropped, and the shelf is
+    /// brought within its budget, `name`'s area last.
+    func storeLayerJSON(_ json: LayerJSON, name: String, meshes: [String] = []) {
+        guard Self.isLayerName(name), json.body.count <= OEMRules.Layer.jsonMaximumBytes,
+              let header = try? JSONEncoder().encode(LayerJSONHeader(source: json.source, validators: json.validators, checked: json.checked)),
+              header.count <= OEMRules.Layer.siteMaximumBytes else { return }
+        var payload = Data()
+        withUnsafeBytes(of: UInt32(header.count).littleEndian) { payload.append(contentsOf: $0) }
+        payload.append(header)
+        payload.append(json.body)
+        layer.load()
+        let file = "json/" + name + ".bin"
+        guard let size = write(payload, key: "layer.json." + name, to: layer.url(file)) else { return }
+        layer.stored(file, size: size)
+        if name != Self.layerIndexName {
+            let kept = Set(meshes.map { "bin/" + $0 + ".bin" })
+            for other in layer.names where Self.layerArea(other) == name && other.hasPrefix("bin/") && !kept.contains(other) {
+                try? FileManager.default.removeItem(at: layer.url(other))
+                layer.removed(other)
             }
         }
-        index = entries
-        imageBytes = total
+        layer.evict(budget: layerBudget, group: Self.layerArea, keep: name)
     }
 
-    private func location(for key: String) -> (URL, String) {
-        let hash = Self.sha256(Data(key.utf8))
-        let name = String(hash.prefix(2)) + "/" + hash + ".bin"
-        return (images.appendingPathComponent(name), name)
+    /// A mesh by its name (`<level>-…bin`), or nil.
+    func layerBinary(_ name: String) -> Data? {
+        guard Self.isLayerName(name) else { return nil }
+        let file = "bin/" + name + ".bin"
+        guard let payload = read(layer.url(file), key: "layer.bin." + name, maximum: OEMRules.Layer.binaryMaximumBytes) else { return nil }
+        layer.touch(file)
+        return payload
+    }
+
+    /// Whether a mesh is kept (its file exists; reading it checks it).
+    func hasLayerBinary(_ name: String) -> Bool {
+        Self.isLayerName(name) && FileManager.default.fileExists(atPath: layer.url("bin/" + name + ".bin").path)
+    }
+
+    func storeLayerBinary(_ data: Data, name: String) {
+        guard Self.isLayerName(name), !data.isEmpty, data.count <= OEMRules.Layer.binaryMaximumBytes else { return }
+        layer.load()
+        let file = "bin/" + name + ".bin"
+        guard let size = write(data, key: "layer.bin." + name, to: layer.url(file)) else { return }
+        layer.stored(file, size: size)
+        layer.evict(budget: layerBudget, group: Self.layerArea, keep: Self.layerArea(file))
+    }
+
+    static let layerIndexName = "index"
+    private static let layerRecordName = "record.bin"
+    private struct LayerJSONHeader: Codable {
+        let source: String
+        let validators: OEMTransport.Validators
+        let checked: Date
+    }
+
+    /// A file name the 3D Map may keep: letters, digits, "_", "-" and "." with no "..".
+    private static func isLayerName(_ name: String) -> Bool { OEMRelease.isSafeIdentifier(name) && !name.contains("..") }
+
+    /// The area (level id) a `layer/` file belongs to, or nil for the record and the index, which stay.
+    private static func layerArea(_ file: String) -> String? {
+        let parts = file.split(separator: "/")
+        guard parts.count == 2, parts[0] == "json" || parts[0] == "bin", parts[1].hasSuffix(".bin") else { return nil }
+        let stem = parts[1].dropLast(4)
+        let level = stem.split(separator: "-", maxSplits: 1).first.map(String.init) ?? String(stem)
+        return level == layerIndexName ? nil : level
+    }
+
+    // MARK: Shelf
+
+    /// The files under one folder with their sizes and last-use dates (a scan
+    /// of the folder on first use), evicted oldest-used first.
+    private struct Shelf {
+        struct Entry { var size: Int; var date: Date }
+        let folder: URL
+        private(set) var entries: [String: Entry]?
+        private(set) var bytes = 0
+
+        init(folder: URL) { self.folder = folder }
+
+        var names: [String] { entries.map { Array($0.keys) } ?? [] }
+
+        func url(_ name: String) -> URL { folder.appendingPathComponent(name) }
+
+        mutating func load() {
+            guard entries == nil else { return }
+            var found: [String: Entry] = [:], total = 0
+            let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+            let prefix = folder.standardizedFileURL.path + "/"
+            if let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys) {
+                for case let url as URL in walk {
+                    guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
+                    let path = url.standardizedFileURL.path
+                    guard path.hasPrefix(prefix) else { continue }
+                    let size = values.fileSize ?? 0
+                    found[String(path.dropFirst(prefix.count))] = Entry(size: size, date: values.contentModificationDate ?? .distantPast)
+                    total += size
+                }
+            }
+            entries = found
+            bytes = total
+        }
+
+        /// The file's date is its last use, so eviction drops the least recently used first.
+        mutating func touch(_ name: String) {
+            let now = Date()
+            try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url(name).path)
+            entries?[name]?.date = now
+        }
+
+        mutating func stored(_ name: String, size: Int) {
+            bytes += size - (entries?[name]?.size ?? 0)
+            entries?[name] = Entry(size: size, date: Date())
+        }
+
+        mutating func removed(_ name: String) {
+            bytes -= entries?[name]?.size ?? 0
+            entries?[name] = nil
+        }
+
+        /// Above `budget`, removes the oldest-used groups (`group` of a name;
+        /// each file alone by default, nil keeps it) down to
+        /// `OEMRules.Cache.evictionTarget` of the budget, `keep` last of all.
+        mutating func evict(budget: Int, group: (String) -> String? = { $0 }, keep: String? = nil) {
+            guard bytes > budget, let current = entries else { return }
+            let target = Int(Double(budget) * OEMRules.Cache.evictionTarget)
+            var groups: [String: (names: [String], date: Date)] = [:]
+            for (name, entry) in current {
+                guard let key = group(name) else { continue }
+                groups[key, default: ([], .distantPast)].names.append(name)
+                groups[key]!.date = max(groups[key]!.date, entry.date)
+            }
+            for (key, held) in groups.sorted(by: { ($0.key == keep ? 1 : 0, $0.value.date) < ($1.key == keep ? 1 : 0, $1.value.date) }) {
+                guard bytes > target, key != keep else { break }
+                for name in held.names {
+                    try? FileManager.default.removeItem(at: url(name))
+                    removed(name)
+                }
+            }
+        }
     }
 
     // MARK: Container
