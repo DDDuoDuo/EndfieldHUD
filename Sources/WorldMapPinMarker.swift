@@ -47,7 +47,7 @@ enum WorldMapPinMarker {
             beam.contents = WorldMapPinArtwork.playerBeam
             beam.compositingFilter = "screenBlendMode"; beam.opacity = 0.72
             let glyph = CALayer(); glyph.name = "map.pin.player"
-            glyph.frame = CGRect(x: -12 * k, y: -12 * k, width: 24 * k, height: 24 * k)
+            glyph.frame = playerGlyphFrame(side: 24 * k)
             glyph.contents = WorldMapPinArtwork.playerGlyph; glyph.contentsGravity = .resizeAspect
             [halo, beam, glyph].forEach { $0.contentsScale = contentsScale }
             marker.insertSublayer(halo, at: 0); marker.addSublayer(beam); marker.addSublayer(glyph)
@@ -61,6 +61,17 @@ enum WorldMapPinMarker {
             }
             if item.name == "map.pin.ring" || item.name == pulseName { (item as? CAShapeLayer)?.strokeColor = color }
         }
+    }
+
+    /// The player arrow's square, `side` wide: the image is fitted in it
+    /// (aspect kept) and moved so the arrow's own axis, not the image's
+    /// middle, stands on the marker's centre line, where the beam is.
+    static func playerGlyphFrame(side: CGFloat) -> CGRect {
+        let image = WorldMapPinArtwork.playerGlyph
+        let aspect = image.map { CGFloat($0.width) / CGFloat(max(1, $0.height)) } ?? 1
+        let drawnWidth = aspect >= 1 ? side : side * aspect
+        let axis = (side - drawnWidth) / 2 + WorldMapPinArtwork.playerGlyphAxis * drawnWidth
+        return CGRect(x: -axis, y: -side / 2, width: side, height: side)
     }
 
     /// The pulse ring of a marker: its v1.2.0 loop while pulsing, otherwise at rest.

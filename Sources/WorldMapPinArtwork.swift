@@ -16,6 +16,34 @@ enum WorldMapPinArtwork {
     }
     static let playerGlyph = load("sprites/icon_char---2308601083109874541.png")
     static let playerHalo = load("sprites/deco_readio_mask--2444265073359569955.png")
+    /// Where the player arrow's axis lies across its image (0 left, 1 right):
+    /// the drawn arrow sits left of the image's middle, so the marker centres
+    /// the arrow, not the image, on the beam and on the player's point. The
+    /// alpha-weighted middle of the arrow's solid pixels (at least half
+    /// opaque, which leaves out the faint glow around it); the arrow is
+    /// mirror-symmetric, so this is its axis.
+    static let playerGlyphAxis: CGFloat = playerGlyph.flatMap { axis(of: $0, opaque: solidAlpha) } ?? 0.5
+    /// Alpha (of 255) from which a pixel counts as the arrow's own.
+    private static let solidAlpha: UInt8 = 128
+
+    private static func axis(of image: CGImage, opaque: UInt8) -> CGFloat? {
+        let width = image.width, height = image.height
+        guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let data = context.data else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = data.assumingMemoryBound(to: UInt8.self)
+        var weight = 0.0, moment = 0.0
+        for y in 0..<height {
+            for x in 0..<width {
+                let alpha = pixels[(y * width + x) * 4 + 3]
+                guard alpha >= opaque else { continue }
+                weight += Double(alpha); moment += Double(alpha) * (Double(x) + 0.5)
+            }
+        }
+        return weight > 0 ? CGFloat(moment / weight / Double(width)) : nil
+    }
     static let playerBeam: CGImage? = {
         guard let source = load("textures/T_fx_mask_02_M--4275033587688225551.png") else { return nil }
         return tintedBeam(source)
