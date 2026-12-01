@@ -147,6 +147,17 @@ struct OEMManifest: Decodable {
         return manifest
     }
 
+    /// When OEM generated the release a manifest describes (its
+    /// `generatedAt`, ISO 8601 with milliseconds as OEM writes it), read
+    /// without decoding the rest; nil when it has none.
+    static func generated(_ data: Data) -> Date? {
+        struct Stamp: Decodable { let generatedAt: String? }
+        guard let text = (try? JSONDecoder().decode(Stamp.self, from: data))?.generatedAt else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: text)
+    }
+
     func region(_ id: String) -> OEMRegion? { regions.first { $0.id == id } }
 
     /// Every JSON file the release names (the types, point index, place

@@ -158,7 +158,9 @@ struct OEMBundle {
 ///   (`OEMBundle`), then in `OEMDiskCache`, and only then downloaded, so the
 ///   built-in or last release and their images work offline.
 /// - The channel is asked at most once per `OEMRules.Channel.checkInterval`;
-///   with no channel kept, the built-in one opens the built-in release first.
+///   with no channel kept, or a kept one older than the built-in release (or
+///   whose manifest is gone after an app update), the built-in channel opens
+///   the built-in release first and is checked at once.
 /// - Disk reads, checks and decodes run on one utility queue; results land on
 ///   the main run loop (`HUDMainRunLoop`). After `close`, nothing more lands.
 ///   A listener on a page that may be leaving checks `isTransitioning` (or has
@@ -241,10 +243,11 @@ final class OEMLoader {
     /// against the channel's SHA-256 and size), the types, the place names
     /// for `locale` (an OEM locale, `OEMLocale.requested`) and the built-in
     /// type names (`OEMTypeNames`). Offline, or between
-    /// checks, the last release on disk, else the built-in one, is used; with
-    /// neither the result is `unavailable`. A manifest of another schema keeps
-    /// the last release this build reads, marked `updateNeeded` (Q19), or is
-    /// the `updateNeeded` failure when there is none.
+    /// checks, the last release kept (the built-in one when it is newer, or
+    /// when nothing is kept) is used; with neither the result is
+    /// `unavailable`. A manifest of another schema keeps the last release
+    /// this build reads, marked `updateNeeded` (Q19) until a check finds one
+    /// it reads, or is the `updateNeeded` failure when there is none.
     func loadRelease(locale: String, completion: @escaping (Result<OEMRelease, OEMLoadError>) -> Void) {
         precondition(Thread.isMainThread)
         releaseWaiters.append(completion)
@@ -348,14 +351,14 @@ final class OEMLoader {
     private typealias Found = (manifest: OEMManifest, updateNeeded: Bool)
 
     /// The channel, then its manifest, in one download slot. The channel is
-    /// asked only when the network is allowed and the kept record is due
-    /// (`OEMRules.Channel.checkInterval`, or a clock set back); with no record
-    /// kept, the built-in channel stands in, due at once.
+    /// asked only when the network is allowed and the record it starts from
+    /// (`currentRecord`) is due (`OEMRules.Channel.checkInterval`, or a clock
+    /// set back); the built-in channel is due at once.
     private func loadManifest(_ completion: @escaping (Result<Found, OEMLoadError>) -> Void) {
         enqueueJSON { [self] generation, done in
             let work = Work()
             io.async { [self] in
-                let record = disk.channelRecord() ?? bundle?.channelRecord()
+                let record = currentRecord()
                 let now = environment.now()
                 let due = record.map { now.timeIntervalSince($0.checked) >= OEMRules.Channel.checkInterval || $0.checked > now } ?? true
                 guard environment.allowsNetwork, due, let url = OEMPath.url(OEMRules.Channel.path) else {
@@ -368,7 +371,9 @@ final class OEMLoader {
                         var fresh: OEMDiskCache.ChannelRecord?
                         switch result {
                         case .success(let response) where response.notModified:
-                            fresh = record.map { OEMDiskCache.ChannelRecord(etag: response.etag ?? $0.etag, body: $0.body, checked: now) }
+                            // Unchanged: a channel that named a newer schema still does.
+                            fresh = record.map { OEMDiskCache.ChannelRecord(etag: response.etag ?? $0.etag, body: $0.body, checked: now,
+                                                                            newerSchema: $0.newerSchema) }
                         case .success(let response): fresh = OEMDiskCache.ChannelRecord(etag: response.etag, body: response.data, checked: now)
                         case .failure: fresh = nil
                         }
@@ -380,10 +385,39 @@ final class OEMLoader {
         }
     }
 
+    /// On `io`: the channel record a release check starts from. The kept
+    /// one, unless the built-in snapshot holds a newer release than it (the
+    /// app was updated since the last check) or the kept release's manifest
+    /// is found nowhere here any more (a newer app's snapshot dropped it and
+    /// it was never downloaded); then the built-in one, which is due for its
+    /// check at once. With nothing kept, the built-in one.
+    private func currentRecord() -> OEMDiskCache.ChannelRecord? {
+        let builtIn = bundle?.channelRecord()
+        guard let kept = disk.channelRecord() else { return builtIn }
+        guard let builtIn, builtIn.body != kept.body else { return kept }
+        guard let keptManifest = manifestData(kept) else { return builtIn }
+        guard let builtInManifest = manifestData(builtIn), let builtInDate = OEMManifest.generated(builtInManifest),
+              let keptDate = OEMManifest.generated(keptManifest) else { return kept }
+        return builtInDate > keptDate ? builtIn : kept
+    }
+
+    /// On `io`: the manifest a channel names, built in or kept on disk (an
+    /// inline channel is its own manifest), or nil when it is found nowhere here.
+    private func manifestData(_ record: OEMDiskCache.ChannelRecord) -> Data? {
+        switch try? OEMChannel.decode(record.body) {
+        case .inline?: return record.body
+        case .pointer(let asset)?: return storedManifest(asset)
+        case nil: return nil
+        }
+    }
+
     /// On `io`: the manifest the fresh channel names (stored with the channel
     /// once it passes its checks), else the kept one. A fresh manifest of
-    /// another schema keeps the kept one, marked, and its record counts as
-    /// checked, so the next check waits for the interval.
+    /// another schema keeps the kept one, marked, and its record (with the
+    /// fresh channel's ETag, so an unchanged channel answers 304 and the
+    /// newer manifest is not downloaded again) counts as checked, so the next
+    /// check waits for the interval; until a check finds a manifest this
+    /// build reads, the kept release opens marked as well.
     private func resolveManifest(fresh: OEMDiskCache.ChannelRecord?, record: OEMDiskCache.ChannelRecord?, work: Work, generation: Int,
                                  done: @escaping () -> Void, completion: @escaping (Result<Found, OEMLoadError>) -> Void) {
         func land(_ result: Result<Found, OEMLoadError>) {
@@ -395,12 +429,13 @@ final class OEMLoader {
         }
         func stored() -> Result<Found, OEMLoadError> {
             guard let record, let found = try? self.manifest(in: record, downloaded: nil) else { return .failure(.unavailable) }
-            return .success((found, false))
+            return .success((found, record.newerSchema))
         }
         func refused(_ error: OEMLoadError) -> Result<Found, OEMLoadError> {
             guard error == .updateNeeded else { return record == nil ? .failure(error) : stored() }
             guard let record, case .success(let kept) = stored() else { return .failure(.updateNeeded) }
-            disk.storeChannel(OEMDiskCache.ChannelRecord(etag: record.etag, body: record.body, checked: fresh?.checked ?? record.checked))
+            disk.storeChannel(OEMDiskCache.ChannelRecord(etag: fresh?.etag ?? record.etag, body: record.body,
+                                                         checked: fresh?.checked ?? record.checked, newerSchema: true))
             return .success((kept.manifest, true))
         }
         guard let fresh else { land(stored()); return }
@@ -412,7 +447,7 @@ final class OEMLoader {
                     switch result {
                     case .failure(let error): land(record == nil ? .failure(error == .cancelled ? .cancelled : .unavailable) : stored())
                     case .success(let response):
-                        do { land(.success((try adopt(fresh, downloaded: response.data, replacing: record), false))) }
+                        do { land(.success((try adopt(fresh, downloaded: response.data), false))) }
                         catch let error as OEMLoadError { land(refused(error)) }
                         catch { land(.failure(.invalidData)) }
                     }
@@ -421,20 +456,22 @@ final class OEMLoader {
             work.attach(ticket)
             return
         }
-        do { land(.success((try adopt(fresh, downloaded: nil, replacing: record), false))) }
+        // An unchanged channel (304) that named a newer schema keeps its mark.
+        do { land(.success((try adopt(fresh, downloaded: nil), fresh.newerSchema))) }
         catch let error as OEMLoadError { land(refused(error)) }
         catch { land(.failure(.invalidData)) }
     }
 
     /// On `io`: the channel's manifest checked and decoded; a channel record
-    /// that differs from the kept one (a new release, or only its check
-    /// time) is then stored, and a new release drops the kept JSON its
-    /// manifest no longer names.
-    private func adopt(_ channel: OEMDiskCache.ChannelRecord, downloaded: Data?, replacing record: OEMDiskCache.ChannelRecord?) throws -> OEMManifest {
+    /// that differs from the one on disk (a new release, the built-in one
+    /// after an app update, or only its check time) is then stored, and
+    /// another release drops the kept JSON its manifest no longer names.
+    private func adopt(_ channel: OEMDiskCache.ChannelRecord, downloaded: Data?) throws -> OEMManifest {
         let manifest = try self.manifest(in: channel, downloaded: downloaded)
-        guard channel != record else { return manifest }
+        let kept = disk.channelRecord()
+        guard channel != kept else { return manifest }
         disk.storeChannel(channel)
-        if channel.body != record?.body { disk.keepOnly(manifest, channel: try? OEMChannel.decode(channel.body)) }
+        if channel.body != kept?.body { disk.keepOnly(manifest, channel: try? OEMChannel.decode(channel.body)) }
         return manifest
     }
 
@@ -843,6 +880,11 @@ final class OEMDiskCache {
         let body: Data
         /// The last time the channel answered (`OEMRules.Channel.checkInterval`).
         let checked: Date
+        /// The channel (at `etag`) names a manifest of a schema this build
+        /// cannot read: `body` stays the last channel whose release it reads,
+        /// and that release opens marked as needing an app update (Q19) until
+        /// a check finds a manifest this build reads.
+        var newerSchema = false
     }
 
     static let magic = Data("EHUDOEM1".utf8)
