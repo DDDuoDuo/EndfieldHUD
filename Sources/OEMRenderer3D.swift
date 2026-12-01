@@ -65,6 +65,100 @@ struct OEMOrbitCamera: Equatable {
                                                  SIMD4(0, 0, -depth.lowerBound / span, 1)))
         return projection * view.matrix
     }
+
+    // MARK: Screen
+
+    /// Where a scene point shows on the disc (box px from its corner, y down).
+    func project(_ point: SIMD3<Float>) -> CGPoint {
+        let view = self.view, offset = point - target, centre = OEMProjection.centre
+        return CGPoint(x: centre.x + CGFloat(simd_dot(offset, view.right) * scale), y: centre.y - CGFloat(simd_dot(offset, view.up) * scale))
+    }
+
+    /// The scene point on the disc point `point` in the plane through the
+    /// target across the view: every point along `-toCamera` from it shows there.
+    func unproject(_ point: CGPoint) -> SIMD3<Float> {
+        let view = self.view, centre = OEMProjection.centre
+        return target + view.right * Float(point.x - centre.x) / scale - view.up * Float(point.y - centre.y) / scale
+    }
+
+    // MARK: Moves
+
+    /// What a camera may do in a level: its tilt, its zoom (box px per
+    /// scene unit) and where its target may go (the level's box).
+    struct Limits: Equatable {
+        var elevation: ClosedRange<Float>
+        var scale: ClosedRange<Float>
+        var minimum: SIMD3<Float>
+        var maximum: SIMD3<Float>
+
+        /// `scene`'s: out to `zoomOutShare` of its default fit; in to
+        /// `closest` box px per scene unit (the region's top 2D zoom), none when nil.
+        init(scene: OEMScene3D, closest: Float?) {
+            let rules = OEMRules.Scene.self, fit = OEMOrbitCamera(fitting: scene).scale * rules.zoomOutShare
+            elevation = rules.minimumElevation...rules.maximumElevation
+            scale = fit...max(fit, closest ?? .greatestFiniteMagnitude)
+            minimum = scene.reach.minimum
+            maximum = scene.reach.maximum
+        }
+
+        init(elevation: ClosedRange<Float>, scale: ClosedRange<Float>, minimum: SIMD3<Float>, maximum: SIMD3<Float>) {
+            self.elevation = elevation; self.scale = scale; self.minimum = minimum; self.maximum = maximum
+        }
+    }
+
+    /// Inside `limits`: the tilt and the zoom clamped, the target kept in the level's box.
+    func clamped(_ limits: Limits) -> OEMOrbitCamera {
+        var next = self
+        next.elevation = min(limits.elevation.upperBound, max(limits.elevation.lowerBound, elevation))
+        next.scale = min(limits.scale.upperBound, max(limits.scale.lowerBound, scale))
+        next.target = simd_clamp(target, limits.minimum, limits.maximum)
+        return next
+    }
+
+    /// Turned by `yaw` and tilted by `elevation` (radians, the tilt clamped)
+    /// about `pivot`, which stays where it shows on the disc.
+    func turned(yaw: Float, elevation: Float, around pivot: SIMD3<Float>, limits: Limits) -> OEMOrbitCamera {
+        let before = view
+        var next = self
+        next.yaw = yaw + self.yaw
+        next.elevation = min(limits.elevation.upperBound, max(limits.elevation.lowerBound, self.elevation + elevation))
+        let after = next.view, offset = target - pivot
+        // The turn takes the old view's axes onto the new one's: the target turns with it about the pivot.
+        next.target = pivot + after.right * simd_dot(offset, before.right) + after.up * simd_dot(offset, before.up)
+            + after.forward * simd_dot(offset, before.forward)
+        return next
+    }
+
+    /// Moved across the view so the scene moves `delta` box px on the disc
+    /// (every point under the pointer stays under it); the target stays in the box.
+    func panned(by delta: CGPoint, limits: Limits) -> OEMOrbitCamera {
+        let view = self.view
+        var next = self
+        next.target = simd_clamp(target - view.right * Float(delta.x) / scale + view.up * Float(delta.y) / scale, limits.minimum, limits.maximum)
+        return next
+    }
+
+    /// Zoomed by `factor` (within the limits) keeping the scene point under
+    /// `point` (disc box px) where it is.
+    func zoomed(at point: CGPoint, factor: Double, limits: Limits) -> OEMOrbitCamera {
+        guard factor.isFinite, factor > 0 else { return self }
+        let view = self.view, centre = OEMProjection.centre
+        var next = self
+        next.scale = min(limits.scale.upperBound, max(limits.scale.lowerBound, scale * Float(factor)))
+        let shift = 1 / scale - 1 / next.scale
+        next.target = simd_clamp(target + view.right * Float(point.x - centre.x) * shift - view.up * Float(point.y - centre.y) * shift,
+                                 limits.minimum, limits.maximum)
+        return next
+    }
+
+    /// The camera `progress` (0 to 1) of the way from `from` to `to`: the
+    /// target and the tilt in a straight line, the yaw the short way round,
+    /// the zoom linearly (OEM's `Se`).
+    static func between(_ from: OEMOrbitCamera, _ to: OEMOrbitCamera, progress: Float) -> OEMOrbitCamera {
+        let t = min(1, max(0, progress)), turn = remainder(to.yaw - from.yaw, 2 * .pi)
+        return OEMOrbitCamera(target: from.target + (to.target - from.target) * t, yaw: from.yaw + turn * t,
+                              elevation: from.elevation + (to.elevation - from.elevation) * t, scale: from.scale + (to.scale - from.scale) * t)
+    }
 }
 
 // MARK: - Shaders

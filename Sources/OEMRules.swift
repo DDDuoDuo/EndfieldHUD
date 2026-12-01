@@ -448,6 +448,26 @@ enum OEMRules {
         static let fitRadius: Float = 0.88
         /// The depth range reaches this far (scene units) past everything drawn.
         static let depthMargin: Float = 1
+        /// The camera's tilt above the horizon (`g0`; owner decision 6: OEM's
+        /// lowest), its yaw free.
+        static let minimumElevation: Float = 1.8 * .pi / 180
+        static let maximumElevation: Float = 83.1 * .pi / 180
+        /// A drag across the disc's height turns, or tilts, a full circle (OrbitControls).
+        static let turnPerBoxPixel = 2 * Float.pi / Float(HUDCentreBackdrop.frame.height)
+        /// The farthest out: this share of the level's default fit; the
+        /// closest in is the region's top 2D zoom.
+        static let zoomOutShare: Float = 0.5
+        /// After a drag's turn the view turns on, slowing with this time
+        /// constant (OEM's 0.24 of what is left per 60 Hz frame), until what
+        /// is left would move the disc's rim less than `dampingRest` box px;
+        /// none under Reduce Motion.
+        static let dampingTime: TimeInterval = 0.06
+        static let dampingRest: Float = 0.25
+        /// Glides (a floor's fit, the reset): smoothstep over this time (`Se`).
+        static let floorGlide: TimeInterval = 0.44
+        /// Shift + Left and Right turn by `keyTurn`; Shift + Up and Down tilt by `tiltStep`.
+        static let keyTurn: Float = 15 * .pi / 180
+        static let tiltStep: Float = 5 * .pi / 180
 
         // MARK: Frames
 

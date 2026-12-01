@@ -14,7 +14,9 @@ import QuartzCore
 /// there is none to show (loading, nothing kept offline, an Intel Mac on
 /// macOS 10.15 (D3), a manifest this build cannot read). Whatever stands over
 /// the map takes presses, hover, the wheel and pinches before a marker under
-/// it (`chromeRects`).
+/// it (`chromeRects`). While the 3D Map shows, the map's gestures move its
+/// camera (a drag turns and tilts, Shift pans, Shift and the arrows turn and
+/// tilt); only a pan is a manual move, so a turn, a tilt or a zoom keeps Follow.
 ///
 /// A click on any point's icon moves the point to its next state, as on
 /// OEM's site (not collected, next goal, collected, then not collected
@@ -188,6 +190,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface.onPicture = { [weak self] in self?.pictureLanded() }
         surface.onIconsLanded = { [weak self] in self?.iconsLanded() }
         surface3D.onStatusChange = { [weak self] in self?.layerStatusChanged() }
+        surface3D.reducesMotion = { [env = context.env] in env.reducesMotion }
         progress.onChange = { [weak self] in self?.progressChanged() }
         positionObserver = account.observePosition { [weak self] in self?.positionChanged() }
         accountObserver = account.observe { [weak self] in self?.accountChanged() }
@@ -306,7 +309,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     override func suspendInput() {
         inputSuspended = true
         hideAreaChip()
-        let ended = [gesture.release(commit: false), surface.cancelDrag()]
+        let ended = [gesture.release(commit: false), surface.cancelDrag(), surface3D.cancelDrag()]
         if ended.contains(true) { cameraUnsettled = true }
         if surface.isActive { surface.deactivate() }
         surface3D.deactivate()
@@ -319,7 +322,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         inputSuspended = false
         surface.activate()
         if surface3D.isShown { surface3D.activate() }
-        if cameraUnsettled { cameraUnsettled = false; surface.endGesture() }
+        if cameraUnsettled { cameraUnsettled = false; settleCamera() }
         if positionPending { positionPending = false; applyPosition(animated: false) }
     }
 
@@ -413,6 +416,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard phase == .ready, progress.isLoaded, let release, let region else { return }
         if surface.region?.id != region.id {
             surface.show(region: region, types: release.types, places: release.places, camera: cameras[region.id])
+            surface3D.setRegion(region)
             applyFilter()
         }
         if surface.content == nil {
@@ -1433,7 +1437,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             surface.setPlayer(nil, online: false, animated: false)
             return
         }
-        let free = !gesture.isHeld && !surface.isDragging && cardPoint == nil
+        let free = !gesture.isHeld && !surface.isDragging && !surface3D.isDragging && cardPoint == nil
         if target.id != regionID {
             guard following, free, let index = manifest.regions.firstIndex(where: { $0.id == target.id }) else {
                 surface.setPlayer(nil, online: false, animated: false)
@@ -1498,19 +1502,31 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The input circle, which overflows the content box.
     override var hitBounds: CGRect { super.hitBounds.union(WorldMapCanvas.circleFrame) }
-    override var isDragging: Bool { super.isDragging || surface.isDragging }
+    override var isDragging: Bool { super.isDragging || surface.isDragging || surface3D.isDragging }
     override var isInputLocked: Bool { super.isInputLocked || gesture.isHeld }
 
+    /// A press on the map. On the 3D Map it turns and tilts about the floor
+    /// under it, or pans with Shift (or Command) held, as OEM's site.
     override func handlePointerDown(at point: CGPoint, event: NSEvent?) -> Bool {
         guard onMap(point) else { return false }
         resumeInput()
         gesture.release(commit: true)
-        surface.beginDrag(at: local(point))
+        if surface3D.isShown {
+            surface3D.beginDrag(at: local(point), panning: !(event?.modifierFlags.intersection([.shift, .command]).isEmpty ?? true))
+        } else {
+            surface.beginDrag(at: local(point))
+        }
         context.onLockParallax?()
         return true
     }
 
+    /// A drag pans the 2D map; on the 3D Map only a pan is a manual move
+    /// (a turn or tilt keeps Follow, owner decision 7).
     override func handlePointerDragged(to point: CGPoint) {
+        if surface3D.isDragging {
+            if surface3D.drag(to: local(point)) == .pan { manualMove() }
+            return
+        }
         guard surface.isDragging else { return }
         if surface.drag(to: local(point)) { manualMove() }
     }
@@ -1519,9 +1535,20 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// its card (`advance`); a group zooms in until it parts, or spreads in a
     /// ring at the top zoom; a click on the empty map closes the card and the ring.
     override func handlePointerUp(at point: CGPoint) {
+        if surface3D.isDragging {
+            if let press = surface3D.endDrag() { click3D(at: press) }
+            context.onInputStateChange?()
+            return
+        }
         guard surface.isDragging else { return }
         if let press = surface.endDrag() { click(at: press) }
         context.onInputStateChange?()
+    }
+
+    /// A click on the 3D Map.
+    private func click3D(at press: CGPoint) {
+        guard !isTransitioning, phase == .ready else { return }
+        closeCard()
     }
 
     private func click(at press: CGPoint) {
@@ -1593,11 +1620,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         guard gesture.isHeld ? WorldMapCanvas.onMap(point) && phase == .ready : onMap(point) else { return false }
         resumeInput()
-        if let factor = HUDMapGestures.wheelFactor(event, delta: delta) {
-            surface.zoom(at: local(point), factor: factor)
-            gesture.hold()
-            manualMove()
-        }
+        if let factor = HUDMapGestures.wheelFactor(event, delta: delta) { zoom(at: local(point), factor: factor) }
         if HUDMapGestures.endsGesture(event) { gesture.release(commit: true) }
         return true
     }
@@ -1605,12 +1628,21 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     override func handleMagnify(at point: CGPoint, magnification: CGFloat) -> Bool {
         guard onMap(point) else { return false }
         resumeInput()
-        if let factor = HUDMapGestures.pinchFactor(magnification) {
-            surface.zoom(at: local(point), factor: factor)
-            gesture.hold()
+        if let factor = HUDMapGestures.pinchFactor(magnification) { zoom(at: local(point), factor: factor) }
+        return true
+    }
+
+    /// A wheel or pinch step, held until input pauses: the shown map zooms
+    /// at the pointer. On the 2D map it is a manual move; on the 3D Map a
+    /// zoom keeps Follow (owner decision 7).
+    private func zoom(at point: CGPoint, factor: Double) {
+        if surface3D.isShown {
+            surface3D.zoom(at: point, factor: factor)
+        } else {
+            surface.zoom(at: point, factor: factor)
             manualMove()
         }
-        return true
+        gesture.hold()
     }
 
     /// Esc closes the card, then the ring, then the panel, then (unhandled)
@@ -1640,35 +1672,65 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             jump(to: event.keyCode == keys.nextKeyCode ? ((current ?? -1) + 1) % count : ((current ?? count) - 1 + count) % count)
             return true
         }
+        if surface3D.isShown, event.modifierFlags.contains(.shift), let turn = Self.keyTurn(event.keyCode) {
+            // Shift and the arrows turn and tilt the 3D Map (a turn keeps Follow).
+            resumeInput()
+            surface3D.turn(yaw: turn.x, elevation: turn.y)
+            gesture.hold()
+            return true
+        }
         switch HUDMapGestures.keyStep(event.keyCode) {
         case .pan(let pan)?:
             resumeInput()
-            surface.pan(by: pan)
+            if surface3D.isShown { surface3D.pan(by: pan) } else { surface.pan(by: pan) }
             gesture.hold()
             manualMove()
         case .zoom(let factor)?:
             resumeInput()
             gesture.release(commit: true)
-            surface.zoom(at: OEMProjection.centre, factor: factor)
-            surface.endGesture()
-            manualMove()
+            if surface3D.isShown {
+                surface3D.zoom(at: OEMProjection.centre, factor: factor)
+                surface3D.endGesture()
+            } else {
+                surface.zoom(at: OEMProjection.centre, factor: factor)
+                surface.endGesture()
+                manualMove()
+            }
         case nil:
             return false
         }
         return true
     }
 
+    /// Shift + Left and Right turn the 3D Map by `keyTurn` (as a drag that
+    /// way would), Shift + Up and Down tilt it by `tiltStep`.
+    private static func keyTurn(_ keyCode: UInt16) -> SIMD2<Float>? {
+        let rules = OEMRules.Scene.self
+        switch keyCode {
+        case 123: return SIMD2(rules.keyTurn, 0)
+        case 124: return SIMD2(-rules.keyTurn, 0)
+        case 125: return SIMD2(0, rules.tiltStep)
+        case 126: return SIMD2(0, -rules.tiltStep)
+        default: return nil
+        }
+    }
+
     /// A wheel, pinch or key gesture ended: a pause or the wheel's end
     /// settles the camera; the HUD's close and a module leave leave it where it is.
     private func gestureEnded(commit: Bool) {
-        if commit { surface.endGesture() }
+        if commit { settleCamera() }
         context.onInputStateChange?()
+    }
+
+    /// The shown map's camera rests.
+    private func settleCamera() {
+        if surface3D.isShown { surface3D.endGesture() } else { surface.endGesture() }
     }
 
     /// Grab and grabbing over the map, a pointing hand over a marker (the
     /// hover the last pointer move found, as Map's: no second hit test).
     override func cursor(at point: CGPoint?) -> NSCursor? {
-        if surface.isDragging { return .closedHand }
+        if surface.isDragging || surface3D.isDragging { return .closedHand }
         guard isActive, let point, onMap(point) else { return nil }
         return surface.hovered != nil ? .pointingHand : .openHand
     }
