@@ -286,17 +286,25 @@ final class OEMLoader {
     }
 
     /// Every point file and the label file of `region`, all or nothing, and
-    /// its area outlines (a failed outline file leaves the areas without
-    /// one). Each file is parsed on `io`; once the last lands, the content is
-    /// assembled on `io` too (duplicates, the panel's sections and totals)
-    /// and lands on main in one step, unless the loader closed meanwhile.
+    /// its area outlines and routes (a failed outline file leaves the areas
+    /// without one, a failed route file its area without routes). Each file
+    /// is parsed on `io`; once the last lands, the content is assembled on
+    /// `io` too (duplicates, the panel's sections and totals, the route index
+    /// and its trails) and lands on main in one step, unless the loader
+    /// closed meanwhile.
     func loadRegion(_ region: OEMRegion, release: OEMRelease, completion: @escaping (Result<OEMRegionContent, OEMLoadError>) -> Void) {
         precondition(Thread.isMainThread)
         let key = release.manifest.releaseId + "/" + region.id
         regionWaiters[key, default: []].append(completion)
         guard regionWaiters[key]?.count == 1 else { return }
+        // The route files of the region's areas, in the manifest's area order.
+        var seen = Set<String>()
+        let routeFiles = release.manifest.behaviors.map { index in
+            region.subregions.compactMap { seen.insert($0.id).inserted ? index.files[$0.id].map { (index, $0) } : nil }
+        } ?? []
         var points: [Int: [OEMPoint]] = [:], labels: [OEMLabel]?, outlines: [String: [[CGPoint]]] = [:], failure: OEMLoadError?
-        var remaining = region.points.count + 2
+        var routes: [Int: [OEMBehaviorRecord]] = [:]
+        var remaining = region.points.count + 2 + routeFiles.count
         let generation = self.generation
         let finish = { [self] in
             remaining -= 1
@@ -305,10 +313,12 @@ final class OEMLoader {
                 regionWaiters.removeValue(forKey: key)?.forEach { $0(.failure(failure)) }
                 return
             }
-            let (parts, labels, outlines) = (points, labels ?? [], outlines)
+            let (parts, labels, outlines, routeParts) = (points, labels ?? [], outlines, routes)
             io.async { [self] in
+                let records = routeFiles.indices.flatMap { routeParts[$0] ?? [] }
                 let content = OEMRegionContent(regionID: region.id, points: region.points.indices.flatMap { parts[$0] ?? [] }, labels: labels,
-                                               types: release.types, names: release.names, outlines: outlines)
+                                               types: release.types, names: release.names, outlines: outlines,
+                                               routes: OEMRouteIndex(records: records, pixelScale: region.pixelScale))
                 HUDMainRunLoop.perform { [self] in
                     guard generation == self.generation else { return }
                     regionWaiters.removeValue(forKey: key)?.forEach { $0(.success(content)) }
@@ -339,6 +349,12 @@ final class OEMLoader {
                 finish()
             }
         } else { finish() }
+        for (position, (index, asset)) in routeFiles.enumerated() {
+            file(asset, parse: { try OEMBehaviors.decode($0, index: index, region: region) }) { result in
+                routes[position] = (try? result.get()) ?? []
+                finish()
+            }
+        }
     }
 
     private func finishRelease(_ result: Result<OEMRelease, OEMLoadError>) {
