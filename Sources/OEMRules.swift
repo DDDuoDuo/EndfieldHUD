@@ -1003,12 +1003,12 @@ enum OEMRules {
         static let regionLogoSize: CGFloat = 18
         /// The lower-left Filter button; its panel stands above it (`Panel`).
         static let filterButton = CGPoint(x: 24, y: 480)
-        /// The lower-right column, right-aligned: the Follow button (or the
-        /// account line) and the region progress chips above it
-        /// (`MapOperationMetric.Location.chipGap` apart).
+        /// The lower right, right-aligned: the Follow button (or the account
+        /// line) on the Filter button's row, and one row over it the note
+        /// that OEM's data needs an app update.
         static let lowerRight: CGFloat = 566
         static let followTop: CGFloat = 480
-        static let chipsTop: CGFloat = 452
+        static let noticeTop: CGFloat = 452
         /// The map-view switch in the header: this wide per segment (3D Map,
         /// 2D Map and, where the region has it, Satellite), so Japanese
         /// 3Dマップ and 2Dマップ with their icons (87 box px) fit two segments.

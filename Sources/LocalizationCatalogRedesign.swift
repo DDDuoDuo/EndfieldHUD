@@ -806,8 +806,7 @@ extension LocalizationCatalog {
         R("Map tilt", "地图倾斜", "地圖傾斜", "地図の傾き", "지도 기울기"),
         // OEM's map: the filter panel (its categories and types are OEM's own
         // words), the floor and area strips, the map-view switch, the point
-        // card, Follow, the region progress chips, the live location consent
-        // and the credit line
+        // card, Follow, the live location consent and the credit line
         R("FILTERS", "筛选", "篩選", "フィルター", "필터"),
         R("Show all", "全部显示", "全部顯示", "すべて表示", "모두 표시"),
         R("Hide all", "全部隐藏", "全部隱藏", "すべて非表示", "모두 숨기기"),
@@ -839,10 +838,6 @@ extension LocalizationCatalog {
         R("Link an account", "关联账号", "連結帳號", "アカウントを連携", "계정 연결"),
         R("No Endfield role on this account", "此账号没有终末地角色", "此帳號沒有終末地角色", "このアカウントにはエンドフィールドのキャラクターがありません",
           "이 계정에 엔드필드 게임 캐릭터가 없습니다"),
-        R("Puzzles", "谜题", "謎題", "パズル", "퍼즐"),
-        R("Chests", "宝箱", "寶箱", "宝箱", "보물상자"),
-        R("Pieces", "碎片", "碎片", "欠片", "조각"),
-        R("Black boxes", "黑匣子", "黑匣子", "ブラックボックス", "블랙박스"),
         R("Share", "共享", "共享", "共有", "공유"),
         R("EndfieldHUD will accept SKPORT's map location policy for this game role and read your position every {0} seconds while OEM is open. Your position is never saved. EndfieldHUD cannot withdraw the policy on your account; turn sharing off here at any time",
           "EndfieldHUD 将为此游戏角色接受森空岛 / SKPORT 的地图位置政策，并在 OEM 打开时每 {0} 秒读取一次你的位置。你的位置不会被保存。EndfieldHUD 无法撤回你账号上的该政策；你可随时在此关闭共享",

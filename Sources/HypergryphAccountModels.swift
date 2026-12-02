@@ -74,9 +74,6 @@ struct HypergryphProfileSnapshot: Codable, Equatable {
     var weaponCount: Int? = nil
     var documentCount: Int? = nil
     var stamina: HypergryphStamina? = nil
-    /// Endfield's per-region counts (`detail.domain[]`), for OEM's region
-    /// progress. Optional, so caches saved before it still decode.
-    var domains: [HypergryphDomain]? = nil
 
     /// Endfield publishes the discriminator as a suffix of its display name.
     /// Older cached cards may contain that combined name, so split it only when
@@ -133,26 +130,6 @@ struct HypergryphProfileSnapshot: Codable, Equatable {
             observedAt: observedAt, nextRecoveryAt: nextLocal, fullRecoveryAt: fullLocal,
             isRefreshing: isRefreshing, refreshAvailable: refreshAvailable)
     }
-}
-
-/// One region of the Endfield card's `detail.domain[]`. Only its ID, name
-/// and collection counts are kept, within the API's caps: the account cache
-/// that stores snapshots is read only while it is at most 1 MB.
-struct HypergryphDomain: Codable, Equatable {
-    let domainID: String
-    var name: String? = nil
-    var collections: [HypergryphCollectionCount] = []
-}
-
-/// One level's counts from `domain[].collections[]`. The card names them
-/// puzzleCount, trchestCount, pieceCount and blackboxCount; whether they are
-/// collected-only or totals is unverified. Missing or invalid counts are nil.
-struct HypergryphCollectionCount: Codable, Equatable {
-    let levelID: String
-    var puzzleCount: Int? = nil
-    var chestCount: Int? = nil
-    var pieceCount: Int? = nil
-    var blackboxCount: Int? = nil
 }
 
 /// A game role's live map location from SKPORT / Skland. It lives in memory

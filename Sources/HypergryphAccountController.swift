@@ -171,9 +171,8 @@ final class HypergryphAccountController {
     private func presentedRole(for game: HypergryphGame) -> HypergryphRole? {
         selectedRole?.game == game ? selectedRole : record.roles.first { $0.game == game && $0.isAvailable }
     }
-    /// The Endfield role OEM shows: its card's region counts and its live location.
+    /// The Endfield role OEM shows: its live location.
     var oemRole: HypergryphRole? { presentedRole(for: .endfield) }
-    var oemSnapshot: HypergryphProfileSnapshot? { oemRole.flatMap { record.snapshots[$0.id] } }
     /// Whether live location reads run now: HUD shown, OEM open, not recording,
     /// linked without a pending sign-in, and the OEM role sharing its location.
     var readsLivePosition: Bool { livePositionRole != nil }
@@ -250,16 +249,12 @@ final class HypergryphAccountController {
             cancelPosition(resetFailures: true)
         }
     }
-    /// OEM's demand, set while OEM is the open module. It counts as demand for
-    /// the OEM role's card (region counts) and allows live location reads.
+    /// Set while OEM is the open module: it allows live location reads.
     /// Turning it off ends the reads; on again restarts them after a stop.
     func setOEMVisible(_ value: Bool) {
         guard oemVisible != value else { return }
         oemVisible = value
-        guard value else { cancelPosition(resetFailures: true); return }
-        // As turning the gauge on: the next tick fetches a missing or aged OEM
-        // card (refresh() skips fresh ones), but never inside a failure backoff.
-        if failures == 0 { nextRefresh = .distantPast }
+        if !value { cancelPosition(resetFailures: true) }
     }
     /// Recording mode stops live location reads and drops the last reading, so
     /// the marker hides; reads resume when recording ends.
@@ -277,7 +272,7 @@ final class HypergryphAccountController {
     func tick() {
         tickPosition()
         guard visible, record.linked, !record.requiresReconnect, !busy,
-              moduleVisible || headerGame != nil || oemVisible,
+              moduleVisible || headerGame != nil,
               now() >= nextRefresh else { return }
         refresh()
     }
@@ -564,8 +559,6 @@ final class HypergryphAccountController {
     private var rolesNeededForPresentation: [HypergryphRole] {
         var roles = selectedRole.map { [$0] } ?? []
         if let game = headerGame, !roles.contains(where: { $0.game == game }), let role = record.roles.first(where: { $0.game == game }) { roles.append(role) }
-        // OEM's region counts come from its Endfield role's card.
-        if oemVisible, let role = oemRole, !roles.contains(where: { $0.id == role.id }) { roles.append(role) }
         return roles
     }
     private func fetchProfiles(_ credentials: HypergryphCredentials, token: Int) {

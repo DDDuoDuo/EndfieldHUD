@@ -40,11 +40,6 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
     }
     private var signingStates: [HypergryphAccountRegion: SigningState] = [:]
     static let maximumResponseBytes = 8 * 1_024 * 1_024
-    /// Card-domain caps keep each snapshot under about 32 KB in the account
-    /// cache, which is read only while it is at most 1 MB. The game has a
-    /// handful of regions with a few dozen levels in all.
-    static let maximumDomains = 16, maximumDomainCollections = 64, maximumCardCollections = 128
-    static let maximumDomainIDBytes = 64, maximumDomainNameBytes = 128
     static let mapPolicyPath = "/web/v1/game/endfield/map/agree-policy"
     static let mapPositionPath = "/web/v1/game/endfield/map/me/position"
     /// Endfield's game ID in the official map client's sk-game-role header.
@@ -442,28 +437,6 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
         return HypergryphMapPosition(roleID: role.id, x: x, y: y, z: z, levelID: identifier(data["levelId"]),
             mapID: identifier(data["mapId"]), isOnline: flag(data["isOnline"]) ?? false, observedAt: observedAt)
     }
-    /// The card's `detail.domain[]`, reduced to IDs, names and the four
-    /// collection counts within the caps above. Malformed entries are skipped
-    /// so an optional OEM field can never fail the card itself.
-    private static func decodeDomains(_ value: Any?) -> [HypergryphDomain]? {
-        guard let items = value as? [Any] else { return nil }
-        var domains: [HypergryphDomain] = [], total = 0
-        for case let item as [String: Any] in items {
-            guard domains.count < maximumDomains else { break }
-            guard let id = identifier(item["domainId"]), id.utf8.count <= maximumDomainIDBytes else { continue }
-            var domain = HypergryphDomain(domainID: id, name: text(item["name"]).flatMap { $0.utf8.count <= maximumDomainNameBytes ? $0 : nil })
-            for case let entry as [String: Any] in item["collections"] as? [Any] ?? [] {
-                guard domain.collections.count < maximumDomainCollections, total < maximumCardCollections else { break }
-                guard let level = identifier(entry["levelId"]), level.utf8.count <= maximumDomainIDBytes else { continue }
-                domain.collections.append(HypergryphCollectionCount(levelID: level,
-                    puzzleCount: nonnegative(entry["puzzleCount"]), chestCount: nonnegative(entry["trchestCount"]),
-                    pieceCount: nonnegative(entry["pieceCount"]), blackboxCount: nonnegative(entry["blackboxCount"])))
-                total += 1
-            }
-            domains.append(domain)
-        }
-        return domains
-    }
     static func decodeBindings(_ data: [String: Any], region: HypergryphAccountRegion) throws -> [HypergryphRole] {
         guard let apps = data["list"] as? [[String: Any]], apps.count <= 64 else { throw HypergryphAPIError.invalidResponse }
         var roles: [HypergryphRole] = [], seen = Set<String>()
@@ -513,7 +486,6 @@ final class HypergryphAccountAPI: HypergryphAccountServing {
                 snapshot.stamina = HypergryphStamina(current: current, maximum: maximum,
                     fullRecoveryAt: timestamp(dungeon["maxTs"]), serverObservedAt: timestamp(detail["currentTs"] ?? data["currentTs"]))
             }
-            snapshot.domains = decodeDomains(detail["domain"])
         } else {
             guard let status = data["status"] as? [String: Any] else { throw HypergryphAPIError.invalidResponse }
             if let id = identifier(status["uid"]), id != role.roleID { throw HypergryphAPIError.invalidResponse }

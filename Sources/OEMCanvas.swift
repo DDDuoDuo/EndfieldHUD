@@ -19,9 +19,9 @@ import QuartzCore
 /// the region tabs (Q / E), the floor strip on the right (in 3D, the shown
 /// area's floors, M all of them), the area strip on the left (`[` / `]`),
 /// the Filter button and its panel at the lower left, Follow (or the
-/// account line) and the region progress chips at the lower right, the
-/// map-view switch in the header, the point card, and the credit line along
-/// the lower rim. One state line stands in place of the map while
+/// account line) at the lower right, the map-view switch in the header,
+/// the point card, and the credit line along the lower rim. One state line
+/// stands in place of the map while
 /// there is none to show (loading, nothing kept offline, an Intel Mac on
 /// macOS 10.15 (D3), a manifest this build cannot read). Whatever stands over
 /// the map takes presses, hover, the wheel and pinches before a marker under
@@ -146,8 +146,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The account line in Follow's place, "Link an account" or no Endfield
     /// role (a dark chip, legible over bright images).
     private(set) var accountLine: HUDChip?
-    private(set) var progressChips: [HUDChip] = []
-    /// "Map data needs an app update" over the lower-right column (Q19).
+    /// "Map data needs an app update" over Follow or the account line (Q19).
     private(set) var updateNotice: HUDChip?
     /// The open filter panel.
     private(set) var panel: OEMFilterPanel?
@@ -926,30 +925,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         HUDMotion.perform { areaChip.layer.isHidden = true }
     }
 
-    /// The lower-right column: the region progress chips, and Follow (or the
-    /// account line when SKPORT / Skland has no Endfield role); over
-    /// them, while OEM's data needs an app update (Q19), a note saying so.
+    /// The lower right: Follow (or the account line when SKPORT / Skland has
+    /// no Endfield role); over it, while OEM's data needs an app update
+    /// (Q19), a note saying so.
     private func buildLowerRight() {
         HUDMotion.perform { lowerHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
-        lowerControls = []; followButton = nil; accountLine = nil; progressChips = []; updateNotice = nil
+        lowerControls = []; followButton = nil; accountLine = nil; updateNotice = nil
         let layout = OEMRules.Layout.self
-        if let counts = regionCounts {
-            var right = layout.lowerRight
-            let chips = [(L10n.text("Puzzles", "谜题"), counts.puzzles), (L10n.text("Chests", "宝箱"), counts.chests),
-                         (L10n.text("Pieces", "碎片"), counts.pieces), (L10n.text("Black boxes", "黑匣子"), counts.blackboxes)]
-                .reversed().map { HUDChip($0.0 + " " + String($0.1), variant: .dark, env: env) }
-            HUDMotion.perform {
-                for chip in chips {
-                    right -= chip.layer.bounds.width
-                    chip.layer.frame.origin = CGPoint(x: right, y: layout.chipsTop)
-                    // The open filter panel covers the column's left part: the chips wait under it.
-                    chip.layer.isHidden = isFilterPanelOpen
-                    lowerHost.addSublayer(chip.layer)
-                    right -= MapOperationMetric.Location.chipGap
-                }
-            }
-            progressChips = chips.reversed()
-        }
         if account.record.linked, account.oemRole != nil {
             let button = HUDButton(id: "oem.follow", title: L10n.text("FOLLOW", "跟随"), icon: .pin, kind: following ? .primary : .secondary,
                                    size: .small, staysOnDark: true, env: env)
@@ -975,16 +957,15 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// "Map data needs an app update" while the map shows the last release
-    /// this build reads: a dark chip, right-aligned one row over the column
-    /// (over the progress chips, else over Follow or the account line); the
-    /// open filter panel covers it, as the chips.
+    /// this build reads: a dark chip, right-aligned one row over Follow or
+    /// the account line; the open filter panel covers it.
     private func buildUpdateNotice() {
         guard release?.updateNeeded == true else { return }
-        let layout = OEMRules.Layout.self, row = layout.followTop - layout.chipsTop
+        let layout = OEMRules.Layout.self
         let notice = HUDChip(L10n.text("Map data needs an app update", "地图数据需要新版应用"), variant: .dark, env: env)
         let size = notice.layer.bounds.size
         HUDMotion.perform {
-            notice.layer.frame.origin = CGPoint(x: layout.lowerRight - size.width, y: progressChips.isEmpty ? layout.chipsTop : layout.chipsTop - row)
+            notice.layer.frame.origin = CGPoint(x: layout.lowerRight - size.width, y: layout.noticeTop)
             notice.layer.isHidden = isFilterPanelOpen
             lowerHost.addSublayer(notice.layer)
         }
@@ -997,14 +978,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let layout = OEMRules.Layout.self
         button.place(at: .zero)
         HUDMotion.perform { button.layer.frame.origin = CGPoint(x: layout.lowerRight - button.layer.bounds.width, y: layout.followTop) }
-    }
-
-    /// The four counts of the shown region on the OEM role's card: its
-    /// levels' counts summed (levels map to regions by `OEMLevelTable`);
-    /// nil while the card carries none for it.
-    private var regionCounts: (puzzles: Int, chests: Int, pieces: Int, blackboxes: Int)? {
-        guard account.record.linked, let regionID, let domains = account.oemSnapshot?.domains else { return nil }
-        return OEMRegionCounts.counts(domains, regionID: regionID).map { ($0.puzzles, $0.chests, $0.pieces, $0.blackboxes) }
     }
 
     /// The 3D Map's status changed: the disc shows it or the 2D map under
@@ -1661,11 +1634,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         filterButton?.place(at: OEMRules.Layout.filterButton)
     }
 
-    /// The panel opened or closed: the progress chips under it hide, the
-    /// filters' line goes, and the controls follow.
+    /// The panel opened or closed: the update notice under it hides, the
+    /// disc's line goes, and the controls follow.
     private func panelChanged() {
         HUDMotion.perform {
-            progressChips.forEach { $0.layer.isHidden = isFilterPanelOpen }
             updateNotice?.layer.isHidden = isFilterPanelOpen
             // The panel covers the area strip: it hides while the panel is open.
             areaHost.isHidden = isFilterPanelOpen
@@ -2913,28 +2885,6 @@ final class OEMPointTick: HUDControl {
 
     override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
     override var accessibilityRole: HUDAccessibilityItem.Role? { .toggle(isCollected) }
-}
-
-/// The four counts SKPORT's card gives per level, summed for one OEM region
-/// (levels map to regions by `OEMLevelTable`, the game's map and level IDs).
-enum OEMRegionCounts {
-    struct Counts: Equatable {
-        var puzzles = 0, chests = 0, pieces = 0, blackboxes = 0
-    }
-
-    /// Nil when no level of the card belongs to the region or none carries a count.
-    static func counts(_ domains: [HypergryphDomain], regionID: String) -> Counts? {
-        var total = Counts(), found = false
-        for collection in domains.flatMap(\.collections)
-        where OEMLevelTable.place(mapID: nil, levelID: collection.levelID)?.regionID == regionID {
-            let values = [collection.puzzleCount, collection.chestCount, collection.pieceCount, collection.blackboxCount]
-            guard values.contains(where: { $0 != nil }) else { continue }
-            found = true
-            total.puzzles += collection.puzzleCount ?? 0; total.chests += collection.chestCount ?? 0
-            total.pieces += collection.pieceCount ?? 0; total.blackboxes += collection.blackboxCount ?? 0
-        }
-        return found ? total : nil
-    }
 }
 
 extension OEMLoader {
