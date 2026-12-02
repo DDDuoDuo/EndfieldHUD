@@ -1856,12 +1856,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         filterButton.place(at: OEMRules.Layout.filterButton)
     }
 
-    /// Filters and Follow turn yellow while on: the new look cross-fades over
-    /// the hover's time, as a button's hover fades (at once on a page build).
+    /// Filters and Follow turn yellow while on, at once, as Map & Operation's
+    /// points button does: the two looks lay out their parts apart, so a
+    /// fade between them would draw both.
     private func restyle(_ button: HUDButton, on: Bool, title: String) {
-        let kind: HUDButton.Kind = on ? .primary : .secondary
-        if kind != button.kind, showsMotion { HUDMotion.crossFade(button.layer, duration: HUDDuration.hover, env: env) }
-        button.restyle(kind: kind, title: title)
+        button.restyle(kind: on ? .primary : .secondary, title: title)
     }
 
     /// The panel opened or closed: the area strip it covers and the update
