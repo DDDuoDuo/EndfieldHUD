@@ -123,6 +123,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var filterButton: HUDButton?
     private var floorStrip: HUDSegmentedControl?
     private var floorArea: HUDScrollArea?
+    /// The floor strip's floors, top to bottom (the 3D Map's tiers while it shows).
+    private var floorIDs: [String] = []
     /// The area strip on the left (Valley IV, Wuling): OEM's jump to an area.
     private var areaStrip: HUDSegmentedControl?
     private var areaScroll: HUDScrollArea?
@@ -179,7 +181,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Overview switches turned while the progress takes no edits: this session's only.
     private var sessionOverviews: [String: Bool] = [:]
     /// Follow stands where OEM has no 3D data: the 2D Map shows by itself
-    /// (owner decision 8); the saved view stays.
+    /// (owner decision 8); the saved view stays, and comes back at the next
+    /// reading once Follow is off (`showPosition3D`).
     private(set) var flatForPlayer = false
     /// The disc stays empty while the 3D Map's area may be kept on disk, at
     /// most `preparingDelay` (no 2D flash on open).
@@ -278,10 +281,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     var pulseAnimationCount: Int { surface.pulseAnimationCount + surface3D.pulseAnimationCount }
 
     /// Starts the release while the shell deploys; the rim fade is made
-    /// ready, and the 3D Map's programs compile (once a run).
+    /// ready, and the 3D Map's programs compile (once a run) when the shown
+    /// region opens in it (`applyMapView` starts them for a later one).
     func prepareForPresentation() {
         if discFade.contents == nil { HUDMotion.perform { discFade.contents = HUDCentreBackdrop.mask } }
-        surface3D.prepare()
+        if wants3D { surface3D.prepare() }
         requestRelease()
     }
 
@@ -331,20 +335,22 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         refresh()
         prepareForPresentation()
         showRegionIfNeeded()
-        // The region's view before the maps start (a 3D Map's region asks for no 2D tile).
+        // D13: Follow is on when OEM opens while sharing (the progress's first load decides it when it lands later).
+        // Decided first, the 3D Map hears it too: every floor, turns about the player, its level centred.
+        syncSharing()
+        followDecided = progress.isLoaded
+        setFollowing(isSharing)
+        applyFollowLook()
+        if accountPending { accountPending = false; accountChanged() }
+        positionPending = false
+        // The reading, then the region's view, before the maps start: with Follow on the 3D Map opens the
+        // player's level directly, never the one shown last first; a 3D Map's region asks for no 2D tile.
+        applyPosition(animated: false)
         applyMapView(animated: false)
         syncMaps()
         // Place names that landed while the page was away, then the UI language's.
         applyPlaces()
         refreshPlaces()
-        // D13: Follow is on when OEM opens while sharing (the progress's first load decides it when it lands later).
-        syncSharing()
-        followDecided = progress.isLoaded
-        following = isSharing
-        applyFollowLook()
-        if accountPending { accountPending = false; accountChanged() }
-        positionPending = false
-        applyPosition(animated: false)
         // The card and the panel follow a progress that changed while the page was away (a failed write, a retry).
         if let cardPoint { refreshCard(cardPoint, animated: false) }
         syncPanel(counts: true)
@@ -444,9 +450,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         refresh()
         guard !inputSuspended, !isTransitioning, isActive else { return }
         showRegionIfNeeded()
+        applyPosition(animated: false)
         applyMapView(animated: false)
         syncMaps()
-        applyPosition(animated: false)
     }
 
     /// Builds the page in place from the latest state, unless it may be leaving.
@@ -524,9 +530,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
-    /// The region's points and names landed: both maps show them.
+    /// The region's points and names landed: both maps show them (the 3D
+    /// Map's markers once the 2D map's icon batch for them has landed).
     private func setContent(_ content: OEMRegionContent) {
         surface.setContent(content)
+        surface3D.setIcons(surface.iconImages, ready: surface.iconsLanded)
         if let release { surface3D.setContent(content, types: release.types) }
     }
 
@@ -730,7 +738,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Overview has none (it shows whole areas, not their floors).
     private func buildFloorStrip() {
         HUDMotion.perform { floorHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
-        floorStrip = nil; floorArea = nil
+        floorStrip = nil; floorArea = nil; floorIDs = []
         stripLevel = surface3D.isShown ? surface3D.scene?.level : nil
         stripOverview = overview.isShown
         guard let region, !overview.isShown else { return }
@@ -768,7 +776,16 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         area.setContentHeight(strip.layer.bounds.height)
         if strip.segments.indices.contains(strip.selectedIndex) { area.reveal(strip.segments[strip.selectedIndex].layer.frame) }
         env.applyScale(to: area.layer)
-        floorStrip = strip; floorArea = area
+        floorStrip = strip; floorArea = area; floorIDs = ids
+    }
+
+    /// The floor strip selects the shown map's floor in place (nothing is built).
+    private func syncFloorStrip() {
+        guard let floorStrip else { return }
+        let selected = surface3D.isShown ? OEMFloorID.from(tier: surface3D.tier ?? 0) : surface.floorID
+        guard let index = floorIDs.firstIndex(of: selected), index != floorStrip.selectedIndex else { return }
+        floorStrip.select(index, notify: false)
+        if floorStrip.segments.indices.contains(index) { floorArea?.reveal(floorStrip.segments[index].layer.frame) }
     }
 
     /// The area strip on the left, the floor strip's mirror: OEM's short
@@ -841,6 +858,17 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             areaStrip.select(index, notify: false)
             areaScroll?.reveal(areaStrip.segments[index].layer.frame)
         }
+    }
+
+    /// The area strip marks the area the 3D Map shows (its default open,
+    /// Follow, a portal), as a jump does: `[` and `]` go on from it.
+    private func markShownArea() {
+        guard surface3D.isShown, let region, let area = surface3D.scene?.area, area != markedArea,
+              region.subregions.contains(where: { $0.id == area }) else { return }
+        markedArea = area
+        guard let areaStrip, let index = jumpAreas.firstIndex(where: { $0.id == area }) else { return }
+        areaStrip.select(index, notify: false)
+        areaScroll?.reveal(areaStrip.segments[index].layer.frame)
     }
 
     /// The area under the pointer on the strip: its full name in a dark chip beside it.
@@ -956,6 +984,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard renderedLanguage != nil, !inputSuspended, !isTransitioning, isActive else { return }
         refresh3D(animated: true)
         syncMaps()
+        markShownArea()
         // The panel's 3D card lists the shown level's links.
         if isFilterPanelOpen, case .ready = surface3D.status { reloadPanel(offset: panel?.offset ?? 0) }
     }
@@ -974,7 +1003,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         var download: OEMLayerProgress?
         if wantsOverview {
             if !overview.isShown, case .preparing(let progress) = overview.status { download = progress }
-        } else if wants3D, !surface3D.isShown, case .preparing(let progress) = surface3D.status { download = progress }
+        } else if wants3D, case .preparing(let progress) = surface3D.status {
+            // Over the 2D map, or over the shown scene while the next area of the region downloads.
+            download = progress
+        }
         if message != emptyMessage || (download == nil) != (downloadBar == nil) || download.map({ $0.total == nil }) != downloadIndeterminate {
             buildEmptyLine(message, download: download)
         } else if let download, let downloadBar {
@@ -1014,7 +1046,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The line's plate at the disc's centre, and the download's bar under
     /// the line on the same plate (Map's progress bar: the theme's yellow
-    /// over the separator's grey), so it reads over a bright map.
+    /// over the dark Theme's separator grey), so it reads over a bright map.
     private func buildEmptyLine(_ message: String, download: OEMLayerProgress?) {
         clearEmptyLine()
         emptyMessage = message
@@ -1033,7 +1065,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard let download else { return }
         let frame = CGRect(x: centre.x - layout.progressWidth / 2, y: plate.frame.minY + height, width: layout.progressWidth,
                            height: layout.progressHeight)
-        let bar = MapOperationPanel.progressBar(frame: frame, track: HUDColor.separator)
+        // The plate stays dark in either Theme (D17): the track is the dark Theme's.
+        let bar = MapOperationPanel.progressBar(frame: frame, track: HUDTheme.dark.separator)
         let indeterminate = download.total == nil
         HUDMotion.perform {
             bar.track.masksToBounds = true
@@ -1150,14 +1183,15 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         // Satellite on another floor goes to the main floor first (OEM).
         if view == .satellite, surface.floorID != region.mainFloor.id { surface.setFloor(region.mainFloor.id) }
         sessionViews[region.id] = view
+        // The 3D Map reads the position only where it is saved: it hears the reading first (with Follow on its level opens).
+        if view == .threeD { applyPosition(animated: false) }
+        // The view and its strip, line and switch (`refresh3D` builds the strip when the shown level changes).
         applyMapView(animated: true, fromFlat: view == .threeD)
         syncMaps()
+        syncFloorStrip()
         if progressEditable, progress.edit({ $0.setMapView(view, in: region.id) }) { sessionViews[region.id] = nil }
-        buildFloorStrip()
         // The panel's 3D card comes or goes with the 3D Map, and its borders switch with it.
         if isFilterPanelOpen { reloadPanel(offset: panel?.offset ?? 0); syncPanel() }
-        refreshEmptyLine()
-        syncControls(page)
     }
 
     /// The selected segment pressed again: 3D Map turns the view back to its
@@ -1172,7 +1206,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             if following { manualMove() }
             surface3D.resetView()
             surface.setFloor(region.mainFloor.id)
-            buildFloorStrip()
+            syncFloorStrip()
         case .twoD:
             guard savedView(region) == .satellite else { return }
             sessionViews[region.id] = .twoD
@@ -1219,6 +1253,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard phase == .ready, progress.isLoaded, let region, surface.region?.id == region.id else { return }
         surface.setSatellite(savedView(region) == .satellite && region.satellite != nil)
         if chosenView(region) == .threeD {
+            // The 3D Map's programs compile once a run, from its first use.
+            surface3D.prepare()
             if wantsOverview {
                 // The Overview needs no index to draw; its names and presses wait for it.
                 if surface3D.index == nil { requestLayerIndex() }
@@ -1285,16 +1321,14 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if progressEditable, progress.edit({ $0.setOverview(false, in: region.id) }) { sessionOverviews[region.id] = nil }
     }
 
-    /// The disc, the strips and the panel follow the Overview switch.
+    /// The disc, the strips and the panel follow the Overview switch
+    /// (`refresh3D` builds the strip when the Overview comes or goes).
     private func showOverviewChange(_ region: OEMRegion) {
         surface3D.closeSpread()
         surface3D.hover(at: nil); overview.hover(at: nil)
         applyMapView(animated: true)
         syncMaps()
-        buildFloorStrip()
         if isFilterPanelOpen { reloadPanel(offset: panel?.offset ?? 0); syncPanel() }
-        refreshEmptyLine()
-        syncControls(page)
     }
 
     /// A press on the Overview: the level under it opens in the 3D Map (OEM's
@@ -1336,6 +1370,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             }
             guard !self.inputSuspended, !self.isTransitioning, self.isActive else { return }
             self.endEmptyWait()
+            // The reading first: with Follow on the player's level opens, never another first.
+            self.applyPosition(animated: false)
             self.applyMapView(animated: false)
             self.syncMaps()
             self.buildFloorStrip()
@@ -1619,8 +1655,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             if scene.lines.contains(where: { $0.kind == nil }) { items.append(OEMRules.Scene.mechanismPathsKey) }
         }
         guard !items.isEmpty else { return nil }
+        // The Overview is a view, no layer: the card's eye leaves it alone.
         return OEMFilterPanel.Section(sub: OEMRules.Panel.layerSection, title: L10n.text("3D Map", "3D 地图"), icon: .oemLayerPreview,
-                                      types: items.map(Self.layerKey), counted: false)
+                                      types: items.map(Self.layerKey), counted: false, switches: [Self.layerKey(OEMRules.Panel.overviewItem)])
     }
 
     /// A 3D card cell's key, and the item a key names (nil for a type's key).
@@ -1847,16 +1884,20 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         // The first load shows the region a landed release waits with, as
         // `releaseLanded` does. Never on a later edit: placing the player and
         // the camera again would cut a running Follow glide short.
+        // D13: a progress that loaded after OEM opened decides Follow, unless a manual move did first
+        // (before the region shows, so with Follow on the 3D Map opens the player's level first).
+        let decides = !followDecided && progress.isLoaded && isActive && !inputSuspended && !isTransitioning
+        if decides {
+            followDecided = true
+            if isSharing { setFollowing(true) }
+        }
         if surface.region == nil, phase == .ready, progress.isLoaded, isActive, !inputSuspended, !isTransitioning {
             showRegionIfNeeded()
+            applyPosition(animated: false)
             applyMapView(animated: false)
             syncMaps()
+        } else if decides, isSharing {
             applyPosition(animated: false)
-        }
-        // D13: a progress that loaded after OEM opened decides Follow, unless a manual move did first.
-        if !followDecided, progress.isLoaded, isActive, !inputSuspended, !isTransitioning {
-            followDecided = true
-            if isSharing { setFollowing(true); applyPosition(animated: false) }
         }
         guard renderedLanguage != nil, !inputSuspended, !isTransitioning, phase == .ready else { return }
         // A saved view never changes the view here (the press applied it first): the switch only follows.
@@ -2173,7 +2214,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         // While following, the 3D Map shows every floor (owner decision 9).
         surface3D.setFollowing(on)
         applyFollowLook()
-        if on, surface3D.isShown, !isTransitioning, !inputSuspended, renderedLanguage != nil { buildFloorStrip(); syncControls(page) }
+        if on, surface3D.isShown, !isTransitioning, !inputSuspended, renderedLanguage != nil { syncFloorStrip() }
     }
 
     private func applyFollowLook() {
@@ -2238,7 +2279,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface.setPlayer(plane, online: online, animated: animated, duration: glide)
         // The 2D map follows under the 3D Map too, for the way back.
         if follows { surface.setCamera(OEMCamera(center: plane, zoom: zoom), animated: animated, duration: glide) }
-        showPosition3D(position, region: target, plane: plane, online: online, animated: animated, follows: follows, zoomIn: zoomIn)
+        // The 3D Map and its Overview read it only where the region's saved view is the 3D Map (pressing it reads it then).
+        guard savedView(target) == .threeD else { playerOff3D = false; return }
+        showPosition3D(position, region: target, plane: plane, online: online, animated: animated, follows: follows, free: free, zoomIn: zoomIn)
     }
 
     /// The reading on the 3D Map: OEM's level for it (an exact level at once,
@@ -2246,10 +2289,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// area's main level shows its portals). With Follow on and the map free
     /// the 3D Map opens the player's level; where OEM has no 3D data, Follow
     /// shows the 2D Map by itself, and the 3D Map again once it has (owner
-    /// decision 8; the saved view stays). The Overview lights the player's
-    /// area and opens nothing. Memory only, as the reading.
+    /// decision 8; the saved view stays); once Follow is off, the next
+    /// reading with the map free brings the 3D Map back, under its line
+    /// where OEM has none. The Overview lights the player's area and opens
+    /// nothing. Memory only, as the reading.
     private func showPosition3D(_ position: HypergryphMapPosition, region: OEMRegion, plane: CGPoint, online: Bool, animated: Bool,
-                                follows: Bool, zoomIn: Bool) {
+                                follows: Bool, free: Bool, zoomIn: Bool) {
         guard let index = surface3D.index, let manifest = release?.manifest else {
             if wants3D { requestLayerIndex() }
             surface3D.setPlayer(nil, animated: false)
@@ -2264,8 +2309,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         var waiting = false
         switch resolution {
         case .place(let found):
-            if let accepted = agreement.accept(found) { playerPlace = accepted }
-            overview.setPlayer(area: playerPlace?.area)
+            // A guessed level waits for a second reading to agree: until then the arrow, the line and Follow's view stay as they are.
+            guard let accepted = agreement.accept(found) else { return }
+            playerPlace = accepted
+            overview.setPlayer(area: accepted.area)
         case .needsPortals(let area, _):
             // The area's main level first: its portals say whether the reading's level lies inside it.
             waiting = true
@@ -2280,8 +2327,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             overview.setPlayer(area: nil)
         }
         if !waiting { playerOff3D = playerPlace == nil }
-        if following, !waiting, (playerOff3D && savedView(region) == .threeD) != flatForPlayer {
-            flatForPlayer.toggle()
+        let flat = following && playerOff3D
+        if !waiting, flat != flatForPlayer, following || free {
+            flatForPlayer = flat
             applyMapView(animated: animated)
             syncMaps()
         }
@@ -2326,8 +2374,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// Icons landed after the card opened: its icon fills in (the page may be leaving: the next showing builds with them).
     private func iconsLanded() {
-        // The 3D Map draws its markers with the same icons (kept, so the next showing has them).
-        surface3D.setIcons(surface.iconImages)
+        // The 3D Map draws its markers with the same icons (kept, so the next showing has them), once the batch is here.
+        surface3D.setIcons(surface.iconImages, ready: surface.iconsLanded)
         guard !inputSuspended, !isTransitioning, phase == .ready else { return }
         panel?.refreshIcons()
         if let cardIcon, cardIcon.layer.contents == nil, let image = surface.icon(cardIcon.path) {
@@ -2411,12 +2459,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// A click on the 3D Map does what the 2D map's does, never moving the
-    /// camera (OEM's Layered preview): a single moves to its next state and
-    /// opens its card, a group spreads in a ring (the ring's members are
-    /// then singles); a portal's name opens its level; the empty map closes
-    /// the card and the ring.
+    /// camera (OEM's Layered preview): a portal's name (drawn over the
+    /// markers) opens its level; a single moves to its next state and opens
+    /// its card, a group spreads in a ring (the ring's members are then
+    /// singles); the empty map closes the card and the ring.
     private func click3D(at press: CGPoint) {
         guard !isTransitioning, phase == .ready else { return }
+        if let portal = surface3D.portal(at: press) { openPortal(portal); return }
         if let marker = surface3D.marker(at: press) {
             if marker.members.count > 1 {
                 closeCard()
@@ -2426,7 +2475,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             }
             return
         }
-        if let portal = surface3D.portal(at: press) { openPortal(portal); return }
         surface3D.closeSpread()
         closeCard()
     }
@@ -2435,12 +2483,15 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// area), framed so its arrival shows; the card and the ring close, and
     /// Follow turns off, as an area jump does.
     private func openPortal(_ portal: OEMLayerLevel.Portal) {
-        guard !isTransitioning, !inputSuspended, let regionID, let area = portal.subregion ?? surface3D.scene?.area else { return }
+        guard !isTransitioning, !inputSuspended, let region, let area = portal.subregion ?? surface3D.scene?.area else { return }
         closeCard()
         surface3D.closeSpread()
         gesture.release(commit: false)
         manualMove()
-        surface3D.open(OEMLayerPlace(level: portal.target, area: area, exact: true), region: regionID, arrival: portal.arrival)
+        // As an area jump: its first download shows its line and bar over the shown scene.
+        open3D(OEMLayerPlace(level: portal.target, area: area, exact: true), region: region, arrival: portal.arrival)
+        refresh3D(animated: false)
+        syncMaps()
     }
 
     /// The 3D Map's camera rests: the card stays on the side away from its point.
