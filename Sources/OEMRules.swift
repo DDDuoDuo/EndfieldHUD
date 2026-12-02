@@ -1008,8 +1008,9 @@ enum OEMRules {
         static let followTop: CGFloat = 480
         static let chipsTop: CGFloat = 452
         /// The map-view switch in the header: this wide per segment (3D Map,
-        /// 2D Map and, where the region has it, Satellite).
-        static let mapViewSegment: CGFloat = 84
+        /// 2D Map and, where the region has it, Satellite), so Japanese
+        /// 3Dマップ and 2Dマップ with their icons (87 box px) fit two segments.
+        static let mapViewSegment: CGFloat = 90
         /// The point card, on the side of the disc away from the point: the
         /// right one stops short of the floor strip, the left one is its
         /// mirror, clear of the area strip.
