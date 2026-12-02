@@ -222,9 +222,12 @@ final class OEMFilterPanel {
     func cell(_ key: String) -> OEMTypeCell? { cells[key] }
     var cardFrames: [Card] { cards }
 
-    /// The wheel over the panel scrolls its cards; returns whether they moved.
+    /// The wheel over the panel scrolls its cards at once, cutting a scroll
+    /// glide that still runs (a card's reveal); returns whether they moved.
     @discardableResult func scroll(by delta: CGFloat) -> Bool {
-        guard area.scroll(by: delta) else { return false }
+        let before = area.offset
+        area.setOffset(before + delta, animated: false, env: env)
+        guard area.offset != before else { return false }
         updateRows(notify: true)
         return true
     }
