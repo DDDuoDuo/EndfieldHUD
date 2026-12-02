@@ -525,7 +525,22 @@ extension OEMFilterPanel {
             ctx.setLineDash(phase: 0, lengths: stroke.dash > 0 ? [CGFloat(stroke.dash), CGFloat(stroke.gap)] : [])
             ctx.strokeLineSegments(between: [start, end])
         }
-        if item == OEMRules.Panel.landmarksItem {
+        if item == OEMRules.Panel.overviewItem {
+            // OEM's white model: a see-through white block crossed by its hatch's diagonal bands.
+            let block = CGRect(x: inset, y: inset, width: side - 2 * inset, height: side - 2 * inset), white = HUDColor.rgb(scene.landmarkTint)
+            ctx.setFillColor(white.copy(alpha: CGFloat(OEMRules.Overview.hullFront)) ?? white)
+            ctx.fill(block)
+            ctx.clip(to: block)
+            ctx.setFillColor(white)
+            let stripes = OEMRules.Panel.overviewStripes, band = OEMRules.Overview.hatchBand, period = block.width * 2 / CGFloat(stripes)
+            for k in 0..<(stripes + 1) {
+                // A band from the upper left down to the lower right (Core Graphics' y points up).
+                let start = block.minX + CGFloat(k) * period - block.height, from = CGFloat(band.lowerBound) * period, to = CGFloat(band.upperBound) * period
+                ctx.addLines(between: [CGPoint(x: start + from, y: block.maxY), CGPoint(x: start + to, y: block.maxY),
+                                       CGPoint(x: start + to + block.height, y: block.minY), CGPoint(x: start + from + block.height, y: block.minY)])
+                ctx.fillPath()
+            }
+        } else if item == OEMRules.Panel.landmarksItem {
             let icon = HUDIcon.oemLayerPreview, box = icon.viewBox, factor = (side - 2 * inset) / max(box.width, box.height)
             ctx.translateBy(x: (side - box.width * factor) / 2, y: (side + box.height * factor) / 2)
             ctx.scaleBy(x: factor, y: -factor)

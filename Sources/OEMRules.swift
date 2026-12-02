@@ -1089,6 +1089,10 @@ enum OEMRules {
         /// and the link kinds named by OEM's marker types.
         static let layerSection = "layer3d"
         static let landmarksItem = "landmarks"
+        /// The Overview's switch (owner decision 1), first in the card; its
+        /// picture a see-through white block with `overviewStripes` of the hatch.
+        static let overviewItem = "overview"
+        static let overviewStripes = 3
         static let linkTypeNames = ["rope": "rope", "launch": "boing_mushroom", "jumpMachine": "bounce_device", "zipline": "zipline_pylon"]
         /// Its cells (no count line) give a long name this many lines.
         static let uncountedNameLines = 2

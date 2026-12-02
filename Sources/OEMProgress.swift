@@ -72,8 +72,19 @@ struct OEMProgressState: Equatable, Codable {
     var hiddenLinks: [String] = []
     /// The 3D Map's landmarks are hidden (they show by default).
     var hidesLandmarks = false
+    /// The regions whose 3D Map shows its Overview (owner decision 1: off
+    /// by default, kept per region), sorted.
+    var overviews: [String] = []
 
     init() {}
+
+    func showsOverview(in region: String) -> Bool { overviews.contains(region) }
+
+    /// The Overview on or off for `region`; past `maximumMapViews` regions none is added.
+    mutating func setOverview(_ on: Bool, in region: String) {
+        guard Self.isValidTag(region), on != showsOverview(in: region), !on || overviews.count < OEMRules.Progress.maximumMapViews else { return }
+        if on { overviews = (overviews + [region]).sorted() } else { overviews.removeAll { $0 == region } }
+    }
 
     func mapView(in region: String) -> OEMMapView { mapViews[region] ?? OEMRules.Scene.startView }
 
@@ -147,6 +158,7 @@ struct OEMProgressState: Equatable, Codable {
             && Set(agreedRoles).count == agreedRoles.count
             && mapViews.count <= OEMRules.Progress.maximumMapViews && mapViews.keys.allSatisfy(Self.isValidTag)
             && Self.isValidFilter(hiddenLinks)
+            && overviews.count <= OEMRules.Progress.maximumMapViews && overviews.allSatisfy(Self.isValidTag)
     }
 
     static func isValidTag(_ value: String) -> Bool {
@@ -160,7 +172,7 @@ struct OEMProgressState: Equatable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case version, collected, goals, stacks, showsBorders, showsNames, hiddenTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
-        case mapViews, hiddenLinks, hidesLandmarks
+        case mapViews, hiddenLinks, hidesLandmarks, overviews
     }
 
     /// Fields a file lacks keep their defaults and unknown fields are ignored,
@@ -168,7 +180,7 @@ struct OEMProgressState: Equatable, Codable {
     /// list of earlier test builds (`shownTypes`) is one of them: such a file
     /// shows every type once. Goals and the map switches were added that way:
     /// a file without them has no goals and OEM's switch defaults. The map
-    /// views, links and landmarks came the same way.
+    /// views, links, landmarks and Overviews came the same way.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         collected = Set(try container.decodeIfPresent([String].self, forKey: .collected) ?? [])
@@ -205,6 +217,8 @@ struct OEMProgressState: Equatable, Codable {
         let links = (try? container.decodeIfPresent([String].self, forKey: .hiddenLinks)) ?? []
         hiddenLinks = Array(links.filter(Self.isValidTag).prefix(OEMRules.Progress.maximumFilters))
         hidesLandmarks = (try? container.decodeIfPresent(Bool.self, forKey: .hidesLandmarks)) ?? false
+        let shown = (try? container.decodeIfPresent([String].self, forKey: .overviews)) ?? []
+        overviews = Array(Set(shown.filter(Self.isValidTag))).sorted().prefix(OEMRules.Progress.maximumMapViews).map { $0 }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -223,6 +237,7 @@ struct OEMProgressState: Equatable, Codable {
         try container.encode(mapViews.mapValues(\.rawValue), forKey: .mapViews)
         try container.encode(hiddenLinks, forKey: .hiddenLinks)
         try container.encode(hidesLandmarks, forKey: .hidesLandmarks)
+        try container.encode(overviews, forKey: .overviews)
     }
 }
 
