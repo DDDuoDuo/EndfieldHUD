@@ -384,7 +384,7 @@ final class OEMSurface {
     /// waits for it). What is found nowhere waits for the network
     /// (`pushWanted`), the shown types first.
     private func loadIcons() {
-        guard isActive, !imagesReleased, let region, let content else { return }
+        guard isActive || loadsIconsOnly, !imagesReleased, let region, let content else { return }
         let token = localToken, regionID = region.id, pixels = iconPixels
         var paths: [String: String] = [:], owners: [String: String] = [:], requests: [OEMImageRequest] = []
         for key in content.typeKeys {
@@ -407,13 +407,13 @@ final class OEMSurface {
         awaitingIcons = !requests.isEmpty
         guard !requests.isEmpty else { return }
         loader.loadLocal(requests) { [weak self] found, misses in
-            guard let self, self.localToken == token, self.isActive, !self.imagesReleased, self.region?.id == regionID else { return }
+            guard let self, self.localToken == token, self.isActive || self.loadsIconsOnly, !self.imagesReleased, self.region?.id == regionID else { return }
             self.awaitingIcons = false
             for (key, image) in found { if let path = paths[key] { self.icons[path] = image } }
             self.iconMisses = misses.compactMap { request in paths[request.key].map { (request, $0, owners[request.key] ?? "") } }
             if !found.isEmpty { self.contentRevision += 1 }
             // The picture that waited for the batch is painted now, with its icons.
-            self.painter.requestPaint()
+            if self.isActive { self.painter.requestPaint() }
             if !found.isEmpty { self.onIconsLanded?(); self.applyBubbles() }
             self.pushWanted()
         }
@@ -527,6 +527,7 @@ final class OEMSurface {
     func activate() {
         guard !isActive else { return }
         isActive = true
+        loadsIconsOnly = false
         loader.onImage = { [weak self] request, result in self?.imageLanded(request, result) }
         if imagesReleased { restoreImages() }
         // The icons a module leave let go of (or that landed while inactive) come back in one batch.
@@ -565,6 +566,7 @@ final class OEMSurface {
     func releaseImages() {
         guard !isActive, !imagesReleased else { return }
         imagesReleased = true
+        loadsIconsOnly = false
         removeFlash()
         if bordersWork != nil { removeBorders() }
         routeWork?.cancel(); routeWork = nil
@@ -580,6 +582,21 @@ final class OEMSurface {
         icons = [:]; iconRequests = [:]; iconMisses = []
         applyBubbles()
         shown = nil
+    }
+
+    /// While the 3D Map stands over the inactive 2D map, the region's icons
+    /// still load and land (the 3D Map's markers draw with them,
+    /// `onIconsLanded`); no tile, picture or name work runs, and the loader
+    /// is asked for icons only. `activate` ends it.
+    private(set) var loadsIconsOnly = false
+
+    func loadIconsOnly() {
+        guard !isActive, !loadsIconsOnly else { return }
+        loadsIconsOnly = true
+        loader.onImage = { [weak self] request, result in self?.imageLanded(request, result) }
+        if imagesReleased { restoreImages() }
+        loadIcons()
+        pushWanted()
     }
 
     private func restoreImages() {
@@ -1494,9 +1511,10 @@ final class OEMSurface {
     /// other shown types and of the rest (for the panel). Built-in and kept
     /// icons never enter it (`loadIcons` found them).
     private func pushWanted() {
-        guard isActive, !imagesReleased else { return }
-        let floor = wantedOrder.compactMap { key in wanted[key].flatMap { $0.base ? nil : $0.request } }
-        let base = wantedOrder.compactMap { key in wanted[key].flatMap { $0.base ? $0.request : nil } }
+        guard isActive || loadsIconsOnly, !imagesReleased else { return }
+        // Icons only while the 3D Map stands over the map.
+        let floor = isActive ? wantedOrder.compactMap { key in wanted[key].flatMap { $0.base ? nil : $0.request } } : []
+        let base = isActive ? wantedOrder.compactMap { key in wanted[key].flatMap { $0.base ? $0.request : nil } } : []
         let inView = shown?.typesInView ?? []
         var near: [OEMImageRequest] = [], far: [OEMImageRequest] = [], rest: [OEMImageRequest] = [], paths: [String: String] = [:]
         for miss in iconMisses where icons[miss.path] == nil {
@@ -1513,18 +1531,18 @@ final class OEMSurface {
     private func shows(_ type: OEMType) -> Bool { filter.types.contains(type.key) }
 
     private func imageLanded(_ request: OEMImageRequest, _ result: Result<CGImage, OEMLoadError>) {
-        guard isActive, !imagesReleased else { return }
+        guard isActive || loadsIconsOnly, !imagesReleased else { return }
         if let path = iconRequests[request.key] {
             guard case .success(let image) = result, region != nil else { return }
             icons[path] = image
             if path == content?.routes.unlockIcon { applyBubbles(); return }
             // The picture is painted again with it once the current paint lands (never cancelled).
             contentRevision += 1
-            painter.requestPaint()
+            if isActive { painter.requestPaint() }
             onIconsLanded?()
             return
         }
-        guard let found = requestTiles[request.key], case .success = result else { return }
+        guard isActive, let found = requestTiles[request.key], case .success = result else { return }
         if !installQueue.contains(found.key) { installQueue.append(found.key) }
         if installWork == nil { drainInstalls() }
     }
