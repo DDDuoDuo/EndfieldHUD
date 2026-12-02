@@ -10,6 +10,9 @@ import QuartzCore
 enum WorldMapPinMarker {
     static let pulseKey = "map.pulse"
     static let pulseName = "map.pin.pulse"
+    /// The player arrow's glyph layer: the one part that turns (OEM's arrow
+    /// points the way the player walks; the beam and the halo stay upright).
+    static let playerGlyphName = "map.pin.player"
     /// The pulse ring's resting opacity: the selected pin's is brighter.
     static let restingPulseOpacity: Float = 0.25
     static let selectedPulseOpacity: Float = 0.65
@@ -54,7 +57,7 @@ enum WorldMapPinMarker {
 
     static func style(_ marker: CALayer, as style: MapPinStyle, scale: CGFloat = 1, contentsScale: CGFloat) {
         let player = style == .player, color = WorldMapPinArtwork.color(for: style).cgColor, k = WorldMapSurface.unitScale * scale
-        if player, !(marker.sublayers ?? []).contains(where: { $0.name == "map.pin.player" }) {
+        if player, !(marker.sublayers ?? []).contains(where: { $0.name == playerGlyphName }) {
             let halo = CALayer(); halo.name = "map.pin.playerHalo"
             halo.frame = Player.scaled(Player.halo, k)
             halo.contents = WorldMapPinArtwork.playerHalo; halo.opacity = Player.haloOpacity
@@ -64,8 +67,11 @@ enum WorldMapPinMarker {
             beam.frame = Player.scaled(Player.beam, k)
             beam.contents = WorldMapPinArtwork.playerBeam
             beam.compositingFilter = Player.beamCompositing; beam.opacity = Player.beamOpacity
-            let glyph = CALayer(); glyph.name = "map.pin.player"
-            glyph.frame = playerGlyphFrame(side: Player.glyphSide * k)
+            let glyph = CALayer(); glyph.name = playerGlyphName
+            // Its anchor on the arrow's axis at the marker's centre, so a turn turns it about the player's point.
+            let frame = playerGlyphFrame(side: Player.glyphSide * k)
+            glyph.anchorPoint = CGPoint(x: -frame.minX / frame.width, y: -frame.minY / frame.height)
+            glyph.frame = frame
             glyph.contents = WorldMapPinArtwork.playerGlyph; glyph.contentsGravity = .resizeAspect
             [halo, beam, glyph].forEach { $0.contentsScale = contentsScale }
             marker.insertSublayer(halo, at: 0); marker.addSublayer(beam); marker.addSublayer(glyph)
@@ -91,6 +97,11 @@ enum WorldMapPinMarker {
         let axis = (side - drawnWidth) / 2 + WorldMapPinArtwork.playerGlyphAxis * drawnWidth
         return CGRect(x: -axis, y: -side / 2, width: side, height: side)
     }
+
+    /// The glyph's turn (radians, about the marker's centre) that points the
+    /// arrow, drawn pointing up, along `way` on a plane whose y points down
+    /// the screen, as the marker's; nil keeps it up.
+    static func playerTurn(toward way: CGVector?) -> CGFloat { way.map { atan2($0.dx, -$0.dy) } ?? 0 }
 
     /// The pulse ring of a marker: its v1.2.0 loop while pulsing, otherwise at rest.
     static func setPulse(_ marker: CALayer, pulsing: Bool, selected: Bool) {

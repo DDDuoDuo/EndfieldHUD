@@ -2,7 +2,8 @@ import Foundation
 import simd
 
 /// The player on the 3D Map (owner decisions 5 and 13): what a reading does
-/// to the arrow, and its pictures as quads in the scene.
+/// to the arrow, and its pictures as quads in the scene; the way it points
+/// is the page's, one for both maps (`heading`, `plane`).
 ///
 /// The arrow lies flat on the player's floor and points the way the player
 /// walked between two readings of one level (north, the 2D map's up through
@@ -65,6 +66,16 @@ enum OEMScenePlayer {
         let a = transform.game(OEMMapPoint(x: 0, z: 0)), b = transform.game(OEMMapPoint(x: 0, z: 1))
         let d = SIMD2(b.x - a.x, b.z - a.z), length = simd_length(d)
         return length > 0 && length.isFinite ? d / length : SIMD2(0, 1)
+    }
+
+    /// The way `way` (game x and z) on a region's 2D plane at the game point
+    /// `game`, through the level's transform: the plane step from that point
+    /// toward the one a step along it, as a unit step (nil where it has none).
+    static func plane(_ way: SIMD2<Double>, at game: SIMD2<Double>, transform: OEMGameTransform, region: OEMRegion) -> CGVector? {
+        let from = region.plane(transform.map(gameX: game.x, gameZ: game.y))
+        let to = region.plane(transform.map(gameX: game.x + way.x, gameZ: game.y + way.y))
+        let d = CGVector(dx: to.x - from.x, dy: to.y - from.y), length = hypot(d.dx, d.dy)
+        return length > 0 && length.isFinite ? CGVector(dx: d.dx / length, dy: d.dy / length) : nil
     }
 
     /// A game direction (x, z) on the scene's x and z (z is mirrored).

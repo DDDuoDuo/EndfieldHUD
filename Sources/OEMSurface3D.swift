@@ -254,8 +254,8 @@ final class OEMSurface3D {
 
     // MARK: State: the player
 
-    /// The last reading and the way the arrow points (nil before the first
-    /// move: north), in memory only.
+    /// The last reading and the way the arrow points (the page's, nil before
+    /// the first move: north), in memory only.
     private(set) var reading: OEMScenePlayer.Reading?
     private var heading: SIMD2<Double>?
     /// The arrow as drawn now (its scene point and way), while its level shows.
@@ -958,8 +958,9 @@ final class OEMSurface3D {
     /// `follows` (Follow on and the page's map free) the camera's target with
     /// it (yaw, tilt and zoom stay); a first reading, another level, a jump,
     /// a gap, Reduce Motion or `animated` false move it at once; standing
-    /// still draws nothing.
-    func setPlayer(_ next: OEMScenePlayer.Reading?, animated: Bool, follows: Bool = false) {
+    /// still draws nothing. It points along `heading` (game x and z in the
+    /// reading's frame), the way the page decided for both maps; nil: north.
+    func setPlayer(_ next: OEMScenePlayer.Reading?, heading way: SIMD2<Double>? = nil, animated: Bool, follows: Bool = false) {
         guard let next, [next.game.x, next.game.y, next.game.z].allSatisfy(\.isFinite) else {
             reading = nil
             stopPlayerGlide()
@@ -969,7 +970,7 @@ final class OEMSurface3D {
         }
         let previous = reading
         reading = next
-        heading = OEMScenePlayer.heading(from: previous, to: next, kept: heading)
+        heading = way
         placePlayer(animated && !reducesMotion() ? OEMScenePlayer.step(from: previous, to: next) : .cut, follows: follows)
         if previous?.online != next.online { updatePulse() }
     }

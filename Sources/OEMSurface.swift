@@ -959,16 +959,22 @@ final class OEMSurface {
     /// The player marker at a plane point (nil hides it), dimmed while offline
     /// in game; it glides over `duration` at the camera move's pace, so a
     /// camera move of the same length keeps it where it is on screen (jumps
-    /// under Reduce Motion).
-    func setPlayer(_ plane: CGPoint?, online: Bool, animated: Bool, duration: TimeInterval = OEMRules.Follow.glide) {
+    /// under Reduce Motion). Its arrow points along `heading` (the page's
+    /// way on the plane; nil: up): only the glyph turns, about the marker's
+    /// centre, the short way round over the glide, at once when it lands
+    /// at once; the beam and the halo stay upright, as on the 3D Map.
+    func setPlayer(_ plane: CGPoint?, heading: CGVector? = nil, online: Bool, animated: Bool, duration: TimeInterval = OEMRules.Follow.glide) {
         guard let plane, plane.x.isFinite, plane.y.isFinite else {
             playerPlane = nil
-            if let player { HUDMotion.perform { player.removeAllAnimations(); player.isHidden = true } }
+            if let player {
+                HUDMotion.perform { player.removeAllAnimations(); playerGlyph?.removeAllAnimations(); player.isHidden = true }
+            }
             updatePulse()
             return
         }
         let marker = player ?? makePlayer()
         let from = (marker.presentation() ?? marker).position, wasShown = !marker.isHidden && playerPlane != nil
+        let glides = animated && wasShown && !env.reducesMotion && from != plane
         playerPlane = plane
         HUDMotion.perform {
             marker.isHidden = false
@@ -977,14 +983,27 @@ final class OEMSurface {
             marker.transform = Self.counterScale(scale)
             marker.removeAnimation(forKey: "oem.player.glide")
         }
-        if animated, wasShown, !env.reducesMotion, from != plane {
+        let timing = CAMediaTimingFunction(name: WorldMapLayerCoordinates.moveTiming)
+        if glides {
             let glide = CABasicAnimation(keyPath: "position")
             glide.fromValue = NSValue(point: from); glide.toValue = NSValue(point: plane)
-            glide.duration = duration; glide.timingFunction = CAMediaTimingFunction(name: WorldMapLayerCoordinates.moveTiming)
+            glide.duration = duration; glide.timingFunction = timing
             marker.add(glide, forKey: "oem.player.glide")
+        }
+        if let glyph = playerGlyph {
+            let turnKey = "transform.rotation.z"
+            let shown = ((glyph.presentation() ?? glyph).value(forKeyPath: turnKey) as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0
+            let next = shown + remainder(WorldMapPinMarker.playerTurn(toward: heading) - shown, 2 * .pi)
+            if next != shown || glyph.animation(forKey: "oem.player.turn") != nil {
+                HUDMotion.animate(glyph, turnKey, to: next, duration: glides ? duration : 0, timing: timing, env: env,
+                                  key: "oem.player.turn", shown: shown)
+            }
         }
         updatePulse()
     }
+
+    /// The player arrow's glyph: the part of the marker that turns.
+    private var playerGlyph: CALayer? { player?.sublayers?.first { $0.name == WorldMapPinMarker.playerGlyphName } }
 
     var playerPoint: CGPoint? { playerPlane }
 

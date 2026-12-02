@@ -227,6 +227,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var agreement = OEMLayerResolver.Agreement()
     /// The player's reading resolves to no 3D level (the line while Follow is off).
     private var playerOff3D = false
+    /// The last reading on the maps (its game level, position and time) and
+    /// the way the player walked (`OEMScenePlayer.heading`, nil before the
+    /// first walk): decided here once, so the 2D and 3D arrows always agree.
+    /// Memory only, as the reading.
+    private var playerTrack: OEMScenePlayer.Reading?
+    private var playerHeading: SIMD2<Double>?
     private var positionObserver: UUID?
     private var accountObserver: UUID?
     /// A position or account change that landed while input was stopped.
@@ -2400,8 +2406,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The player marker for the OEM role's last reading: hidden for unknown
     /// map or level IDs (it never guesses), dimmed while offline in game,
-    /// hidden under Recording mode. Follow centres it, and switches to its
-    /// region while no gesture holds the map and no card is open.
+    /// hidden under Recording mode. Its arrow points the way the player
+    /// walked, the same way on both maps. Follow centres it, and switches to
+    /// its region while no gesture holds the map and no card is open.
     private func applyPosition(animated: Bool, zoomIn: Bool = false) {
         showPosition(account.mapPosition, animated: animated, zoomIn: zoomIn)
     }
@@ -2418,6 +2425,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             playerOff3D = false
             return
         }
+        // The way the player walked, for both maps (SKPORT gives none): the move between two readings of one game level.
+        let walked = OEMScenePlayer.Reading(level: [position.mapID ?? "", position.levelID ?? ""].joined(separator: "/"),
+                                            game: SIMD3(position.x, position.y, position.z), online: position.isOnline,
+                                            time: position.observedAt.timeIntervalSinceReferenceDate)
+        playerHeading = OEMScenePlayer.heading(from: playerTrack, to: walked, kept: playerHeading)
+        playerTrack = walked
         let free = !gesture.isHeld && !surface.isDragging && !surface3D.isDragging && !overview.isDragging && cardPoint == nil
         if target.id != regionID {
             guard following, free, let index = manifest.regions.firstIndex(where: { $0.id == target.id }) else {
@@ -2432,6 +2445,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             switchRegion(to: target.id)
         }
         let plane = target.plane(location.point)
+        let way = playerHeading.flatMap {
+            OEMScenePlayer.plane($0, at: SIMD2(position.x, position.z), transform: target.transform(subregion: location.subregionID), region: target)
+        }
         let follows = following && free
         let zoom = follows && zoomIn ? max(surface.camera.zoom, OEMRules.Follow.zoom) : surface.camera.zoom
         // Follow's pan runs with the marker's glide (same time and pace), so
@@ -2439,7 +2455,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let glide = zoom == surface.camera.zoom ? OEMRules.Follow.glide : WorldMapLayerCoordinates.moveDuration
         // Reads that stopped after failures leave the last reading dimmed, as offline in game.
         let online = position.isOnline && !account.livePositionStopped
-        surface.setPlayer(plane, online: online, animated: animated, duration: glide)
+        surface.setPlayer(plane, heading: way, online: online, animated: animated, duration: glide)
         // The 2D map follows under the 3D Map too, for the way back.
         if follows { surface.setCamera(OEMCamera(center: plane, zoom: zoom), animated: animated, duration: glide) }
         // The 3D Map and its Overview read it only where the region's saved view is the 3D Map (pressing it reads it then).
@@ -2501,11 +2517,14 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             refreshEmptyLine()
             return
         }
-        var game = SIMD3(position.x, position.y, position.z)
-        // OEM's 3D reading of Dijiang's ship, while the in-game check is open (off).
-        if OEMRules.Scene.dijiangQuarterTurn, place.level == OEMRules.Scene.dijiangLevel { game = SIMD3(-position.z, position.y, position.x) }
+        var game = SIMD3(position.x, position.y, position.z), way = playerHeading
+        // OEM's 3D reading of Dijiang's ship, while the in-game check is open (off): the way turns with it.
+        if OEMRules.Scene.dijiangQuarterTurn, place.level == OEMRules.Scene.dijiangLevel {
+            game = SIMD3(-position.z, position.y, position.x)
+            way = way.map { SIMD2(-$0.y, $0.x) }
+        }
         let reading = OEMScenePlayer.Reading(level: place.level, game: game, online: online, time: position.observedAt.timeIntervalSinceReferenceDate)
-        surface3D.setPlayer(reading, animated: animated, follows: follows)
+        surface3D.setPlayer(reading, heading: way, animated: animated, follows: follows)
         if follows, wants3D, !wantsOverview, surface3D.place?.level != place.level {
             open3D(place, region: region)
             refresh3D(animated: animated)
