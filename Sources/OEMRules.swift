@@ -437,15 +437,16 @@ enum OEMRules {
         // MARK: Camera
 
         /// OEM's default view (`Pw`, `Lw`): toward the camera from the
-        /// target (scene axes), else the level's own direction; the level's
-        /// fit hull fills `fitRadius` of the disc's radius.
+        /// target (scene axes), else the level's own direction; the box of
+        /// the level's fit hull on the disc fills `fitShare` of the map's
+        /// window (`Layout.mapWindow`), centred on it.
         static let defaultDirection = SIMD3<Float>(0.73, 0.59, 1)
         static let directionOverrides: [String: SIMD3<Float>] = [
             "map01_lv003": SIMD3(0.0241, 0.5, 1),
             "map02_lv002": SIMD3(0.8814, 0.6245, 1),
             "map02_lv010": SIMD3(-0.3829, 0.7359, 1),
         ]
-        static let fitRadius: Float = 0.88
+        static let fitShare: Float = 0.96
         /// The depth range reaches this far (scene units) past everything drawn.
         static let depthMargin: Float = 1
         /// The camera's tilt above the horizon (`g0`; owner decision 6: OEM's
@@ -550,7 +551,7 @@ enum OEMRules {
         /// before the 2D map shows under the line (no 2D flash on open).
         static let preparingDelay = HUDDuration.entrance
         /// A floor picked keeps the turn and tilt and fills this share of the
-        /// view with its slabs (OEM's `Lt`).
+        /// map's window with its slabs (OEM's `Lt`, of its view).
         static let floorFit: Float = 0.82
         /// The saved key of the mechanisms' paths among the hidden link kinds.
         static let mechanismPathsKey = "mechanismPaths"
@@ -715,7 +716,7 @@ enum OEMRules {
         /// the panel faces it, a drag turning up to `yawRange` and tilting up
         /// to `pitchRange` from it (`turnPerPixel` and `tiltPerPixel` per box
         /// px), zoomed in to `closestHalfHeight` panel units over the disc's
-        /// half height and out to the fit (`Scene.fitRadius`).
+        /// half height and out to the fit (`Scene.fitShare` of the map's window).
         static let yawRange: Float = 50 * .pi / 180
         static let pitchRange: Float = 28 * .pi / 180
         static let turnPerPixel: Float = 0.35 * .pi / 180
@@ -1048,6 +1049,18 @@ enum OEMRules {
         static let progressCycle: TimeInterval = 1.2
         /// The credit line along the lower rim (its centre line), a dark chip.
         static let creditCentreY: CGFloat = 528
+        /// The map's clear window in the 3D views (box px): between the area
+        /// strip and the floor strip, `rowGap` clear of each, from the
+        /// strips' top to `rowGap` over the Filter and Follow row. A side
+        /// with no strip (a region with one area, a level with one floor, the
+        /// Overview) opens to where that strip's outer edge would be. The
+        /// default views fit their area into it, centred on it, so no
+        /// control covers it and the rim fade spares it.
+        static func mapWindow(areaStrip: Bool, floorStrip: Bool) -> CGRect {
+            let left = areaStrip ? Self.areaStrip.maxX + HUDMetric.rowGap : Self.areaStrip.minX
+            let right = floorStrip ? Self.floorStrip.minX - HUDMetric.rowGap : Self.floorStrip.maxX
+            return CGRect(x: left, y: cardTop, width: right - left, height: filterButton.y - HUDMetric.rowGap - cardTop)
+        }
     }
 
     /// The filter panel, rebuilt like OEM's website: one card per category in

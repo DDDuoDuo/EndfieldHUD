@@ -1132,16 +1132,16 @@ struct OEMSceneHull {
         points = Set(chosen.filter { $0 >= 0 }).sorted().map { all[$0] }
     }
 
-    /// The fit seen along a view whose screen axes are `right` and `up`: the
-    /// middle of the points' box on the screen plane, as a scene point, and
-    /// the farthest point's distance from it there.
-    func fit(right: SIMD3<Float>, up: SIMD3<Float>) -> (centre: SIMD3<Float>, radius: Float) {
-        guard !points.isEmpty else { return (.zero, 0) }
+    /// The points' box seen along a view whose screen axes are `right` and
+    /// `up` (scene units along each); nil with no point.
+    func bounds(right: SIMD3<Float>, up: SIMD3<Float>) -> (low: SIMD2<Float>, high: SIMD2<Float>)? {
+        guard !points.isEmpty else { return nil }
         var low = SIMD2<Float>(repeating: .infinity), high = SIMD2<Float>(repeating: -.infinity)
-        let flat = points.map { SIMD2(simd_dot($0, right), simd_dot($0, up)) }
-        for q in flat { low = simd_min(low, q); high = simd_max(high, q) }
-        let middle = (low + high) / 2
-        return (right * middle.x + up * middle.y, flat.map { simd_distance($0, middle) }.max() ?? 0)
+        for p in points {
+            let q = SIMD2(simd_dot(p, right), simd_dot(p, up))
+            low = simd_min(low, q); high = simd_max(high, q)
+        }
+        return (low, high)
     }
 }
 

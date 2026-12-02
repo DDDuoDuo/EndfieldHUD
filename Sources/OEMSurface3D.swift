@@ -259,6 +259,9 @@ final class OEMSurface3D {
     private var icons: [String: CGImage] = [:]
     /// Raised by each new set of icons (the atlas draws its markers again).
     private var iconsRevision = 0
+    /// The region's icon batch has landed (the page's 2D map loads it):
+    /// until then no marker is laid out, so none shows without its icon.
+    private var iconsReady = true
     private(set) var filter = OEMSurface.Filter()
     private var accent = HUDColor.yellow
     /// OEM's 地区名称显示: off hides every name of the 3D Map too.
@@ -296,6 +299,8 @@ final class OEMSurface3D {
     private var contentsScale: CGFloat
 
     private var metal: CAMetalLayer?
+    /// The hidden Metal layer still holds a left scene's last frame: it shows again only once a new frame is done.
+    private var holdsStaleFrame = false
     private var presenter: HUDMetalPresenter<OEMSceneRenderer>?
     private var offscreen: MTLTexture?
     /// Cancelled when the page leaves: a frame still queued then is not drawn.
@@ -331,22 +336,34 @@ final class OEMSurface3D {
     func prepare() { hooks.prepare() }
 
     /// The page shows the 3D Map (or the 2D map): its host shows or hides.
+    /// Hidden it draws no frame and lays nothing out (a move lands where it
+    /// was going, the ring hides), loads and all else kept; shown again, it
+    /// lays out and draws what shows now.
     func setShown(_ shown: Bool) {
         guard shown != isShown else { return }
         isShown = shown
         HUDMotion.perform { layer.isHidden = !shown }
+        if shown {
+            requestLayout()
+            requestFrame()
+        } else {
+            landMotion()
+        }
+        updatePulse()
     }
 
     // MARK: Areas
 
     /// Opens `place` of `region`: its kept scene at once, else its files
     /// and a build. An area already shown or on its way stays; one that
-    /// failed is asked for again (the loader decides whether it may retry).
-    /// `arrival` (a portal's, game metres in the level's frame) is moved
-    /// into the fit's circle when the level shows.
-    func open(_ place: OEMLayerPlace, region: String, arrival: SIMD3<Double>? = nil) {
+    /// failed, or whose load a leave cut short, is asked for again (the
+    /// loader decides whether it may retry). `arrival` (a portal's, game
+    /// metres in the level's frame) is moved into the map's window when the
+    /// level shows; `tier` (the 2D map's floor) shows when the level has it.
+    func open(_ place: OEMLayerPlace, region: String, arrival: SIMD3<Double>? = nil, tier: Int? = nil) {
         self.arrival = arrival.map { (place.level, $0) }
-        guard place != self.place || failure != nil else { return }
+        wantedTier = tier.map { (place.level, $0) }
+        guard place != self.place || failure != nil || needsLoad else { showWantedTier(); return }
         self.place = place
         self.region = region
         failure = nil
@@ -354,6 +371,14 @@ final class OEMSurface3D {
     }
     /// Where a portal lands, kept until its level shows.
     private var arrival: (level: String, point: SIMD3<Double>)?
+    /// The floor asked for with the level (the 2D map's), shown when the level shows if it has it.
+    private var wantedTier: (level: String, tier: Int)?
+
+    private func showWantedTier() {
+        guard let wanted = wantedTier, let scene, scene.level == wanted.level else { return }
+        wantedTier = nil
+        if scene.slabs.contains(where: { $0.tier == wanted.tier }) { setTier(wanted.tier) }
+    }
 
     /// Another region opens: the shown scene leaves the disc (its view kept
     /// for a return, its scene in the cache) and nothing is drawn until the
@@ -374,7 +399,9 @@ final class OEMSurface3D {
         tier = nil
         refreshPoints()
         refreshNames()
+        // Hidden until the next scene's first frame is on its way out: its last drawable never shows again.
         HUDMotion.perform { metal?.isHidden = true }
+        holdsStaleFrame = metal != nil
         updatePulse()
         refreshStatus()
     }
@@ -473,18 +500,22 @@ final class OEMSurface3D {
             drawnPlayer = nil
             overview = nil
             if let shown = self.scene, let camera { views[shown.level] = View(camera: camera, tier: tier) }
-            let limits = OEMOrbitCamera.Limits(scene: scene, closest: closestScale(scene))
+            let window = self.window(for: scene)
+            let limits = OEMOrbitCamera.Limits(scene: scene, closest: closestScale(scene), window: window)
             let kept = views[scene.level]
             self.limits = limits
-            camera = (kept?.camera ?? OEMOrbitCamera(fitting: scene)).clamped(limits)
+            camera = (kept?.camera ?? OEMOrbitCamera(fitting: scene, window: window)).clamped(limits)
             tier = kept?.tier.flatMap { tier in scene.slabs.contains { $0.tier == tier } ? tier : nil }
-            if let arrival, arrival.level == scene.level, let shown = camera { camera = Self.framing(scene.placement.scene(arrival.point), in: shown, limits: limits) }
+            if let arrival, arrival.level == scene.level, let shown = camera {
+                camera = Self.framing(scene.placement.scene(arrival.point), in: shown, limits: limits, window: window)
+            }
         }
         if arrival?.level == scene.level { arrival = nil }
         if let place, place.level == scene.level, let region { lastPlaces[region] = place }
         let changed = self.scene !== scene
         let fades = changed && self.scene != nil && self.scene?.level != scene.level
         self.scene = scene
+        showWantedTier()
         if changed {
             spread = nil
             hovered = nil
@@ -504,14 +535,29 @@ final class OEMSurface3D {
         requestFrame()
     }
 
-    /// `camera` panned just enough that `point` shows inside the fit's circle.
-    private static func framing(_ point: SIMD3<Float>, in camera: OEMOrbitCamera, limits: OEMOrbitCamera.Limits) -> OEMOrbitCamera {
-        let at = camera.project(point), centre = OEMProjection.centre, reach = CGFloat(OEMRules.Scene.fitRadius) * OEMProjection.side / 2
-        let offset = CGPoint(x: at.x - centre.x, y: at.y - centre.y), distance = hypot(offset.x, offset.y)
-        guard distance > reach else { return camera }
-        let share = 1 - reach / distance
-        return camera.panned(by: CGPoint(x: -offset.x * share, y: -offset.y * share), limits: limits)
+    /// `camera` panned just enough that `point` shows inside the fit's share of the map's window.
+    private static func framing(_ point: SIMD3<Float>, in camera: OEMOrbitCamera, limits: OEMOrbitCamera.Limits, window: CGRect) -> OEMOrbitCamera {
+        let margin = 1 - CGFloat(OEMRules.Scene.fitShare)
+        let room = window.insetBy(dx: window.width * margin / 2, dy: window.height * margin / 2), at = camera.project(point)
+        let inside = CGPoint(x: min(max(at.x, room.minX), room.maxX), y: min(max(at.y, room.minY), room.maxY))
+        guard inside != at else { return camera }
+        return camera.panned(by: CGPoint(x: inside.x - at.x, y: inside.y - at.y), limits: limits)
     }
+
+    /// The map's clear window on the disc (disc px, `OEMRules.Layout.mapWindow`).
+    static func window(areaStrip: Bool, floorStrip: Bool) -> CGRect {
+        OEMRules.Layout.mapWindow(areaStrip: areaStrip, floorStrip: floorStrip).offsetBy(dx: -WorldMapCanvas.mapFrame.minX, dy: -WorldMapCanvas.mapFrame.minY)
+    }
+
+    /// The window for `scene` in the shown region: clear of the area strip
+    /// where the region has one, and of the floor strip where the level has
+    /// floors to pick (the page's strips).
+    func window(for scene: OEMScene3D) -> CGRect {
+        Self.window(areaStrip: shownRegion.map { !$0.jumpAreas.isEmpty } ?? false, floorStrip: Set(scene.slabs.map(\.tier)).union([0]).count > 1)
+    }
+
+    /// OEM's default view of the shown level, fitted to its window (tests).
+    var homeCamera: OEMOrbitCamera? { scene.map { OEMOrbitCamera(fitting: $0, window: window(for: $0)) } }
 
     /// The level a region showed last in this run (the page opens it on the region's return).
     func rememberedPlace(in region: String) -> OEMLayerPlace? { lastPlaces[region] }
@@ -527,7 +573,7 @@ final class OEMSurface3D {
         refreshNames()
         requestLayout()
         guard let scene, let camera else { return }
-        let limits = OEMOrbitCamera.Limits(scene: scene, closest: closestScale(scene))
+        let limits = OEMOrbitCamera.Limits(scene: scene, closest: closestScale(scene), window: window(for: scene))
         self.limits = limits
         setCamera(camera.clamped(limits))
     }
@@ -693,7 +739,7 @@ final class OEMSurface3D {
         stopMotion()
         let end = next.clamped(limits)
         guard end != camera else { settle(); return }
-        guard isActive, !reducesMotion() else { move(to: end); settle(); return }
+        guard isActive, isShown, !reducesMotion() else { move(to: end); settle(); return }
         motion = .glide(from: camera, to: end, start: hooks.now())
         startTimer()
     }
@@ -703,7 +749,7 @@ final class OEMSurface3D {
         guard let scene else { return }
         overview = nil
         setTier(nil)
-        glide(to: OEMOrbitCamera(fitting: scene))
+        glide(to: OEMOrbitCamera(fitting: scene, window: window(for: scene)))
     }
 
     /// The scene point a turn pivots on, under `point` (box px): the first
@@ -726,7 +772,7 @@ final class OEMSurface3D {
     /// the drag's pivot. False when what is left is too small to start.
     private func startDamping(_ drag: Drag) -> Bool {
         let now = hooks.now(), velocity = drag.velocity * Float(exp(-(now - drag.time) / OEMRules.Scene.dampingTime))
-        guard isActive, !Self.rests(velocity) else { return false }
+        guard isActive, isShown, !Self.rests(velocity) else { return false }
         motion = .damping(velocity: velocity, pivot: drag.pivot, last: now)
         startTimer()
         return true
@@ -812,7 +858,7 @@ final class OEMSurface3D {
     }
 
     /// `camera` turned and tilted as it is, its target and zoom fitting the
-    /// tier's floor boxes into `floorFit` of the disc.
+    /// tier's floor boxes into `floorFit` of the map's window, centred on it.
     private func fit(tier picked: Int, from camera: OEMOrbitCamera) -> OEMOrbitCamera? {
         guard let scene else { return nil }
         let view = camera.view
@@ -827,11 +873,8 @@ final class OEMSurface3D {
             }
         }
         guard low.x <= high.x else { return nil }
-        let middle = (low + high) / 2, radius = max(high.x - low.x, high.y - low.y) / 2
-        var next = camera
-        next.target = view.right * middle.x + view.up * middle.y + view.forward * middle.z
-        if radius > 0 { next.scale = OEMRules.Scene.floorFit * Float(OEMProjection.side / 2) / radius }
-        return next
+        return camera.fitted(low: SIMD2(low.x, low.y), high: SIMD2(high.x, high.y), depth: (low.z + high.z) / 2, into: window(for: scene),
+                             share: OEMRules.Scene.floorFit)
     }
 
     /// Shows or hides the landmarks; an area built without them loads them first.
@@ -948,7 +991,7 @@ final class OEMSurface3D {
         let disc = CGRect(x: 0, y: 0, width: OEMProjection.side, height: OEMProjection.side)
         // Off the disc with Follow off, or a move too small to see, lands at once (off the disc with no frame).
         let seen = follows || disc.contains(start) || disc.contains(end)
-        guard seen, moved >= rules.skipGlideBelow, isActive else {
+        guard seen, moved >= rules.skipGlideBelow, isActive, isShown else {
             stopPlayerGlide()
             drawnPlayer = (target, way)
             if follows { move(to: centred(on: target, camera: camera, zoomIn: false), frame: false) }
@@ -994,7 +1037,7 @@ final class OEMSurface3D {
     /// spot on the disc while nothing moves, under Map's gate for idle loops.
     private func updatePulse() {
         let moving = drag != nil || motion != nil || playerGlide != nil
-        guard let drawn = drawnPlayer, let camera, isActive, !moving else {
+        guard let drawn = drawnPlayer, let camera, isActive, isShown, !moving else {
             if let pulse, !pulse.isHidden { HUDMotion.perform { pulse.isHidden = true }; WorldMapPinMarker.setPulse(pulse, pulsing: false, selected: false) }
             return
         }
@@ -1037,7 +1080,7 @@ final class OEMSurface3D {
 
     /// The shown level has points and the filters hide every one (on every floor).
     var filtersHideEvery: Bool {
-        guard let overlay, overlay.scene === scene, tier == nil, !placed.isEmpty else { return false }
+        guard iconsReady, let overlay, overlay.scene === scene, tier == nil, !placed.isEmpty else { return false }
         return overlay.markers.isEmpty
     }
 
@@ -1053,11 +1096,16 @@ final class OEMSurface3D {
         requestLayout()
     }
 
-    /// The region's icons (the 2D map loads them; the markers draw with them).
-    func setIcons(_ next: [String: CGImage]) {
-        guard next.count != icons.count || next.contains(where: { icons[$0.key] !== $0.value }) else { return }
-        icons = next
-        iconsRevision += 1
+    /// The region's icons (the 2D map loads them; the markers draw with
+    /// them), and whether its batch has landed (`ready`: the markers show).
+    func setIcons(_ next: [String: CGImage], ready: Bool = true) {
+        let changed = next.count != icons.count || next.contains(where: { icons[$0.key] !== $0.value })
+        guard changed || ready != iconsReady else { return }
+        if changed {
+            icons = next
+            iconsRevision += 1
+        }
+        iconsReady = ready
         requestLayout()
     }
 
@@ -1136,10 +1184,10 @@ final class OEMSurface3D {
     }
 
     private func startLayout() {
-        guard !laying, isActive, let scene, let camera, let programs else { return }
+        guard !laying, isActive, isShown, let scene, let camera, let programs else { return }
         let density = CGFloat(programs.side(renderScale: contentsScale)) / OEMProjection.side
         let request = OEMSceneOverlay.Request(
-            revision: layoutRevision, scene: scene, placed: placed, points: content?.points ?? [], types: types, filter: filter, tier: tier,
+            revision: layoutRevision, scene: scene, placed: iconsReady ? placed : [], points: content?.points ?? [], types: types, filter: filter, tier: tier,
             selected: selected, spread: spread, camera: camera, names: showsNames ? names : [], icons: icons, iconsRevision: iconsRevision,
             accent: accent, density: density, language: HUDTextLanguage.tag(), device: programs.device, queue: programs.queue)
         laying = true
@@ -1169,13 +1217,14 @@ final class OEMSurface3D {
     /// The marker under `point` (box px on the disc): OEM's hit squares,
     /// the centre nearest the point first (at equal distances a group, else
     /// the one drawn on top), skipping one a solid floor hides (one ray from
-    /// its pulled anchor toward the camera, OEM's `ae`).
+    /// its pulled anchor toward the camera, OEM's `ae`). None under a
+    /// portal's name: it is drawn over the markers and takes the press.
     func marker(at point: CGPoint) -> OEMSceneOverlay.Marker? {
         markerIndex(at: point).flatMap { overlay?.markers[$0] }
     }
 
     func markerIndex(at point: CGPoint) -> Int? {
-        guard let overlay, overlay.scene === scene, let camera, point.x.isFinite, point.y.isFinite else { return nil }
+        guard let overlay, overlay.scene === scene, let camera, point.x.isFinite, point.y.isFinite, portal(at: point) == nil else { return nil }
         var found: [(index: Int, distance: CGFloat, group: Bool)] = []
         for (index, marker) in overlay.markers.enumerated() {
             let at = camera.project(marker.anchor), box = OEMPointsPainter.hitBox(framed: marker.framed)
@@ -1309,17 +1358,26 @@ final class OEMSurface3D {
         return landmarks && !scene.withLandmarks
     }
 
-    /// The page leaves: no frame is drawn from now on (one still queued is
-    /// dropped), and loads and builds under way stop. The last frame stays
-    /// on screen through the page's transition.
+    /// The page leaves, or the 3D Map is left: no frame is drawn from now on
+    /// (one still queued is dropped), and a load or build under way stops,
+    /// shown or not (a first download under the line too: `resumeLoad`
+    /// starts it again). The last frame stays on screen through the page's transition.
     func deactivate() {
-        guard isActive else { return }
+        stopLoad()
+        guard isActive else { refreshStatus(); return }
         isActive = false
         frames.cancel()
-        // The frame timer stops: a glide lands where it was going, a damping stops where it is.
+        landMotion()
+        hovered = nil
+        updatePulse()
+        refreshStatus()
+    }
+
+    /// The frame timers stop: a glide lands where it was going (a reading's
+    /// with the camera it carries), a damping stops where it is, a press ends.
+    private func landMotion() {
         let landing: OEMOrbitCamera?
         if case .glide(_, let to, _)? = motion { landing = to } else { landing = nil }
-        // A reading's glide lands where it was going, the camera with it.
         if let glide = playerGlide {
             drawnPlayer = (glide.to, glide.turnTo)
             if let follow = glide.camera, var next = camera { next.target = follow.to; camera = limits.map(next.clamped) ?? next }
@@ -1327,16 +1385,21 @@ final class OEMSurface3D {
         stopMotion()
         stopPlayerGlide()
         drag = nil
-        hovered = nil
         if let landing { move(to: landing) }
-        updatePulse()
-        if loading {
-            loading = false
-            request += 1
-            hooks.cancelLoad()
-            cache.cancel()
-        }
-        refreshStatus()
+    }
+
+    private func stopLoad() {
+        guard loading else { return }
+        loading = false
+        request += 1
+        hooks.cancelLoad()
+        cache.cancel()
+    }
+
+    /// The asked area loads again when a leave cut its load short (the
+    /// page's return to a 3D Map not yet shown; `activate` does it for a shown one).
+    func resumeLoad() {
+        if needsLoad { load() }
     }
 
     /// After the page's transition: the Metal layer, its drawables, the
@@ -1349,6 +1412,7 @@ final class OEMSurface3D {
         offscreen = nil
         HUDMotion.perform { metal?.removeFromSuperlayer() }
         metal = nil
+        holdsStaleFrame = false
         cache.removeAll(except: scene)
         overlay = nil
         hovered = nil
@@ -1375,9 +1439,9 @@ final class OEMSurface3D {
         self.metal = metal
     }
 
-    /// Asks for a frame of what shows now (see the type's notes).
+    /// Asks for a frame of what shows now (see the type's notes); none while hidden.
     private func requestFrame() {
-        guard isActive, let programs, let scene, let camera, let presenter, let metal else { return }
+        guard isActive, isShown, let programs, let scene, let camera, let presenter, let metal else { return }
         let side = programs.side(renderScale: contentsScale)
         var frame = OEMSceneFrame(scene: scene, camera: camera, side: side, tier: tier, landmarks: landmarks, hiddenLinks: hiddenLinks)
         frame.overlay = overlay?.scene === scene ? overlay : nil
@@ -1386,7 +1450,9 @@ final class OEMSurface3D {
         frame.player = playerDraw(camera: camera, side: side)
         updatePulse()
         let frames = self.frames, offscreen = self.offscreen, drawn = self.drawn
-        if metal.isHidden { HUDMotion.perform { metal.isHidden = false } }
+        // A new layer shows at once (it holds nothing yet); one holding a left scene's frame once this frame is done.
+        if metal.isHidden, !holdsStaleFrame { HUDMotion.perform { metal.isHidden = false } }
+        let reveal: ((MTLCommandBuffer) -> Void)? = holdsStaleFrame ? { [weak self] _ in HUDMainRunLoop.perform { self?.revealFrame() } } : nil
         presenter.request({ frame }, scene: scene, target: {
             guard !frames.isCancelled else { return nil }
             let target: HUDMetalFrames.Target?
@@ -1399,6 +1465,13 @@ final class OEMSurface3D {
             }
             if target != nil { drawn.add() }
             return target
-        })
+        }, completed: reveal)
+    }
+
+    /// A new scene's first frame is done: the layer that hid the left scene's shows.
+    private func revealFrame() {
+        guard holdsStaleFrame, isActive, let metal else { return }
+        holdsStaleFrame = false
+        HUDMotion.perform { metal.isHidden = false }
     }
 }

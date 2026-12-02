@@ -216,6 +216,9 @@ final class OEMSurface {
     /// markers never draw for a moment without their icons (a first open, a
     /// return to the module after its images were let go).
     private var awaitingIcons = false
+    /// The region's icon batch for its points has landed (or needed nothing):
+    /// markers draw with their icons from now on (the 3D Map waits for it, as the picture does).
+    private(set) var iconsLanded = false
     /// The icons landed (in one batch, or one from the network): the panel and the card follow.
     var onIconsLanded: (() -> Void)?
 
@@ -333,7 +336,7 @@ final class OEMSurface {
     /// floor, with no points until `setContent`. Its tiles start loading.
     func show(region next: OEMRegion, types: OEMTypes, places: OEMPlaces?, camera start: OEMCamera? = nil) {
         moveToken += 1; moving = false; drag = nil
-        localToken += 1; standInsAsked = []; iconMisses = []; awaitingIcons = false
+        localToken += 1; standInsAsked = []; iconMisses = []; awaitingIcons = false; iconsLanded = false
         region = next; self.types = types; self.places = places
         floorID = next.mainFloor.id
         content = nil
@@ -372,6 +375,7 @@ final class OEMSurface {
         removeRoutes()
         syncRoutes()
         // The icon batch first: the picture waits for it.
+        iconsLanded = false
         loadIcons()
         painter.invalidate()
     }
@@ -407,16 +411,23 @@ final class OEMSurface {
             paths[request.key] = path; owners[request.key] = ""; requests.append(request)
         }
         awaitingIcons = !requests.isEmpty
-        guard !requests.isEmpty else { return }
+        guard !requests.isEmpty else {
+            // Every icon was here already: the batch counts as landed.
+            if !iconsLanded { iconsLanded = true; onIconsLanded?() }
+            return
+        }
         loader.loadLocal(requests) { [weak self] found, misses in
             guard let self, self.localToken == token, self.isActive || self.loadsIconsOnly, !self.imagesReleased, self.region?.id == regionID else { return }
             self.awaitingIcons = false
+            self.iconsLanded = true
             for (key, image) in found { if let path = paths[key] { self.icons[path] = image } }
             self.iconMisses = misses.compactMap { request in paths[request.key].map { (request, $0, owners[request.key] ?? "") } }
             if !found.isEmpty { self.contentRevision += 1 }
             // The picture that waited for the batch is painted now, with its icons.
             if self.isActive { self.painter.requestPaint() }
-            if !found.isEmpty { self.onIconsLanded?(); self.applyBubbles() }
+            // The batch is told even when it found nothing here (the 3D Map's markers wait for it).
+            self.onIconsLanded?()
+            if !found.isEmpty { self.applyBubbles() }
             self.pushWanted()
         }
     }
@@ -573,7 +584,7 @@ final class OEMSurface {
         if bordersWork != nil { removeBorders() }
         routeWork?.cancel(); routeWork = nil
         routeDrawings.values.forEach { $0.stopAnimations() }
-        localToken += 1; standInsAsked = []; awaitingIcons = false
+        localToken += 1; standInsAsked = []; awaitingIcons = false; iconsLanded = false
         paintCache.release(on: Self.paintQueue)
         installQueue = []; installWork?.cancel(); installWork = nil
         HUDMotion.perform {

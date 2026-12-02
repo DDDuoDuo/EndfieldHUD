@@ -55,8 +55,9 @@ struct OEMOverviewModel {
     var maximum = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
     /// The levels' box (their white models and plates): the view fits it and its middle stays over it.
     var reach = (minimum: SIMD3<Float>.zero, maximum: SIMD3<Float>.zero)
-    /// The view's centre and the disc radius (panel units) that hold the levels at OEM's angle.
-    var fit = (centre: SIMD3<Float>.zero, radius: Float(0))
+    /// The levels as OEM's view faces them (panel x across, y up): their
+    /// vertices' box there, and their middle.
+    var fit = (low: SIMD2<Float>.zero, high: SIMD2<Float>.zero, centre: SIMD3<Float>.zero)
 
     /// A placed node: its panel transform, whether it shows, its names from
     /// the mount (`initialMaterials`) and from its level's white model root
@@ -335,23 +336,21 @@ struct OEMOverviewModel {
 
     /// OEM's default view holds the levels (its fit reads their boxes, not
     /// the terrain, which runs out past the frame and fades at its edge):
-    /// their middle as its camera sees it, and the farthest of their
-    /// vertices from it across the view.
+    /// their middle, and their vertices' box across the view as its camera sees it.
     private mutating func fitView() {
         let levelDraws = draws.filter { $0.level != nil }
         var low = SIMD3<Float>(repeating: .greatestFiniteMagnitude), high = -low
         for draw in levelDraws { low = simd_min(low, draw.minimum); high = simd_max(high, draw.maximum) }
         if levelDraws.isEmpty { low = minimum; high = maximum }
         reach = (low, high)
-        let centre = (low + high) / 2
-        var radius: Float = 0
+        var across = SIMD2<Float>(repeating: .greatestFiniteMagnitude), upper = -across
         for draw in levelDraws.isEmpty ? draws : levelDraws {
             for k in draw.start..<(draw.start + draw.count) {
                 let p = vertices[Int(indices[k])].position
-                radius = max(radius, simd_length(SIMD2(p.x - centre.x, p.y - centre.y)))
+                across = simd_min(across, SIMD2(p.x, p.y)); upper = simd_max(upper, SIMD2(p.x, p.y))
             }
         }
-        fit = (centre, radius)
+        fit = across.x <= upper.x ? (across, upper, (low + high) / 2) : (SIMD2(low.x, low.y), SIMD2(high.x, high.y), (low + high) / 2)
     }
 
     // MARK: Picking

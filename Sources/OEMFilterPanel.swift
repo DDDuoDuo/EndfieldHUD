@@ -33,6 +33,8 @@ final class OEMFilterPanel {
         let types: [String]
         /// Its cells count collected / total (the 3D Map's card does not).
         var counted = true
+        /// Cells that switch the view rather than show a layer (the 3D card's Overview): the eye leaves them alone.
+        var switches: Set<String> = []
     }
 
     /// What the panel shows. `message` stands in the grid's place while the
@@ -310,13 +312,16 @@ final class OEMFilterPanel {
         env.applyScale(to: cardsLayer)
     }
 
+    /// The eye: on while every layer cell of the card shows (a view switch
+    /// counts for none), off while none shows; with no layer cell it does nothing.
     private func syncEye(_ section: Section) {
         guard let eye = eyes[section.sub] else { return }
-        let count = section.types.filter(model.shown.contains).count
-        eye.isOn = count == section.types.count
+        let layers = section.types.filter { !section.switches.contains($0) }
+        let count = layers.filter(model.shown.contains).count
+        eye.isOn = !layers.isEmpty && count == layers.count
         eye.setIcon(count == 0 ? .eyeoff : .eye)
         eye.label = eye.isOn ? L10n.text("Hide all", "全部隐藏") : L10n.text("Show all", "全部显示")
-        eye.isEnabled = model.editable
+        eye.isEnabled = model.editable && !layers.isEmpty
     }
 
     /// Builds the cell rows within the view (plus the prefetch rows) and drops the rest.

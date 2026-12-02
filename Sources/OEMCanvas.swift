@@ -1226,8 +1226,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             } else if surface3D.index == nil {
                 requestLayerIndex()
             } else if fromFlat || !holds3D(region) {
-                open3D(place3D(in: region, fromFlat: fromFlat), region: region)
-                if fromFlat, !following, let tier = OEMFloorID.tier(of: surface.floorID), tier != 0, surface3D.tiers.contains(tier) { surface3D.setTier(tier) }
+                // From the 2D map its floor shows in 3D where the level has it (checked when the level lands).
+                let tier = fromFlat && !following ? OEMFloorID.tier(of: surface.floorID).flatMap { $0 == 0 ? nil : $0 } : nil
+                open3D(place3D(in: region, fromFlat: fromFlat), region: region, tier: tier)
+            } else {
+                // A first download a leave cut short goes on.
+                surface3D.resumeLoad()
             }
         } else {
             endEmptyWait()
@@ -1243,7 +1247,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// use, under the line and its bar); while it may be kept the page waits quietly.
     private func openOverview(_ region: OEMRegion) {
         refreshOverviewAreas(region)
-        overview.open(region.id)
+        overview.open(region.id, areaStrip: !region.jumpAreas.isEmpty)
         if case .preparing = overview.status { startEmptyWait() }
     }
 
@@ -1410,7 +1414,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Opens a 3D level (nil: an area the index has none for, or none at
     /// all); another region's scene leaves the disc first. While the area
     /// may be kept on disk the page waits quietly (`startEmptyWait`).
-    private func open3D(_ place: OEMLayerPlace?, region: OEMRegion, arrival: SIMD3<Double>? = nil) {
+    private func open3D(_ place: OEMLayerPlace?, region: OEMRegion, arrival: SIMD3<Double>? = nil, tier: Int? = nil) {
         // Another region's scene leaves and the next opens as one change, so a
         // kept scene's swap never wakes the 2D map (its names and tiles) in between.
         let leaving = surface3D.scene.map { scene in !region.subregions.contains { $0.id == scene.area } } ?? false
@@ -1428,7 +1432,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             surface3D.openMissing(area: markedArea ?? region.subregions.first?.id ?? "", region: region.id)
             return
         }
-        surface3D.open(place, region: region.id, arrival: arrival)
+        surface3D.open(place, region: region.id, arrival: arrival, tier: tier)
         guard case .preparing = surface3D.status else { return }
         startEmptyWait()
         surface3D.isKept(place) { [weak self] kept in

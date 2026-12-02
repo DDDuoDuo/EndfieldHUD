@@ -22,17 +22,31 @@ struct OEMOrbitCamera: Equatable {
     }
 
     /// OEM's default view of `scene` (`Pw`, `Lw`): from its level's
-    /// direction, the fit hull filling `fitRadius` of the disc's radius.
-    init(fitting scene: OEMScene3D) {
+    /// direction, the box of its fit hull on the disc filling `fitShare` of
+    /// `window` (disc px, the map's clear window), centred on it.
+    init(fitting scene: OEMScene3D, window: CGRect) {
         let rules = OEMRules.Scene.self
         let toward = simd_normalize(rules.directionOverrides[scene.level] ?? rules.defaultDirection)
-        yaw = atan2(toward.x, toward.z)
-        elevation = asin(toward.y)
-        target = .zero
-        scale = 1
-        let view = self.view, fit = scene.hull.fit(right: view.right, up: view.up)
-        target = fit.centre
-        if fit.radius > 0 { scale = rules.fitRadius * Float(OEMProjection.side / 2) / fit.radius }
+        self.init(target: .zero, yaw: atan2(toward.x, toward.z), elevation: asin(toward.y), scale: 1)
+        let view = self.view
+        guard let box = scene.hull.bounds(right: view.right, up: view.up) else { return }
+        self = fitted(low: box.low, high: box.high, depth: 0, into: window, share: rules.fitShare)
+    }
+
+    /// Turned and tilted as it is, its target and zoom putting a box on the
+    /// screen plane (scene units along the view's right and up, `depth`
+    /// along its forward) inside `share` of `window` (disc px), its middle
+    /// at the window's centre.
+    func fitted(low: SIMD2<Float>, high: SIMD2<Float>, depth: Float, into window: CGRect, share: Float) -> OEMOrbitCamera {
+        let view = self.view, size = high - low, room = SIMD2(Float(window.width), Float(window.height)) * share
+        var next = self
+        let fits = SIMD2(size.x > 0 ? room.x / size.x : .infinity, size.y > 0 ? room.y / size.y : .infinity).min()
+        if fits.isFinite, fits > 0 { next.scale = fits }
+        // The target shows at the disc's centre: it sits that far from the box's middle.
+        let middle = (low + high) / 2
+        let shift = SIMD2(Float(window.midX - OEMProjection.centre.x), Float(window.midY - OEMProjection.centre.y)) / next.scale
+        next.target = view.right * (middle.x - shift.x) + view.up * (middle.y + shift.y) + view.forward * depth
+        return next
     }
 
     /// A unit step from the target toward the camera.
@@ -94,10 +108,10 @@ struct OEMOrbitCamera: Equatable {
         /// The turn allowed (nil: free, the 3D Map's; the Overview's is OEM's).
         var yaw: ClosedRange<Float>?
 
-        /// `scene`'s: out to `zoomOutShare` of its default fit; in to
-        /// `closest` box px per scene unit (the region's top 2D zoom), none when nil.
-        init(scene: OEMScene3D, closest: Float?) {
-            let rules = OEMRules.Scene.self, fit = OEMOrbitCamera(fitting: scene).scale * rules.zoomOutShare
+        /// `scene`'s: out to `zoomOutShare` of its default fit into `window`;
+        /// in to `closest` box px per scene unit (the region's top 2D zoom), none when nil.
+        init(scene: OEMScene3D, closest: Float?, window: CGRect) {
+            let rules = OEMRules.Scene.self, fit = OEMOrbitCamera(fitting: scene, window: window).scale * rules.zoomOutShare
             elevation = rules.minimumElevation...rules.maximumElevation
             scale = fit...max(fit, closest ?? .greatestFiniteMagnitude)
             minimum = scene.reach.minimum

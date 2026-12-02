@@ -118,6 +118,8 @@ final class OEMOverview3D {
     private var contentsScale: CGFloat
 
     private var metal: CAMetalLayer?
+    /// The hidden Metal layer still holds another region's last frame: it shows again only once a new frame is done.
+    private var holdsStaleFrame = false
     private var presenter: HUDMetalPresenter<OEMOverviewRenderer>?
     private var offscreen: MTLTexture?
     private var frames = WorldMapPaintScheduler<OEMOverviewScene>.Cancellation()
@@ -164,7 +166,9 @@ final class OEMOverview3D {
 
     /// Opens `region`'s Overview: the one shown stays, one on its way
     /// stays, one that failed is asked for again (the loader paces retries).
-    func open(_ region: String) {
+    /// `areaStrip`: the page shows the region's area strip (the default view keeps clear of it).
+    func open(_ region: String, areaStrip: Bool) {
+        self.areaStrip = areaStrip
         guard Self.offers(region), region != self.region || failure != nil || (scene?.region != region && !loading) else { return }
         // Its programs compile on its first use, while its files load (it shows only once both are there).
         hooks.prepare()
@@ -174,6 +178,7 @@ final class OEMOverview3D {
         if scene?.region != region {
             hovered = nil
             HUDMotion.perform { metal?.isHidden = true }
+            holdsStaleFrame = metal != nil
             hideNames()
         }
         failure = nil
@@ -236,29 +241,33 @@ final class OEMOverview3D {
     private func install(_ next: OEMOverviewScene) {
         loading = false
         scene = next
-        let limits = Self.limits(next)
+        let limits = Self.limits(next, window: window)
         self.limits = limits
-        camera = (views[next.region] ?? Self.home(next)).clamped(limits)
+        camera = (views[next.region] ?? Self.home(next, window: window)).clamped(limits)
         hovered = nil
         buildNames()
         refreshStatus()
         requestFrame()
     }
 
-    /// OEM's default view of `scene`: its panel faced as its camera faces it, everything inside `fitRadius` of the disc.
-    static func home(_ scene: OEMOverviewScene) -> OEMOrbitCamera {
-        let fit = scene.model.fit
-        return OEMOrbitCamera(target: fit.centre, yaw: 0, elevation: 0, scale: Self.fitScale(scene))
+    /// OEM's default view of `scene`: its panel faced as its camera faces
+    /// it, the levels inside `fitShare` of the map's `window` (disc px), centred on it.
+    static func home(_ scene: OEMOverviewScene, window: CGRect) -> OEMOrbitCamera {
+        let fit = scene.model.fit, facing = OEMOrbitCamera(target: .zero, yaw: 0, elevation: 0, scale: 1)
+        return facing.fitted(low: fit.low, high: fit.high, depth: simd_dot(fit.centre, facing.view.forward), into: window, share: OEMRules.Scene.fitShare)
     }
 
-    private static func fitScale(_ scene: OEMOverviewScene) -> Float {
-        let radius = scene.model.fit.radius
-        return radius > 0 ? OEMRules.Scene.fitRadius * Float(OEMProjection.side / 2) / radius : 1
-    }
+    /// The map's window for the Overview: clear of the area strip where the region has one (it has no floor strip).
+    private var window: CGRect { OEMSurface3D.window(areaStrip: areaStrip, floorStrip: false) }
+    /// The shown region has an area strip (the page's).
+    private var areaStrip = false
 
-    /// OEM's turn, tilt and zoom about its default view; the view's middle stays over the levels.
-    static func limits(_ scene: OEMOverviewScene) -> OEMOrbitCamera.Limits {
-        let rules = OEMRules.Overview.self, fit = fitScale(scene), closest = Float(OEMProjection.side / 2) / rules.closestHalfHeight
+    /// OEM's default view of the shown region (tests).
+    var homeCamera: OEMOrbitCamera? { scene.map { Self.home($0, window: window) } }
+
+    /// OEM's turn, tilt and zoom about its default view in `window`; the view's middle stays over the levels.
+    static func limits(_ scene: OEMOverviewScene, window: CGRect) -> OEMOrbitCamera.Limits {
+        let rules = OEMRules.Overview.self, fit = home(scene, window: window).scale, closest = Float(OEMProjection.side / 2) / rules.closestHalfHeight
         return OEMOrbitCamera.Limits(elevation: -rules.pitchRange...rules.pitchRange, scale: fit...max(fit, closest), minimum: scene.model.reach.minimum,
                                      maximum: scene.model.reach.maximum, yaw: -rules.yawRange...rules.yawRange)
     }
@@ -411,7 +420,7 @@ final class OEMOverview3D {
     /// Pressing 3D Map again: OEM's default view.
     func resetView() {
         guard let scene else { return }
-        setCamera(Self.home(scene))
+        setCamera(Self.home(scene, window: window))
     }
 
     func setCamera(_ next: OEMOrbitCamera) {
@@ -504,19 +513,21 @@ final class OEMOverview3D {
         requestFrame()
     }
 
-    /// The page leaves (or the Overview hides): no frame from now on, the load and build under way stop.
+    /// The page leaves (or the Overview is left): no frame from now on, the
+    /// load and build under way stop, shown or not (`open` starts them again).
     func deactivate() {
-        guard isActive else { return }
+        if loading {
+            loading = false
+            request += 1
+            hooks.cancelLoad()
+            setLiveToken(-1)
+        }
+        guard isActive else { refreshStatus(); return }
         isActive = false
         frames.cancel()
         drag = nil
         gesturing = false
         hovered = nil
-        if loading {
-            loading = false
-            request += 1
-            hooks.cancelLoad()
-        }
         setLiveToken(-1)
         refreshStatus()
     }
@@ -529,6 +540,7 @@ final class OEMOverview3D {
         offscreen = nil
         HUDMotion.perform { metal?.removeFromSuperlayer() }
         metal = nil
+        holdsStaleFrame = false
     }
 
     private func makeFrames() {
@@ -553,7 +565,9 @@ final class OEMOverview3D {
         let side = programs.scene.side(renderScale: contentsScale)
         let frame = OEMOverviewFrame(scene: scene, camera: camera, side: side, lit: litLevels)
         let frames = self.frames, offscreen = self.offscreen, drawn = self.drawn
-        if metal.isHidden { HUDMotion.perform { metal.isHidden = false } }
+        // A new layer shows at once (it holds nothing yet); one holding another region's frame once this frame is done.
+        if metal.isHidden, !holdsStaleFrame { HUDMotion.perform { metal.isHidden = false } }
+        let reveal: ((MTLCommandBuffer) -> Void)? = holdsStaleFrame ? { [weak self] _ in HUDMainRunLoop.perform { self?.revealFrame() } } : nil
         presenter.request({ frame }, scene: scene, target: {
             guard !frames.isCancelled else { return nil }
             let target: HUDMetalFrames.Target?
@@ -566,6 +580,13 @@ final class OEMOverview3D {
             }
             if target != nil { drawn.add() }
             return target
-        })
+        }, completed: reveal)
+    }
+
+    /// A new region's first frame is done: the layer that hid the last region's shows.
+    private func revealFrame() {
+        guard holdsStaleFrame, isActive, let metal else { return }
+        holdsStaleFrame = false
+        HUDMotion.perform { metal.isHidden = false }
     }
 }
