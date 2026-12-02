@@ -9,6 +9,14 @@ struct OEMLayerArea {
     let landmarks: OEMLayerMesh?
 }
 
+/// A region's Overview files, checked and ready to build: its scene file,
+/// its mesh pack's bytes and its drawn textures' bytes by name.
+struct OEMOverviewDownload {
+    let file: OEMOverviewFile
+    let pack: Data
+    let textures: [String: Data]
+}
+
 /// What an area's first open waits on: bytes received out of the total, nil
 /// while the total is unknown (the bar is then indeterminate).
 struct OEMLayerProgress: Equatable {
@@ -91,6 +99,7 @@ final class OEMLayerLoader {
     private var rediscovered = false
     private var failures: [String: AreaFailure] = [:]
     private var waiters: [String: [(Result<OEMLayerArea, OEMLayerFailure>) -> Void]] = [:]
+    private var overviewWaiters: [String: [(Result<OEMOverviewDownload, OEMLayerFailure>) -> Void]] = [:]
 
     /// Requests stop after `maximumFailuresInARow` failures until the next launch.
     private(set) var isStopped = false
@@ -243,12 +252,144 @@ final class OEMLayerLoader {
         }
     }
 
+    // MARK: Overview
+
+    /// Opens `region`'s Overview pack (OEM's Diorama): its scene file, then
+    /// the textures its drawn looks read, then its mesh pack, each kept or
+    /// downloaded once and checked (a texture's SHA-256 is its name, the
+    /// pack's starts with the digits in its name and its size is its
+    /// manifest's). The folder is content-addressed: a kept file is never
+    /// asked for again. `progress` reports the bytes to download (the pack's
+    /// from its manifest, each texture's as its answer comes). Paced, refused
+    /// and retried as an area is; a later `cancel` or `close` drops the completion.
+    func loadOverview(_ region: String, progress: @escaping (OEMLayerProgress) -> Void,
+                      completion: @escaping (Result<OEMOverviewDownload, OEMLayerFailure>) -> Void) {
+        precondition(Thread.isMainThread)
+        guard let pack = OEMRules.Overview.packs[region], let url = OEMOverviewSource.file(pack.file) else { completion(.failure(.notInIndex)); return }
+        let key = OEMOverviewSource.diskName(region: region)
+        for name in failures.keys where name != key { failures[name]?.changed = true }
+        if let refused = refusal(key) { completion(.failure(refused)); return }
+        overviewWaiters[key, default: []].append(completion)
+        guard overviewWaiters[key]?.count == 1 else { return }
+        let generation = self.generation
+        let meter = Meter(clock: clock, report: progress, growing: true)
+        func finish(_ result: Result<OEMOverviewDownload, OEMLayerFailure>) {
+            guard generation == self.generation else { return }
+            meter.finish()
+            switch result {
+            case .success: failures[key] = nil
+            case .failure(let failure):
+                failures[key] = AreaFailure(failure: failure, attempts: (failures[key]?.attempts ?? 0) + 1, at: clock.now())
+            }
+            overviewWaiters.removeValue(forKey: key)?.forEach { $0(result) }
+        }
+        func unavailable(_ error: OEMLoadError?) -> OEMLayerFailure {
+            error == .offline || (error == nil && !environment.allowsNetwork) ? .offline : .unavailable
+        }
+        io.async { [self] in
+            let kept = disk.layerJSON(key).flatMap { $0.source == OEMOverviewSource.key ? $0 : nil }
+            let parsed = kept.flatMap { try? OEMOverviewFile.decode($0.body, region: region) }
+            HUDMainRunLoop.perform { [self] in
+                guard generation == self.generation else { return }
+                if let parsed { overviewFiles(parsed, key: key, meter: meter, generation: generation, finish: finish); return }
+                guard canRequest else { finish(.failure(unavailable(nil))); return }
+                request(url, kind: .json, cap: OEMRules.Layer.jsonMaximumBytes, validators: nil, meter: meter) { [self] result in
+                    guard case .success(let response) = result else {
+                        if case .failure(let error) = result { finish(.failure(unavailable(error))) }
+                        return
+                    }
+                    io.async { [self] in
+                        let file = try? OEMOverviewFile.decode(response.data, region: region)
+                        if let file {
+                            let names = [OEMOverviewSource.diskName(region: region, pack: file.binary)]
+                                + file.drawnTextures.values.map { OEMOverviewSource.diskName(region: region, texture: $0.file) }
+                            disk.storeLayerJSON(OEMDiskCache.LayerJSON(source: OEMOverviewSource.key, validators: response.validators, checked: clock.now(),
+                                                                       body: response.data), name: key, meshes: names)
+                        }
+                        HUDMainRunLoop.perform { [self] in
+                            guard generation == self.generation else { return }
+                            guard let file else { failed(); finish(.failure(.unavailable)); return }
+                            overviewFiles(file, key: key, meter: meter, generation: generation, finish: finish)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The Overview's textures, then its pack (`loadOverview`).
+    private func overviewFiles(_ file: OEMOverviewFile, key: String, meter: Meter, generation: Int,
+                               finish: @escaping (Result<OEMOverviewDownload, OEMLayerFailure>) -> Void) {
+        guard let packBytes = file.packBytes else { finish(.failure(.unavailable)); return }
+        meter.expect(packBytes)
+        let textures = file.drawnTextures.sorted { $0.key < $1.key }
+        var loaded: [String: Data] = [:]
+        func next(_ index: Int) {
+            guard index < textures.count else { packFile(); return }
+            let (name, texture) = textures[index]
+            let stored = OEMOverviewSource.diskName(region: file.region, texture: texture.file), hash = String(texture.file.prefix(64))
+            fetch(stored, url: OEMOverviewSource.texture(texture.file), kind: .image, cap: OEMRules.Overview.textureMaximumBytes, counted: false,
+                  meter: meter, generation: generation, check: { OEMDiskCache.sha256($0) == hash }) { result in
+                switch result {
+                case .success(let data): loaded[name] = data; next(index + 1)
+                case .failure(let failure): finish(.failure(failure))
+                }
+            }
+        }
+        func packFile() {
+            let stored = OEMOverviewSource.diskName(region: file.region, pack: file.binary)
+            let prefix = String(file.binary.dropFirst(file.pack.stem.count + 1).prefix(OEMRules.Layer.hashDigits))
+            fetch(stored, url: OEMOverviewSource.file(file.binary), kind: .binary, cap: packBytes, counted: true, meter: meter, generation: generation,
+                  check: { $0.count == packBytes && OEMDiskCache.sha256($0).hasPrefix(prefix) }) { result in
+                switch result {
+                case .success(let data): finish(.success(OEMOverviewDownload(file: file, pack: data, textures: loaded)))
+                case .failure(let failure): finish(.failure(failure))
+                }
+            }
+        }
+        next(0)
+    }
+
+    /// One Overview file: kept and passing `check`, else downloaded, checked
+    /// and kept under `stored`. A `counted` file's bytes are in the meter's
+    /// total already (kept, they leave it).
+    private func fetch(_ stored: String, url: URL?, kind: OEMTransport.Kind, cap: Int, counted: Bool, meter: Meter, generation: Int,
+                       check: @escaping (Data) -> Bool, completion: @escaping (Result<Data, OEMLayerFailure>) -> Void) {
+        io.async { [self] in
+            let kept = disk.layerBinary(stored).flatMap { check($0) ? $0 : nil }
+            HUDMainRunLoop.perform { [self] in
+                guard generation == self.generation else { return }
+                if let kept {
+                    if counted { meter.skip(kept.count) }
+                    completion(.success(kept)); return
+                }
+                guard canRequest, let url else { completion(.failure(environment.allowsNetwork && !isStopped ? .unavailable : .offline)); return }
+                request(url, kind: kind, cap: cap, validators: nil, meter: meter) { [self] result in
+                    switch result {
+                    case .failure(let error): completion(.failure(error == .offline ? .offline : .unavailable))
+                    case .success(let response):
+                        io.async { [self] in
+                            let good = check(response.data)
+                            if good { disk.storeLayerBinary(response.data, name: stored) }
+                            HUDMainRunLoop.perform { [self] in
+                                guard generation == self.generation else { return }
+                                guard good else { failed(); completion(.failure(.unavailable)); return }
+                                completion(.success(response.data))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// An area change or the page leaving: waiting requests and loads are
     /// dropped, the running download is cancelled.
     func cancel() {
         precondition(Thread.isMainThread)
         generation &+= 1
         waiters.removeAll()
+        overviewWaiters.removeAll()
         waiting.removeAll()
         if let running {
             running.ticket?.cancel()
@@ -561,7 +702,12 @@ final class OEMLayerLoader {
         private var reported: Date?
         private var scheduled = false, finished = false
 
-        init(clock: OEMLayerClock, report: @escaping (OEMLayerProgress) -> Void) { self.clock = clock; self.report = report }
+        /// Each answer's length joins the total (the Overview's textures, whose sizes no manifest gives).
+        private let growing: Bool
+
+        init(clock: OEMLayerClock, report: @escaping (OEMLayerProgress) -> Void, growing: Bool = false) {
+            self.clock = clock; self.report = report; self.growing = growing
+        }
 
         /// The remaining files are known: their bytes join the total.
         func expect(_ bytes: Int) {
@@ -577,7 +723,11 @@ final class OEMLayerLoader {
         func answer(_ response: HTTPURLResponse) {
             lock.lock()
             done += current; current = 0
-            if total == nil, response.expectedContentLength > 0 { total = done + Int(response.expectedContentLength) }
+            if growing, let known = total, response.expectedContentLength > 0 {
+                total = known + Int(response.expectedContentLength)
+            } else if total == nil, response.expectedContentLength > 0 {
+                total = done + Int(response.expectedContentLength)
+            }
             lock.unlock()
         }
 

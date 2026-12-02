@@ -570,6 +570,186 @@ enum OEMRules {
         static let framesInFlight = MapOperationMetric.Briefing.framesInFlight
     }
 
+    /// The 3D Map's Overview (owner decision 1): OEM's white-model Diorama
+    /// (白模预览), the game's own region-map panel as OEM's site rebuilds it
+    /// (`dialScene-CmD3JOv0`, cited by byte offset `DS@n`): one per region,
+    /// from OEM's packs on the 3D Map's temporary path, read as untrusted data
+    /// (`OEMOverviewFile`, `OEMOverviewPack`), downloaded on first use and
+    /// kept with the 3D Map's files. It draws the white models (OEM's
+    /// building look with the screen hatch), the contour terrain, rivers and
+    /// walls, and each level's plates and glows; it leaves out the backdrop,
+    /// the dot grid, the deco crosses, the fog and the effects.
+    enum Overview {
+        /// A region's pack: its scene file, its mesh pack's name stem and
+        /// attribute slots (`nt`), where its region model mounts in OEM's
+        /// panel (nil: Dijiang's hull), its level bundles' prefix, the hull's
+        /// level, and whether it is Wuling's (its colour and terrain quirks, `uo`).
+        struct Pack: Equatable {
+            let file: String
+            let stem: String
+            let slots: [String]
+            let mount: String?
+            let levelPrefix: String?
+            let hullLevel: String?
+            let wuling: Bool
+        }
+        /// The Diorama's folder on the temporary path (`DS@76856`) and its
+        /// layout; textures sit in `textures/` under their SHA-256.
+        static let folder = "3ca8d583158d1af0"
+        static let path = "dial/"
+        static let assets = "/assets/"
+        static let textures = "textures/"
+        static let packVersion = 2
+        static let longSlots = ["vertices", "normals", "uv0", "uv1", "uv2", "uv3", "indices", "uv4", "uv5", "uv6", "uv7"]
+        static let shortSlots = ["vertices", "normals", "uv0", "uv1", "uv2", "uv3", "indices"]
+        /// Weekraid has none: OEM's own is made from the Region data on the fly (`xo`).
+        static let packs: [String: Pack] = [
+            "Wuling": Pack(file: "atlos-wuling.json", stem: "region02", slots: longSlots, mount: "Region02", levelPrefix: "map02_",
+                           hullLevel: nil, wuling: true),
+            "Valley_4": Pack(file: "atlos-valley.json", stem: "region01", slots: shortSlots, mount: "Region01", levelPrefix: "map01_",
+                             hullLevel: nil, wuling: false),
+            "Dijiang": Pack(file: "atlos-dijiang.json", stem: "dijiang", slots: longSlots, mount: nil, levelPrefix: nil,
+                            hullLevel: "base01_lv001", wuling: false),
+        ]
+        /// The panel's nodes the region model hangs from (`qn`), and the level bundles' mounts inside it.
+        static let panelBundle = "RegionMap3DPanel"
+        static let mountPath = ["RegionRoot", "ZoomRoot", "MoveRoot"]
+        static let hullMount = ["RegionRoot", "ZoomRoot"]
+        static let buildingsPath = ["ModelNode", "Buildings"]
+        static let groundsPath = ["ModelNode", "BuildingGround"]
+        static let buildingSuffix = "_building"
+        static let groundSuffix = "_ground"
+        /// A mounted bundle's root is named with this suffix (paths in `initialMaterials` read it).
+        static let cloneSuffix = "(Clone)"
+        /// The game's player ring, which OEM's site leaves out.
+        static let skippedNodes: Set<String> = ["Equipring"]
+        /// A level bundle's level as OEM's 3D index names it (`DS@66500`: the inside levels drop "map02_").
+        static let insidePrefix = #"^map0[12]_(?=indie_)"#
+        /// Dijiang's hull is turned this far about the vertical (`In`).
+        static let hullTurn: Float = 14 * .pi / 180
+
+        /// The looks drawn: OEM's `MinimapTerrain` shader with one of these
+        /// keywords; any other shader (the effects, the erosion's points) and
+        /// these materials (the deco crosses, the backdrop, the dot grid, the
+        /// fog, the mountain's glow) are left out.
+        static let shader = "MinimapTerrain"
+        static let contourKeyword = "_USE_CONTOUR", buildingKeyword = "_USE_BUILDING", outlineKeyword = "_USE_OUTLINE"
+        static let droppedMaterials: Set<String> = ["M_DecoCross", "M_terrain_backGround", "M_map_bg_dot", "M_Region02_fog", "M_mountainGlow"]
+        /// The texture each look reads.
+        static let contourSlot = "_ContourRamp", buildingSlot = "_MinimapBuildingTex", outlineSlot = "_BuildingTex"
+        /// The material values each look reads (OEM's names, `Qn`); a material missing one is left out.
+        static let commonFloats = ["_Alpha", "_Lightness", "_SrcBlend", "_DstBlend", "_ZTest", "_MiniMapZWrite", "_CullMode"]
+        static let contourFloats = ["_HeightInterval", "_Width", "_MinWidth", "_ContourSmooth", "_ContourFresnelMin", "_ContourFresnelMax",
+                                    "_ContourFresnelIntensity", "_TerrainFresnelMin", "_TerrainFresnelMax", "_TerrainNormalSmoothness",
+                                    "_ContourColorIntensity", "_TerrainColorIntensity", "_TerrainEdgeBlurIntensity", "_TerrainEdgeBlurSmoothness",
+                                    "_RegionMapEditor"]
+        static let buildingFloats = ["_RimMin", "_RimMax"]
+        static let contourColours = ["_MountainFresnelColor", "_MountainFresnelColor2", "_HDir"]
+        static let buildingColours = ["_InnerColor", "_OuterColor"]
+        static let outlineColours = ["_OutlineColor", "_ContentColor"]
+        /// OEM's height axis, the only one the terrain may use (the shader reads the model's height).
+        static let heightAxis = SIMD3<Float>(0, 1, 0)
+        static let disableDepthTest = "_DisableZTest", alphaTest = "_EnableAlphaTest"
+        /// A texture's sampling when its table says nothing (`uo`): clamped
+        /// for these, linear (not sRGB) for names matching `linearTextures`.
+        static let clampTextures: Set<String> = ["T_contour_ramp", "map_building_light_hover"]
+        static let linearTextures = "ramp|bloom|mask|noise|flow|stencil|deco_ring|watch_ring|plus_fx"
+        /// Unity's wrap modes in a texture's sampler: 1 clamps.
+        static let wrapClamp = 1
+        /// Unity's blend factors (`_SrcBlend`, `_DstBlend`): premultiplied
+        /// over (One, OneMinusSrcAlpha) and additive (One, One); any other pair is left out.
+        static let blendOne = 1, blendOneMinusSourceAlpha = 10
+        /// Unity's depth test "Always" (`_ZTest`; LessEqual otherwise) and cull modes (`_CullMode`: 0 none, 1 front, 2 back).
+        static let depthAlways = 8
+        static let cullFront = 1, cullBack = 2
+        /// Wuling's colours OEM reads as sRGB and turns linear, and its
+        /// terrain materials whose zero auxiliary normal faces nothing (`uo`).
+        static let linearColours = ["M_building": ["_InnerColor", "_OuterColor"], "M_building01": ["_InnerColor", "_OuterColor"],
+                                    "M_river": ["_InnerColor", "_OuterColor"],
+                                    "M_countor_map02_miasma": ["_MountainFresnelColor", "_MountainFresnelColor2"],
+                                    "M_countor_map02_river": ["_MountainFresnelColor", "_MountainFresnelColor2"]]
+        static let zeroAuxMaterials: Set<String> = ["M_countor_map02_miasma", "M_countor_map02_river"]
+        /// The draw order by material name (`qn`'s native list), first match;
+        /// else the renderer's own sorting order. Equal orders draw the farther first.
+        static let drawOrders: [(pattern: String, order: Int)] = [
+            (#"^M_countor_map02_(river|miasma)|^M_river"#, 6), (#"^M_countor(?:_map02)?$"#, 0), (#"^M_(Region0[12]_)?buildingGlow(?:_|$)"#, 5),
+            (#"^M_(Region0[12]_)?buildingGround"#, 6), (#"^M_building$|^M_GreatWall"#, 20), (#"^M_(Region0[12]_)?buildingGlowHover"#, 21),
+        ]
+        /// The hull draws in the white models' place, with their material's values (its hatch).
+        static let hullOrder = 20
+        static let hullMaterial = "M_building"
+
+        /// A level lit (the player's, the one under the pointer): Wuling's
+        /// packs say how (`hoverTracks`); elsewhere OEM's defaults (`kn`):
+        /// white models `litLightness` times as light, the hover glows at
+        /// `litGlow` and their shadows at `litShadowGlow`; Dijiang's hull
+        /// turns `hullLitShare` of the way to `hullLit`. Shown at once (no fade).
+        static let litLightness: Float = 1.4
+        static let litGlow: Float = 1
+        static let litShadowGlow: Float = 0.1
+        static let hoverGlowPattern = #"^Glow\d+(_shadow)?_hover$"#
+        static let lightnessProperty = "_Lightness", alphaProperty = "_Alpha"
+
+        /// The white models' screen hatch, drawn in the shader in place of
+        /// OEM's `T_building_lines` (1024 px: one diagonal band of grey 100
+        /// over black per tile, from `hatchBand` of the tile's diagonal),
+        /// tiled across the frame as the material's scale says.
+        static let hatchLevel: Float = 100 / 255
+        static let hatchBand: ClosedRange<Float> = 0.257...0.75
+
+        /// Dijiang's hull (`In`): OEM's sky, ground, key and fill lights
+        /// (the 3D Map's), its shade's headroom, a faint rim and the hatch,
+        /// creases from `hullCrease`, front faces at `hullFront`, back faces at `hullBack`.
+        static let hullShade: Float = 0.84
+        static let hullRim: Float = 0.035
+        static let hullRimPower: Float = 3
+        static let hullHatch: Float = 0.10
+        static let hullCrease: ClosedRange<Float> = 0.80...0.97
+        static let hullFaceMix = (base: Float(0.35), crease: Float(0.65))
+        static let hullFront: Float = 0.62
+        static let hullBack: Float = 0.12
+        static let hullLit = SIMD3<Float>(0.94, 0.955, 0.97)
+        static let hullLitShare: Float = 0.2
+
+        /// OEM's camera on the panel (`ho`, `mo`): the default view as
+        /// the panel faces it, a drag turning up to `yawRange` and tilting up
+        /// to `pitchRange` from it (`turnPerPixel` and `tiltPerPixel` per box
+        /// px), zoomed in to `closestHalfHeight` panel units over the disc's
+        /// half height and out to the fit (`Scene.fitRadius`).
+        static let yawRange: Float = 50 * .pi / 180
+        static let pitchRange: Float = 28 * .pi / 180
+        static let turnPerPixel: Float = 0.35 * .pi / 180
+        static let tiltPerPixel: Float = 0.25 * .pi / 180
+        static let closestHalfHeight: Float = 200
+
+        /// Checks on OEM's files (untrusted input), caps far above today's
+        /// packs (Wuling: 37 bundles, 66 meshes, 126,000 vertices).
+        static let maximumMeshes = 1024
+        static let maximumBundles = 256
+        static let maximumNodes = 16_384
+        static let maximumMaterials = 1024
+        static let maximumTextures = 512
+        static let maximumSubMeshes = 64
+        static let maximumRendererMaterials = 16
+        static let maximumTracks = 1024
+        static let maximumDepth = 64
+        static let maximumVertices = 1_000_000
+        static let maximumIndices = 3_000_000
+        static let maximumScale: Double = 10_000
+        static let textureMaximumBytes = 1024 * 1024
+        static let textureMaximumPixels = 4096 * 4096
+        static let textureFilePattern = #"^[0-9a-f]{64}\.webp$"#
+        /// Textures drawn: one channel (a plate's outline, a glow's alpha)
+        /// at most `textureSide` px, the contour ramp in colour; together
+        /// within `textureBudget` (mipmaps counted), sides halved until they fit.
+        static let textureSide = 512
+        static let textureBudget = 10 * 1024 * 1024
+        /// The disk names of a region's files start with this (kept and evicted together).
+        static let diskPrefix = "dial_"
+        /// Hex digits of a texture's SHA-256 in its disk name (a name is at most 64 characters).
+        static let diskHashDigits = 48
+    }
+
     enum Tile {
         /// OEM's tile images are this many pixels square, drawn into the
         /// region's `tileSize` (200) map pixels.

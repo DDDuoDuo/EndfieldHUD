@@ -51,12 +51,12 @@ enum OEMSceneColour {
     private static let encodedKnee = 0.04045, linearKnee = 0.0031308, slope = 12.92, offset = 0.055, exponent = 2.4
 
     static func linear(_ hex: UInt32) -> SIMD3<Double> {
-        func channel(_ byte: UInt32) -> Double {
-            let c = Double(byte & 0xFF) / 255
-            return c <= encodedKnee ? c / slope : pow((c + offset) / (1 + offset), exponent)
-        }
+        func channel(_ byte: UInt32) -> Double { linear(channel: Double(byte & 0xFF) / 255) }
         return SIMD3(channel(hex >> 16), channel(hex >> 8), channel(hex))
     }
+
+    /// One sRGB channel (0 to 1) as linear.
+    static func linear(channel c: Double) -> Double { c <= encodedKnee ? c / slope : pow((c + offset) / (1 + offset), exponent) }
 
     /// A linear colour as sRGB bytes, opaque.
     static func packed(_ colour: SIMD3<Double>) -> UInt32 {
