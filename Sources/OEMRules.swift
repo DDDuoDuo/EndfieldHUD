@@ -1091,6 +1091,14 @@ enum OEMRules {
     enum Panel {
         /// OEM's default sidebar width, for three columns.
         static let width: CGFloat = 500
+        /// The disc's edge the panel stands at, for Map & Operation's panel
+        /// moves (`MapOperationPanel.slideIn`): the left.
+        static let side: CGFloat = -1
+        /// While the panel is open the area strip under it steps aside to the
+        /// left as Map & Operation's list does for its panel, and the update
+        /// notice to the right as its LOCATION block (box px).
+        static var areaStripAside: CGFloat { -MapOperationMetric.List.hideShift * MapOperationMetric.demoScale }
+        static var noticeAside: CGFloat { MapOperationMetric.Location.hideShift * MapOperationMetric.demoScale }
         static let frame = CGRect(x: Layout.filterButton.x, y: Layout.cardTop, width: width,
                                   height: Layout.filterButton.y - HUDMetric.rowGap - Layout.cardTop)
         static let inset: CGFloat = 12

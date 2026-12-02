@@ -327,10 +327,8 @@ final class MapOperationPanel {
         let rows = build(context)
         env.applyScale(to: layer)
         guard animated, !env.reducesMotion else { return }
-        typealias D = MapOperationDuration
-        HUDMotion.animate(layer, "transform.translation.x", to: 0, duration: D.panelSlide, env: env, shown: frame.width * P.slideShare)
-        HUDMotion.animate(layer, "opacity", to: Float(1), duration: D.panelFade, timing: HUDEasing.ease, env: env, shown: Float(0))
-        stagger(rows)
+        Self.slideIn(layer, side: 1, env: env)
+        Self.staggerRows(rows, side: 1, env: env)
     }
 
     /// Another content in place (a row's operation, NEXT, EDIT, Back): the
@@ -348,7 +346,7 @@ final class MapOperationPanel {
         env.applyScale(to: body)
         pruneFields()
         onControlsChanged?(old, controls)
-        stagger(rows)
+        Self.staggerRows(rows, side: 1, env: env)
     }
 
     /// Slides out to the right as it fades; its controls leave at once.
@@ -358,20 +356,54 @@ final class MapOperationPanel {
         fields.forEach(unregister)
         fields = []
         let host = layer
-        guard animated, !env.reducesMotion else { HUDMotion.perform { host.removeFromSuperlayer() }; return }
+        guard animated else { HUDMotion.perform { host.removeFromSuperlayer() }; return }
+        Self.slideOut(host, side: 1, env: env) { HUDMotion.perform { host.removeFromSuperlayer() } }
+    }
+
+    // MARK: The panel's moves
+
+    /// The panel's moves, OEM's filter panel's too. `side` is the disc's edge
+    /// the panel stands at: 1 the right (this panel), −1 the left.
+    /// It slides in from `slideShare` of its width beyond `side` over
+    /// `panelSlide` as it fades in over `panelFade` (the demo's `#panel.on`);
+    /// a panel still sliding out turns round from where it shows.
+    static func slideIn(_ layer: CALayer, side: CGFloat, env: HUDDesignEnvironment) {
         typealias D = MapOperationDuration
+        let returning = layer.animation(forKey: "hud.transform.translation.x") != nil
+        HUDMotion.animate(layer, "transform.translation.x", to: 0, duration: D.panelSlide, env: env,
+                          shown: returning ? nil : side * layer.bounds.width * MapOperationMetric.Panel.slideShare)
+        HUDMotion.animate(layer, "opacity", to: Float(1), duration: D.panelFade, timing: HUDEasing.ease, env: env, shown: returning ? nil : Float(0))
+    }
+
+    /// The way back out beyond `side` as it fades, from where it shows;
+    /// `gone` runs once the slide has ended (at once under Reduce Motion),
+    /// and also when a `slideIn` turns it round, which the caller tells apart.
+    static func slideOut(_ layer: CALayer, side: CGFloat, env: HUDDesignEnvironment, gone: @escaping () -> Void) {
+        typealias D = MapOperationDuration
+        guard !env.reducesMotion else { gone(); return }
         CATransaction.begin()
-        CATransaction.setCompletionBlock { HUDMotion.perform { host.removeFromSuperlayer() } }
-        HUDMotion.animate(host, "transform.translation.x", to: host.bounds.width * MapOperationMetric.Panel.slideShare, duration: D.panelSlide, env: env)
-        HUDMotion.animate(host, "opacity", to: Float(0), duration: D.panelFade, timing: HUDEasing.ease, env: env)
+        CATransaction.setCompletionBlock(gone)
+        HUDMotion.animate(layer, "transform.translation.x", to: side * layer.bounds.width * MapOperationMetric.Panel.slideShare,
+                          duration: D.panelSlide, env: env)
+        HUDMotion.animate(layer, "opacity", to: Float(0), duration: D.panelFade, timing: HUDEasing.ease, env: env)
         CATransaction.commit()
     }
 
-    private func stagger(_ rows: [CALayer]) {
+    /// The rows come in one after another, `rowStep` apart, from `rowShift` toward `side` (the demo's `.st-r`).
+    static func staggerRows(_ rows: [CALayer], side: CGFloat, env: HUDDesignEnvironment) {
         typealias D = MapOperationDuration
         for (index, row) in rows.enumerated() {
-            HUDMotion.enter(row, from: CGPoint(x: MapOperationMetric.Panel.rowShift * Self.ds, y: 0), delay: Double(index) * D.rowStep, env: env)
+            HUDMotion.enter(row, from: CGPoint(x: side * MapOperationMetric.Panel.rowShift * ds, y: 0), delay: Double(index) * D.rowStep, env: env)
         }
+    }
+
+    /// A block the panel covers steps aside as it opens and comes back as it
+    /// closes, from where it shows (the demo's `body.pnl #left` and `#loc`):
+    /// it fades over `listFade` while sliding `shift` box px over `listSlide`.
+    static func stepAside(_ layer: CALayer, _ aside: Bool, shift: CGFloat, animated: Bool, env: HUDDesignEnvironment) {
+        typealias D = MapOperationDuration
+        HUDMotion.animate(layer, "opacity", to: Float(aside ? 0 : 1), duration: animated ? D.listFade : 0, timing: HUDEasing.ease, env: env)
+        HUDMotion.animate(layer, "transform.translation.x", to: aside ? shift : 0, duration: animated ? D.listSlide : 0, env: env)
     }
 
     private func add(_ control: HUDControl) { controls.append(control) }

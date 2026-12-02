@@ -115,12 +115,13 @@ final class HUDDropdown: HUDControl, HUDMenuAnchor {
         return caret
     }
 
-    /// The caret turns over while the menu is open and nudges 2 px on hover.
-    static func renderCaret(_ caret: CALayer, open: Bool, hovered: Bool, env: HUDDesignEnvironment) {
+    /// The caret turns over while the menu is open and nudges 2 px on hover;
+    /// not `animated`, it stands that way at once (a caret just built).
+    static func renderCaret(_ caret: CALayer, open: Bool, hovered: Bool, animated: Bool = true, env: HUDDesignEnvironment) {
         var transform = CATransform3DIdentity
         if open { transform = CATransform3DMakeRotation(.pi, 0, 0, 1) }
         if hovered { transform = CATransform3DTranslate(transform, 0, open ? -2 : 2, 0) }
-        HUDMotion.animate(caret, "transform", to: NSValue(caTransform3D: transform), duration: HUDDuration.caret, env: env)
+        HUDMotion.animate(caret, "transform", to: NSValue(caTransform3D: transform), duration: animated ? HUDDuration.caret : 0, env: env)
     }
 
     override func hoverChanged() { renderState() }

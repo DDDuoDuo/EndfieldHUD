@@ -157,6 +157,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private(set) var updateNotice: HUDChip?
     /// The open filter panel.
     private(set) var panel: OEMFilterPanel?
+    /// The panel on its way out: out of the router at once, removed when its
+    /// slide ends (at once on a leave); opening again turns it round.
+    private var leavingPanel: OEMFilterPanel?
     /// The panel's open cards: the saved ones once the progress loaded,
     /// kept here too so a read-only progress still opens and closes them.
     private var openSections: Set<String>?
@@ -473,6 +476,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     override func suspendInput() {
         inputSuspended = true
         hideAreaChip()
+        // A panel on its way out goes now.
+        finishPanelLeave()
         let ended = [gesture.release(commit: false), surface.cancelDrag(), surface3D.cancelDrag(), overview.cancelDrag()]
         if ended.contains(true) { cameraUnsettled = true }
         if surface.isActive { surface.deactivate() }
@@ -956,6 +961,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// while the filter panel covers it.
     private func buildAreaStrip() {
         hideAreaChip()
+        MapOperationPanel.stepAside(areaHost, isFilterPanelOpen, shift: OEMRules.Panel.areaStripAside, animated: false, env: env)
         HUDMotion.perform { areaHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         areaStrip = nil; areaScroll = nil; jumpAreas = []
         guard let region, let manifest = release?.manifest else { return }
@@ -975,7 +981,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             strip.layer.frame.origin = .zero
             area.content.addSublayer(strip.layer)
             areaHost.addSublayer(area.layer)
-            areaHost.isHidden = isFilterPanelOpen
         }
         area.setContentHeight(strip.layer.bounds.height)
         if strip.segments.indices.contains(strip.selectedIndex) { area.reveal(strip.segments[strip.selectedIndex].layer.frame) }
@@ -1103,9 +1108,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let size = notice.layer.bounds.size
         HUDMotion.perform {
             notice.layer.frame.origin = CGPoint(x: layout.lowerRight - size.width, y: raised ? layout.noticeTop - row : layout.noticeTop)
-            notice.layer.isHidden = isFilterPanelOpen
             lowerHost.addSublayer(notice.layer)
         }
+        MapOperationPanel.stepAside(notice.layer, isFilterPanelOpen, shift: OEMRules.Panel.noticeAside, animated: false, env: env)
         updateNotice = notice
     }
 
@@ -1750,24 +1755,64 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The panel and the card share the disc's left side: each one closes
     /// the other (a card the last page left open no longer comes back). An
     /// open ring closes too (the panel would cover it).
+    /// It slides in from the left as Map & Operation's panel does from the
+    /// right, its cards and footer rows following one after another; one
+    /// still sliding out turns round from where it shows instead.
     private func openPanel() {
         closeCard()
         surface.closeSpread()
         isFilterPanelOpen = true
         restyleFilterButton()
-        buildPanel(offset: 0)
-        panelChanged()
+        if let back = leavingPanel, showsMotion {
+            leavingPanel = nil
+            panel = back
+            back.reload(panelModel, offset: back.offset)
+            panelControls = back.controls
+            MapOperationPanel.slideIn(back.layer, side: OEMRules.Panel.side, env: env)
+        } else {
+            buildPanel(offset: 0)
+            if let panel, showsMotion {
+                MapOperationPanel.slideIn(panel.layer, side: OEMRules.Panel.side, env: env)
+                MapOperationPanel.staggerRows(panel.enteringRows, side: OEMRules.Panel.side, env: env)
+            }
+        }
+        panelChanged(animated: showsMotion)
     }
 
+    /// The panel slides back out to the left as it fades; its controls leave at once.
     func closePanel() {
         guard isFilterPanelOpen else { return }
         isFilterPanelOpen = false
         keptPanelOffset = nil
         restyleFilterButton()
-        HUDMotion.perform { panelHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         panelControls.forEach { $0.clearInteractionState() }
-        panelControls = []; panel = nil
-        panelChanged()
+        panelControls = []
+        if let shown = panel { dismissPanel(shown) }
+        panel = nil
+        panelChanged(animated: showsMotion)
+    }
+
+    /// The page shows and takes input: changes move (Reduce Motion aside);
+    /// otherwise, and on a page build, they land at once.
+    private var showsMotion: Bool { renderedLanguage != nil && isActive && !inputSuspended && !isTransitioning }
+
+    private func dismissPanel(_ leaving: OEMFilterPanel) {
+        leaving.controls.forEach { $0.clearInteractionState() }
+        finishPanelLeave()
+        guard showsMotion else { HUDMotion.perform { leaving.layer.removeFromSuperlayer() }; return }
+        leavingPanel = leaving
+        MapOperationPanel.slideOut(leaving.layer, side: OEMRules.Panel.side, env: env) { [weak self, weak leaving] in
+            // Turned round, it stays.
+            guard let self, let leaving, self.leavingPanel === leaving else { return }
+            self.finishPanelLeave()
+        }
+    }
+
+    /// The panel on its way out goes now (its slide ended, a leave, a rebuild).
+    private func finishPanelLeave() {
+        guard let leaving = leavingPanel else { return }
+        leavingPanel = nil
+        HUDMotion.perform { leaving.layer.removeFromSuperlayer() }
     }
 
     /// Filter's look follows the panel, at its own left edge (`restyle`
@@ -1777,17 +1822,22 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         filterButton?.place(at: OEMRules.Layout.filterButton)
     }
 
-    /// The panel opened or closed: the update notice under it hides, the
-    /// disc's line goes, and the controls follow.
-    private func panelChanged() {
-        HUDMotion.perform {
-            updateNotice?.layer.isHidden = isFilterPanelOpen
-            // The panel covers the area strip: it hides while the panel is open.
-            areaHost.isHidden = isFilterPanelOpen
-        }
+    /// The panel opened or closed: the area strip it covers and the update
+    /// notice step aside (`stepAside`), the disc's line goes, and the controls follow.
+    private func panelChanged(animated: Bool) {
+        stepAside(animated: animated)
         hideAreaChip()
         refreshEmptyLine()
         syncControls(page)
+    }
+
+    /// While the panel is open the area strip it covers steps aside to the
+    /// left, as Map & Operation's list does for its panel, and the update
+    /// notice to the right, as its LOCATION block; they come back as it closes.
+    private func stepAside(animated: Bool) {
+        let panel = OEMRules.Panel.self
+        MapOperationPanel.stepAside(areaHost, isFilterPanelOpen, shift: panel.areaStripAside, animated: animated, env: env)
+        if let notice = updateNotice { MapOperationPanel.stepAside(notice.layer, isFilterPanelOpen, shift: panel.noticeAside, animated: animated, env: env) }
     }
 
     /// The panel's state from the progress, the account and the region's points.
@@ -1886,6 +1936,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The filter panel (it follows Theme), scrolled to `offset`.
     private func buildPanel(offset: CGFloat) {
+        leavingPanel = nil
         HUDMotion.perform { panelHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         panelControls.forEach { $0.clearInteractionState() }
         let locale = OEMLocale.requested()
@@ -1991,8 +2042,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if opens { open.insert(sub) } else { open.remove(sub) }
         openSections = open
         if progressEditable { progress.edit { $0.setOpen(sub, opens) } }
-        panel.reload(panelModel, offset: panel.offset)
-        if opens { panel.reveal(sub) }
+        panel.reload(panelModel, offset: panel.offset, animated: showsMotion, reveal: opens ? sub : nil)
     }
 
     /// The Archives card's OEM Intel Hub, in the browser (as Open in OEM, D15).

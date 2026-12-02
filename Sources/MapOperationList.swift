@@ -939,16 +939,13 @@ final class MapOperationLocation {
     /// A panel opened (or closed): the block fades out sliding right and
     /// QUICK SWITCH leaves the page at once.
     func setConcealed(_ concealed: Bool, animated: Bool) {
-        typealias D = MapOperationDuration
         guard concealed != isConcealed else { return }
         isConcealed = concealed
         if let quickSwitch {
             if concealed { quickSwitch.clearInteractionState(); page?.remove(quickSwitch) }
             else if page?.controls.contains(where: { $0 === quickSwitch }) == false { page?.add(quickSwitch) }
         }
-        HUDMotion.animate(layer, "opacity", to: Float(concealed ? 0 : 1), duration: animated ? D.listFade : 0, timing: HUDEasing.ease, env: env)
-        HUDMotion.animate(layer, "transform.translation.x", to: concealed ? MapOperationMetric.Location.hideShift * MapOperationMetric.demoScale : 0,
-                          duration: animated ? D.listSlide : 0, env: env)
+        MapOperationPanel.stepAside(layer, concealed, shift: MapOperationMetric.Location.hideShift * MapOperationMetric.demoScale, animated: animated, env: env)
     }
 
     /// Over QUICK SWITCH (the block's only control). Box px.

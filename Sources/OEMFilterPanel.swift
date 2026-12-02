@@ -23,7 +23,9 @@ import QuartzCore
 /// The cards scroll with the wheel; only the cell rows in view (plus
 /// `OEMRules.Panel.prefetchRows` either side) are built, the rest dropped as
 /// they leave, so a card of 50 types costs a few rows. The panel only draws:
-/// the canvas owns the state and passes every change back through the callbacks.
+/// the canvas owns the state and passes every change back through the
+/// callbacks, and plays Map & Operation's panel moves on it (`enteringRows`).
+/// A card opened or closed by hand moves (`reload`).
 final class OEMFilterPanel {
     /// A card: a sub-category of the region, OEM's title and icon, and its
     /// types with points here (Atlos order).
@@ -115,6 +117,12 @@ final class OEMFilterPanel {
     private var intelHub: HUDButton?
     private var cells: [String: OEMTypeCell] = [:]
     private let cardsLayer = HUDLayer.plain("oem.panel.cards")
+    /// Each card's layers in one group at its frame (its plate, header, eye,
+    /// Intel Hub and the cells built), so the card moves as one; and its plate.
+    private var groups: [String: CALayer] = [:]
+    private var plates: [String: CALayer] = [:]
+    /// The pinned footer's two rows (the map switches, then Hide collected and Share live location).
+    private let footerRows = [HUDLayer.plain("oem.panel.switches"), HUDLayer.plain("oem.panel.toggles")]
     private let message: HUDTextLayer
     /// The map switches, in the footer's order.
     private let stacksSwitch: HUDToggle
@@ -153,8 +161,8 @@ final class OEMFilterPanel {
         hidesCollected = HUDToggle(id: "oem.filter.hideCollected", label: L10n.text("Hide collected", "隐藏已收集"), isOn: model.hidesCollected, env: env)
         share = HUDToggle(id: "oem.filter.share", label: L10n.text("Share live location", "共享实时位置"), isOn: model.sharing, env: env)
         let line = HUDLayer.plain("oem.panel.separator")
-        var footerLayers: [CALayer] = []
-        // The map switches: equal columns, each a label (shrunk a little before it is cut) over its switch.
+        // The separator and the map switches: equal columns, each a label (shrunk a little before it is cut) over its switch.
+        var rowLayers: [[CALayer]] = [[line], []]
         let columns = CGFloat(rules.switchColumns), column = (frame.width - 2 * rules.inset - (columns - 1) * gap) / columns
         for (index, toggle) in [stacksSwitch, bordersSwitch, namesSwitch].enumerated() {
             let left = rules.inset + CGFloat(index) * (column + gap)
@@ -162,7 +170,7 @@ final class OEMFilterPanel {
             label.minimumScale = HUDMetric.denseRowSublabelMinimumScale
             label.lineFrame = CGRect(x: left, y: switchLabelTop, width: column, height: rowStyle.size)
             toggle.layer.frame.origin = CGPoint(x: left, y: switchTop)
-            footerLayers += [label, toggle.layer]
+            rowLayers[0] += [label, toggle.layer]
         }
         // Then two halves, each a label and its switch.
         let half = (frame.width - 2 * rules.inset - gap) / 2
@@ -172,7 +180,7 @@ final class OEMFilterPanel {
             label.lineFrame = CGRect(x: left, y: footerTop + (HUDToggle.size.height - rowStyle.size) / 2,
                                      width: half - HUDToggle.size.width - gap, height: rowStyle.size)
             toggle.layer.frame.origin = CGPoint(x: left + half - HUDToggle.size.width, y: footerTop)
-            footerLayers += [label, toggle.layer]
+            rowLayers[1] += [label, toggle.layer]
         }
         HUDMotion.perform {
             layer.frame = frame
@@ -181,8 +189,13 @@ final class OEMFilterPanel {
             line.frame = CGRect(x: rules.inset, y: switchLabelTop - rules.separator / 2, width: frame.width - 2 * rules.inset, height: 1)
             line.backgroundColor = HUDColor.separator
             area.content.addSublayer(cardsLayer)
-            [area.layer, line].forEach(layer.addSublayer)
-            footerLayers.forEach(layer.addSublayer)
+            layer.addSublayer(area.layer)
+            // Each footer row spans the panel, so its layers keep the panel's coordinates.
+            for (row, layers) in zip(footerRows, rowLayers) {
+                row.frame = layer.bounds
+                layers.forEach(row.addSublayer)
+                layer.addSublayer(row)
+            }
             message.lineFrame = CGRect(x: 0, y: (area.layer.bounds.height - message.textStyle.size) / 2, width: area.layer.bounds.width,
                                        height: message.textStyle.size)
             area.layer.addSublayer(message)
@@ -240,27 +253,86 @@ final class OEMFilterPanel {
         onSetDisplay?(next)
     }
 
-    /// Scrolls a card's header and its first row of cells into view (a card
-    /// opened near the bottom).
-    func reveal(_ sub: String) {
-        guard let card = cards.first(where: { $0.sub == sub }) else { return }
-        let before = area.offset
-        area.reveal(CGRect(x: 0, y: card.header.minY, width: card.frame.width, height: (card.cells.first?.maxY ?? card.header.maxY) - card.header.minY))
-        if area.offset != before { updateRows(notify: true) }
-    }
-
     /// Icons that landed after the panel was built fill the cells in view.
     func refreshIcons() {
         for (key, cell) in cells where !cell.hasIcon { cell.setIcon(icon(key)) }
     }
 
     /// Another region, its points landing, or a card opened or closed: the
-    /// cards are laid out and built again; the scroll stays at `offset`.
-    func reload(_ next: Model, offset: CGFloat) {
+    /// cards are laid out and built again; the scroll stays at `offset`, or
+    /// moves to show `reveal`'s header and its first row of cells (a card
+    /// opened near the bottom). `animated` (a card opened or closed by hand)
+    /// carries the cards on from where they showed: each glides to its new
+    /// place, a plate grows or shrinks from its top and its caret turns, the
+    /// opened card's cells fade in one after another, the closed card's fade
+    /// out, and the scroll glides.
+    func reload(_ next: Model, offset: CGFloat, animated: Bool = false, reveal: String? = nil) {
+        let moves = animated && !env.reducesMotion
+        let shown = moves ? shownCards : [:]
+        // The closed cards' cells stay drawn to fade out (their controls go now).
+        let closing = moves ? model.open.subtracting(next.open) : []
+        let leaving = cells.filter { key, _ in model.sections.contains { closing.contains($0.sub) && $0.types.contains(key) } }.values
+        let kept = leaving.map { cell in (layer: cell.layer, sub: model.sections.first { $0.types.contains(cell.key) }?.sub ?? "") }
+        leaving.forEach { cell in cell.clearInteractionState(); cells[cell.key] = nil }
+        let opened = moves ? next.open.subtracting(model.open) : []
         model = next
         HUDMotion.perform { message.text = next.message ?? "" }
         build(offset: offset)
+        if let reveal, let card = cards.first(where: { $0.sub == reveal }) {
+            area.reveal(CGRect(x: 0, y: card.header.minY, width: card.frame.width, height: (card.cells.first?.maxY ?? card.header.maxY) - card.header.minY))
+            updateRows(notify: false)
+        }
+        if moves { carry(shown, opened: opened, leaving: kept) }
         onControlsChanged?()
+    }
+
+    /// Where each card showed (its group's origin and its plate's height, as
+    /// on screen) and whether it was open.
+    private var shownCards: [String: (origin: CGPoint, height: CGFloat, open: Bool)] {
+        var shown: [String: (origin: CGPoint, height: CGFloat, open: Bool)] = [:]
+        for (sub, group) in groups {
+            guard let plate = plates[sub] else { continue }
+            shown[sub] = ((group.presentation() ?? group).frame.origin, (plate.presentation() ?? plate).bounds.height, model.open.contains(sub))
+        }
+        return shown
+    }
+
+    /// The cards just built carry on from where they showed (`reload`).
+    private func carry(_ shown: [String: (origin: CGPoint, height: CGFloat, open: Bool)], opened: Set<String>,
+                       leaving: [(layer: CALayer, sub: String)]) {
+        for (index, card) in cards.enumerated() {
+            guard let group = groups[card.sub], let plate = plates[card.sub], let was = shown[card.sub] else { continue }
+            if was.origin != card.frame.origin {
+                HUDMotion.perform { group.frame.origin = was.origin }
+                HUDMotion.glide(group, to: card.frame.origin, env: env)
+            }
+            if was.height != card.frame.height {
+                HUDMotion.perform { plate.bounds.size.height = was.height }
+                HUDMotion.animate(plate, "bounds.size.height", to: card.frame.height, duration: HUDDuration.listSlide, timing: HUDEasing.listSlide, env: env)
+            }
+            if headers.indices.contains(index), was.open != model.open.contains(card.sub) { headers[index].turnCaret(from: was.open) }
+        }
+        // The scroll glides from where it showed (a reveal, or a shorter list's last offset).
+        area.setOffset(area.offset, animated: true, env: env)
+        for section in model.sections where opened.contains(section.sub) {
+            HUDMotion.stagger(section.types.compactMap { cells[$0]?.layer }, from: .zero, env: env)
+        }
+        guard !leaving.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { HUDMotion.perform { leaving.forEach { $0.layer.removeFromSuperlayer() } } }
+        for (layer, sub) in leaving {
+            let shownOpacity = (layer.presentation() ?? layer).opacity
+            layer.removeAnimation(forKey: "hud.enter")
+            HUDMotion.perform { groups[sub]?.addSublayer(layer) }
+            HUDMotion.animate(layer, "opacity", to: Float(0), duration: HUDDuration.leave, timing: HUDEasing.ease, env: env, shown: shownOpacity)
+        }
+        CATransaction.commit()
+    }
+
+    /// The layers that come in one after another as the panel opens: the
+    /// cards in view, top to bottom, then the footer's rows.
+    var enteringRows: [CALayer] {
+        cards.filter { $0.frame.intersects(visibleRect) }.compactMap { groups[$0.sub] } + footerRows
     }
 
     // MARK: Building
@@ -268,7 +340,7 @@ final class OEMFilterPanel {
     private func build(offset: CGFloat) {
         HUDMotion.perform { cardsLayer.sublayers?.forEach { $0.removeFromSuperlayer() } }
         (headers as [HUDControl] + Array(eyes.values) + (intelHub.map { [$0] } ?? []) + Array(cells.values)).forEach { $0.clearInteractionState() }
-        headers = []; eyes = [:]; intelHub = nil; cells = [:]
+        headers = []; eyes = [:]; intelHub = nil; cells = [:]; groups = [:]; plates = [:]
         let sections = model.message == nil ? model.sections : []
         let counts = sections.map { (sub: $0.sub, count: $0.types.count) }
         var laid = Self.layout(counts, open: model.open, width: area.layer.bounds.width)
@@ -280,17 +352,23 @@ final class OEMFilterPanel {
         area.setOffset(offset)
         HUDMotion.perform { message.isHidden = model.message == nil }
         for (section, card) in zip(sections, cards) {
-            let plate = HUDLayer.plain("oem.panel.card")
+            let group = HUDLayer.plain("oem.panel.card.group"), plate = HUDLayer.plain("oem.panel.card")
             let eye = HUDIconButton(id: "oem.filter.section." + section.sub + ".all", label: "", icon: .eye, env: env)
             let header = OEMSectionHeader(section: section, open: model.open.contains(section.sub), width: card.header.width,
                                           eyeSide: eye.layer.bounds.width, env: env)
+            // The header in the group's coordinates.
+            let top = CGPoint(x: card.header.minX - card.frame.minX, y: card.header.minY - card.frame.minY)
             HUDMotion.perform {
-                plate.frame = card.frame
+                group.frame = card.frame
+                // The plate grows and shrinks from its top as the card opens and closes.
+                plate.anchorPoint = .zero
+                plate.frame = CGRect(origin: .zero, size: card.frame.size)
                 plate.backgroundColor = HUDColor.control
                 plate.borderWidth = 1; plate.borderColor = HUDColor.ringField
-                header.layer.frame.origin = card.header.origin
-                eye.layer.frame.origin = CGPoint(x: header.eyeOrigin.x, y: card.header.minY + header.eyeOrigin.y)
-                [plate, header.layer, eye.layer].forEach(cardsLayer.addSublayer)
+                header.layer.frame.origin = top
+                eye.layer.frame.origin = CGPoint(x: top.x + header.eyeOrigin.x, y: top.y + header.eyeOrigin.y)
+                [plate, header.layer, eye.layer].forEach(group.addSublayer)
+                cardsLayer.addSublayer(group)
             }
             header.onActivate = { [weak self] in self?.onToggleOpen?(section.sub) }
             eye.onActivate = { [weak self, weak eye] in
@@ -298,14 +376,15 @@ final class OEMFilterPanel {
                 self.onSetSection?(section.sub, !eye.isOn)
             }
             headers.append(header); eyes[section.sub] = eye
+            groups[section.sub] = group; plates[section.sub] = plate
             syncEye(section)
             if section.sub == OEMRules.Panel.intelHubSection {
                 // OEM's Intel Hub beside the Archives title; it never opens or closes the card.
                 let hub = HUDButton(id: "oem.filter.intel", title: L10n.text("OEM Intel Hub", "收集专题"), icon: .ext, kind: .secondary, size: .small, env: env)
                 hub.onActivate = { [weak self] in self?.onOpenIntelHub?() }
                 let origin = header.placeAccessory(width: hub.preferredWidth)
-                hub.place(at: CGPoint(x: card.header.minX + origin.x, y: card.header.minY + (card.header.height - HUDButton.Size.small.height) / 2))
-                HUDMotion.perform { cardsLayer.addSublayer(hub.layer) }
+                hub.place(at: CGPoint(x: top.x + origin.x, y: top.y + (card.header.height - HUDButton.Size.small.height) / 2))
+                HUDMotion.perform { group.addSublayer(hub.layer) }
                 intelHub = hub
             }
         }
@@ -330,9 +409,9 @@ final class OEMFilterPanel {
         let rules = OEMRules.Panel.self, pitch = rules.cellHeight + HUDMetric.rowGap
         let reach = CGFloat(rules.prefetchRows) * pitch
         let window = CGRect(x: 0, y: area.offset - reach, width: area.layer.bounds.width, height: area.layer.bounds.height + 2 * reach)
-        var wanted: [String: (rect: CGRect, counted: Bool)] = [:]
+        var wanted: [String: (rect: CGRect, counted: Bool, card: CGRect, sub: String)] = [:]
         for (section, card) in zip(model.message == nil ? model.sections : [], cards) {
-            for (key, rect) in zip(section.types, card.cells) where rect.intersects(window) { wanted[key] = (rect, section.counted) }
+            for (key, rect) in zip(section.types, card.cells) where rect.intersects(window) { wanted[key] = (rect, section.counted, card.frame, section.sub) }
         }
         var changed = false
         for (key, cell) in cells where wanted[key] == nil {
@@ -346,7 +425,8 @@ final class OEMFilterPanel {
                                    collected: item.counted ? collected(key) : 0, total: total, counted: item.counted, env: env)
             cell.isEnabled = model.editable
             cell.onActivate = { [weak self] in self?.onToggleType?(key) }
-            HUDMotion.perform { cell.layer.frame = rect; cardsLayer.addSublayer(cell.layer) }
+            // In its card's group, in the group's coordinates.
+            HUDMotion.perform { cell.layer.frame = rect.offsetBy(dx: -item.card.minX, dy: -item.card.minY); groups[item.sub]?.addSublayer(cell.layer) }
             env.applyScale(to: cell.layer)
             cells[key] = cell; changed = true
         }
@@ -403,8 +483,16 @@ final class OEMSectionHeader: HUDControl {
             title.lineFrame = CGRect(x: textX, y: (height - style.size) / 2, width: max(0, eyeOrigin.x - gap - textX), height: style.size)
             [hoverFill, glyph, title, caret].forEach(layer.addSublayer)
         }
-        HUDDropdown.renderCaret(caret, open: open, hovered: false, env: env)
+        // Built pointing its way: only a card opened or closed by hand turns it (`turnCaret`).
+        HUDDropdown.renderCaret(caret, open: open, hovered: false, animated: false, env: env)
         setTarget(layer.bounds)
+    }
+
+    /// A header built for a card just opened or closed by hand: its caret
+    /// turns from the way it pointed (`HUDDuration.caret`).
+    func turnCaret(from wasOpen: Bool) {
+        HUDDropdown.renderCaret(caret, open: wasOpen, hovered: false, animated: false, env: env)
+        HUDDropdown.renderCaret(caret, open: open, hovered: false, env: env)
     }
 
     /// Room for a control `width` wide right of the title (the Intel Hub):
