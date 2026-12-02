@@ -966,6 +966,8 @@ final class OEMSurface {
 
     /// An icon in memory (the point card shows it).
     func icon(_ path: String) -> CGImage? { icons[path] }
+    /// The region's icons held now (the 3D Map draws its markers with them).
+    var iconImages: [String: CGImage] { icons }
     var playerLayer: CALayer? { player }
 
     private func makePlayer() -> CALayer {
@@ -1620,28 +1622,10 @@ final class OEMSurface {
         shownLabels = []
     }
 
-    private static func labelStyle(_ kind: OEMLabel.Kind) -> HUDTextStyle {
-        let rules = OEMRules.Labels.self
-        return kind == .site
-            ? HUDTextStyle(size: rules.siteFontSize, weight: rules.siteWeight, color: HUDColor.rgb(rules.ink), lineHeight: rules.lineHeight,
-                           tracking: rules.siteTracking, uppercase: true)
-            : HUDTextStyle(size: rules.subFontSize, weight: rules.subWeight, color: HUDColor.rgb(rules.ink), lineHeight: rules.lineHeight)
-    }
-
-    /// A name's line box (box px): one line, or wrapped at OEM's width.
+    /// A name's line box (box px), measured once.
     private func labelSize(_ index: Int) -> CGSize {
         if let size = labels[index].size { return size }
-        let label = labels[index], style = Self.labelStyle(label.source.kind)
-        let wrap = label.source.kind == .site ? OEMRules.Labels.siteWrapWidth : OEMRules.Labels.subWrapWidth
-        let width = HUDText.width(label.text, style), line = style.size * style.lineHeight
-        let size: CGSize
-        if width <= wrap {
-            size = CGSize(width: ceil(width) + 1, height: line)
-        } else {
-            let string = HUDText.attributed([HUDText.Run(label.text, style)], language: HUDTextLanguage.tag())
-            let count = HUDText.lines(string, width: wrap, maximumLines: OEMRules.Labels.maximumLines, truncate: true).count
-            size = CGSize(width: wrap, height: line * CGFloat(max(1, count)))
-        }
+        let size = labels[index].source.kind.size(of: labels[index].text, language: HUDTextLanguage.tag())
         labels[index].size = size
         return size
     }
@@ -1672,13 +1656,13 @@ final class OEMSurface {
     }
 
     private func makeLabel(_ index: Int) -> CALayer {
-        let label = labels[index], size = labelSize(index), style = Self.labelStyle(label.source.kind)
+        let label = labels[index], size = labelSize(index), layout = OEMLabel.Kind.layout
         let mark = HUDLayer.plain("oem.label")
         mark.bounds = .zero
         mark.position = label.plane
-        let text = HUDTextLayer(label.text, style: style, alignment: .center)
-        text.maximumLines = OEMRules.Labels.maximumLines
-        text.hardShadow = HUDTextLayer.HardShadow(offset: OEMRules.Labels.shadowOffset, color: HUDColor.black(OEMRules.Labels.shadowAlpha))
+        let text = HUDTextLayer(label.text, style: label.source.kind.style, alignment: layout.alignment)
+        text.maximumLines = layout.maximumLines
+        text.hardShadow = layout.hardShadow
         text.lineFrame = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
         mark.addSublayer(text)
         labelLayer.addSublayer(mark)
@@ -1980,12 +1964,21 @@ enum OEMPointsPainter {
         /// The marker and badge pictures held (bytes); on the paint queue only.
         var bytes: Int { sprites.values.reduce(0) { $0 + $1.byteCount } + badges.values.reduce(0) { $0 + $1.byteCount } }
 
+        /// The marker and badge pictures are drawn in `accent`: another one drops them.
+        func use(accent next: CGColor) {
+            guard accent != next else { return }
+            sprites = [:]; badges = [:]; accent = next
+        }
+
         /// Drops everything on `queue` (the page let go of its images).
         func release(on queue: DispatchQueue) {
-            queue.async { [self] in
-                dataRevision = -1; filterRevision = -1; filtered = []; byType = [:]; typeOrder = []; groups = [:]; spots = [:]
-                sprites = [:]; badges = [:]; accent = nil
-            }
+            queue.async { [self] in removeAll() }
+        }
+
+        /// Drops everything now (on its own queue).
+        func removeAll() {
+            dataRevision = -1; filterRevision = -1; filtered = []; byType = [:]; typeOrder = []; groups = [:]; spots = [:]
+            sprites = [:]; badges = [:]; accent = nil
         }
     }
 
@@ -2037,9 +2030,7 @@ enum OEMPointsPainter {
     }
 
     static func paint(_ r: Request, cache: Cache, isCancelled: () -> Bool) -> OEMPointsPicture? {
-        if cache.accent != r.accent {
-            cache.sprites = [:]; cache.badges = [:]; cache.accent = r.accent
-        }
+        cache.use(accent: r.accent)
         if cache.dataRevision != r.dataRevision {
             // Another region (or new points): its groups and its marker pictures start over, so the
             // pictures held stay one region's (`Cache.bytes`).
@@ -2190,11 +2181,12 @@ enum OEMPointsPainter {
                 typesInView.insert(marker.type)
                 // The card's point is drawn by its mark alone (drawn twice, a collected one would read darker).
                 if marker.members.count == 1, marker.members[0] == r.selected { omitted = r.selected; continue }
-                guard let type = r.types[marker.type], let sprite = self.sprite(type, look: look, r: r, cache: cache) else { continue }
+                guard let type = r.types[marker.type], let sprite = self.sprite(type, look: look, icons: r.icons, accent: r.accent, pixels: r.density,
+                                                                                 cache: cache) else { continue }
                 // A collected marker's picture carries its fade (`sprite`); its badge is drawn faded here.
                 let anchor = marker.plane.applying(device)
                 blit(sprite.image, sprite.rect, from: anchor)
-                if let key = marker.badge, let badge = self.badge(key, r: r, cache: cache) {
+                if let key = marker.badge, let badge = self.badge(key, accent: r.accent, language: r.language, pixels: r.density, cache: cache) {
                     if look.collected { ctx.setAlpha(fade(type)) }
                     blit(badge.image, badgeRect(badge.rect.size, framed: marker.framed, cluster: marker.members.count > 1), from: anchor)
                     ctx.setAlpha(1)
@@ -2220,7 +2212,9 @@ enum OEMPointsPainter {
         }
         var sprites: [OEMPointsPicture.SpriteKey: TerraMarkPicture] = [:]
         for key in keys {
-            if let type = r.types[key.type], let sprite = self.sprite(type, look: key.look, r: r, cache: cache) { sprites[key] = sprite }
+            if let type = r.types[key.type], let sprite = self.sprite(type, look: key.look, icons: r.icons, accent: r.accent, pixels: r.density, cache: cache) {
+                sprites[key] = sprite
+            }
         }
         // The hit grid, in cells of `OEMRules.Points.hitCell` box px at this scale.
         let cell = OEMRules.Points.hitCell / r.scale
@@ -2266,20 +2260,21 @@ enum OEMPointsPainter {
 
     // MARK: Marker pictures
 
-    /// A marker's picture at the picture's own density (`Request.density`),
-    /// cached: the picture draws it pixel for pixel, and the hovered and
-    /// selected marks show the same picture. A collected one is faded as a
-    /// whole (`fade`), so it too is drawn at full alpha.
-    private static func sprite(_ type: OEMType, look asked: Look, r: Request, cache: Cache) -> TerraMarkPicture? {
+    /// A marker's picture at `pixels` per box px (the points picture's own
+    /// density, `Request.density`; the 3D Map's drawable's), cached in
+    /// `cache` (its owner's queue only): the picture draws it pixel for
+    /// pixel, and the hovered and selected marks show the same picture. A
+    /// collected one is faded as a whole (`fade`), so it too is drawn at full alpha.
+    static func sprite(_ type: OEMType, look asked: Look, icons: [String: CGImage], accent: CGColor, pixels: CGFloat, cache: Cache) -> TerraMarkPicture? {
         let look = drawnLook(type, asked)
-        let icon = r.icons[type.icon], sub = type.subIcon.flatMap { r.icons[$0] }
-        let key = Cache.SpriteKey(type: type.key, look: look, icon: icon != nil, subIcon: sub != nil, pixels: r.density)
+        let icon = icons[type.icon], sub = type.subIcon.flatMap { icons[$0] }
+        let key = Cache.SpriteKey(type: type.key, look: look, icon: icon != nil, subIcon: sub != nil, pixels: pixels)
         if let cached = cache.sprites[key] { return cached }
         var colour = look; colour.offFloor = false
         // Another floor's grey reuses the coloured picture, unless it is faded (`finished`).
         let made = look.offFloor && !look.collected
-            ? sprite(type, look: colour, r: r, cache: cache).flatMap(greyed)
-            : finished(draw(type, icon: icon, subIcon: sub, look: colour, accent: r.accent, pixels: r.density), type, look)
+            ? sprite(type, look: colour, icons: icons, accent: accent, pixels: pixels, cache: cache).flatMap(greyed)
+            : finished(draw(type, icon: icon, subIcon: sub, look: colour, accent: accent, pixels: pixels), type, look)
         cache.sprites[key] = made
         return made
     }
@@ -2429,23 +2424,23 @@ enum OEMPointsPainter {
         return ctx.makeImage()
     }
 
-    /// A floor badge ("floor:L2") or a group's count ("count:12:false") at the picture's density, cached.
-    private static func badge(_ key: String, r: Request, cache: Cache) -> TerraMarkPicture? {
-        let pixels = r.density, cacheKey = Cache.BadgeKey(key: key, pixels: pixels)
+    /// A floor badge ("floor:L2") or a group's count ("count:12:false") at `pixels` per box px, cached.
+    static func badge(_ key: String, accent: CGColor, language: String, pixels: CGFloat, cache: Cache) -> TerraMarkPicture? {
+        let cacheKey = Cache.BadgeKey(key: key, pixels: pixels)
         if let cached = cache.badges[cacheKey] { return cached }
         let parts = key.split(separator: ":").map(String.init)
         let made: TerraMarkPicture?
         if parts.first == "count", parts.count == 3 {
             let b = OEMRules.ClusterBadge.self, bare = parts[2] == "true"
-            made = pill(parts[1], fill: bare ? r.accent.copy(alpha: b.bareAlpha) ?? r.accent : r.accent, ink: HUDColor.nearBlack,
+            made = pill(parts[1], fill: bare ? accent.copy(alpha: b.bareAlpha) ?? accent : accent, ink: HUDColor.nearBlack,
                         fontSize: b.fontSize, height: b.height, minimumWidth: b.minimumWidth, padding: b.padding, radius: b.cornerRadius,
-                        language: r.language, pixels: pixels)
+                        language: language, pixels: pixels)
         } else if parts.first == "floor", parts.count == 2 {
             let b = OEMRules.FloorBadge.self
             let tier = parts[1].hasPrefix("B") ? -(Int(parts[1].dropFirst()) ?? 1) : (Int(parts[1].dropFirst()) ?? 1)
             let colours = b.colours(tier: tier) ?? b.upper[0]
             made = pill(parts[1], fill: HUDColor.rgb(colours.fill), ink: HUDColor.rgb(colours.text), fontSize: b.fontSize, height: b.height,
-                        minimumWidth: b.minimumWidth, padding: b.padding, radius: b.cornerRadius, language: r.language, pixels: pixels)
+                        minimumWidth: b.minimumWidth, padding: b.padding, radius: b.cornerRadius, language: language, pixels: pixels)
         } else { made = nil }
         cache.badges[cacheKey] = made
         return made

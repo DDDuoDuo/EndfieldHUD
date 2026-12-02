@@ -1082,6 +1082,36 @@ struct OEMLabel: Equatable {
     }
 }
 
+extension OEMLabel.Kind {
+    /// OEM's look for a name of this kind (`OEMRules.Labels`): a site name
+    /// upper case and tracked, a sub-area name larger and bolder.
+    var style: HUDTextStyle {
+        let rules = OEMRules.Labels.self
+        return self == .site
+            ? HUDTextStyle(size: rules.siteFontSize, weight: rules.siteWeight, color: HUDColor.rgb(rules.ink), lineHeight: rules.lineHeight,
+                           tracking: rules.siteTracking, uppercase: true)
+            : HUDTextStyle(size: rules.subFontSize, weight: rules.subWeight, color: HUDColor.rgb(rules.ink), lineHeight: rules.lineHeight)
+    }
+
+    /// The line box (box px) of `text` set in `language`: one line, or
+    /// wrapped at OEM's width onto at most `OEMRules.Labels.maximumLines`.
+    /// It reads no main-thread state, so a worker may measure names too.
+    func size(of text: String, language: String) -> CGSize {
+        let style = self.style, wrap = self == .site ? OEMRules.Labels.siteWrapWidth : OEMRules.Labels.subWrapWidth
+        let width = HUDText.width(text, style, language: language), line = style.size * style.lineHeight
+        guard width > wrap else { return CGSize(width: ceil(width) + 1, height: line) }
+        let string = HUDText.attributed([HUDText.Run(text, style)], language: language)
+        let count = HUDText.lines(string, width: wrap, maximumLines: OEMRules.Labels.maximumLines, truncate: true).count
+        return CGSize(width: wrap, height: line * CGFloat(max(1, count)))
+    }
+
+    /// How a name's lines are set: centred, wrapped, over OEM's hard shadow.
+    static var layout: HUDTextLayer.Layout {
+        HUDTextLayer.Layout(alignment: .center, maximumLines: OEMRules.Labels.maximumLines,
+                            hardShadow: HUDTextLayer.HardShadow(offset: OEMRules.Labels.shadowOffset, color: HUDColor.black(OEMRules.Labels.shadowAlpha)))
+    }
+}
+
 /// A region's area outlines (`boundaries/<region>.json`, `{boundaries: [{id,
 /// rings: [[{x, z}]]}]}` in OEM pixels, the manifest bounds' sign), on the
 /// plane by area ID (the file's order differs from the manifest's). Rings of
