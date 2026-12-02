@@ -196,6 +196,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The floor strip's level while the 3D Map shows (it lists that level's floors), and whether the Overview showed (it has none).
     private var stripLevel: String?
     private var stripOverview = false
+    /// A region change builds its chrome at its end (`switchRegion`).
+    private var buildsRegionChrome = false
     /// The bar under the line while the 3D Map's first download runs.
     private var downloadBar: (track: CALayer, fill: CALayer)?
     private var emptyMessage: String?
@@ -478,8 +480,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func applyPlaces() {
         guard let places = release?.places, surface.placesLocale != places.locale else { return }
         surface.setPlaces(places)
-        surface3D.setPlaces(places)
-        if let region, let manifest = release?.manifest { surface3D.setRegion(region, locale: manifest.locale(for: OEMLocale.requested())) }
+        // The 3D Map's names follow while it holds the region (`sync3DRegion` gives a later one its names).
+        if let region, surface3D.regionID == region.id, let manifest = release?.manifest {
+            surface3D.setPlaces(places)
+            surface3D.setRegion(region, locale: manifest.locale(for: OEMLocale.requested()))
+        }
         if let region { refreshOverviewAreas(region) }
     }
 
@@ -496,9 +501,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             // A region opening in the 3D Map asks for no 2D tile before its scene (`applyMapView` decides).
             if chosenView(region) == .threeD, surface.isActive { surface.deactivate() }
             surface.show(region: region, types: release.types, places: release.places, camera: cameras[region.id])
-            surface3D.setRegion(region, locale: release.manifest.locale(for: OEMLocale.requested()))
-            surface3D.setPlaces(release.places)
-            surface3D.setContent(nil, types: release.types)
             applyFilter()
         }
         if surface.content == nil {
@@ -531,11 +533,26 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The region's points and names landed: both maps show them (the 3D
-    /// Map's markers once the 2D map's icon batch for them has landed).
+    /// Map's markers once the 2D map's icon batch for them has landed, and
+    /// only once the region is saved on it).
     private func setContent(_ content: OEMRegionContent) {
         surface.setContent(content)
+        guard let release, surface3D.regionID == content.regionID else { return }
         surface3D.setIcons(surface.iconImages, ready: surface.iconsLanded)
-        if let release { surface3D.setContent(content, types: release.types) }
+        surface3D.setContent(content, types: release.types)
+    }
+
+    /// The 3D Map takes the shown region (its zoom, names, points and icons)
+    /// once the region is saved on it: a region shown on the 2D map costs it nothing.
+    private func sync3DRegion(_ region: OEMRegion) {
+        guard let release else { return }
+        let joins = surface3D.regionID != region.id
+        // The names follow a language changed while it held another region (each setter returns at once when nothing changed).
+        surface3D.setRegion(region, locale: release.manifest.locale(for: OEMLocale.requested()))
+        surface3D.setPlaces(release.places)
+        guard joins else { return }
+        surface3D.setIcons(surface.iconImages, ready: surface.iconsLanded)
+        surface3D.setContent(surface.content?.regionID == region.id ? surface.content : nil, types: release.types)
     }
 
     /// A region tab: the tab bar already shows the choice, and the region's
@@ -555,8 +572,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         collectedCounts = [:]
         markedArea = nil
         showRegionIfNeeded()
+        // The region's chrome is built once, at the end: the view's own strip, line and switch syncs wait for it.
+        buildsRegionChrome = true
         applyMapView(animated: false)
         syncMaps()
+        buildsRegionChrome = false
         buildRegionChrome()
         // The open panel lists the new region's cards from the top, the open cards kept.
         if isFilterPanelOpen { reloadPanel(offset: 0) }
@@ -1229,7 +1249,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The switch shows the region's view (rebuilt when its options changed).
     private func syncMapViewSwitch() {
-        guard renderedLanguage != nil, !inputSuspended, !isTransitioning, region != nil else { return }
+        guard renderedLanguage != nil, !inputSuspended, !isTransitioning, region != nil, !buildsRegionChrome else { return }
         if refreshMapViewSwitch() { syncControls(page) }
     }
 
@@ -1251,6 +1271,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// scene is there (`refresh3D`).
     private func applyMapView(animated: Bool, fromFlat: Bool = false) {
         guard phase == .ready, progress.isLoaded, let region, surface.region?.id == region.id else { return }
+        if savedView(region) == .threeD { sync3DRegion(region) }
         surface.setSatellite(savedView(region) == .satellite && region.satellite != nil)
         if chosenView(region) == .threeD {
             // The 3D Map's programs compile once a run, from its first use.
@@ -1540,6 +1561,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             surface3D.setShown(show)
             overview.setShown(showOverview)
         }
+        guard !buildsRegionChrome else { return }
         refreshEmptyLine()
         if stripLevel != (surface3D.isShown ? surface3D.scene?.level : nil) || stripOverview != overview.isShown { buildFloorStrip(); syncControls(page) }
     }
@@ -2375,7 +2397,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Icons landed after the card opened: its icon fills in (the page may be leaving: the next showing builds with them).
     private func iconsLanded() {
         // The 3D Map draws its markers with the same icons (kept, so the next showing has them), once the batch is here.
-        surface3D.setIcons(surface.iconImages, ready: surface.iconsLanded)
+        if surface3D.regionID == surface.region?.id { surface3D.setIcons(surface.iconImages, ready: surface.iconsLanded) }
         guard !inputSuspended, !isTransitioning, phase == .ready else { return }
         panel?.refreshIcons()
         if let cardIcon, cardIcon.layer.contents == nil, let image = surface.icon(cardIcon.path) {

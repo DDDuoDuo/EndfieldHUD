@@ -562,6 +562,9 @@ final class OEMSurface3D {
     /// The level a region showed last in this run (the page opens it on the region's return).
     func rememberedPlace(in region: String) -> OEMLayerPlace? { lastPlaces[region] }
 
+    /// The region the 3D Map was given last (`setRegion`).
+    var regionID: String? { shownRegion?.id }
+
     /// The shown region: the closest zoom follows its top 2D zoom, and its
     /// areas' names in the manifest's `locale` name the portals that have none.
     func setRegion(_ next: OEMRegion?, locale: String) {
