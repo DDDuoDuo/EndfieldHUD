@@ -165,6 +165,12 @@ final class OEMOverview3D {
         hooks.prepare()
         if let shown = scene, let camera { views[shown.region] = camera }
         self.region = region
+        // Another region's Overview leaves the disc until this one lands (the well shows, no frame of the old one).
+        if scene?.region != region {
+            hovered = nil
+            HUDMotion.perform { metal?.isHidden = true }
+            hideNames()
+        }
         failure = nil
         load()
     }
@@ -454,7 +460,7 @@ final class OEMOverview3D {
     /// The names where their levels show on the disc, while the camera rests and names are on.
     private func placeNames() {
         let resting = drag?.moved != true && !gesturing
-        guard let scene, let camera, isShown, showsNames, resting else { hideNames(); return }
+        guard let scene, scene.region == region, let camera, isShown, showsNames, resting else { hideNames(); return }
         let radius = OEMProjection.side / 2, centre = OEMProjection.centre
         HUDMotion.perform {
             for (level, mark) in names {
@@ -538,7 +544,7 @@ final class OEMOverview3D {
 
     /// Asks for a frame of what shows now (the latest wins, at most one a frame interval).
     private func requestFrame() {
-        guard isActive, isShown, let programs, let scene, let camera, let presenter, let metal else { return }
+        guard isActive, isShown, let programs, let scene, scene.region == region, let camera, let presenter, let metal else { return }
         let side = programs.scene.side(renderScale: contentsScale)
         let frame = OEMOverviewFrame(scene: scene, camera: camera, side: side, lit: litLevels)
         let frames = self.frames, offscreen = self.offscreen, drawn = self.drawn
