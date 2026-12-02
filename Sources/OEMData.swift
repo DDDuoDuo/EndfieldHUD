@@ -803,6 +803,15 @@ enum OEMFloorID {
     static func from(tier: Int) -> String {
         tier == 0 ? OEMRules.Channel.mainFloor : (tier < 0 ? "B" : "L") + String(abs(tier))
     }
+
+    /// The tier a floor ID names (`from`'s inverse); nil for any other ID.
+    static func tier(of id: String) -> Int? {
+        if id == OEMRules.Channel.mainFloor { return 0 }
+        guard let kind = id.first, kind == "L" || kind == "B", let number = Int(id.dropFirst()), number > 0, from(tier: kind == "B" ? -number : number) == id else {
+            return nil
+        }
+        return kind == "B" ? -number : number
+    }
 }
 
 // MARK: - Groups

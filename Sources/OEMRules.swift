@@ -541,6 +541,17 @@ enum OEMRules {
 
         /// A region with no saved view opens in this one.
         static let startView = OEMMapView.threeD
+        /// The 2D and 3D Maps cross-fade over `switchFade`; a new area's scene
+        /// fades in over `areaFade` (both cut under Reduce Motion).
+        static let switchFade: TimeInterval = 0.2
+        static let areaFade: TimeInterval = 0.2
+        /// While an area that may be kept on disk builds, the page waits this
+        /// long with no line, the disc empty unless the 2D map already shows,
+        /// before the 2D map shows under the line (no 2D flash on open).
+        static let preparingDelay = HUDDuration.entrance
+        /// A floor picked keeps the turn and tilt and fills this share of the
+        /// view with its slabs (OEM's `Lt`).
+        static let floorFit: Float = 0.82
         /// The saved key of the mechanisms' paths among the hidden link kinds.
         static let mechanismPathsKey = "mechanismPaths"
 
@@ -815,8 +826,9 @@ enum OEMRules {
         static let lowerRight: CGFloat = 566
         static let followTop: CGFloat = 480
         static let chipsTop: CGFloat = 452
-        /// The satellite switch in the header.
-        static let satelliteWidth: CGFloat = 168
+        /// The map-view switch in the header: this wide per segment (3D Map,
+        /// 2D Map and, where the region has it, Satellite).
+        static let mapViewSegment: CGFloat = 84
         /// The point card, on the side of the disc away from the point: the
         /// right one stops short of the floor strip, the left one is its
         /// mirror, clear of the area strip.
@@ -842,6 +854,16 @@ enum OEMRules {
         /// points could not load), at the disc's centre (the open filter
         /// panel shows it in its grid instead).
         static let emptyLineWidth: CGFloat = 320
+        /// The bar under the line while the 3D Map's first download runs, on
+        /// the line's plate: `progressWidth` wide, `progressGap` over the
+        /// plate's foot, Map's progress bar's height (in box px); with no
+        /// total, `progressSweep` of it runs across once per `progressCycle`
+        /// (it stands still under Reduce Motion).
+        static let progressWidth: CGFloat = 200
+        static let progressGap = HUDMetric.rowGap
+        static let progressHeight = MapOperationMetric.Panel.progressBar * MapOperationMetric.demoScale
+        static let progressSweep: CGFloat = 0.3
+        static let progressCycle: TimeInterval = 1.2
         /// The credit line along the lower rim (its centre line), a dark chip.
         static let creditCentreY: CGFloat = 528
     }
@@ -882,6 +904,16 @@ enum OEMRules {
         /// which opens `Channel.pointLinkBase` + `intelHubPath`.
         static let intelHubSection = "archives"
         static let intelHubPath = "intel"
+        /// The 3D Map's card: its key (never saved as open or closed), its
+        /// cells' keys (`layerSection` + "." + an item), the landmarks' item,
+        /// and the link kinds named by OEM's marker types.
+        static let layerSection = "layer3d"
+        static let landmarksItem = "landmarks"
+        static let linkTypeNames = ["rope": "rope", "launch": "boing_mushroom", "jumpMachine": "bounce_device", "zipline": "zipline_pylon"]
+        /// Its cells (no count line) give a long name this many lines.
+        static let uncountedNameLines = 2
+        /// A cell's picture of a link: a line across `swatchInset` in from each corner.
+        static let swatchInset: CGFloat = 0.2
     }
 
     /// The jump to an area, like OEM's website: a glide to OEM's fixed zoom

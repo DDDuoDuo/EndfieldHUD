@@ -787,8 +787,24 @@ extension LocalizationCatalog {
           "이 지역에는 3D 지도가 없습니다"),
         R("3D map is not available on this Mac", "此 Mac 无法使用 3D 地图", "此 Mac 無法使用 3D 地圖",
           "このMacでは3Dマップを利用できません", "이 Mac에서는 3D 지도를 사용할 수 없습니다"),
+        R("No 3D map for this place", "此处没有 3D 地图", "此處沒有 3D 地圖", "この場所には3Dマップがありません",
+          "이 장소에는 3D 지도가 없습니다"),
+        // OEM's map views (the header's switch, and VoiceOver's name for it),
+        // the 3D Map's card in the filter panel (OEM's Layered preview's own
+        // words in Simplified Chinese) and VoiceOver's turn and tilt sliders
+        R("3D Map", "3D 地图", "3D 地圖", "3Dマップ", "3D 지도"),
+        R("2D Map", "2D 地图", "2D 地圖", "2Dマップ", "2D 지도"),
+        R("Map view", "地图视图", "地圖視圖", "マップ表示", "지도 보기"),
+        R("Landmarks", "地标", "地標", "ランドマーク", "랜드마크"),
+        R("Lift", "电梯", "電梯", "エレベーター", "엘리베이터"),
+        R("Lift platforms", "升降台", "升降台", "昇降台", "승강대"),
+        R("Bridge", "桥梁", "橋樑", "橋", "다리"),
+        R("Hyphal Rainbow Bridge", "菌丝彩虹桥", "菌絲彩虹橋", "菌糸でできた虹の橋", "균사 무지개 다리"),
+        R("Mechanism paths", "机关轨迹", "機關軌跡", "仕掛けの軌道", "장치 이동 경로"),
+        R("Map rotation", "地图旋转", "地圖旋轉", "地図の回転", "지도 회전"),
+        R("Map tilt", "地图倾斜", "地圖傾斜", "地図の傾き", "지도 기울기"),
         // OEM's map: the filter panel (its categories and types are OEM's own
-        // words), the floor and area strips, the satellite switch, the point
+        // words), the floor and area strips, the map-view switch, the point
         // card, Follow, the region progress chips, the live location consent
         // and the credit line
         R("FILTERS", "筛选", "篩選", "フィルター", "필터"),

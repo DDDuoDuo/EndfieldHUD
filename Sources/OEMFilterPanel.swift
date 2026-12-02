@@ -13,6 +13,12 @@ import QuartzCore
 /// borders, Place names: 点位聚合, 地区边界显示, 地区名称显示), each a label
 /// over its switch, and under them Hide collected and Share live location.
 ///
+/// While the 3D Map is chosen, its own card stands first ("3D Map", OEM's 3D
+/// view icon): a cell for the landmarks and one per link kind of the shown
+/// level in OEM's legend order, each with its look, showing or hiding it
+/// (no count); its eye shows or hides them all, and it never closes. The
+/// Area borders switch is greyed there (the 3D Map draws no borders).
+///
 /// The cards scroll with the wheel; only the cell rows in view (plus
 /// `OEMRules.Panel.prefetchRows` either side) are built, the rest dropped as
 /// they leave, so a card of 50 types costs a few rows. The panel only draws:
@@ -25,6 +31,8 @@ final class OEMFilterPanel {
         let title: String
         let icon: HUDIcon
         let types: [String]
+        /// Its cells count collected / total (the 3D Map's card does not).
+        var counted = true
     }
 
     /// What the panel shows. `message` stands in the grid's place while the
@@ -40,6 +48,8 @@ final class OEMFilterPanel {
         var hidesCollected: Bool
         var sharing: Bool
         var canShare: Bool
+        /// The area borders show on the map shown (not on the 3D Map): else their switch is greyed.
+        var bordersApply = true
     }
 
     /// One card's frames in the scroll content (box px).
@@ -204,9 +214,10 @@ final class OEMFilterPanel {
     /// The canvas's state changed in place (a type shown or hidden, a tick,
     /// a map switch, the progress turned read-only, sharing): the built
     /// cells, the eyes and the switches follow; nothing is built.
-    func sync(shown: Set<String>, editable: Bool, display: OEMDisplay, hidesCollected hides: Bool, sharing: Bool, canShare: Bool, counts: Bool) {
+    func sync(shown: Set<String>, editable: Bool, display: OEMDisplay, hidesCollected hides: Bool, sharing: Bool, canShare: Bool,
+              bordersApply: Bool, counts: Bool) {
         model.shown = shown; model.editable = editable; model.display = display
-        model.hidesCollected = hides; model.sharing = sharing; model.canShare = canShare
+        model.hidesCollected = hides; model.sharing = sharing; model.canShare = canShare; model.bordersApply = bordersApply
         for (key, cell) in cells {
             cell.set(shown: shown.contains(key), collected: counts ? collected(key) : cell.collected, total: cell.total)
             cell.isEnabled = editable
@@ -215,6 +226,7 @@ final class OEMFilterPanel {
         for (toggle, on) in [(stacksSwitch, display.stacks), (bordersSwitch, display.showsBorders), (namesSwitch, display.showsNames), (hidesCollected, hides)] {
             toggle.setOn(on, animated: false); toggle.isEnabled = editable
         }
+        bordersSwitch.isEnabled = editable && bordersApply
         share.setOn(sharing, animated: false); share.isEnabled = canShare
     }
 
@@ -312,9 +324,9 @@ final class OEMFilterPanel {
         let rules = OEMRules.Panel.self, pitch = rules.cellHeight + HUDMetric.rowGap
         let reach = CGFloat(rules.prefetchRows) * pitch
         let window = CGRect(x: 0, y: area.offset - reach, width: area.layer.bounds.width, height: area.layer.bounds.height + 2 * reach)
-        var wanted: [String: CGRect] = [:]
+        var wanted: [String: (rect: CGRect, counted: Bool)] = [:]
         for (section, card) in zip(model.message == nil ? model.sections : [], cards) {
-            for (key, rect) in zip(section.types, card.cells) where rect.intersects(window) { wanted[key] = rect }
+            for (key, rect) in zip(section.types, card.cells) where rect.intersects(window) { wanted[key] = (rect, section.counted) }
         }
         var changed = false
         for (key, cell) in cells where wanted[key] == nil {
@@ -322,10 +334,10 @@ final class OEMFilterPanel {
             HUDMotion.perform { cell.layer.removeFromSuperlayer() }
             cells[key] = nil; changed = true
         }
-        for (key, rect) in wanted where cells[key] == nil {
-            let total = totals(key)
+        for (key, item) in wanted where cells[key] == nil {
+            let rect = item.rect, total = item.counted ? totals(key) : 0
             let cell = OEMTypeCell(key: key, title: names(key), size: rect.size, icon: icon(key), shown: model.shown.contains(key),
-                                   collected: collected(key), total: total, env: env)
+                                   collected: item.counted ? collected(key) : 0, total: total, counted: item.counted, env: env)
             cell.isEnabled = model.editable
             cell.onActivate = { [weak self] in self?.onToggleType?(key) }
             HUDMotion.perform { cell.layer.frame = rect; cardsLayer.addSublayer(cell.layer) }
@@ -344,6 +356,7 @@ final class OEMFilterPanel {
         }
         next += [stacksSwitch, bordersSwitch, namesSwitch, hidesCollected, share]
         [stacksSwitch, bordersSwitch, namesSwitch, hidesCollected].forEach { $0.isEnabled = model.editable }
+        bordersSwitch.isEnabled = model.editable && model.bordersApply
         share.isEnabled = model.canShare
         controls = next
         if changed, notify { onControlsChanged?() }
@@ -423,15 +436,24 @@ final class OEMTypeCell: HUDControl {
     private let count: HUDTextLayer
     private let title: String
 
-    init(key: String, title: String, size: CGSize, icon: CGImage?, shown: Bool, collected: Int, total: Int, env: HUDDesignEnvironment) {
-        self.key = key; self.title = title; isShown = shown; self.collected = collected; self.total = total
+    /// Its count line and share show (a type's points); off, the name stands alone (the 3D Map's card).
+    let counted: Bool
+
+    init(key: String, title: String, size: CGSize, icon: CGImage?, shown: Bool, collected: Int, total: Int, counted: Bool = true,
+         env: HUDDesignEnvironment) {
+        self.key = key; self.title = title; isShown = shown; self.collected = collected; self.total = total; self.counted = counted
         let rules = OEMRules.Panel.self, gap = HUDMetric.rowGap, side = OEMRules.Layout.cardIcon
         let nameStyle = HUDType.dropdownValue, countStyle = HUDType.readout
         name = HUDTextLayer(title, style: nameStyle)
         count = HUDTextLayer("", style: countStyle)
         super.init(id: "oem.filter.type." + key, label: title, env: env)
         let textX = rules.cellPadding + side + gap, textWidth = max(0, size.width - textX - rules.cellPadding)
-        let block = nameStyle.size + rules.cellPadding + countStyle.size, top = (size.height - block) / 2
+        // With no count line, a long name takes a second line (cut only past it).
+        let nameLines = counted ? 1 : max(1, HUDText.lines(HUDText.attributed([HUDText.Run(title, nameStyle)], language: HUDTextLanguage.tag()),
+                                                         width: textWidth, maximumLines: rules.uncountedNameLines, truncate: true).count)
+        let nameHeight = nameLines == 1 ? nameStyle.size : nameStyle.size * nameStyle.lineHeight * CGFloat(nameLines)
+        if nameLines > 1 { name.maximumLines = nameLines }
+        let block = counted ? nameStyle.size + rules.cellPadding + countStyle.size : nameHeight, top = (size.height - block) / 2
         HUDMotion.perform {
             layer.bounds = CGRect(origin: .zero, size: size)
             fill.frame = layer.bounds
@@ -441,7 +463,7 @@ final class OEMTypeCell: HUDControl {
             iconLayer.contents = icon
             // OEM's icons are drawn for its dark map: on the light Theme's cells they sit on the map's dark well.
             iconLayer.backgroundColor = HUDColor.isLight ? WorldMapCanvas.well : nil
-            name.lineFrame = CGRect(x: textX, y: top, width: textWidth, height: nameStyle.size)
+            name.lineFrame = CGRect(x: textX, y: top, width: textWidth, height: nameHeight)
             count.lineFrame = CGRect(x: textX, y: top + nameStyle.size + rules.cellPadding, width: textWidth, height: countStyle.size)
             [fill, progress, bar, iconLayer, name, count].forEach(layer.addSublayer)
         }
@@ -465,7 +487,7 @@ final class OEMTypeCell: HUDControl {
     private func render() {
         let rules = OEMRules.Panel.self, hovered = isHovered && isEnabled
         let share = total > 0 ? min(1, CGFloat(collected) / CGFloat(total)) : 0
-        label = title + " " + String(collected) + "/" + String(total)
+        label = counted ? title + " " + String(collected) + "/" + String(total) : title
         HUDMotion.perform {
             fill.backgroundColor = isShown ? (hovered ? HUDColor.secondaryButtonHover : HUDColor.secondaryButton) : HUDColor.clear
             bar.isHidden = !isShown
@@ -473,7 +495,7 @@ final class OEMTypeCell: HUDControl {
             progress.isHidden = !isShown || share == 0
             progress.frame = CGRect(x: 0, y: 0, width: layer.bounds.width * (isComplete ? 1 : share), height: layer.bounds.height)
             progress.backgroundColor = isComplete ? HUDColor.orange.copy(alpha: rules.completeAlpha) : HUDColor.yellow.copy(alpha: rules.progressAlpha)
-            count.text = String(collected) + "/" + String(total)
+            count.text = counted ? String(collected) + "/" + String(total) : ""
             count.color = isComplete ? HUDColor.foreground(1) : HUDColor.caption
         }
     }
@@ -482,4 +504,70 @@ final class OEMTypeCell: HUDControl {
     override func pressChanged() { applyHoverMotion(lift: 1, pressScale: 0.965, brighten: nil) }
     override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
     override var accessibilityRole: HUDAccessibilityItem.Role? { .toggle(isShown) }
+}
+
+extension OEMFilterPanel {
+    /// The 3D Map card's cell pictures, `side` box px square at `scale`: a
+    /// link kind's line in OEM's colour, width and dash with its end mark;
+    /// a bridge's line in the deck's ink (the rainbow bridge's in the deck's
+    /// hues); the mechanisms' dashed path; the landmarks' 3D view glyph in
+    /// their white. Nil for an unknown item.
+    static func layerSwatch(_ item: String, side: CGFloat, scale: CGFloat) -> CGImage? {
+        let pixels = Int((side * scale).rounded(.up)), scene = OEMRules.Scene.self
+        guard pixels > 0, let ctx = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: pixels * 4,
+                                              space: TerraOutlinePainter.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        // Core Graphics' y points up: the line runs from the lower left to the upper right.
+        let inset = side * OEMRules.Panel.swatchInset, start = CGPoint(x: inset, y: inset), end = CGPoint(x: side - inset, y: side - inset)
+        func line(_ colour: CGColor, _ stroke: OEMRules.Scene.Stroke) {
+            ctx.setStrokeColor(colour)
+            ctx.setLineWidth(CGFloat(stroke.width))
+            ctx.setLineDash(phase: 0, lengths: stroke.dash > 0 ? [CGFloat(stroke.dash), CGFloat(stroke.gap)] : [])
+            ctx.strokeLineSegments(between: [start, end])
+        }
+        if item == OEMRules.Panel.landmarksItem {
+            let icon = HUDIcon.oemLayerPreview, box = icon.viewBox, factor = (side - 2 * inset) / max(box.width, box.height)
+            ctx.translateBy(x: (side - box.width * factor) / 2, y: (side + box.height * factor) / 2)
+            ctx.scaleBy(x: factor, y: -factor)
+            ctx.setFillColor(HUDColor.rgb(scene.landmarkTint))
+            for part in icon.parts { ctx.addPath(HUDIcon.path(part.svg)); ctx.fillPath() }
+        } else if item == scene.mechanismPathsKey {
+            line(HUDColor.rgb(scene.mechanismPath), scene.mechanismLine)
+        } else if item == OEMLayerLevel.LinkKind.bridge.rawValue {
+            line(HUDColor.rgb(scene.bridgeInk), scene.solidLine)
+        } else if item == OEMLayerLevel.LinkKind.rainbowBridge.rawValue {
+            // The deck shader's hues along the line.
+            let hues = (0...2).map { step -> CGColor in
+                let t = CGFloat(step) / 3, channel = { (shift: CGFloat) in 0.5 + 0.5 * cos(2 * .pi * (t + shift)) }
+                return CGColor(srgbRed: channel(0), green: channel(2.0 / 3), blue: channel(1.0 / 3), alpha: 1)
+            }
+            guard let gradient = CGGradient(colorsSpace: TerraOutlinePainter.colorSpace, colors: hues as CFArray, locations: nil) else { return nil }
+            ctx.setLineWidth(CGFloat(scene.solidLine.width))
+            ctx.addLines(between: [start, end])
+            ctx.replacePathWithStrokedPath()
+            ctx.clip()
+            ctx.drawLinearGradient(gradient, start: start, end: end, options: [])
+        } else if let style = scene.links[item] {
+            line(HUDColor.rgb(style.colour), style.dashed ? scene.dashedLine : scene.solidLine)
+            // The end mark at the far end, its side in box px, as the shaders draw it on OEM's 32-unit canvas.
+            let mark = OEMRules.Scene.EndMark.self, size = CGFloat(style.end.size), unit = size / CGFloat(mark.canvas)
+            let frame = CGRect(x: end.x - size / 2, y: end.y - size / 2, width: size, height: size)
+            ctx.setFillColor(HUDColor.rgb(style.colour))
+            switch style.end {
+            case .triangle:
+                let corners = mark.triangleCorners.map { CGPoint(x: frame.minX + CGFloat($0.x) * unit, y: frame.maxY - CGFloat($0.y) * unit) }
+                ctx.addLines(between: corners)
+                ctx.closePath()
+                ctx.fillPath()
+            case .circle:
+                let radius = CGFloat(mark.circleRadius) * unit
+                ctx.fillEllipse(in: CGRect(x: frame.midX - radius, y: frame.midY - radius, width: 2 * radius, height: 2 * radius))
+            case .square:
+                ctx.fill(frame)
+            }
+        } else {
+            return nil
+        }
+        return ctx.makeImage()
+    }
 }

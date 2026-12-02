@@ -154,13 +154,16 @@ final class OEMLayerLoader {
     // MARK: Index
 
     /// The index of the current source: kept, else downloaded when allowed
-    /// (after discovery when it is due); nil when none can be had.
-    func loadIndex(completion: @escaping (OEMLayerIndex?) -> Void) {
+    /// (after discovery when it is due); else why none can be had (the page's line).
+    func loadIndex(completion: @escaping (Result<OEMLayerIndex, OEMLayerFailure>) -> Void) {
         precondition(Thread.isMainThread)
         let generation = self.generation
         prepare(generation) { [self] result in
             guard generation == self.generation else { return }
-            completion((try? result.get()) != nil ? index : nil)
+            switch result {
+            case .success: completion(index.map { .success($0) } ?? .failure(.unavailable))
+            case .failure(let failure): completion(.failure(failure))
+            }
         }
     }
 

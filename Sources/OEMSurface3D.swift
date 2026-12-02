@@ -104,6 +104,10 @@ final class OEMSurface3D {
         /// The 3D loader's area loads, and dropping those under way.
         var load: Load
         var cancelLoad: () -> Void
+        /// Whether an area opens with no download, and the 3D index (known, and its read).
+        var isKept: (_ place: OEMLayerPlace, _ landmarks: Bool, _ completion: @escaping (Bool) -> Void) -> Void = { _, _, done in done(false) }
+        var index: () -> OEMLayerIndex? = { nil }
+        var loadIndex: (_ completion: @escaping (Result<OEMLayerIndex, OEMLayerFailure>) -> Void) -> Void = { $0(.failure(.notInIndex)) }
         /// The scene builds' worker and the main-thread hop.
         var build: Executor = { OEMScene3D.buildQueue.async(execute: $0) }
         var deliver: Executor = { DispatchQueue.main.async(execute: $0) }
@@ -127,9 +131,19 @@ final class OEMSurface3D {
         }
 
         static func live(_ layers: OEMLayerLoader) -> Hooks {
-            Hooks(load: { [weak layers] place, region, landmarks, progress, completion in
+            var hooks = Hooks(load: { [weak layers] place, region, landmarks, progress, completion in
                 layers?.load(place, region: region, landmarks: landmarks, progress: progress, completion: completion)
             }, cancelLoad: { [weak layers] in layers?.cancel() })
+            hooks.isKept = { [weak layers] place, landmarks, done in
+                guard let layers else { done(false); return }
+                layers.isKept(place, landmarks: landmarks, completion: done)
+            }
+            hooks.index = { [weak layers] in layers?.index }
+            hooks.loadIndex = { [weak layers] done in
+                guard let layers else { done(.failure(.unavailable)); return }
+                layers.loadIndex(completion: done)
+            }
+            return hooks
         }
     }
 
@@ -201,8 +215,10 @@ final class OEMSurface3D {
     private var motion: Motion?
     /// The frame timer: it runs only while a glide or a damping does.
     private var timer: WorkModeTimer?
-    /// The floor tier picked (nil: every floor, M).
+    /// The floor tier picked (nil: every floor, M), and the view before the
+    /// first pick, which M glides back to (OEM's `Eo`).
     private(set) var tier: Int?
+    private var overview: OEMOrbitCamera?
 
     // MARK: State: the player
 
@@ -334,6 +350,71 @@ final class OEMSurface3D {
     /// Where a portal lands, kept until its level shows.
     private var arrival: (level: String, point: SIMD3<Double>)?
 
+    /// Another region opens: the shown scene leaves the disc (its view kept
+    /// for a return, its scene in the cache) and nothing is drawn until the
+    /// next scene lands.
+    func leaveScene() {
+        guard let shown = scene else { return }
+        if let camera { views[shown.level] = View(camera: camera, tier: tier) }
+        stopMotion()
+        stopPlayerGlide()
+        drag = nil
+        drawnPlayer = nil
+        overview = nil
+        spread = nil
+        hovered = nil
+        scene = nil
+        camera = nil
+        limits = nil
+        tier = nil
+        refreshPoints()
+        refreshNames()
+        HUDMotion.perform { metal?.isHidden = true }
+        updatePulse()
+        refreshStatus()
+    }
+
+    /// An area OEM's 3D index has no level for: nothing loads, and the line
+    /// says so (`.notInIndex`) until another area opens.
+    func openMissing(area: String, region: String) {
+        if loading { hooks.cancelLoad() }
+        request += 1
+        loading = false
+        cache.cancel()
+        place = nil
+        self.region = region
+        failure = .notInIndex
+        refreshStatus()
+    }
+
+    /// A one-off wait on the surface's clock (the page's empty wait; tests run it by hand).
+    func schedule(_ delay: TimeInterval, _ work: @escaping () -> Void) -> WorkModeTimer { hooks.schedule(delay, false, 0, work) }
+
+    /// OEM's 3D index once known, and its read (the loader's, kept or downloaded).
+    var index: OEMLayerIndex? { hooks.index() }
+    /// Reads the index; when none can be had, the line says why (`indexFailed`) until an area opens.
+    func loadIndex(_ completion: @escaping (Result<OEMLayerIndex, OEMLayerFailure>) -> Void) { hooks.loadIndex(completion) }
+
+    /// No index could be had: nothing loads, and the line says why.
+    func indexFailed(_ reason: OEMLayerFailure) {
+        if loading { hooks.cancelLoad() }
+        request += 1
+        loading = false
+        cache.cancel()
+        place = nil
+        failure = Failure(reason)
+        refreshStatus()
+    }
+    /// Whether `place` opens with no download (its files are kept).
+    func isKept(_ place: OEMLayerPlace, completion: @escaping (Bool) -> Void) { hooks.isKept(place, landmarks, completion) }
+    /// A region offers the 3D Map when the index lists one of its areas (assumed until the index is known).
+    func offers3D(_ region: OEMRegion) -> Bool { index?.covers(region) ?? true }
+    /// The 3D index's level for each of a region's areas (in the manifest's order).
+    func levels(in region: OEMRegion) -> [(area: OEMSubregion, level: String)] {
+        guard let index else { return [] }
+        return region.subregions.compactMap { area in index.level(of: area.id).map { (area, $0) } }
+    }
+
     private func load() {
         guard let place, let region, !programsFailed else { refreshStatus(); return }
         request += 1
@@ -386,6 +467,7 @@ final class OEMSurface3D {
             stopPlayerGlide()
             drag = nil
             drawnPlayer = nil
+            overview = nil
             if let shown = self.scene, let camera { views[shown.level] = View(camera: camera, tier: tier) }
             let limits = OEMOrbitCamera.Limits(scene: scene, closest: closestScale(scene))
             let kept = views[scene.level]
@@ -397,6 +479,7 @@ final class OEMSurface3D {
         if arrival?.level == scene.level { arrival = nil }
         if let place, place.level == scene.level, let region { lastPlaces[region] = place }
         let changed = self.scene !== scene
+        let fades = changed && self.scene != nil && self.scene?.level != scene.level
         self.scene = scene
         if changed {
             spread = nil
@@ -408,6 +491,12 @@ final class OEMSurface3D {
             placePlayer(.cut, follows: following)
         }
         refreshStatus()
+        if fades, isActive, !reducesMotion(), let metal {
+            // Another area's scene fades in over the well (Core Animation's; no extra frame).
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0; fade.toValue = 1; fade.duration = OEMRules.Scene.areaFade; fade.timingFunction = HUDEasing.ease
+            metal.add(fade, forKey: "oem.surface3d.areaFade")
+        }
         requestFrame()
     }
 
@@ -450,6 +539,12 @@ final class OEMSurface3D {
         return Float(OEMProjection.scale(zoom, region: region) * CGFloat(region.pixelScale) * CGFloat(abs(transform.scaleX)))
     }
 
+    /// The 2D zoom showing ground as wide as `camera` does (the 2D map's after a switch).
+    func zoom(of camera: OEMOrbitCamera, _ scene: OEMScene3D) -> Double? {
+        guard let region = shownRegion, let transform = OEMLayerResolver.transform(of: scene.level, in: region),
+              camera.scale > 0, camera.scale.isFinite else { return nil }
+        return OEMProjection.zoom(scale: CGFloat(camera.scale) / CGFloat(region.pixelScale * abs(transform.scaleX)), region: region)
+    }
 
     private func programsSettled(_ programs: OEMScenePrograms?) {
         if let programs { self.programs = programs } else { programsFailed = true }
@@ -602,6 +697,7 @@ final class OEMSurface3D {
     /// Pressing 3D Map again: every floor, and a glide to OEM's default view.
     func resetView() {
         guard let scene else { return }
+        overview = nil
         setTier(nil)
         glide(to: OEMOrbitCamera(fitting: scene))
     }
@@ -693,6 +789,46 @@ final class OEMSurface3D {
         requestFrame()
     }
 
+    /// The floor strip's tiers in the shown level, OEM's order (highest first; 0 is M).
+    var tiers: [Int] { Array(Set((scene?.slabs ?? []).map(\.tier)).union([0])).sorted(by: >) }
+
+    /// The floor strip: a tier keeps the turn and tilt and glides to fit
+    /// its slabs in `floorFit` of the view; the view before the first pick
+    /// is kept, and M (nil) glides back to it (OEM's `Eo`).
+    func pickTier(_ next: Int?) {
+        guard next != tier, let camera else { return }
+        if tier == nil { overview = camera }
+        setTier(next)
+        if let next {
+            if let fit = fit(tier: next, from: camera) { glide(to: fit) }
+        } else if let overview {
+            self.overview = nil
+            glide(to: overview)
+        }
+    }
+
+    /// `camera` turned and tilted as it is, its target and zoom fitting the
+    /// tier's floor boxes into `floorFit` of the disc.
+    private func fit(tier picked: Int, from camera: OEMOrbitCamera) -> OEMOrbitCamera? {
+        guard let scene else { return nil }
+        let view = camera.view
+        var low = SIMD3<Float>(repeating: .greatestFiniteMagnitude), high = -low
+        for floor in Set(scene.slabs.filter({ $0.tier == picked }).map(\.floor)) {
+            guard let box = scene.floorBoxes[floor] else { continue }
+            for corner in 0..<8 {
+                let p = SIMD3(corner & 1 == 0 ? box.minimum.x : box.maximum.x, corner & 2 == 0 ? box.minimum.y : box.maximum.y,
+                              corner & 4 == 0 ? box.minimum.z : box.maximum.z)
+                let along = SIMD3(simd_dot(p, view.right), simd_dot(p, view.up), simd_dot(p, view.forward))
+                low = simd_min(low, along); high = simd_max(high, along)
+            }
+        }
+        guard low.x <= high.x else { return nil }
+        let middle = (low + high) / 2, radius = max(high.x - low.x, high.y - low.y) / 2
+        var next = camera
+        next.target = view.right * middle.x + view.up * middle.y + view.forward * middle.z
+        if radius > 0 { next.scale = OEMRules.Scene.floorFit * Float(OEMProjection.side / 2) / radius }
+        return next
+    }
 
     /// Shows or hides the landmarks; an area built without them loads them first.
     func setLandmarks(_ shown: Bool) {
@@ -749,6 +885,7 @@ final class OEMSurface3D {
         guard on != following else { return }
         following = on
         guard on else { playerGlide?.camera = nil; return }
+        overview = nil
         setTier(nil)
     }
 
@@ -892,6 +1029,12 @@ final class OEMSurface3D {
         guard let drawn = drawnPlayer, let scene, let reading, reading.level == scene.level else { return nil }
         return OEMScenePlayer.draw(anchor: drawn.anchor, direction: drawn.direction, north: north(scene), camera: camera,
                                    pixels: Float(side) / Float(OEMProjection.side), online: reading.online)
+    }
+
+    /// The shown level has points and the filters hide every one (on every floor).
+    var filtersHideEvery: Bool {
+        guard let overlay, overlay.scene === scene, tier == nil, !placed.isEmpty else { return false }
+        return overlay.markers.isEmpty
     }
 
     // MARK: Markers and names
