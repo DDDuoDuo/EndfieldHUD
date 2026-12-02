@@ -716,7 +716,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let page = target ?? self.page
         buildFloorStrip()
         buildAreaStrip()
-        if target == nil { rebuildMapViewSwitch() }
+        // A region change: the view switch may already list the region's views (`applyMapView` syncs it).
+        if target == nil { refreshMapViewSwitch() }
         buildLowerRight()
         refreshEmptyLine()
         if target == nil { syncControls(page) }
@@ -1194,10 +1195,19 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The switch shows the region's view (rebuilt when its options changed).
     private func syncMapViewSwitch() {
-        guard let region, renderedLanguage != nil, !inputSuspended, !isTransitioning else { return }
+        guard renderedLanguage != nil, !inputSuspended, !isTransitioning, region != nil else { return }
+        if refreshMapViewSwitch() { syncControls(page) }
+    }
+
+    /// The switch lists the region's views and shows its view; it is built
+    /// again only when the views changed. Says whether it was rebuilt.
+    @discardableResult
+    private func refreshMapViewSwitch() -> Bool {
+        guard let region else { return false }
         let views = mapViews(region)
-        guard views == mapViewOptions else { rebuildMapViewSwitch(); syncControls(page); return }
+        guard views == mapViewOptions else { rebuildMapViewSwitch(); return true }
         mapViewSwitch?.select(views.firstIndex(of: chosenView(region)) ?? 0, notify: false)
+        return false
     }
 
     /// The disc shows the region's view (`chosenView`): the 2D map's
