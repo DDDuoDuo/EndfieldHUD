@@ -1034,9 +1034,9 @@ enum OEMRules {
         static let tickIconAlpha: CGFloat = 0.8
         /// A type's name too long for the card's title line, even shrunk, wraps onto at most this many lines.
         static let cardTitleLines = 2
-        /// The line shown when the filters hide every point (or a region's
-        /// points could not load), at the disc's centre (the open filter
-        /// panel shows it in its grid instead).
+        /// The line at the disc's centre while the map cannot show (a
+        /// region's points could not load, the 3D Map's states); the open
+        /// filter panel shows a region's failure in its grid instead.
         static let emptyLineWidth: CGFloat = 320
         /// The bar under the line while the 3D Map's first download runs, on
         /// the line's plate: `progressWidth` wide, `progressGap` over the

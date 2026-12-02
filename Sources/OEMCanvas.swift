@@ -994,9 +994,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if isFilterPanelOpen, case .ready = surface3D.status { reloadPanel(offset: panel?.offset ?? 0) }
     }
 
-    /// The line at the disc's centre while the filters hide every point of
-    /// a region that has some, or while the region's points could not load
-    /// (nothing kept offline); the open filter panel shows both in its grid.
+    /// The line at the disc's centre while the region's points could not
+    /// load (nothing kept offline); the open filter panel shows it in its grid.
     /// The 3D Map's come first: while it is chosen and cannot draw its area,
     /// its status (and under it the first download's bar, bytes received of
     /// the total, indeterminate while that is unknown, updated in place);
@@ -1037,16 +1036,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         if wants3D, surface3D.isShown {
             if let line = surface3D.status.line { return emptyWait == nil ? line : nil }
-            if playerOff3D, !following { return L10n.text("No 3D map for this place", "此处没有 3D 地图") }
-            return surface3D.filtersHideEvery ? L10n.text("The filters hide every point", "筛选已隐藏全部点位") : nil
+            return playerOff3D && !following ? L10n.text("No 3D map for this place", "此处没有 3D 地图") : nil
         }
-        if surface.content == nil, let regionID, let failure = regionFailures[regionID] {
-            return failure == .updateNeeded ? L10n.text("Map data needs an app update", "地图数据需要新版应用")
-                : L10n.text("Connect to the internet to download the map", "连接网络以下载地图")
-        }
-        guard let content = surface.content, !content.points.isEmpty, let shown = surface.shown, shown.revision >= 0,
-              shown.filteredCount == 0 else { return nil }
-        return L10n.text("The filters hide every point", "筛选已隐藏全部点位")
+        guard surface.content == nil, let regionID, let failure = regionFailures[regionID] else { return nil }
+        return failure == .updateNeeded ? L10n.text("Map data needs an app update", "地图数据需要新版应用")
+            : L10n.text("Connect to the internet to download the map", "连接网络以下载地图")
     }
 
     /// The line's plate at the disc's centre, and the download's bar under
@@ -2406,12 +2400,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
-    /// A points picture landed: the filters' line, and the card of a point
-    /// whose type the filters now hide closes. A point Hide collected hides
-    /// keeps its card, so its tick can bring it back (OEM).
+    /// A points picture landed: the card of a point whose type the filters
+    /// now hide closes. A point Hide collected hides keeps its card, so its
+    /// tick can bring it back (OEM).
     private func pictureLanded() {
         guard !inputSuspended, !isTransitioning, phase == .ready else { return }
-        refreshEmptyLine()
         if let cardPoint, let point = point(cardPoint), !shownTypes.contains(point.type) { closeCard() }
     }
 

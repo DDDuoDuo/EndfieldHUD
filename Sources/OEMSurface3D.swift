@@ -1094,12 +1094,6 @@ final class OEMSurface3D {
                                    pixels: Float(side) / Float(OEMProjection.side), online: reading.online)
     }
 
-    /// The shown level has points and the filters hide every one (on every floor).
-    var filtersHideEvery: Bool {
-        guard iconsReady, let overlay, overlay.scene === scene, tier == nil, !placed.isEmpty else { return false }
-        return overlay.markers.isEmpty
-    }
-
     // MARK: Markers and names
 
     /// The region's points landed (or went), and the types that draw them.

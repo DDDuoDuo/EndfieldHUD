@@ -1906,7 +1906,7 @@ struct OEMPointsPicture {
     let sprites: [SpriteKey: TerraMarkPicture]
     let badges: [String: TerraMarkPicture]
     let typesInView: Set<String>
-    /// Points after the filters (before the view's cull).
+    /// Points after the filters, before the view's cull (tests).
     let filteredCount: Int
     /// The selected point when its card alone took it out of a group to
     /// stand on its own, and that group's members with it (a ring's members,
