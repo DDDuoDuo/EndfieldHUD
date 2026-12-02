@@ -772,7 +772,7 @@ extension LocalizationCatalog {
         // lines shown in place of the map
         R("OEM", "OEM", "OEM", "OEM", "OEM"),
         R("Connect to the internet to download the map", "连接网络以下载地图", "連線網路以下載地圖",
-          "地図をダウンロードするにはインターネットに接続してください", "지도를 다운로드하려면 인터넷에 연결하세요"),
+          "インターネットに接続して地図をダウンロード", "지도를 다운로드하려면 인터넷에 연결하세요"),
         R("OEM requires macOS 11 or later", "OEM 需要 macOS 11 或更新版本", "OEM 需要 macOS 11 或更新版本",
           "OEMにはmacOS 11以降が必要です", "OEM을 사용하려면 macOS 11 이상이 필요합니다"),
         R("Map data needs an app update", "地图数据需要新版应用", "地圖資料需要新版應用程式",
@@ -780,7 +780,7 @@ extension LocalizationCatalog {
         // OEM's 3D Map: the lines shown while it cannot draw an area
         R("Preparing 3D map", "正在准备 3D 地图", "正在準備 3D 地圖", "3Dマップを準備中", "3D 지도 준비 중"),
         R("Connect to the internet to download the 3D map", "连接网络以下载 3D 地图", "連線網路以下載 3D 地圖",
-          "3Dマップをダウンロードするにはインターネットに接続してください", "3D 지도를 다운로드하려면 인터넷에 연결하세요"),
+          "インターネットに接続して3Dマップをダウンロード", "3D 지도를 다운로드하려면 인터넷에 연결하세요"),
         R("3D map data could not be loaded", "无法载入 3D 地图数据", "無法載入 3D 地圖資料", "3Dマップのデータを読み込めませんでした",
           "3D 지도 데이터를 불러올 수 없음"),
         R("No 3D map for this area", "此区域没有 3D 地图", "此區域沒有 3D 地圖", "このエリアには3Dマップがありません",
