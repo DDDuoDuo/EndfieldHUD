@@ -36,8 +36,10 @@ import QuartzCore
 /// and Space and VoiceOver's marker items do what the click does.
 ///
 /// The loader and the progress outlive each HUD (`OverlayController` owns
-/// them); the canvas asks for the release when it is first shown. Regions,
-/// floors, filters and the card change in place, never by a sub-page swap.
+/// them); the canvas asks for the release when it is first shown, and a new
+/// HUD's page opens as the last one was left (`OEMPageMemory`, in memory
+/// with the progress until the app quits). Regions, floors, filters and
+/// the card change in place, never by a sub-page swap.
 /// Whatever lands from a worker or the account (a release, a region's points,
 /// a live position, a consent answer) while the page may be leaving (input
 /// stopped at `suspendInput`: a module switch or the HUD's close; or a
@@ -211,12 +213,14 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     // MARK: State: live position
 
-    /// Follow keeps the player centred (D13): on when OEM opens while
-    /// sharing, off on any manual move, on again with the button.
+    /// Follow keeps the player centred (D13): on when OEM first shows in
+    /// this run while sharing, kept as it was left at every later showing
+    /// (a new HUD's too) while sharing, off on any manual move, on again
+    /// with the button.
     private(set) var following = false
-    /// Follow was chosen for this showing: from sharing once the progress
-    /// has loaded, or by a manual move or the button. Until then the
-    /// progress's first load chooses it.
+    /// Follow was chosen in this run: from sharing once the progress has
+    /// loaded, or by a manual move or the button (the page memory carries
+    /// it to a new HUD's page). Until then the progress's first load chooses it.
     private var followDecided = false
     /// The player's level in OEM's 3D files (memory only) and the guess's agreement (OEM's two readings).
     private var playerPlace: OEMLayerPlace?
@@ -230,6 +234,19 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var accountPending = false
     /// The consent's POST runs (the share switch waits for it).
     private(set) var agreeing = false
+
+    // MARK: State: the page memory
+
+    /// The page showed in this HUD: only then does its leave write the page
+    /// memory (`remember`), so a HUD that never opened OEM leaves it as it was.
+    private var hasShown = false
+    /// What a new HUD's page takes from the last one's memory once it can
+    /// (`restore`): the 2D map's floor when its region shows; the filter
+    /// panel, open once the release is here (`buildPage`), and its scroll,
+    /// or the card, once the region's points are (`restoreKept`).
+    private var keptFloor: OEMPageMemory.Floor?
+    private var keptPanelOffset: CGFloat?
+    private var keptCard: OEMPageMemory.Card?
 
     /// - decodesWebP: whether this Mac reads OEM's images (`OEMLoader.decodesWebP`); tests pass false for D3.
     /// - layerHooks, overviewHooks: the 3D Map's and its Overview's loads and frames (tests); the app's read `loader.layers`.
@@ -267,7 +284,62 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             disc.addSublayer(overview.layer)
             for host in hosts { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
         }
+        if let memory = progress.pageMemory { restore(memory) }
         if progress.isLoaded { applyFilter() }
+    }
+
+    /// A page a new HUD builds opens as the last one was left (`OEMPageMemory`).
+    private func restore(_ memory: OEMPageMemory) {
+        regionID = memory.regionID
+        cameras = memory.cameras
+        keptFloor = memory.floor
+        surface3D.restore(memory.scenes)
+        overview.restore(memory.overviews)
+        markedArea = memory.markedArea
+        keptPanelOffset = memory.panelOffset
+        keptCard = memory.card
+        openSections = memory.openSections
+        sessionViews = memory.sessionViews
+        sessionOverviews = memory.sessionOverviews
+        followDecided = memory.followDecided
+        // The 3D Map hears it too; the first showing keeps it only while sharing (`didActivate`).
+        setFollowing(memory.following)
+    }
+
+    /// The page as it leaves, for the next HUD's page: every leave (the
+    /// HUD's close, a module leave) stops input first (`suspendInput`).
+    /// What this page kept and has not shown yet goes on with it.
+    private func remember() {
+        guard hasShown else { return }
+        if let regionID, surface.region?.id == regionID { cameras[regionID] = surface.camera }
+        var card = keptCard
+        if let cardPoint, let content = surface.content, content.points.indices.contains(cardPoint) {
+            card = OEMPageMemory.Card(region: content.regionID, point: content.points[cardPoint].id)
+        }
+        progress.pageMemory = OEMPageMemory(
+            regionID: regionID, cameras: cameras,
+            floor: surface.region.map { OEMPageMemory.Floor(region: $0.id, id: surface.floorID) } ?? keptFloor,
+            scenes: surface3D.memory, overviews: overview.memory, markedArea: markedArea,
+            panelOffset: keptPanelOffset ?? (isFilterPanelOpen ? panel?.offset ?? 0 : nil), card: card,
+            openSections: openSections, sessionViews: sessionViews, sessionOverviews: sessionOverviews,
+            following: following, followDecided: followDecided)
+    }
+
+    /// What the last page left open comes back once the region's points are
+    /// on the showing page: the filter panel's scroll, or the card (its point
+    /// found by ID, unless the filters hide its type since).
+    private func restoreKept() {
+        guard keptPanelOffset != nil || keptCard != nil, renderedLanguage != nil, !inputSuspended, !isTransitioning, isActive,
+              phase == .ready, let content = surface.content, content.regionID == regionID else { return }
+        if let offset = keptPanelOffset {
+            keptPanelOffset = nil
+            reloadPanel(offset: offset)
+        }
+        guard let kept = keptCard else { return }
+        keptCard = nil
+        guard kept.region == content.regionID, let index = content.points.firstIndex(where: { $0.id == kept.point }),
+              shownTypes.contains(content.points[index].type) else { return }
+        openCard(index)
     }
 
     deinit {
@@ -336,6 +408,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     override func didActivate() {
+        hasShown = true
         inputSuspended = false
         imagesRelease?.cancel(); imagesRelease = nil
         // D12: edits a failed write kept are written again when OEM shows.
@@ -344,11 +417,16 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         refresh()
         prepareForPresentation()
         showRegionIfNeeded()
-        // D13: Follow is on when OEM opens while sharing (the progress's first load decides it when it lands later).
+        // D13: Follow is on when OEM first shows in this run while sharing (the progress's first load decides it
+        // when it lands later); every later showing, a new HUD's too, keeps it as it was left while sharing.
         // Decided first, the 3D Map hears it too: every floor, turns about the player, its level centred.
         syncSharing()
-        followDecided = progress.isLoaded
-        setFollowing(isSharing)
+        if followDecided {
+            setFollowing(following && isSharing)
+        } else {
+            followDecided = progress.isLoaded
+            setFollowing(isSharing)
+        }
         applyFollowLook()
         if accountPending { accountPending = false; accountChanged() }
         positionPending = false
@@ -363,6 +441,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         // The card and the panel follow a progress that changed while the page was away (a failed write, a retry).
         if let cardPoint { refreshCard(cardPoint, animated: false) }
         syncPanel(counts: true)
+        restoreKept()
     }
 
     override func didDeactivate() {
@@ -381,7 +460,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The HUD's close, a module leave and a sub-page swap end the map's own
     /// input: a press and a held gesture end where the camera is, a move in
-    /// flight lands, and no tile, paint or name work installs into the leaving page.
+    /// flight lands, and no tile, paint or name work installs into the leaving
+    /// page. The page as it stands then is the next HUD's (`remember`).
     override func suspendInput() {
         inputSuspended = true
         hideAreaChip()
@@ -392,6 +472,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         overview.deactivate()
         endEmptyWait()
         stopLayerRetry()
+        remember()
         super.suspendInput()
     }
 
@@ -508,6 +589,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             // A region opening in the 3D Map asks for no 2D tile before its scene (`applyMapView` decides).
             if chosenView(region) == .threeD, surface.isActive { surface.deactivate() }
             surface.show(region: region, types: release.types, places: release.places, camera: cameras[region.id])
+            // A page a new HUD built: the floor the last page left the region on.
+            if let floor = keptFloor, floor.region == region.id {
+                surface.setFloor(floor.id)
+                syncFloorStrip()
+            }
+            keptFloor = nil
             applyFilter()
         }
         if surface.content == nil {
@@ -535,7 +622,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             if let content = self.contents[region.id] { self.setContent(content) }
             self.collectedCounts = [:]
             self.refreshEmptyLine()
-            if self.isFilterPanelOpen { self.reloadPanel(offset: 0) }
+            // The open panel lists the region's cards from the top, or where the last page left it (`restoreKept`).
+            if self.isFilterPanelOpen, self.keptPanelOffset == nil { self.reloadPanel(offset: 0) }
+            self.restoreKept()
         }
     }
 
@@ -576,6 +665,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if let regionID, surface.region?.id == regionID { cameras[regionID] = surface.camera }
         regionID = id
         closeCard()
+        // The last page's panel scroll was the old region's.
+        keptPanelOffset = nil
         collectedCounts = [:]
         markedArea = nil
         showRegionIfNeeded()
@@ -613,7 +704,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         self.well = well
         page.stagger(well)
-        regionTabs = nil; filterButton = nil; creditButton = nil; isFilterPanelOpen = isFilterPanelOpen && phase == .ready
+        regionTabs = nil; filterButton = nil; creditButton = nil
+        // A new HUD's page opens the panel the last one left open (its scroll comes back with the region's points).
+        isFilterPanelOpen = (isFilterPanelOpen || keptPanelOffset != nil) && phase == .ready
         guard phase == .ready, let manifest = release?.manifest else {
             hosts.forEach { host in HUDMotion.perform { host.removeFromSuperlayer() } }
             buildState(page)
@@ -1026,6 +1119,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         refresh3D(animated: true)
         syncMaps()
         markShownArea()
+        // A card opened before the level showed (a new HUD's page reopening it) moves to the side away from its point.
+        if surface3D.isShown { cameraSettled3D() }
         // The panel's 3D card lists the shown level's links.
         if isFilterPanelOpen, case .ready = surface3D.status { reloadPanel(offset: panel?.offset ?? 0) }
     }
@@ -1645,9 +1740,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The panel and the card share the disc's left side: each one closes
-    /// the other. An open ring closes too (the panel would cover it).
+    /// the other (a card the last page left open no longer comes back). An
+    /// open ring closes too (the panel would cover it).
     private func openPanel() {
-        if cardPoint != nil { closeCard() }
+        closeCard()
         surface.closeSpread()
         isFilterPanelOpen = true
         restyleFilterButton()
@@ -1658,6 +1754,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     func closePanel() {
         guard isFilterPanelOpen else { return }
         isFilterPanelOpen = false
+        keptPanelOffset = nil
         restyleFilterButton()
         HUDMotion.perform { panelHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         panelControls.forEach { $0.clearInteractionState() }
@@ -2038,7 +2135,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     var cardTickForTesting: OEMPointTick? { cardState?.tick }
     var cardStatusForTesting: String? { cardState?.status.text }
 
+    /// Closes the card; one the last page left open no longer comes back either.
     func closeCard() {
+        keptCard = nil
         guard cardPoint != nil else { return }
         cardPoint = nil
         surface.select(nil)
@@ -2287,7 +2386,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         placeFollowButton(followButton)
     }
 
-    /// Any manual move turns Follow off (D13) and decides it for this showing.
+    /// Any manual move turns Follow off (D13) and decides it for this run.
     private func manualMove() {
         followDecided = true
         setFollowing(false)
@@ -2933,6 +3032,41 @@ final class OEMPointTick: HUDControl {
 
     override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
     override var accessibilityRole: HUDAccessibilityItem.Role? { .toggle(isCollected) }
+}
+
+/// What OEM's page showed when it last left (the HUD's close, a module
+/// leave), so the next HUD's page opens exactly as it was left: the region,
+/// each region's 2D camera and the 2D floor, the 3D Map's levels, views and
+/// floors, the Overviews' views, the area mark, the open card, the open
+/// filter panel with its scroll and its open cards, views chosen while the
+/// progress takes no edits, and Follow. In memory only, with the progress
+/// (`OEMProgressController.pageMemory`); quitting the app drops it.
+struct OEMPageMemory {
+    /// The 2D map's floor in its region.
+    struct Floor {
+        let region: String
+        let id: String
+    }
+    /// The open card's point, by its ID in its region.
+    struct Card {
+        let region: String
+        let point: String
+    }
+    let regionID: String?
+    let cameras: [String: OEMCamera]
+    let floor: Floor?
+    let scenes: OEMSurface3D.Memory
+    let overviews: [String: OEMOrbitCamera]
+    let markedArea: String?
+    /// The open filter panel's scroll (nil: the panel is closed).
+    let panelOffset: CGFloat?
+    let card: Card?
+    let openSections: Set<String>?
+    let sessionViews: [String: OEMMapView]
+    let sessionOverviews: [String: Bool]
+    /// Follow as it was left, and whether this run decided it already (D13 decides only the first showing).
+    let following: Bool
+    let followDecided: Bool
 }
 
 extension OEMLoader {

@@ -187,13 +187,39 @@ final class OEMSurface3D {
     /// The shown region (its top zoom and its game-to-map transforms).
     private var shownRegion: OEMRegion?
     /// Each level's view when it was left (the camera and the floor), and
-    /// each region's last level, for this run (never written to disk).
-    private struct View {
+    /// each region's last level, for this run (never written to disk; a
+    /// later page's 3D Map starts from them, `memory`).
+    fileprivate struct View {
         let camera: OEMOrbitCamera
         let tier: Int?
     }
     private var views: [String: View] = [:]
     private var lastPlaces: [String: OEMLayerPlace] = [:]
+    /// The 3D index the last levels were opened from: they open again only
+    /// while it is the index (a newer one may list none of them).
+    private var placesIndex: OEMLayerIndex?
+
+    /// The levels' views (the shown one's as it is now) and the regions'
+    /// last levels, which a later page's 3D Map starts from (`OEMPageMemory`).
+    struct Memory {
+        fileprivate let views: [String: View]
+        fileprivate let places: [String: OEMLayerPlace]
+        fileprivate let placesIndex: OEMLayerIndex?
+    }
+
+    var memory: Memory {
+        var kept = views
+        if let scene, let camera { kept[scene.level] = View(camera: camera, tier: tier) }
+        return Memory(views: kept, places: lastPlaces, placesIndex: placesIndex)
+    }
+
+    /// Takes what an earlier page's 3D Map left, before any level opens here.
+    func restore(_ memory: Memory) {
+        views = memory.views
+        lastPlaces = memory.places
+        placesIndex = memory.placesIndex
+    }
+
     /// Reduce Motion (the page's): no damping, and glides land at once.
     var reducesMotion: () -> Bool = { false }
     /// The camera came to rest: a drag's end (after its damping), a held
@@ -517,7 +543,11 @@ final class OEMSurface3D {
             }
         }
         if arrival?.level == scene.level { arrival = nil }
-        if let place, place.level == scene.level, let region { lastPlaces[region] = place }
+        if let place, place.level == scene.level, let region {
+            // Levels kept from another index are dropped (`rememberedPlace`).
+            if placesIndex != index { lastPlaces = [:]; placesIndex = index }
+            lastPlaces[region] = place
+        }
         let changed = self.scene !== scene
         let fades = changed && self.scene != nil && self.scene?.level != scene.level
         self.scene = scene
@@ -565,8 +595,9 @@ final class OEMSurface3D {
     /// OEM's default view of the shown level, fitted to its window (tests).
     var homeCamera: OEMOrbitCamera? { scene.map { OEMOrbitCamera(fitting: $0, window: window(for: $0)) } }
 
-    /// The level a region showed last in this run (the page opens it on the region's return).
-    func rememberedPlace(in region: String) -> OEMLayerPlace? { lastPlaces[region] }
+    /// The level a region showed last in this run (the page opens it on the
+    /// region's return), while the 3D index it was opened from is the index.
+    func rememberedPlace(in region: String) -> OEMLayerPlace? { placesIndex == index ? lastPlaces[region] : nil }
 
     /// The region the 3D Map was given last (`setRegion`).
     var regionID: String? { shownRegion?.id }

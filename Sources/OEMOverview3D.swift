@@ -90,8 +90,19 @@ final class OEMOverview3D {
 
     private(set) var camera: OEMOrbitCamera?
     private(set) var limits: OEMOrbitCamera.Limits?
-    /// Each region's view when it was left, for this run.
+    /// Each region's view when it was left, for this run (a later page's Overview starts from them, `memory`).
     private var views: [String: OEMOrbitCamera] = [:]
+
+    /// Each region's view, the shown one's as it is now (`OEMPageMemory`).
+    var memory: [String: OEMOrbitCamera] {
+        var kept = views
+        if let scene, let camera { kept[scene.region] = camera }
+        return kept
+    }
+
+    /// Takes the views an earlier page's Overview left, before any region opens here.
+    func restore(_ memory: [String: OEMOrbitCamera]) { views = memory }
+
     /// A press: where it started and was last, whether it pans (Shift), whether it moved past a click.
     private struct Drag {
         let start: CGPoint

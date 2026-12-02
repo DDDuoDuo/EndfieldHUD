@@ -323,6 +323,10 @@ final class OEMProgressController {
     private var saveWork: DispatchWorkItem?
     private let drains = HUDDrainBarrier()
     var onChange: (() -> Void)?
+    /// The OEM page as it last left (`OEMPageMemory`): kept in memory only,
+    /// never written. It outlives each HUD with the progress, so the next
+    /// HUD's page opens as the last one was left; quitting the app drops it.
+    var pageMemory: OEMPageMemory?
 
     var hasUnsavedChanges: Bool { revision != savedRevision }
     /// Edits a retryable failure kept from the disk: the quit waits for them.
