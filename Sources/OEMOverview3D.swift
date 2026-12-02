@@ -142,6 +142,8 @@ final class OEMOverview3D {
 
     /// Frames handed to the GPU so far, and the offscreen target (tests and previews).
     var framesDrawn: Int { drawn.value }
+    /// The Metal layer, its drawables and targets are held (a hidden Overview lets go of them).
+    var holdsFrames: Bool { presenter != nil }
     var offscreenForTesting: MTLTexture? { offscreen }
     /// The names shown (tests).
     var shownNames: [String] {

@@ -128,6 +128,9 @@ struct OEMSceneName: Equatable {
 /// the ones asked for now, packs them into a new texture, and leaves out
 /// what still does not fit (drawn missing, never a stop).
 final class OEMSpriteAtlas {
+    /// The atlas's and the pictures' texel format.
+    static let format = MTLPixelFormat.rgba8Unorm
+
     enum Key: Hashable {
         case marker(type: String, look: OEMPointsPainter.Look)
         /// A badge by the painter's key ("floor:L2", "count:12:false").
@@ -239,7 +242,7 @@ final class OEMSpriteAtlas {
     /// draws them comes after it on the same queue). Returns the texture.
     func commit(device: MTLDevice, queue: MTLCommandQueue) -> MTLTexture? {
         if texture == nil, side > 0 {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: side, height: side, mipmapped: false)
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.format, width: side, height: side, mipmapped: false)
             descriptor.usage = .shaderRead
             descriptor.storageMode = .private
             texture = device.makeTexture(descriptor: descriptor)
@@ -298,7 +301,7 @@ final class OEMSpriteAtlas {
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.format, width: width, height: height, mipmapped: false)
         descriptor.usage = .shaderRead
         descriptor.storageMode = device.hasUnifiedMemory ? .shared : .managed
         guard drawn, let texture = device.makeTexture(descriptor: descriptor) else { return nil }

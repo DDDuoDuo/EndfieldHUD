@@ -641,6 +641,24 @@ final class OEMScenePrograms {
     func side(renderScale: CGFloat) -> Int {
         max(1, Int((OEMProjection.side * min(renderScale, density)).rounded()))
     }
+
+    /// The GPU memory a 3D Map's frames take beside its scenes at
+    /// `renderScale`, as this device sizes them: the drawables, the
+    /// multisampled targets where they take video memory (not tile memory),
+    /// the shadow map and the marker atlas at its largest.
+    func frameBytes(renderScale: CGFloat) -> Int {
+        let side = self.side(renderScale: renderScale), rules = OEMRules.Scene.self
+        func bytes(_ format: MTLPixelFormat, side: Int, samples: Int = 1) -> Int {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: side, height: side, mipmapped: false)
+            if samples > 1 { descriptor.textureType = .type2DMultisample; descriptor.sampleCount = samples }
+            descriptor.storageMode = .private
+            return device.heapTextureSizeAndAlign(descriptor: descriptor).size
+        }
+        let targets = HUDMetalFrames.targetStorage(device) == .private
+            ? bytes(HUDMetalFrames.colourFormat, side: side, samples: sampleCount) + bytes(HUDMetalFrames.depthFormat, side: side, samples: sampleCount) : 0
+        return bytes(HUDMetalFrames.colourFormat, side: side) * drawableCount + targets + bytes(HUDMetalFrames.depthFormat, side: rules.shadowMapSide)
+            + bytes(OEMSpriteAtlas.format, side: rules.atlasMaximumSide)
+    }
 }
 
 // MARK: - Frames

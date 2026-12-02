@@ -105,6 +105,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var cameras: [String: OEMCamera] = [:]
     /// The page let go of its images after a module leave (`releaseRasterWorkingSet`).
     private var imagesRelease: DispatchWorkItem?
+    /// A hidden 3D view's frames go once the switch's fade has passed (`syncMaps`).
+    private var framesRelease: DispatchWorkItem?
 
     // MARK: State: chrome
 
@@ -1567,8 +1569,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// Each map works while it shows and the page is live: the 2D map under
-    /// the 3D Map loads only its icons (the 3D markers draw with them).
+    /// the 3D Map loads only its icons (the 3D markers draw with them). A 3D
+    /// view that no longer shows lets go of its frames (drawables, targets,
+    /// shadow map, atlas) once the switch's fade has passed: one 3D view
+    /// holds GPU memory at a time.
     private func syncMaps() {
+        defer { releaseHiddenFrames() }
         let live = isActive && !inputSuspended && !isTransitioning
         // The Overview keeps loading while it waits under its line; it stops when its switch or the 3D Map is left.
         if !wantsOverview { overview.deactivate() }
@@ -1583,6 +1589,18 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         } else if live {
             surface.activate()
         }
+    }
+
+    private func releaseHiddenFrames() {
+        guard isActive, !surface3D.isActive && surface3D.holdsFrames || !overview.isActive && overview.holdsFrames, framesRelease == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.framesRelease = nil
+            if !self.surface3D.isActive { self.surface3D.releaseFrames() }
+            if !self.overview.isActive { self.overview.releaseFrames() }
+        }
+        framesRelease = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + OEMRules.Scene.switchFade, execute: work)
     }
 
     /// The 2D map takes the 3D Map's place as the 3D Map goes: the ground

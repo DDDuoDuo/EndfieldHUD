@@ -335,7 +335,8 @@ enum OEMRules {
         static let siteNameLift = 1.4
 
         /// Built scenes kept in memory (the shown one and the one before), and
-        /// the 3D Map's whole GPU memory; a level that would pass it alone is refused.
+        /// the 3D Map's whole GPU memory: its frames, then the kept scenes in
+        /// what is left (`OEMSceneCache.budget`); a level that would pass it alone is refused.
         static let cachedAreas = 2
         static let gpuBudget = 64 * 1024 * 1024
 

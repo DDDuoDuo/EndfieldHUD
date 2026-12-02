@@ -1148,7 +1148,8 @@ struct OEMSceneHull {
 // MARK: - Memory
 
 /// Built scenes kept for a quick way back (main thread): the shown level's
-/// and the one before (`cachedAreas`), together within `gpuBudget`; and the
+/// and the one before (`cachedAreas`), together within `budget` (the 3D
+/// Map's `gpuBudget` less what its frames take); and the
 /// one build under way on `OEMScene3D.buildQueue`. A newer build, `cancel`
 /// or `removeAll` drops an unfinished one: it stops at its next stage and
 /// installs nothing. The page drops them all when it leaves.
@@ -1160,6 +1161,8 @@ final class OEMSceneCache {
     /// Most recently used first.
     private(set) var scenes: [OEMScene3D] = []
     private var building: WorldMapPaintScheduler<OEMScene3D>.Cancellation?
+    /// The GPU memory the kept scenes may take together (the surface sets it from its frames').
+    var budget = OEMRules.Scene.gpuBudget
 
     init(work: @escaping Executor = { OEMScene3D.buildQueue.async(execute: $0) },
          deliver: @escaping Executor = { DispatchQueue.main.async(execute: $0) }) {
@@ -1207,16 +1210,16 @@ final class OEMSceneCache {
         scenes = []
     }
 
-    /// Drops every scene but `kept` (the page let go of its frames, and keeps the shown area for a quick return).
+    /// Drops every scene but `kept` (the map let go of its frames, and keeps
+    /// the shown area for a quick return); a build under way goes on (a leave cancels it first).
     func removeAll(except kept: OEMScene3D?) {
-        cancel()
         scenes = scenes.filter { $0 === kept }
     }
 
-    /// The newest first; older ones go past `cachedAreas` or `gpuBudget` (the newest always stays).
+    /// The newest first; older ones go past `cachedAreas` or `budget` (the newest always stays).
     private func keep(_ scene: OEMScene3D) {
         scenes.removeAll { $0.level == scene.level }
         scenes.insert(scene, at: 0)
-        while scenes.count > 1, scenes.count > OEMRules.Scene.cachedAreas || allocatedBytes > OEMRules.Scene.gpuBudget { scenes.removeLast() }
+        while scenes.count > 1, scenes.count > OEMRules.Scene.cachedAreas || allocatedBytes > budget { scenes.removeLast() }
     }
 }

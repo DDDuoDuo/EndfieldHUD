@@ -323,6 +323,11 @@ final class OEMSurface3D {
 
     /// Frames handed to the GPU so far (tests).
     var framesDrawn: Int { drawn.value }
+    /// The kept scenes' GPU memory and its share of the budget (tests and the benchmark).
+    var keptSceneBytes: Int { cache.allocatedBytes }
+    var sceneBudget: Int { cache.budget }
+    /// The Metal layer, its drawables and targets are held (a hidden view lets go of them).
+    var holdsFrames: Bool { presenter != nil }
     /// The shadow maps the renderer drew (tests).
     var shadowPassesForTesting: Int { presenter?.renderer.shadowPasses ?? 0 }
     /// The Metal layer while the page holds frames (tests).
@@ -601,6 +606,7 @@ final class OEMSurface3D {
 
     private func programsSettled(_ programs: OEMScenePrograms?) {
         if let programs { self.programs = programs } else { programsFailed = true }
+        budgetScenes()
         if isActive { makeFrames(); requestLayout(); requestFrame() }
         refreshStatus()
     }
@@ -894,10 +900,17 @@ final class OEMSurface3D {
         requestFrame()
     }
 
+    /// The kept scenes share what the frames leave of the 3D Map's GPU budget.
+    private func budgetScenes() {
+        guard let programs else { return }
+        cache.budget = OEMRules.Scene.gpuBudget - programs.frameBytes(renderScale: contentsScale)
+    }
+
     /// The HUD's backing scale: the drawable's side follows it.
     func setContentsScale(_ value: CGFloat) {
         guard value.isFinite, value > 0, value != contentsScale else { return }
         contentsScale = value
+        budgetScenes()
         guard let programs, presenter != nil else { return }
         let side = programs.side(renderScale: value)
         HUDMotion.perform { metal?.drawableSize = CGSize(width: side, height: side) }
