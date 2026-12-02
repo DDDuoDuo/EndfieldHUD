@@ -241,7 +241,7 @@ enum MapInteractionHUDVerification {
                 check(map.pins.last?.id == pin.id && map.pins.last?.style == style && map.pins.last?.city == "tokyo"
                       && map.surface.selectedPinID == pin.id && same(map.viewport, camera),
                       "Clicking the selected marker cycles it to \(style.rawValue), keeps its clock and the camera")
-                check((marker("map.pin.player")?.isHidden == false) == (style == .player) && (marker("map.pin.ring")?.isHidden == true) == (style == .player)
+                check((marker(WorldMapPinMarker.playerGlyphName)?.isHidden == false) == (style == .player) && (marker("map.pin.ring")?.isHidden == true) == (style == .player)
                       && (marker("map.pin.ring") as? CAShapeLayer)?.strokeColor == WorldMapPinArtwork.color(for: style).cgColor,
                       "The \(style.rawValue) marker is drawn with v1.2.0's artwork")
             }

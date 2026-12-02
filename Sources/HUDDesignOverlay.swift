@@ -140,6 +140,8 @@ final class HUDConfirmBar {
     static let size = CGSize(width: 620, height: 112)
     static let messageLines = 2
     static let maximumMessageLines = 6
+    /// The text column's height at `messageLines` (it grows with the bar).
+    static let columnHeight: CGFloat = 80
     let layer = HUDLayer.plain("confirm")
     let env: HUDDesignEnvironment
     private let band = HUDConfirmBand(size: HUDConfirmBar.size)
@@ -160,7 +162,7 @@ final class HUDConfirmBar {
         HUDMotion.perform {
             layer.bounds = bounds; layer.zPosition = HUDLayerOrder.confirmBar
             marker.frame.origin = CGPoint(x: 0, y: 1.5)
-            column.frame = CGRect(x: 46, y: 18, width: 320, height: 80)
+            column.frame = CGRect(x: 46, y: 18, width: 320, height: Self.columnHeight)
             image.contentsGravity = .resizeAspect
             [marker, image, title, message].forEach(column.addSublayer)
             layer.addSublayer(band.layer); layer.addSublayer(column)
@@ -227,7 +229,7 @@ final class HUDConfirmBar {
             }
             let grown = lineStep * CGFloat(lines - Self.messageLines), height = Self.size.height + grown
             layer.frame = CGRect(x: layer.frame.minX, y: layer.frame.maxY - height, width: Self.size.width, height: height)
-            column.frame.size.height = 80 + grown
+            column.frame.size.height = Self.columnHeight + grown
             var y: CGFloat = 18 + grown / 2
             for pill in pills {
                 let size = pill.layer.bounds.size
