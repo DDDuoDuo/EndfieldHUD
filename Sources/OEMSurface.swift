@@ -761,7 +761,8 @@ final class OEMSurface {
     func zoom(at point: CGPoint, factor: Double) { zoom(factor, about: .pointer(point)) }
 
     /// Zooms by `factor` keeping the plane point `anchor` where it stands on
-    /// screen (Follow's zoom: the player stays in place).
+    /// screen once a camera move in flight stops (Follow's zoom, about the
+    /// arrow as drawn: it stays in place).
     func zoom(keeping anchor: CGPoint, factor: Double) { zoom(factor, about: .plane(anchor)) }
 
     /// What a zoom step keeps in place: the plane point under a surface
@@ -1024,6 +1025,13 @@ final class OEMSurface {
     private var playerGlyph: CALayer? { player?.sublayers?.first { $0.name == WorldMapPinMarker.playerGlyphName } }
 
     var playerPoint: CGPoint? { playerPlane }
+
+    /// The player arrow where it is drawn now, on the plane: part way along
+    /// a reading's glide while it runs, else `playerPoint` (nil while hidden).
+    var drawnPlayerPoint: CGPoint? {
+        guard playerPlane != nil, let player, !player.isHidden else { return nil }
+        return (player.presentation() ?? player).position
+    }
 
     /// Makes the (hidden) player marker ahead of the first reading, so a
     /// position update never builds it (sharing on, or OEM opened while sharing).

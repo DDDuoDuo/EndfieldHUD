@@ -2923,9 +2923,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The 2D map's zoom: with Follow on and the player shown, about the
-    /// player, who stays where it is on screen; otherwise at `point`.
+    /// arrow as drawn, which stays where it is on screen; otherwise at
+    /// `point`. As on the 3D Map, a zoom during a reading's glide stops the
+    /// camera's part of it while the arrow finishes its own, until the next
+    /// reading centres it again.
     private func zoomFlat(at point: CGPoint, factor: Double) {
-        if following, let player = surface.playerPoint {
+        if following, let player = surface.drawnPlayerPoint {
             surface.zoom(keeping: player, factor: factor)
         } else {
             surface.zoom(at: point, factor: factor)
