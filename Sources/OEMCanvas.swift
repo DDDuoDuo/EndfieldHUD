@@ -238,7 +238,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The last reading on the maps (its game level, position and time) and
     /// the way the player walked (`OEMScenePlayer.heading`, nil before the
     /// first walk): decided here once, so the 2D and 3D arrows always agree.
-    /// Memory only, as the reading.
+    /// Memory only, and both go when the account drops the reading (sharing
+    /// off, Recording mode, a sign-out, another role: `dropPlayerTrack`).
     private var playerTrack: OEMScenePlayer.Reading?
     private var playerHeading: SIMD2<Double>?
     private var positionObserver: UUID?
@@ -521,6 +522,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Recording mode hides the player marker and freezes Follow; the host
     /// stops the reads (`setRecordingMode`). Nothing else on the page is private.
     override func recordingModeChanged() {
+        // The page's copy of the reading goes as Recording mode starts, as the account's does.
+        if context.recordingMode { dropPlayerTrack() }
         guard renderedLanguage != nil else { return }
         if context.recordingMode {
             surface.setPlayer(nil, online: false, animated: false)
@@ -2482,6 +2485,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             surface3D.setPlayer(nil, animated: false)
             overview.setPlayer(area: nil)
             playerPlace = nil
+            dropPlayerTrack()
         }
     }
 
@@ -2522,8 +2526,17 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The live position changed (or stopped): applied unless the page may be leaving.
     private func positionChanged() {
+        // A dropped reading takes the page's copy with it at once, even while the change waits.
+        if account.mapPosition == nil { dropPlayerTrack() }
         guard isActive, !isTransitioning, !inputSuspended else { positionPending = true; return }
         applyPosition(animated: true)
+    }
+
+    /// The account dropped the reading: the page's copy and the way it gave
+    /// go with it, so the next reading's arrow points up until a walk.
+    private func dropPlayerTrack() {
+        playerTrack = nil
+        playerHeading = nil
     }
 
     /// The player marker for the OEM role's last reading: hidden for unknown
@@ -2537,8 +2550,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// One reading on the map (the account's last; the benchmark times it with its own).
     func showPosition(_ reading: HypergryphMapPosition?, animated: Bool, zoomIn: Bool = false) {
-        guard phase == .ready, let manifest = release?.manifest, !context.recordingMode, let position = reading,
-              account.oemRole?.id == position.roleID,
+        let current = reading.flatMap { !context.recordingMode && account.oemRole?.id == $0.roleID ? $0 : nil }
+        // No reading for the OEM role (dropped, Recording mode, another role's): the page's copy goes too. An
+        // unknown map or level keeps it, so the arrow keeps the last way.
+        if current == nil { dropPlayerTrack() }
+        guard phase == .ready, let manifest = release?.manifest, let position = current,
               let location = manifest.locate(mapID: position.mapID, levelID: position.levelID, gameX: position.x, gameZ: position.z),
               let target = manifest.region(location.regionID) else {
             surface.setPlayer(nil, online: false, animated: false)
