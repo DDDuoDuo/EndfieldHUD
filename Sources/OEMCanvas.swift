@@ -29,6 +29,8 @@ import QuartzCore
 /// it (`chromeRects`). While the 3D Map shows, the map's gestures move its
 /// camera (a drag turns and tilts, Shift pans, Shift and the arrows turn and
 /// tilt); only a pan is a manual move, so a turn, a tilt or a zoom keeps Follow.
+/// On the 2D map and Satellite too a zoom keeps Follow: with Follow on it
+/// pivots on the player, with Follow off at the pointer; a pan ends Follow.
 ///
 /// A click on any point's icon moves the point to its next state, as on
 /// OEM's site (not collected, next goal, collected, then not collected
@@ -2770,20 +2772,29 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// A wheel or pinch step, held until input pauses: the shown map zooms
-    /// at the pointer. On the 2D map it is a manual move; on the 3D Map a
-    /// zoom keeps Follow (owner decision 7).
+    /// at the pointer. A zoom keeps Follow on every map: while it is on, the
+    /// 3D Map pivots on the player (owner decision 7), and so does the 2D map.
     private func zoom(at point: CGPoint, factor: Double) {
         if overview.isShown {
             overview.zoom(at: point, factor: factor)
         } else if surface3D.isShown {
             surface3D.zoom(at: point, factor: factor)
         } else if showsFlat {
-            surface.zoom(at: point, factor: factor)
-            manualMove()
+            zoomFlat(at: point, factor: factor)
         } else {
             return
         }
         gesture.hold()
+    }
+
+    /// The 2D map's zoom: with Follow on and the player shown, about the
+    /// player, who stays where it is on screen; otherwise at `point`.
+    private func zoomFlat(at point: CGPoint, factor: Double) {
+        if following, let player = surface.playerPoint {
+            surface.zoom(keeping: player, factor: factor)
+        } else {
+            surface.zoom(at: point, factor: factor)
+        }
     }
 
     /// Esc closes the card, then the ring, then the panel, then (unhandled)
@@ -2843,9 +2854,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
                 surface3D.zoom(at: OEMProjection.centre, factor: factor)
                 surface3D.endGesture()
             } else {
-                surface.zoom(at: OEMProjection.centre, factor: factor)
+                zoomFlat(at: OEMProjection.centre, factor: factor)
                 surface.endGesture()
-                manualMove()
             }
         case nil:
             return false

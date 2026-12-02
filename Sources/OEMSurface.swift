@@ -758,10 +758,28 @@ final class OEMSurface {
     }
 
     /// Zooms by `factor` keeping the plane point under `point` in place.
-    func zoom(at point: CGPoint, factor: Double) {
+    func zoom(at point: CGPoint, factor: Double) { zoom(factor, about: .pointer(point)) }
+
+    /// Zooms by `factor` keeping the plane point `anchor` where it stands on
+    /// screen (Follow's zoom: the player stays in place).
+    func zoom(keeping anchor: CGPoint, factor: Double) { zoom(factor, about: .plane(anchor)) }
+
+    /// What a zoom step keeps in place: the plane point under a surface
+    /// point, or a plane point where it stands on screen.
+    private enum ZoomPivot {
+        case pointer(CGPoint)
+        case plane(CGPoint)
+    }
+
+    private func zoom(_ factor: Double, about pivot: ZoomPivot) {
         guard let region, factor.isFinite, factor > 0 else { return }
         settleMove()
-        let k = scale, anchor = OEMProjection.plane(point, camera: camera, scale: k)
+        // The pivot on screen and on the plane, once a move in flight has landed.
+        let point: CGPoint, anchor: CGPoint
+        switch pivot {
+        case .pointer(let at): point = at; anchor = OEMProjection.plane(at, camera: camera, scale: scale)
+        case .plane(let at): point = surfacePoint(at); anchor = at
+        }
         let zoom = min(region.maxZoom, max(region.minZoom, camera.zoom + log2(factor)))
         let next = OEMProjection.scale(zoom, region: region)
         move(to: OEMCamera(center: CGPoint(x: anchor.x - (point.x - OEMProjection.centre.x) / next,
