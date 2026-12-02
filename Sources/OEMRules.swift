@@ -469,6 +469,29 @@ enum OEMRules {
         static let keyTurn: Float = 15 * .pi / 180
         static let tiltStep: Float = 5 * .pi / 180
 
+        // MARK: Icons and names
+
+        /// An icon's depth is pulled this far toward the camera (scene units)
+        /// and tested against the solid floors, so a floor in front cuts the
+        /// part it covers (OEM's `pe`, owner decision 2).
+        static let iconPull: Float = 1.6
+        /// The markers', badges' and names' pictures share one texture this
+        /// many px square, `atlasGutter` px apart; it grows once to
+        /// `atlasMaximumSide`, and past that the pictures the last layout did
+        /// not use go and the rest are packed again.
+        static let atlasSide = 1024
+        static let atlasMaximumSide = 2048
+        static let atlasGutter = 2
+        /// Each picture's bytes start on this boundary in an upload (a blit's alignment on every GPU).
+        static let atlasUploadAlignment = 256
+        /// A portal's name stands under OEM's three chevrons (`p0`), this
+        /// size in box px and `portalArrowGap` over the name, turned on the
+        /// disc to the portal's bearing.
+        static let portalArrow = CGSize(width: 24, height: 12)
+        static let portalArrowGap: CGFloat = 2
+        /// A name in the reader's locale, else in these (OEM's `nme`).
+        static let nameFallbacks = [Channel.fallbackLocale, "zh-CN"]
+
         // MARK: Frames
 
         /// The drawable is the disc at the HUD's scale, at most `density`

@@ -78,7 +78,8 @@ struct OEMOrbitCamera: Equatable {
     /// target across the view: every point along `-toCamera` from it shows there.
     func unproject(_ point: CGPoint) -> SIMD3<Float> {
         let view = self.view, centre = OEMProjection.centre
-        return target + view.right * Float(point.x - centre.x) / scale - view.up * Float(point.y - centre.y) / scale
+        let across: SIMD3<Float> = view.right * (Float(point.x - centre.x) / scale), down: SIMD3<Float> = view.up * (Float(point.y - centre.y) / scale)
+        return target + across - down
     }
 
     // MARK: Moves
@@ -132,9 +133,9 @@ struct OEMOrbitCamera: Equatable {
     /// Moved across the view so the scene moves `delta` box px on the disc
     /// (every point under the pointer stays under it); the target stays in the box.
     func panned(by delta: CGPoint, limits: Limits) -> OEMOrbitCamera {
-        let view = self.view
+        let view = self.view, across: SIMD3<Float> = view.right * (Float(delta.x) / scale), down: SIMD3<Float> = view.up * (Float(delta.y) / scale)
         var next = self
-        next.target = simd_clamp(target - view.right * Float(delta.x) / scale + view.up * Float(delta.y) / scale, limits.minimum, limits.maximum)
+        next.target = simd_clamp(target - across + down, limits.minimum, limits.maximum)
         return next
     }
 
@@ -145,9 +146,9 @@ struct OEMOrbitCamera: Equatable {
         let view = self.view, centre = OEMProjection.centre
         var next = self
         next.scale = min(limits.scale.upperBound, max(limits.scale.lowerBound, scale * Float(factor)))
-        let shift = 1 / scale - 1 / next.scale
-        next.target = simd_clamp(target + view.right * Float(point.x - centre.x) * shift - view.up * Float(point.y - centre.y) * shift,
-                                 limits.minimum, limits.maximum)
+        let shift: Float = 1 / scale - 1 / next.scale
+        let across: SIMD3<Float> = view.right * (Float(point.x - centre.x) * shift), down: SIMD3<Float> = view.up * (Float(point.y - centre.y) * shift)
+        next.target = simd_clamp(target + across - down, limits.minimum, limits.maximum)
         return next
     }
 
@@ -168,8 +169,9 @@ struct OEMOrbitCamera: Equatable {
 /// (`HUDMetalShaders.common`), OEM's floors (its lights, height lines and
 /// the key light's shadow, three.js's standard material, no tone mapping,
 /// sRGB out), the landmarks' see-through white, OEM's bridge decks, links
-/// through the shared screen-width lines and their end marks. Colours are
-/// written premultiplied.
+/// through the shared screen-width lines and their end marks, and the flat
+/// pictures over them (markers, badges, names, the veil) from the atlas.
+/// Colours are written premultiplied.
 enum OEMSceneShaders {
     enum VertexBuffer { static let uniforms = 0, vertices = 1, style = 2, scale = 3 }
     enum FragmentBuffer { static let uniforms = 0, style = 1 }
@@ -407,6 +409,41 @@ enum OEMSceneShaders {
             out.shape = float(m.shape);
             return out;
         }
+        // Flat pictures on the disc (markers, badges, names, the veil): at
+        // their anchor's whole device px, one depth pulled toward the camera
+        // and tested against the solid floors, unless drawn over everything.
+        constant uint spriteOver = 1, spriteTurned = 2, spriteScreen = 4;
+        struct Sprite { packed_float3 anchor; float pull; float4 rect; float4 uv; float alpha; uint flags; float2 turn; };
+        struct SpriteOut { float4 position [[position]]; float2 uv; float alpha [[flat]]; };
+        vertex SpriteOut oemSpriteVertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant Uniforms& u [[buffer(0)]],
+                                         const device Sprite* sprites [[buffer(1)]]) {
+            Sprite s = sprites[iid];
+            float2 corner = unitQuad[vid], size = u.viewport.xy, at = float2(0), offset;
+            float3 anchor = float3(s.anchor);
+            float4 clip = u.viewProjection * float4(anchor, 1);
+            float depth = 0;
+            if ((s.flags & spriteScreen) == 0) {
+                at = floor(float2(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5) * size + 0.5);
+                depth = (u.viewProjection * float4(anchor + u.toCamera.xyz * s.pull, 1)).z;
+            }
+            if ((s.flags & spriteTurned) != 0) {
+                // Turned about its centre to the scene direction `turn` as the disc shows it (y down).
+                float4 tip = u.viewProjection * float4(anchor + float3(s.turn.x, 0, s.turn.y), 1);
+                float2 d = direction(float2(tip.x - clip.x, clip.y - tip.y), float2(1, 0)), local = (corner - 0.5) * s.rect.zw;
+                offset = s.rect.xy + float2(local.x * d.x - local.y * d.y, local.x * d.y + local.y * d.x);
+            } else {
+                offset = s.rect.xy + s.rect.zw * corner;
+            }
+            SpriteOut out;
+            out.position = float4(pixelClip(at + offset, size), (s.flags & spriteOver) != 0 ? 0.0 : depth, 1);
+            out.uv = mix(s.uv.xy, s.uv.zw, corner);
+            out.alpha = s.alpha;
+            return out;
+        }
+        fragment float4 oemSpriteFragment(SpriteOut in [[stage_in]], texture2d<float> atlas [[texture(0)]], sampler linear [[sampler(0)]]) {
+            return atlas.sample(linear, in.uv) * in.alpha;
+        }
+
         fragment float4 oemMarkFragment(MarkOut in [[stage_in]]) {
             float cover = 1.0, unit = markCanvas / in.side;
             if (in.shape < 0.5) {
@@ -438,7 +475,7 @@ final class OEMScenePrograms {
 
     /// The frame pass's pipelines (multisampled, with depth).
     enum Pipeline: CaseIterable {
-        case slab, fadedSlab, model, bridge, line, mark
+        case slab, fadedSlab, model, bridge, line, mark, sprite
 
         fileprivate var functions: (vertex: String, fragment: String) {
             switch self {
@@ -447,11 +484,12 @@ final class OEMScenePrograms {
             case .bridge: return ("oemBridgeVertex", "oemBridgeFragment")
             case .line: return ("oemLineVertex", "hudLineFragment")
             case .mark: return ("oemMarkVertex", "oemMarkFragment")
+            case .sprite: return ("oemSpriteVertex", "oemSpriteFragment")
             }
         }
     }
-    /// Depth use: written (solid floors and bodies), tested only.
-    enum Depth: CaseIterable { case write, test }
+    /// Depth use: written (solid floors and bodies), tested only, none (the ring's lines over everything).
+    enum Depth: CaseIterable { case write, test, none }
 
     let device: MTLDevice
     let queue: MTLCommandQueue
@@ -463,6 +501,8 @@ final class OEMScenePrograms {
     let shadow: MTLRenderPipelineState
     /// The shadow map's test: lit where the surface is no farther than the map's depth.
     let compare: MTLSamplerState
+    /// The sprites' pictures, read between texels at the edges only.
+    let linear: MTLSamplerState
     private let pipelines: [Pipeline: MTLRenderPipelineState]
     private let depths: [Depth: MTLDepthStencilState]
 
@@ -516,7 +556,7 @@ final class OEMScenePrograms {
         var depthStates: [Depth: MTLDepthStencilState] = [:]
         for depth in Depth.allCases {
             let descriptor = MTLDepthStencilDescriptor()
-            descriptor.depthCompareFunction = depth == .write ? .less : .lessEqual
+            descriptor.depthCompareFunction = depth == .write ? .less : depth == .test ? .lessEqual : .always
             descriptor.isDepthWriteEnabled = depth == .write
             guard let state = device.makeDepthStencilState(descriptor: descriptor) else { throw Failure.missing }
             depthStates[depth] = state
@@ -528,6 +568,11 @@ final class OEMScenePrograms {
         sampler.compareFunction = .lessEqual
         guard let compare = device.makeSamplerState(descriptor: sampler) else { throw Failure.missing }
         self.compare = compare
+        let pictures = MTLSamplerDescriptor()
+        pictures.minFilter = .linear; pictures.magFilter = .linear
+        pictures.sAddressMode = .clampToEdge; pictures.tAddressMode = .clampToEdge
+        guard let linear = device.makeSamplerState(descriptor: pictures) else { throw Failure.missing }
+        self.linear = linear
     }
 
     /// The drawable's side for a HUD drawn at `renderScale`: the disc at the
@@ -550,6 +595,11 @@ struct OEMSceneFrame {
     var tier: Int?
     var landmarks: Bool
     var hiddenLinks: Set<OEMLayerLevel.LinkKind?>
+    /// The markers, names and ring over the scene, the header's veil
+    /// between the markers and the names, and the hovered marker's sprites.
+    var overlay: OEMSceneOverlay?
+    var veil: (texture: MTLTexture, sprite: OEMSceneOverlay.Sprite)?
+    var hover: [OEMSceneOverlay.Sprite] = []
 
     init(scene: OEMScene3D, camera: OEMOrbitCamera, side: Int, tier: Int?, landmarks: Bool, hiddenLinks: Set<OEMLayerLevel.LinkKind?>) {
         let pixels = Float(side) / Float(OEMProjection.side)
@@ -589,7 +639,8 @@ struct OEMSceneFrame {
 /// drawn: the solid floors with their skirts and the mechanisms' bodies
 /// (depth written, shadowed), the bridges, the links and their end marks,
 /// then the see-through faded floors, landmarks and wheels (depth tested,
-/// not written), in OEM's order. It keeps its multisampled targets (memoryless
+/// not written), in OEM's order, and last the overlay (`overlay(_:_:)`).
+/// It keeps its multisampled targets (memoryless
 /// on tile-memory GPUs) and the shadow map until it is let go of.
 final class OEMSceneRenderer: HUDMetalRenderer {
     typealias Frame = OEMSceneFrame
@@ -708,7 +759,50 @@ final class OEMSceneRenderer: HUDMetalRenderer {
                 for wheel in scene.wheelDraws where frame.shows(wheel.tiers) { draw(wheels, wheel.span, encoder) }
             }
         }
+        overlay(frame, encoder)
         encoder.endEncoding()
+    }
+
+    /// Over the scene, in the plan's order: the markers (cut by the solid
+    /// floors in front), the header's veil, the names, the ring's lines and
+    /// members, the card's point, the hovered marker.
+    private func overlay(_ frame: OEMSceneFrame, _ encoder: MTLRenderCommandEncoder) {
+        guard frame.overlay != nil || frame.veil != nil else { return }
+        encoder.setCullMode(.none)
+        encoder.setFragmentSamplerState(programs.linear, index: 0)
+        func sprites(_ range: Range<Int>) {
+            guard let overlay = frame.overlay, let buffer = overlay.buffer, let atlas = overlay.atlas, !range.isEmpty else { return }
+            encoder.setRenderPipelineState(programs.pipeline(.sprite))
+            encoder.setDepthStencilState(programs.depth(.test))
+            encoder.setVertexBuffer(buffer, offset: 0, index: OEMSceneShaders.VertexBuffer.vertices)
+            encoder.setFragmentTexture(atlas, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: range.count, baseInstance: range.lowerBound)
+        }
+        func loose(_ items: [OEMSceneOverlay.Sprite], _ texture: MTLTexture?) {
+            guard let texture, !items.isEmpty else { return }
+            var items = items
+            encoder.setRenderPipelineState(programs.pipeline(.sprite))
+            encoder.setDepthStencilState(programs.depth(.test))
+            encoder.setVertexBytes(&items, length: MemoryLayout<OEMSceneOverlay.Sprite>.stride * items.count, index: OEMSceneShaders.VertexBuffer.vertices)
+            encoder.setFragmentTexture(texture, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: items.count)
+        }
+        let overlay = frame.overlay
+        sprites(overlay?.icons ?? 0..<0)
+        if let veil = frame.veil { loose([veil.sprite], veil.texture) }
+        sprites(overlay?.names ?? 0..<0)
+        if let lines = overlay?.lines, var run = overlay?.lineRun {
+            encoder.setRenderPipelineState(programs.pipeline(.line))
+            encoder.setDepthStencilState(programs.depth(.none))
+            encoder.setVertexBuffer(lines, offset: 0, index: OEMSceneShaders.VertexBuffer.vertices)
+            var stroke = frame.stroke
+            encoder.setVertexBytes(&stroke, length: MemoryLayout<HUDMetalShaders.StrokeScale>.stride, index: OEMSceneShaders.VertexBuffer.scale)
+            encoder.setVertexBytes(&run, length: MemoryLayout<HUDMetalShaders.LineRun>.stride, index: OEMSceneShaders.VertexBuffer.style)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: run.segments)
+        }
+        sprites(overlay?.ring ?? 0..<0)
+        sprites(overlay?.selected ?? 0..<0)
+        loose(frame.hover, overlay?.atlas)
     }
 
     /// The shadow map for the scene's casting floors (all, or the picked

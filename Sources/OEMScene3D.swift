@@ -200,6 +200,9 @@ final class OEMScene3D {
 
     let level: String
     let area: String
+    /// The level's checked file: its floors, names, portals and which of
+    /// the area's points it holds (the icons and the names read them).
+    let source: OEMLayerLevel
     let placement: OEMScenePlacement
     /// The floors' box in the scene.
     let minimum: SIMD3<Float>
@@ -236,13 +239,13 @@ final class OEMScene3D {
     let labelAnchors: [SIMD3<Float>]
     let portalAnchors: [SIMD3<Float>]
 
-    init(level: String, area: String, placement: OEMScenePlacement, minimum: SIMD3<Float>, maximum: SIMD3<Float>,
+    init(source: OEMLayerLevel, area: String, placement: OEMScenePlacement, minimum: SIMD3<Float>, maximum: SIMD3<Float>,
          reach: (minimum: SIMD3<Float>, maximum: SIMD3<Float>), clipHeight: Float,
          opaque: Mesh, slabs: [Slab], bodies: [Body], landmarks: Landmarks?, withLandmarks: Bool, wheels: Mesh?, wheelDraws: [WheelDraw],
          bridges: Mesh?, bridgeDraws: [BridgeDraw], linePoints: MTLBuffer?, lines: [LineGroup], marks: MTLBuffer?, markGroups: [MarkGroup],
          grid: OEMSceneGrid, hull: OEMSceneHull, floorBoxes: [Int: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)],
          labelAnchors: [SIMD3<Float>], portalAnchors: [SIMD3<Float>]) {
-        self.level = level; self.area = area; self.placement = placement
+        level = source.level; self.area = area; self.source = source; self.placement = placement
         self.minimum = minimum; self.maximum = maximum; self.reach = reach; self.clipHeight = clipHeight
         self.opaque = opaque; self.slabs = slabs; self.bodies = bodies; self.landmarks = landmarks; self.withLandmarks = withLandmarks
         self.wheels = wheels; self.wheelDraws = wheelDraws; self.bridges = bridges; self.bridgeDraws = bridgeDraws
@@ -362,7 +365,7 @@ enum OEMSceneBuilder {
         let a = placement.scene(SIMD3<Double>(floors.minimum)), b = placement.scene(SIMD3<Double>(floors.maximum))
         let low = simd_min(a, b), high = simd_max(a, b)
         reach.take([low, high])
-        return OEMScene3D(level: level.level, area: area.place.area, placement: placement, minimum: low, maximum: high,
+        return OEMScene3D(source: level, area: area.place.area, placement: placement, minimum: low, maximum: high,
                           reach: (reach.minimum, reach.maximum), clipHeight: low.y,
                           opaque: opaqueMesh, slabs: slabs, bodies: bodies, landmarks: landmarks,
                           withLandmarks: area.landmarks != nil || level.landmark == nil, wheels: wheels, wheelDraws: wheelDraws,

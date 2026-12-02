@@ -191,6 +191,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface.onIconsLanded = { [weak self] in self?.iconsLanded() }
         surface3D.onStatusChange = { [weak self] in self?.layerStatusChanged() }
         surface3D.reducesMotion = { [env = context.env] in env.reducesMotion }
+        surface3D.onOverlay = { [weak self] in self?.pictureLanded() }
+        surface3D.onCameraSettled = { [weak self] in self?.cameraSettled3D() }
         progress.onChange = { [weak self] in self?.progressChanged() }
         positionObserver = account.observePosition { [weak self] in self?.positionChanged() }
         accountObserver = account.observe { [weak self] in self?.accountChanged() }
@@ -403,6 +405,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func applyPlaces() {
         guard let places = release?.places, surface.placesLocale != places.locale else { return }
         surface.setPlaces(places)
+        surface3D.setPlaces(places)
+        if let region, let manifest = release?.manifest { surface3D.setRegion(region, locale: manifest.locale(for: OEMLocale.requested())) }
     }
 
     // MARK: Regions
@@ -416,11 +420,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard phase == .ready, progress.isLoaded, let release, let region else { return }
         if surface.region?.id != region.id {
             surface.show(region: region, types: release.types, places: release.places, camera: cameras[region.id])
-            surface3D.setRegion(region)
+            surface3D.setRegion(region, locale: release.manifest.locale(for: OEMLocale.requested()))
+            surface3D.setPlaces(release.places)
+            surface3D.setContent(nil, types: release.types)
             applyFilter()
         }
         if surface.content == nil {
-            if let content = contents[region.id] { surface.setContent(content) } else { loadRegion(region, release: release) }
+            if let content = contents[region.id] { setContent(content) } else { loadRegion(region, release: release) }
         }
     }
 
@@ -441,11 +447,17 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             }
             // The leaving page keeps what it shows; the next showing installs it.
             guard !self.inputSuspended, !self.isTransitioning, self.regionID == region.id else { return }
-            if let content = self.contents[region.id] { self.surface.setContent(content) }
+            if let content = self.contents[region.id] { self.setContent(content) }
             self.collectedCounts = [:]
             self.refreshEmptyLine()
             if self.isFilterPanelOpen { self.reloadPanel(offset: 0) }
         }
+    }
+
+    /// The region's points and names landed: both maps show them.
+    private func setContent(_ content: OEMRegionContent) {
+        surface.setContent(content)
+        if let release { surface3D.setContent(content, types: release.types) }
     }
 
     /// A region tab: the tab bar already shows the choice, and the region's
@@ -511,6 +523,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         page.tabs = tabs; page.stagger(tabs.layer)
         regionTabs = tabs
         surface.setAccent(HUDColor.yellow)
+        surface3D.setAccent(HUDColor.yellow)
         // The header and the tabs stand over the map's top, whose images and
         // points are bright: Terra's denser veil keeps them legible. The
         // names and the player stand over it (D47).
@@ -519,6 +532,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
                                                    feather: metric.headerVeilFeather * metric.demoScale, alpha: metric.headerVeilAlpha,
                                                    shoulder: (metric.headerVeilShoulderRise * metric.demoScale, metric.headerVeilShoulderAlpha)) {
             surface.setHeaderScrim(scrim.image, frame: scrim.frame)
+            surface3D.setHeaderScrim(scrim.image, frame: scrim.frame)
         }
         let filter = HUDButton(id: "oem.filter", title: L10n.text("FILTERS", "筛选"), icon: .filter, kind: isFilterPanelOpen ? .primary : .secondary,
                                size: .small, staysOnDark: true, env: env)
@@ -1090,6 +1104,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
                                             goals: state.goals, stacks: state.display.stacks, extras: cardEnds))
         surface.setBorders(state.display.showsBorders)
         surface.setShowsNames(state.display.showsNames)
+        surface3D.setFilter(surface.filter)
+        surface3D.setShowsNames(state.display.showsNames)
     }
 
     /// The progress loaded or changed: the map follows at once; the panel's
@@ -1134,6 +1150,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         cardPoint = index
         cardEnds = routeEnds(of: point)
         surface.select(index)
+        surface3D.select(index)
         applyFilter()
         buildCard(index)
         clearRing(of: index)
@@ -1151,14 +1168,27 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The open ring around the card's point, on the page (box px), or nil.
     private func ringFrame(around index: Int) -> CGRect? {
-        guard surface.spread?.members.contains(index) == true else { return nil }
-        return surface.ringFrame?.offsetBy(dx: WorldMapCanvas.mapFrame.minX, dy: WorldMapCanvas.mapFrame.minY)
+        let ring = surface3D.isShown ? (surface3D.spread?.members.contains(index) == true ? surface3D.ringFrame : nil)
+            : (surface.spread?.members.contains(index) == true ? surface.ringFrame : nil)
+        return ring?.offsetBy(dx: WorldMapCanvas.mapFrame.minX, dy: WorldMapCanvas.mapFrame.minY)
+    }
+
+    /// The card's left edge: on the side of the disc away from its point,
+    /// or from the open ring it stands in (on the 3D Map, the point as the
+    /// disc shows it now).
+    private func cardSide(for index: Int) -> CGFloat {
+        let sides = OEMRules.Layout.cardSides
+        let shown = surface3D.isShown ? surface3D.screenPoint(of: index)?.x
+            : point(index).flatMap { point in region.map { surface.surfacePoint($0.plane(point.position)).x } }
+        guard let anchor = ringFrame(around: index)?.midX ?? shown.map({ $0 + WorldMapCanvas.mapFrame.minX }) else { return sides.left }
+        return anchor < HUDCentreBackdrop.centre.x ? sides.right : sides.left
     }
 
     /// A ring the card covers in part glides sideways until it stands clear
-    /// of the card (the zoom stays, so the ring stays open).
+    /// of the card (the zoom stays, so the ring stays open). The 3D Map's
+    /// camera never moves for a card (OEM's).
     private func clearRing(of index: Int) {
-        guard let ring = ringFrame(around: index), let card = cardHost.sublayers?.first?.frame,
+        guard !surface3D.isShown, let ring = ringFrame(around: index), let card = cardHost.sublayers?.first?.frame,
               ring.intersects(card.insetBy(dx: -HUDMetric.rowGap, dy: -HUDMetric.rowGap)) else { return }
         let shift = card.midX > ring.midX ? card.minX - HUDMetric.rowGap - ring.maxX : card.maxX + HUDMetric.rowGap - ring.minX
         let camera = surface.camera, k = surface.scale
@@ -1175,6 +1205,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard cardPoint != nil else { return }
         cardPoint = nil
         surface.select(nil)
+        surface3D.select(nil)
         if !cardEnds.isEmpty { cardEnds = []; applyFilter() }
         HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         cardControls.forEach { $0.clearInteractionState() }
@@ -1192,9 +1223,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard let point = point(index), let release, let region else { return }
         let layout = OEMRules.Layout.self, size = layout.cardSize, inset = layout.cardInset
         let type = release.types[point.type]
-        // The side away from the point, or from the open ring it stands in.
-        let anchor = ringFrame(around: index)?.midX ?? surface.surfacePoint(region.plane(point.position)).x + WorldMapCanvas.mapFrame.minX
-        let x = anchor < HUDCentreBackdrop.centre.x ? layout.cardSides.right : layout.cardSides.left
+        let x = cardSide(for: index)
         let plate = HUDLayer.plain("oem.card.plate")
         let titleStyle = HUDType.toastTitle
         let detailStyle = HUDType.labelCJK.colored(HUDColor.caption)
@@ -1209,7 +1238,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             : max(1, HUDText.lines(HUDText.attributed([HUDText.Run(name, titleStyle)], language: HUDTextLanguage.tag()), width: textWidth,
                                    maximumLines: layout.cardTitleLines, truncate: true).count)
         if titleLines == 1 { title.minimumScale = HUDMetric.denseRowSublabelMinimumScale } else { title.maximumLines = titleLines }
-        let floor = L10n.text("Floor \(point.floorID)", "楼层 \(point.floorID)")
+        // The floor the shown map puts it on (on the 3D Map, its 3D tier).
+        let floorID = surface3D.isShown ? surface3D.tier(of: index).map(OEMFloorID.from(tier:)) ?? point.floorID : point.floorID
+        let floor = L10n.text("Floor \(floorID)", "楼层 \(floorID)")
         let category = type.map { release.categoryName($0.sub, locale: requested) }
         let detail = HUDTextLayer(([category, floor].compactMap { $0 }).joined(separator: " / "), style: detailStyle)
         let area = region.subregions.first { $0.id == point.subregion }?.name(locale: locale).map { HUDTextLayer($0, style: detailStyle) }
@@ -1473,6 +1504,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// Icons landed after the card opened: its icon fills in (the page may be leaving: the next showing builds with them).
     private func iconsLanded() {
+        // The 3D Map draws its markers with the same icons (kept, so the next showing has them).
+        surface3D.setIcons(surface.iconImages)
         guard !inputSuspended, !isTransitioning, phase == .ready else { return }
         panel?.refreshIcons()
         if let cardIcon, cardIcon.layer.contents == nil, let image = surface.icon(cardIcon.path) {
@@ -1545,10 +1578,46 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         context.onInputStateChange?()
     }
 
-    /// A click on the 3D Map.
+    /// A click on the 3D Map does what the 2D map's does, never moving the
+    /// camera (OEM's Layered preview): a single moves to its next state and
+    /// opens its card, a group spreads in a ring (the ring's members are
+    /// then singles); a portal's name opens its level; the empty map closes
+    /// the card and the ring.
     private func click3D(at press: CGPoint) {
         guard !isTransitioning, phase == .ready else { return }
+        if let marker = surface3D.marker(at: press) {
+            if marker.members.count > 1 {
+                closeCard()
+                surface3D.spread(marker)
+            } else {
+                advance(marker.members[0])
+            }
+            return
+        }
+        if let portal = surface3D.portal(at: press) { openPortal(portal); return }
+        surface3D.closeSpread()
         closeCard()
+    }
+
+    /// A portal's name pressed: its level opens (an inside level within its
+    /// area), framed so its arrival shows; the card and the ring close, and
+    /// Follow turns off, as an area jump does.
+    private func openPortal(_ portal: OEMLayerLevel.Portal) {
+        guard !isTransitioning, !inputSuspended, let regionID, let area = portal.subregion ?? surface3D.scene?.area else { return }
+        closeCard()
+        surface3D.closeSpread()
+        gesture.release(commit: false)
+        manualMove()
+        surface3D.open(OEMLayerPlace(level: portal.target, area: area, exact: true), region: regionID, arrival: portal.arrival)
+    }
+
+    /// The 3D Map's camera rests: the card stays on the side away from its point.
+    private func cameraSettled3D() {
+        guard !inputSuspended, !isTransitioning, isActive, let cardPoint, let plate = cardHost.sublayers?.first else { return }
+        let x = cardSide(for: cardPoint)
+        guard plate.frame.minX != x else { return }
+        HUDMotion.perform { plate.frame.origin.x = x }
+        syncControls(page)
     }
 
     private func click(at press: CGPoint) {
@@ -1585,7 +1654,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             }
         }
         if cardPoint != index { openCard(index) }
-        if point.floorID != surface.floorID, let floors = region?.floors, let floor = floors.firstIndex(where: { $0.id == point.floorID }) {
+        // The 3D Map keeps its camera and floor (OEM's Layered preview).
+        if !surface3D.isShown, point.floorID != surface.floorID, let floors = region?.floors, let floor = floors.firstIndex(where: { $0.id == point.floorID }) {
             setFloor(point.floorID, keepsRing: surface.spread?.members.contains(index) == true)
             floorStrip?.select(floor, notify: false)
             if let floorStrip, floorStrip.segments.indices.contains(floor) { floorArea?.reveal(floorStrip.segments[floor].layer.frame) }
@@ -1598,7 +1668,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     override func handlePointerMoved(at point: CGPoint?) {
         guard phase == .ready, !isTransitioning, !gesture.isHeld else { return }
         updateAreaChip(at: point)
-        surface.hover(at: point.flatMap { onMap($0) ? local($0) : nil })
+        let onDisc = point.flatMap { onMap($0) ? local($0) : nil }
+        if surface3D.isShown { surface3D.hover(at: onDisc) } else { surface.hover(at: onDisc) }
     }
 
     /// The wheel zooms at the pointer; over the floor strip or the open panel it scrolls them.
@@ -1654,7 +1725,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard phase == .ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         if event.keyCode == 53 {
             if cardPoint != nil { closeCard(); return true }
-            if surface.closeSpread() { return true }
+            if surface3D.isShown ? surface3D.closeSpread() : surface.closeSpread() { return true }
             if isFilterPanelOpen { closePanel(); return true }
             return false
         }
@@ -1732,6 +1803,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     override func cursor(at point: CGPoint?) -> NSCursor? {
         if surface.isDragging || surface3D.isDragging { return .closedHand }
         guard isActive, let point, onMap(point) else { return nil }
+        if surface3D.isShown { return surface3D.hovered != nil || surface3D.portal(at: local(point)) != nil ? .pointingHand : .openHand }
         return surface.hovered != nil ? .pointingHand : .openHand
     }
 
@@ -1746,7 +1818,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// reads its type and count and zooms in or spreads, as their clicks.
     override var accessibilityItems: [HUDAccessibilityItem] {
         var items = super.accessibilityItems
-        guard isActive, !isTransitioning, phase == .ready, let shown = surface.shown, let content = surface.content, let release else { return items }
+        // The 3D Map's markers stay out of VoiceOver (the plan's section 10.6).
+        guard isActive, !isTransitioning, phase == .ready, !surface3D.isShown, let shown = surface.shown, let content = surface.content, let release else {
+            return items
+        }
         let origin = WorldMapCanvas.mapFrame.origin, centre = OEMProjection.centre, overlays = chromeRects
         var near: [(marker: OEMPointsPicture.Marker, at: CGPoint, distance: CGFloat)] = []
         for marker in shown.markers {
