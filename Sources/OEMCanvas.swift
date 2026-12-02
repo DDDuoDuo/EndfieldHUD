@@ -122,6 +122,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The header's map-view switch and the views it lists, in its order.
     private var mapViewSwitch: HUDSegmentedControl?
     private var mapViewOptions: [OEMMapView] = []
+    /// The switches this page built, by the views they list: a change between
+    /// regions with two and three views swaps them instead of building one.
+    private var mapViewSwitches: [[OEMMapView]: HUDSegmentedControl] = [:]
     private var filterButton: HUDButton?
     private var floorStrip: HUDSegmentedControl?
     private var floorArea: HUDScrollArea?
@@ -595,6 +598,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         renderedState = currentState
         // The map stays dark in either Theme (D17): the header's text keeps the dark Theme's colours.
         header.staysOnDark = true
+        mapViewSwitches = [:]
         mapViewSwitch = phase == .ready ? makeMapViewSwitch() : nil
         // OEM's own name is the crumb and the title in every language (D10).
         header.configure(crumbs: ["OPEN ENDFIELD MAP"], code: "MOD-17", title: HUDModuleTitle("OEM", "OEM"),
@@ -695,11 +699,17 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let views = mapViews(region)
         mapViewOptions = views
         guard views.count > 1 else { return nil }
+        let selected = views.firstIndex(of: chosenView(region)) ?? 0
+        if let built = mapViewSwitches[views] {
+            built.select(selected, notify: false)
+            return built
+        }
         let control = HUDSegmentedControl(id: "oem.mapView", label: L10n.text("Map view", "地图视图"), options: views.map(Self.title),
-                                          icons: views.map(Self.icon), selectedIndex: views.firstIndex(of: chosenView(region)) ?? 0,
+                                          icons: views.map(Self.icon), selectedIndex: selected,
                                           width: OEMRules.Layout.mapViewSegment * CGFloat(views.count), fitsLabels: true, staysOnDark: true, env: env)
         control.onChange = { [weak self] index in self?.mapViewPressed(index) }
         control.onReselect = { [weak self] index in self?.mapViewReselected(index) }
+        mapViewSwitches[views] = control
         return control
     }
 
@@ -1242,7 +1252,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The header's switch for the shown region, built again in place (its options follow the region and OEM's 3D index).
     private func rebuildMapViewSwitch() {
         let next = makeMapViewSwitch()
-        mapViewSwitch.map { old in old.segments.forEach { page.remove($0) } }
+        // A switch kept for a later swap comes back with no hover or press.
+        mapViewSwitch.map { old in old.segments.forEach { $0.clearInteractionState(); page.remove($0) } }
         mapViewSwitch = next
         header.configure(crumbs: ["OPEN ENDFIELD MAP"], code: "MOD-17", title: HUDModuleTitle("OEM", "OEM"),
                          counter: counterText, showsBack: false, actions: next.map { [$0] } ?? [])
