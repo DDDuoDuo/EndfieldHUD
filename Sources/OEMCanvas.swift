@@ -13,8 +13,9 @@ import QuartzCore
 /// region's areas), 2D Map and, where the region has
 /// satellite images, Satellite; each region keeps its own (owner decision
 /// 10), a region with none opening in 3D Map. Until the 3D Map's area is
-/// there the 2D map shows under its line (and a bar while it downloads),
-/// after a kept area's empty wait; while Follow stands where OEM has no 3D
+/// there its line shows on the dark disc (and a bar while it downloads),
+/// after a kept area's empty wait: the 2D map shows only as the chosen
+/// view, never under a 3D view; while Follow stands where OEM has no 3D
 /// data, the 2D Map shows by itself (owner decision 8). Over them stand
 /// the region tabs (Q / E), the floor strip on the right (in 3D, the shown
 /// area's floors, M all of them), the area strip on the left (`[` / `]`),
@@ -1015,8 +1016,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         HUDMotion.perform { button.layer.frame.origin = CGPoint(x: layout.lowerRight - button.layer.bounds.width, y: layout.followTop) }
     }
 
-    /// The 3D Map's status changed: the disc shows it or the 2D map under
-    /// its line, unless the page may be leaving (the next showing builds it).
+    /// The 3D Map's status changed: the disc shows it or its line, unless
+    /// the page may be leaving (the next showing builds it).
     private func layerStatusChanged() {
         guard !holdsLayerStatus else { return }
         if case .failed(let failure) = surface3D.status, failure == .offline || failure == .unavailable { scheduleLayerRetry() }
@@ -1509,7 +1510,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard case .preparing = surface3D.status else { return }
         startEmptyWait()
         surface3D.isKept(place) { [weak self] kept in
-            // A download is needed: the 2D map shows under the line at once.
+            // A download is needed: the line and its bar show at once.
             guard let self, !kept, self.surface3D.place == place else { return }
             self.endEmptyWait()
             self.refresh3D(animated: false)
@@ -1518,8 +1519,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The quiet wait while a kept area builds (at most `preparingDelay`):
-    /// no line and no bar, the disc empty unless the 2D map already shows
-    /// (then it stays until the scene lands); a download ends it at once.
+    /// no line and no bar on the empty disc; a download ends it at once.
     private func startEmptyWait() {
         guard emptyWait == nil else { return }
         emptyWait = surface3D.schedule(OEMRules.Scene.preparingDelay) { [weak self] in
@@ -1537,10 +1537,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The 3D Map shows while it is chosen and its area's scene is there (a
-    /// region's scene stays over the 2D map while the next area loads), and
-    /// while the disc waits empty for a kept area; otherwise the 2D map
-    /// shows, under the 3D Map's line while it is chosen. With its Overview
-    /// switch on, the Overview shows in its place once the region's is there.
+    /// region's scene stays while the next area loads), and while the disc
+    /// waits empty for a kept area; otherwise its line shows on the dark
+    /// disc while it is chosen, and the 2D map while it is not. With its
+    /// Overview switch on, the Overview shows in its place once the region's is there.
     private func refresh3D(animated: Bool) {
         guard phase == .ready, let region else { return }
         var show = false, showOverview = false
@@ -1568,7 +1568,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             case .failed: show = false; endEmptyWait()
             }
         }
-        if show != surface3D.isShown || showOverview != overview.isShown {
+        // The 2D map shows only as the chosen view (2D Map, Satellite): never
+        // under the 3D Map or its Overview, nor in their place while they prepare.
+        let hidesFlat = wants3D
+        if show != surface3D.isShown || showOverview != overview.isShown || hidesFlat != surface.layer.isHidden {
             if animated { HUDMotion.crossFade(disc, duration: OEMRules.Scene.switchFade, env: env) }
             // The ring, the hover and a gesture end with the switch.
             surface.closeSpread(); surface3D.closeSpread()
@@ -1576,17 +1579,18 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             if !show, surface3D.isShown { syncFlatCamera() }
             surface3D.setShown(show)
             overview.setShown(showOverview)
+            HUDMotion.perform { surface.layer.isHidden = hidesFlat }
         }
         guard !buildsRegionChrome else { return }
         refreshEmptyLine()
         if stripLevel != (surface3D.isShown ? surface3D.scene?.level : nil) || stripOverview != overview.isShown { buildFloorStrip(); syncControls(page) }
     }
 
-    /// Each map works while it shows and the page is live: the 2D map under
-    /// the 3D Map loads only its icons (the 3D markers draw with them). A 3D
-    /// view that no longer shows lets go of its frames (drawables, targets,
-    /// shadow map, atlas) once the switch's fade has passed: one 3D view
-    /// holds GPU memory at a time.
+    /// Each map works while it shows and the page is live: the hidden 2D
+    /// map loads only its icons while the 3D Map is chosen (the 3D markers
+    /// draw with them). A 3D view that no longer shows lets go of its frames
+    /// (drawables, targets, shadow map, atlas) once the switch's fade has
+    /// passed: one 3D view holds GPU memory at a time.
     private func syncMaps() {
         defer { releaseHiddenFrames() }
         let live = isActive && !inputSuspended && !isTransitioning
@@ -1596,14 +1600,18 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             if surface.isActive { surface.deactivate() }
             surface3D.deactivate()
             if live { overview.activate() }
-        } else if surface3D.isShown {
+        } else if surface3D.isShown || wants3D {
             if surface.isActive { surface.deactivate() }
             surface.loadIconsOnly()
-            if live { surface3D.activate() }
+            if live, surface3D.isShown { surface3D.activate() }
         } else if live {
             surface.activate()
         }
     }
+
+    /// The 2D map is the chosen view: only then does it take the map's
+    /// input (with the 3D Map chosen, the disc waits for it under its line).
+    private var showsFlat: Bool { !wants3D }
 
     private func releaseHiddenFrames() {
         guard isActive, !surface3D.isActive && surface3D.holdsFrames || !overview.isActive && overview.holdsFrames, framesRelease == nil else { return }
@@ -2471,8 +2479,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             overview.beginDrag(at: local(point), panning: panning)
         } else if surface3D.isShown {
             surface3D.beginDrag(at: local(point), panning: panning)
-        } else {
+        } else if showsFlat {
             surface.beginDrag(at: local(point))
+        } else {
+            return false
         }
         context.onLockParallax?()
         return true
@@ -2604,7 +2614,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard phase == .ready, !isTransitioning, !gesture.isHeld else { return }
         updateAreaChip(at: point)
         let onDisc = point.flatMap { onMap($0) ? local($0) : nil }
-        if overview.isShown { overview.hover(at: onDisc) } else if surface3D.isShown { surface3D.hover(at: onDisc) } else { surface.hover(at: onDisc) }
+        if overview.isShown { overview.hover(at: onDisc) } else if surface3D.isShown { surface3D.hover(at: onDisc) } else if showsFlat { surface.hover(at: onDisc) }
     }
 
     /// The wheel zooms at the pointer; over the floor strip or the open panel it scrolls them.
@@ -2646,9 +2656,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             overview.zoom(at: point, factor: factor)
         } else if surface3D.isShown {
             surface3D.zoom(at: point, factor: factor)
-        } else {
+        } else if showsFlat {
             surface.zoom(at: point, factor: factor)
             manualMove()
+        } else {
+            return
         }
         gesture.hold()
     }
@@ -2687,7 +2699,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             gesture.hold()
             return true
         }
-        switch HUDMapGestures.keyStep(event.keyCode) {
+        let step = HUDMapGestures.keyStep(event.keyCode)
+        // With the 3D Map chosen and nothing drawn yet, the keys move no map.
+        if step != nil, !overview.isShown, !surface3D.isShown, !showsFlat { return false }
+        switch step {
         case .pan(let pan)?:
             resumeInput()
             if overview.isShown {
@@ -2749,6 +2764,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard isActive, let point, onMap(point) else { return nil }
         if overview.isShown { return overview.hovered != nil ? .pointingHand : .openHand }
         if surface3D.isShown { return surface3D.hovered != nil || surface3D.portal(at: local(point)) != nil ? .pointingHand : .openHand }
+        guard showsFlat else { return nil }
         return surface.hovered != nil ? .pointingHand : .openHand
     }
 
@@ -2778,7 +2794,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
                                                             maximum: Double(limits.elevation.upperBound) * 180 / .pi, step: tiltStep,
                                                             description: String(Int(tilt.rounded())) + "°"), rect: frame))
         }
-        guard isActive, !isTransitioning, phase == .ready, !surface3D.isShown, !overview.isShown, let shown = surface.shown, let content = surface.content,
+        guard isActive, !isTransitioning, phase == .ready, showsFlat, !surface3D.isShown, !overview.isShown, let shown = surface.shown, let content = surface.content,
               let release else {
             return items
         }
@@ -2838,7 +2854,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// A marker's item runs its click (on the marker the shown picture has for it now).
     override func performAccessibilityAction(_ id: String) {
-        let markers = surface.shown?.markers ?? []
+        let markers = showsFlat ? surface.shown?.markers ?? [] : []
         if id.hasPrefix(Self.pointItem), let index = Int(id.dropFirst(Self.pointItem.count)) {
             if markers.contains(where: { $0.members == [index] }) { advance(index) }
             return

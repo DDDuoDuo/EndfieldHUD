@@ -567,8 +567,8 @@ enum OEMRules {
         static let switchFade: TimeInterval = 0.2
         static let areaFade: TimeInterval = 0.2
         /// While an area that may be kept on disk builds, the page waits this
-        /// long with no line, the disc empty unless the 2D map already shows,
-        /// before the 2D map shows under the line (no 2D flash on open).
+        /// long with no line on the empty disc before the line shows (no
+        /// flash of it on open).
         static let preparingDelay = HUDDuration.entrance
         /// A floor picked keeps the turn and tilt and fills this share of the
         /// map's window with its slabs (OEM's `Lt`, of its view).

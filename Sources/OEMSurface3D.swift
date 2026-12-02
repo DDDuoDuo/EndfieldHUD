@@ -9,7 +9,8 @@ import simd
 /// `OEMOrbitCamera`.
 ///
 /// Layers: a host the disc's size inside the page's disc (whose mask gives
-/// the clip and the rim fade), over the 2D map; the dark well is its
+/// the clip and the rim fade), over the 2D map (which the page hides while
+/// the 3D Map is chosen); the dark well is its
 /// background, and the `CAMetalLayer` in it is clear where nothing is drawn.
 /// The Metal layer exists while the page shows (`activate`) and goes with
 /// its drawables, targets and shadow map when the page lets go of its
