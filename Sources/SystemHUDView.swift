@@ -2729,8 +2729,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
 
     private func updateButtonStates() {
-        // OEM open: demand for its role's card and live location reads. Told before the HUD's own state, so a HUD
-        // opening on another module keeps the Follow window the last close opened (`positionLinger`).
+        // OEM open: allows live location reads (its close may open the Follow window). Told before the HUD's own state,
+        // so a HUD opening on another module keeps the Follow window the last close opened (`positionLinger`).
         accountController.setOEMVisible(selectedModule == .oem)
         accountController.setVisible(window != nil && interactionEnabled && !retracting, accountModule: selectedModule == .account)
         updateAccountPresentation()

@@ -4,10 +4,12 @@ import CoreFoundation
 
 /// An adapter for the public community clients' observed endpoints. It reads
 /// roles and cards and, only for OEM after the user shares a role's live
-/// location, that role's map position; the controller paces those reads from
-/// the visible HUD clock, as this client has no timer. Its one write is the
-/// map's location policy (agree-policy), sent once per explicit user confirm
-/// and never resent automatically. No account-token access, check-in, or
+/// location, that role's map position; the controller paces those reads,
+/// from the HUD's clock while OEM shows and from its own Follow window timer
+/// for up to `positionLinger` after OEM closes with Follow on (this client
+/// itself has no timer). Its one write is the map's location policy
+/// (agree-policy), sent once per explicit user confirm and never resent
+/// automatically. No account-token access, check-in, or
 /// other game/account mutation lives in this client.
 final class HypergryphAccountAPI: HypergryphAccountServing {
     /// The HUD reads the authenticated owner's profile. Web/app variants are

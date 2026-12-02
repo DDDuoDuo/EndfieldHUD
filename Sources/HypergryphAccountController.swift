@@ -12,8 +12,9 @@ final class HypergryphAccountController {
     /// OEM's live location (D5): read every 2 s, every 5 s while the player
     /// is not in the game or after a failed read, and stopped after 5
     /// failures in a row until OEM opens again. Application policy, paced by
-    /// the same visible clock; a due time within half a tick counts as
-    /// reached, so the 1 s clock's jitter cannot stretch 2 s into 3 s.
+    /// the HUD's clock while OEM shows, else by the Follow window's own timer
+    /// (`positionLinger`); a due time within half a tick counts as reached,
+    /// so the 1 s clock's jitter cannot stretch 2 s into 3 s.
     static let positionInterval: TimeInterval = 2
     static let offlinePositionInterval: TimeInterval = 5
     static let positionFailureLimit = 5

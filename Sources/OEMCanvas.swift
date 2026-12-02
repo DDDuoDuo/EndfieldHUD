@@ -65,8 +65,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     let loader: OEMLoader
     let progress: OEMProgressController
-    /// The OEM role's card and live location; the host sets its OEM demand
-    /// (`setOEMVisible`) and its Recording mode.
+    /// The OEM role and its live location; the HUD sets OEM's showing
+    /// (`setOEMVisible`), and the app (OverlayController) sets Recording mode.
     let account: HypergryphAccountController
     let surface: OEMSurface
     /// The 3D Map, over the 2D map in the same disc; the page shows one of them.
@@ -519,8 +519,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         super.renderScaleChanged()
     }
 
-    /// Recording mode hides the player marker and freezes Follow; the host
-    /// stops the reads (`setRecordingMode`). Nothing else on the page is private.
+    /// Recording mode hides the player marker and freezes Follow; the app
+    /// (OverlayController) stops the reads (`setRecordingMode`). Nothing else
+    /// on the page is private.
     override func recordingModeChanged() {
         // The page's copy of the reading goes as Recording mode starts, as the account's does.
         if context.recordingMode { dropPlayerTrack() }
@@ -894,9 +895,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         openURL(url)
     }
 
-    /// The region's own chrome, in place: the floor strip, the satellite
-    /// switch, the lower-right column and the filters' line. No page is built
-    /// (a region change stays within the level-change budget).
+    /// The region's own chrome, in place: the floor and area strips, the
+    /// map-view switch, the lower right (Follow or the account line, the
+    /// update notice) and the disc's line. No page is built (a region change
+    /// stays within the level-change budget).
     private func buildRegionChrome(on target: HUDDesignPage? = nil) {
         guard phase == .ready else { return }
         let page = target ?? self.page
@@ -1139,7 +1141,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         updateNotice = notice
     }
 
-    /// Follow sized to its title, right-aligned in the lower-right column
+    /// Follow sized to its title, right-aligned in the lower right
     /// (`restyle` keeps a button's centre and never narrows it).
     private func placeFollowButton(_ button: HUDButton) {
         let layout = OEMRules.Layout.self
@@ -1177,7 +1179,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if wantsOverview {
             if !overview.isShown, case .preparing(let progress) = overview.status { download = progress }
         } else if wants3D, case .preparing(let progress) = surface3D.status {
-            // Over the 2D map, or over the shown scene while the next area of the region downloads.
+            // On the dark disc (the 2D map hides while the 3D Map is chosen), or over the shown scene while the next area
+            // of the region downloads.
             download = progress
         }
         if message != emptyMessage || (download == nil) != (downloadBar == nil) || download.map({ $0.total == nil }) != downloadIndeterminate {
@@ -1278,7 +1281,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// it takes presses, hover, the wheel and pinches before any marker
     /// under it): the header with the region tabs, each shown layer the page
     /// stacks over the map's well (Filter, the credit), and each shown
-    /// layer of the hosts (the strips, the area chip, the lower-right column,
+    /// layer of the hosts (the strips, the area chip, the lower right,
     /// the empty line, the panel, the card). Read from the layers at every
     /// use, so an overlay added later is covered without being listed, and a
     /// frame changed in place (a restyled button) is never stale.
