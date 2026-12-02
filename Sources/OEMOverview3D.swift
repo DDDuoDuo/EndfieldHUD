@@ -53,9 +53,14 @@ final class OEMOverview3D {
         }
 
         static func live(_ layers: OEMLayerLoader) -> Hooks {
-            Hooks(load: { [weak layers] region, progress, completion in
-                layers?.loadOverview(region, progress: progress, completion: completion)
-            }, cancelLoad: { [weak layers] in layers?.cancel() })
+            // The cancel drops the Overview's own load: the 3D Map's and the page's index read go on.
+            let claim = OEMLayerLoader.Claim()
+            return Hooks(load: { [weak layers] region, progress, completion in
+                claim.ticket = layers?.loadOverview(region, progress: progress, completion: completion)
+            }, cancelLoad: { [weak layers] in
+                if let ticket = claim.ticket { layers?.cancel(ticket) }
+                claim.ticket = nil
+            })
         }
     }
 

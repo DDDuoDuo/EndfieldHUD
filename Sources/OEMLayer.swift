@@ -43,6 +43,15 @@ enum OEMLayerSource: Equatable {
         case .channel(let entry): return OEMPath.url(entry.parentFolder + name)
         }
     }
+
+    /// An index body this source vouches for: the channel's must be its
+    /// entry's size and SHA-256 (as the 2D manifest is checked); the temporary path names none.
+    func vouches(forIndex data: Data) -> Bool {
+        switch self {
+        case .temporaryPath: return true
+        case .channel(let entry): return OEMDiskCache.matches(data, entry.index)
+        }
+    }
 }
 
 /// HOOK. OEM's entry for the 3D files in its data channel. OEM will add the

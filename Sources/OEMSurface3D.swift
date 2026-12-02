@@ -101,7 +101,7 @@ final class OEMSurface3D {
         typealias Load = (_ place: OEMLayerPlace, _ region: String, _ landmarks: Bool,
                           _ progress: @escaping (OEMLayerProgress) -> Void,
                           _ completion: @escaping (Result<OEMLayerArea, OEMLayerFailure>) -> Void) -> Void
-        /// The 3D loader's area loads, and dropping those under way.
+        /// The 3D loader's area loads, and dropping this map's one under way.
         var load: Load
         var cancelLoad: () -> Void
         /// Whether an area opens with no download, and the 3D index (known, and its read).
@@ -131,9 +131,14 @@ final class OEMSurface3D {
         }
 
         static func live(_ layers: OEMLayerLoader) -> Hooks {
+            // The cancel drops this map's own load: the Overview's and the page's index read go on.
+            let claim = OEMLayerLoader.Claim()
             var hooks = Hooks(load: { [weak layers] place, region, landmarks, progress, completion in
-                layers?.load(place, region: region, landmarks: landmarks, progress: progress, completion: completion)
-            }, cancelLoad: { [weak layers] in layers?.cancel() })
+                claim.ticket = layers?.load(place, region: region, landmarks: landmarks, progress: progress, completion: completion)
+            }, cancelLoad: { [weak layers] in
+                if let ticket = claim.ticket { layers?.cancel(ticket) }
+                claim.ticket = nil
+            })
             hooks.isKept = { [weak layers] place, landmarks, done in
                 guard let layers else { done(false); return }
                 layers.isKept(place, landmarks: landmarks, completion: done)
@@ -419,7 +424,6 @@ final class OEMSurface3D {
         guard let place, let region, !programsFailed else { refreshStatus(); return }
         request += 1
         let token = request
-        // Only a load of this surface's is dropped: the loader's cancel drops every waiter, the page's index read too.
         if loading { hooks.cancelLoad() }
         cache.cancel()
         if let kept = cache.scene(level: place.level, landmarks: landmarks) { install(kept); return }

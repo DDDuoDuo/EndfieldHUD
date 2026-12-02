@@ -68,10 +68,15 @@ struct OEMLayerClock {
 ///   `maximumPause`), else `retryAfter`; after `maximumFailuresInARow`
 ///   failed requests in a row none runs until the next launch. A failed area
 ///   is tried again at the next area change or after `retryAfter`, at most
-///   `maximumAttempts` times per launch. Kept files keep working through all of it.
+///   `maximumAttempts` times per launch. Only a server's answer counts (an
+///   error status, a body refused or too large, a failed check): an
+///   offline Mac, and a request the pause held back, count toward neither.
+///   Kept files keep working through all of it.
 /// - Disk reads, checks and parsing run on one utility queue; results land
-///   on the main run loop. `cancel` (an area change, the page leaving) and
-///   `close` (the HUD closing) drop waiting work: nothing started before lands.
+///   on the main run loop. `cancel` drops one load (an area change, a map
+///   leaving): its requests stop once no other waiter needs them, and every
+///   other load and the index read go on. `close` (the HUD closing) drops
+///   all waiting work: nothing started before lands.
 final class OEMLayerLoader {
     let environment: OEMLoaderEnvironment
     private let clock: OEMLayerClock
@@ -86,7 +91,7 @@ final class OEMLayerLoader {
     private var channelEntry: OEMLayerChannelEntry?
     private var record = OEMLayerRecord()
     private var recordLoaded = false
-    /// Raised by `cancel` and `close`: loads started before land nowhere.
+    /// Raised by `close`: loads started before land nowhere.
     private var generation = 0
     /// Raised by `close` only: the transport refuses fetches of earlier ones.
     private var sessionGeneration = 0
@@ -98,21 +103,32 @@ final class OEMLayerLoader {
     private var failuresInARow = 0
     private var rediscovered = false
     private var failures: [String: AreaFailure] = [:]
-    private var waiters: [String: [(Result<OEMLayerArea, OEMLayerFailure>) -> Void]] = [:]
-    private var overviewWaiters: [String: [(Result<OEMOverviewDownload, OEMLayerFailure>) -> Void]] = [:]
+    private var waiters: [String: [(ticket: Ticket, completion: (Result<OEMLayerArea, OEMLayerFailure>) -> Void)]] = [:]
+    private var overviewWaiters: [String: [(ticket: Ticket, completion: (Result<OEMOverviewDownload, OEMLayerFailure>) -> Void)]] = [:]
+    /// Each load under way, by its waiters' key: its meter, which its requests carry.
+    private var chains: [String: Meter] = [:]
 
     /// Requests stop after `maximumFailuresInARow` failures until the next launch.
     private(set) var isStopped = false
 
+    /// One caller's wait on a load (`load`, `loadOverview`): `cancel(_:)` drops that wait only.
+    final class Ticket {}
+
+    /// The last ticket of a map's loads (its hooks hold one: the map cancels its own load only).
+    final class Claim {
+        var ticket: Ticket?
+    }
+
     private final class Request {
         let url: URL, kind: OEMTransport.Kind, cap: Int, validators: OEMTransport.Validators?
-        let received: ((Int) -> Void)?, answer: ((HTTPURLResponse) -> Void)?
+        /// The load it is for (nil: discovery and the index, which every load shares).
+        let meter: Meter?
         let completion: (Result<OEMTransport.Response, OEMLoadError>) -> Void
         var ticket: OEMTransport.Ticket?
-        init(url: URL, kind: OEMTransport.Kind, cap: Int, validators: OEMTransport.Validators?, received: ((Int) -> Void)?,
-             answer: ((HTTPURLResponse) -> Void)?, completion: @escaping (Result<OEMTransport.Response, OEMLoadError>) -> Void) {
+        init(url: URL, kind: OEMTransport.Kind, cap: Int, validators: OEMTransport.Validators?, meter: Meter?,
+             completion: @escaping (Result<OEMTransport.Response, OEMLoadError>) -> Void) {
             self.url = url; self.kind = kind; self.cap = cap; self.validators = validators
-            self.received = received; self.answer = answer; self.completion = completion
+            self.meter = meter; self.completion = completion
         }
     }
 
@@ -195,35 +211,37 @@ final class OEMLayerLoader {
     /// Opens `place` of `region`: its JSON, its floor meshes and (with
     /// `landmarks`) its landmark models, kept or downloaded, each checked.
     /// `progress` reports the bytes of what has to be downloaded, at most
-    /// once per `progressInterval`. A later `cancel` or `close` drops the
-    /// completion.
+    /// once per `progressInterval`. A later `cancel` of the returned ticket,
+    /// or `close`, drops the completion.
+    @discardableResult
     func load(_ place: OEMLayerPlace, region: String, landmarks: Bool, progress: @escaping (OEMLayerProgress) -> Void,
-              completion: @escaping (Result<OEMLayerArea, OEMLayerFailure>) -> Void) {
+              completion: @escaping (Result<OEMLayerArea, OEMLayerFailure>) -> Void) -> Ticket {
         precondition(Thread.isMainThread)
+        let ticket = Ticket()
         guard OEMLayerJSON.matches(place.level, OEMRules.Layer.levelPattern), OEMLayerJSON.matches(place.area, OEMRules.Layer.subregionPattern) else {
-            completion(.failure(.notInIndex)); return
+            completion(.failure(.notInIndex)); return ticket
         }
         for key in failures.keys where key != place.level { failures[key]?.changed = true }
-        if let refused = refusal(place.level) { completion(.failure(refused)); return }
+        if let refused = refusal(place.level) { completion(.failure(refused)); return ticket }
         let key = place.level + (landmarks ? "+landmarks" : "")
-        waiters[key, default: []].append(completion)
-        guard waiters[key]?.count == 1 else { return }
+        waiters[key, default: []].append((ticket, completion))
+        guard waiters[key]?.count == 1 else { return ticket }
         let generation = self.generation
         let meter = Meter(clock: clock, report: progress)
+        chains[key] = meter
         func finish(_ result: Result<OEMLayerArea, OEMLayerFailure>) {
-            guard generation == self.generation else { return }
+            guard isLive(generation, meter) else { return }
             meter.finish()
+            chains[key] = nil
             switch result {
             case .success: failures[place.level] = nil
             case .failure(.notInIndex): break
-            case .failure(let failure):
-                let attempts = (failures[place.level]?.attempts ?? 0) + 1
-                failures[place.level] = AreaFailure(failure: failure, attempts: attempts, at: clock.now())
+            case .failure(let failure): recordFailure(failure, of: place.level)
             }
-            waiters.removeValue(forKey: key)?.forEach { $0(result) }
+            waiters.removeValue(forKey: key)?.forEach { $0.completion(result) }
         }
         prepare(generation) { [self] prepared in
-            guard generation == self.generation else { return }
+            guard isLive(generation, meter) else { return }
             guard case .success(let source) = prepared else {
                 if case .failure(let failure) = prepared { finish(.failure(failure)) }
                 return
@@ -250,6 +268,19 @@ final class OEMLayerLoader {
                 }
             }
         }
+        return ticket
+    }
+
+    /// A load's steps go on while the HUD stays open and a waiter wants it.
+    private func isLive(_ generation: Int, _ meter: Meter) -> Bool { generation == self.generation && !meter.isCancelled }
+
+    /// An area's (or an Overview's) failed attempt: one more toward
+    /// `maximumAttempts` only once a server answered (an offline Mac, and the
+    /// server's pause holding requests back, count none); the wait before
+    /// the next attempt starts either way.
+    private func recordFailure(_ failure: OEMLayerFailure, of key: String) {
+        let answered = failure != .offline && !isPaused
+        failures[key] = AreaFailure(failure: failure, attempts: (failures[key]?.attempts ?? 0) + (answered ? 1 : 0), at: clock.now())
     }
 
     // MARK: Overview
@@ -261,27 +292,33 @@ final class OEMLayerLoader {
     /// manifest's). The folder is content-addressed: a kept file is never
     /// asked for again. `progress` reports the bytes to download (the pack's
     /// from its manifest, each texture's as its answer comes). Paced, refused
-    /// and retried as an area is; a later `cancel` or `close` drops the completion.
+    /// and retried as an area is; a later `cancel` of the returned ticket, or
+    /// `close`, drops the completion.
+    @discardableResult
     func loadOverview(_ region: String, progress: @escaping (OEMLayerProgress) -> Void,
-                      completion: @escaping (Result<OEMOverviewDownload, OEMLayerFailure>) -> Void) {
+                      completion: @escaping (Result<OEMOverviewDownload, OEMLayerFailure>) -> Void) -> Ticket {
         precondition(Thread.isMainThread)
-        guard let pack = OEMRules.Overview.packs[region], let url = OEMOverviewSource.file(pack.file) else { completion(.failure(.notInIndex)); return }
+        let ticket = Ticket()
+        guard let pack = OEMRules.Overview.packs[region], let url = OEMOverviewSource.file(pack.file) else {
+            completion(.failure(.notInIndex)); return ticket
+        }
         let key = OEMOverviewSource.diskName(region: region)
         for name in failures.keys where name != key { failures[name]?.changed = true }
-        if let refused = refusal(key) { completion(.failure(refused)); return }
-        overviewWaiters[key, default: []].append(completion)
-        guard overviewWaiters[key]?.count == 1 else { return }
+        if let refused = refusal(key) { completion(.failure(refused)); return ticket }
+        overviewWaiters[key, default: []].append((ticket, completion))
+        guard overviewWaiters[key]?.count == 1 else { return ticket }
         let generation = self.generation
         let meter = Meter(clock: clock, report: progress, growing: true)
+        chains[key] = meter
         func finish(_ result: Result<OEMOverviewDownload, OEMLayerFailure>) {
-            guard generation == self.generation else { return }
+            guard isLive(generation, meter) else { return }
             meter.finish()
+            chains[key] = nil
             switch result {
             case .success: failures[key] = nil
-            case .failure(let failure):
-                failures[key] = AreaFailure(failure: failure, attempts: (failures[key]?.attempts ?? 0) + 1, at: clock.now())
+            case .failure(let failure): recordFailure(failure, of: key)
             }
-            overviewWaiters.removeValue(forKey: key)?.forEach { $0(result) }
+            overviewWaiters.removeValue(forKey: key)?.forEach { $0.completion(result) }
         }
         func unavailable(_ error: OEMLoadError?) -> OEMLayerFailure {
             error == .offline || (error == nil && !environment.allowsNetwork) ? .offline : .unavailable
@@ -290,7 +327,7 @@ final class OEMLayerLoader {
             let kept = disk.layerJSON(key).flatMap { $0.source == OEMOverviewSource.key ? $0 : nil }
             let parsed = kept.flatMap { try? OEMOverviewFile.decode($0.body, region: region) }
             HUDMainRunLoop.perform { [self] in
-                guard generation == self.generation else { return }
+                guard isLive(generation, meter) else { return }
                 if let parsed { overviewFiles(parsed, key: key, meter: meter, generation: generation, finish: finish); return }
                 guard canRequest else { finish(.failure(unavailable(nil))); return }
                 request(url, kind: .json, cap: OEMRules.Layer.jsonMaximumBytes, validators: nil, meter: meter) { [self] result in
@@ -307,7 +344,7 @@ final class OEMLayerLoader {
                                                                        body: response.data), name: key, meshes: names)
                         }
                         HUDMainRunLoop.perform { [self] in
-                            guard generation == self.generation else { return }
+                            guard isLive(generation, meter) else { return }
                             guard let file else { failed(); finish(.failure(.unavailable)); return }
                             overviewFiles(file, key: key, meter: meter, generation: generation, finish: finish)
                         }
@@ -315,6 +352,7 @@ final class OEMLayerLoader {
                 }
             }
         }
+        return ticket
     }
 
     /// The Overview's textures, then its pack (`loadOverview`).
@@ -358,12 +396,12 @@ final class OEMLayerLoader {
         io.async { [self] in
             let kept = disk.layerBinary(stored).flatMap { check($0) ? $0 : nil }
             HUDMainRunLoop.perform { [self] in
-                guard generation == self.generation else { return }
+                guard isLive(generation, meter) else { return }
                 if let kept {
                     if counted { meter.skip(kept.count) }
                     completion(.success(kept)); return
                 }
-                guard canRequest, let url else { completion(.failure(environment.allowsNetwork && !isStopped ? .unavailable : .offline)); return }
+                guard canRequest, let url else { completion(.failure(environment.allowsNetwork ? .unavailable : .offline)); return }
                 request(url, kind: kind, cap: cap, validators: nil, meter: meter) { [self] result in
                     switch result {
                     case .failure(let error): completion(.failure(error == .offline ? .offline : .unavailable))
@@ -372,7 +410,7 @@ final class OEMLayerLoader {
                             let good = check(response.data)
                             if good { disk.storeLayerBinary(response.data, name: stored) }
                             HUDMainRunLoop.perform { [self] in
-                                guard generation == self.generation else { return }
+                                guard isLive(generation, meter) else { return }
                                 guard good else { failed(); completion(.failure(.unavailable)); return }
                                 completion(.success(response.data))
                             }
@@ -383,25 +421,50 @@ final class OEMLayerLoader {
         }
     }
 
-    /// An area change or the page leaving: waiting requests and loads are
-    /// dropped, the running download is cancelled.
-    func cancel() {
+    /// A map's area change or leave: `ticket`'s wait is dropped. A load no
+    /// one waits for any more stops: its queued requests go and its running
+    /// one is cancelled. Other loads, discovery and the index read go on.
+    func cancel(_ ticket: Ticket) {
+        precondition(Thread.isMainThread)
+        for (key, list) in waiters where list.contains(where: { $0.ticket === ticket }) {
+            let rest = list.filter { $0.ticket !== ticket }
+            waiters[key] = rest.isEmpty ? nil : rest
+            if rest.isEmpty { drop(key) }
+        }
+        for (key, list) in overviewWaiters where list.contains(where: { $0.ticket === ticket }) {
+            let rest = list.filter { $0.ticket !== ticket }
+            overviewWaiters[key] = rest.isEmpty ? nil : rest
+            if rest.isEmpty { drop(key) }
+        }
+    }
+
+    /// The load of `key` stops: its steps land nowhere, its requests go.
+    private func drop(_ key: String) {
+        guard let meter = chains.removeValue(forKey: key) else { return }
+        meter.cancel()
+        waiting.removeAll { $0.meter === meter }
+        guard let running, running.meter === meter else { return }
+        running.ticket?.cancel()
+        self.running = nil
+        readyAt = clock.now().addingTimeInterval(OEMRules.Layer.requestGap)
+        pump()
+    }
+
+    /// The HUD closing: every load, discovery and the index read are
+    /// dropped, the running download is cancelled and the session closes.
+    func close() {
         precondition(Thread.isMainThread)
         generation &+= 1
         waiters.removeAll()
         overviewWaiters.removeAll()
+        chains.values.forEach { $0.cancel() }
+        chains.removeAll()
         waiting.removeAll()
         if let running {
             running.ticket?.cancel()
             self.running = nil
             readyAt = clock.now().addingTimeInterval(OEMRules.Layer.requestGap)
         }
-    }
-
-    /// The HUD closing: as `cancel`, and the session closes.
-    func close() {
-        precondition(Thread.isMainThread)
-        cancel()
         sessionGeneration &+= 1
         transport.invalidate(generation: sessionGeneration)
     }
@@ -439,42 +502,51 @@ final class OEMLayerLoader {
         }
     }
 
-    private var canRequest: Bool {
-        environment.allowsNetwork && !isStopped && (pausedUntil.map { clock.now() >= $0 } ?? true)
-    }
+    private var canRequest: Bool { environment.allowsNetwork && !isStopped && !isPaused }
+
+    /// A 429 or 503's pause still runs.
+    private var isPaused: Bool { pausedUntil.map { clock.now() < $0 } ?? false }
 
     /// Reads OEM's home page, and its main script only for a new build id,
     /// when discovery is due (or `force`d once per launch); keeps the last
-    /// folder unless the script names exactly one.
+    /// folder unless the script names exactly one. The page's validators are
+    /// kept only once its build needs no script read, or the script named
+    /// the build's folder: after a script read that failed, the next
+    /// discovery reads the page whole and the script again. The HUD closing
+    /// stops it between steps.
     private func discover(force: Bool, then: @escaping () -> Void) {
         let now = clock.now()
         let due = record.checked.map { now.timeIntervalSince($0) >= OEMRules.Layer.discoveryInterval || $0 > now } ?? true
         guard channelEntry == nil, canRequest, force || due else { then(); return }
+        let generation = self.generation
         func save() {
             let kept = record
             io.async { [disk] in disk.storeLayerRecord(kept) }
             then()
         }
         request(OEMRules.Layer.siteURL, kind: .page, cap: OEMRules.Layer.siteMaximumBytes, validators: record.page) { [self] result in
+            guard generation == self.generation else { return }
             switch result {
             case .failure(.offline), .failure(.transport), .failure(.cancelled): then(); return
             case .failure: record.checked = now; save(); return
             case .success(let response):
                 record.checked = now
                 guard !response.notModified else { save(); return }
-                record.page = response.validators
                 io.async { [self] in
                     let entry = OEMLayerDiscovery.entry(inPage: response.data)
                     HUDMainRunLoop.perform { [self] in
-                        guard let entry, entry.build != record.build else { save(); return }
+                        guard generation == self.generation else { return }
+                        guard let entry, entry.build != record.build else { record.page = response.validators; save(); return }
                         let validators = record.scriptBuild == entry.build ? record.script : nil
                         request(entry.url, kind: .script, cap: OEMRules.Layer.bundleMaximumBytes, validators: validators) { [self] result in
+                            guard generation == self.generation else { return }
                             guard case .success(let script) = result, !script.notModified else { save(); return }
                             record.script = script.validators; record.scriptBuild = entry.build
                             io.async { [self] in
                                 let folder = OEMLayerDiscovery.folder(inScript: script.data)
                                 HUDMainRunLoop.perform { [self] in
-                                    if let folder { record.folder = folder; record.build = entry.build }
+                                    guard generation == self.generation else { return }
+                                    if let folder { record.folder = folder; record.build = entry.build; record.page = response.validators }
                                     save()
                                 }
                             }
@@ -506,7 +578,7 @@ final class OEMLayerLoader {
                     completion(.success(source))
                 }
                 guard canRequest, let url = source.json(OEMRules.Layer.indexFile) else {
-                    keep(environment.allowsNetwork && !isStopped ? .unavailable : .offline); return
+                    keep(environment.allowsNetwork ? .unavailable : .offline); return
                 }
                 request(url, kind: .json, cap: OEMRules.Layer.jsonMaximumBytes, validators: parsed == nil ? nil : kept?.validators) { [self] result in
                     switch result {
@@ -517,7 +589,7 @@ final class OEMLayerLoader {
                     case .success(let response):
                         let body = response.notModified ? kept?.body : response.data
                         io.async { [self] in
-                            let fresh = body.flatMap { try? OEMLayerIndex.decode($0) }
+                            let fresh = body.flatMap { source.vouches(forIndex: $0) ? try? OEMLayerIndex.decode($0) : nil }
                             if let body, fresh != nil {
                                 disk.storeLayerJSON(OEMDiskCache.LayerJSON(source: source.key, validators: Self.validators(response, kept: kept),
                                                                            checked: clock.now(), body: body), name: OEMDiskCache.layerIndexName)
@@ -545,7 +617,7 @@ final class OEMLayerLoader {
             let kept = disk.layerJSON(place.level)
             let parsed = kept.flatMap { try? decode($0.body) }
             HUDMainRunLoop.perform { [self] in
-                guard generation == self.generation else { return }
+                guard isLive(generation, meter) else { return }
                 let now = clock.now()
                 if let kept, let parsed, kept.source == source.key, kept.checked <= now,
                    now.timeIntervalSince(kept.checked) < OEMRules.Layer.discoveryInterval {
@@ -553,7 +625,7 @@ final class OEMLayerLoader {
                 }
                 func keep(_ failure: OEMLayerFailure) { completion(parsed.map { .success($0) } ?? .failure(failure)) }
                 guard canRequest, let url = source.json(place.level + ".json") else {
-                    keep(environment.allowsNetwork && !isStopped ? .unavailable : .offline); return
+                    keep(environment.allowsNetwork ? .unavailable : .offline); return
                 }
                 request(url, kind: .json, cap: OEMRules.Layer.jsonMaximumBytes, validators: parsed == nil ? nil : kept?.validators,
                         meter: meter) { [self] result in
@@ -569,7 +641,7 @@ final class OEMLayerLoader {
                                                     name: place.level, meshes: [fresh.binary] + (fresh.landmark.map { [$0.binary] } ?? []))
                             }
                             HUDMainRunLoop.perform { [self] in
-                                guard generation == self.generation else { return }
+                                guard isLive(generation, meter) else { return }
                                 guard let fresh else { failed(); keep(.unavailable); return }
                                 completion(.success(fresh))
                             }
@@ -587,10 +659,10 @@ final class OEMLayerLoader {
         io.async { [self] in
             let kept = disk.layerBinary(name).flatMap { try? OEMLayerMesh.decode($0, name: name, parts: parts, floors: floors) }
             HUDMainRunLoop.perform { [self] in
-                guard generation == self.generation else { return }
+                guard isLive(generation, meter) else { return }
                 if let kept { meter.skip(bytes); completion(.success(kept)); return }
                 guard canRequest, let url = source.binary(name) else {
-                    completion(.failure(environment.allowsNetwork && !isStopped ? .unavailable : .offline)); return
+                    completion(.failure(environment.allowsNetwork ? .unavailable : .offline)); return
                 }
                 request(url, kind: .binary, cap: bytes, validators: nil, meter: meter) { [self] result in
                     switch result {
@@ -600,7 +672,7 @@ final class OEMLayerLoader {
                             let mesh = try? OEMLayerMesh.decode(response.data, name: name, parts: parts, floors: floors)
                             if mesh != nil { disk.storeLayerBinary(response.data, name: name) }
                             HUDMainRunLoop.perform { [self] in
-                                guard generation == self.generation else { return }
+                                guard isLive(generation, meter) else { return }
                                 guard let mesh else { failed(); completion(.failure(.unavailable)); return }
                                 completion(.success(mesh))
                             }
@@ -617,9 +689,7 @@ final class OEMLayerLoader {
     /// has passed. The completion runs on main for this session only.
     private func request(_ url: URL, kind: OEMTransport.Kind, cap: Int, validators: OEMTransport.Validators?, meter: Meter? = nil,
                          completion: @escaping (Result<OEMTransport.Response, OEMLoadError>) -> Void) {
-        let job = Request(url: url, kind: kind, cap: cap, validators: validators, received: meter.map { meter in { meter.receive($0) } },
-                          answer: meter.map { meter in { meter.answer($0) } }, completion: completion)
-        waiting.append(job)
+        waiting.append(Request(url: url, kind: kind, cap: cap, validators: validators, meter: meter, completion: completion))
         pump()
     }
 
@@ -641,10 +711,11 @@ final class OEMLayerLoader {
         let job = waiting.removeFirst()
         running = job
         var retryAfter: TimeInterval?
+        let meter = job.meter
         let observer = OEMTransport.Observer(answer: { response in
             retryAfter = Self.retryAfter(response)
-            job.answer?(response)
-        }, received: job.received)
+            meter?.answer(response)
+        }, received: meter.map { meter in { meter.receive($0) } })
         job.ticket = transport.fetch(job.url, cap: job.cap, kind: job.kind, etag: job.validators?.etag, lastModified: job.validators?.lastModified,
                                      generation: sessionGeneration, observer: observer) { [self] result in
             HUDMainRunLoop.perform { [self] in
@@ -654,7 +725,8 @@ final class OEMLayerLoader {
                 readyAt = now.addingTimeInterval(OEMRules.Layer.requestGap)
                 switch result {
                 case .success: failuresInARow = 0
-                case .failure(.cancelled): break
+                // No server answered: an offline Mac (or a cancel) counts toward no stop.
+                case .failure(.cancelled), .failure(.offline): break
                 case .failure(let error):
                     if case .http(let status) = error, status == 429 || status == 503 {
                         pausedUntil = now.addingTimeInterval(min(retryAfter ?? OEMRules.Layer.retryAfter, OEMRules.Layer.maximumPause))
@@ -737,6 +809,10 @@ final class OEMLayerLoader {
         }
 
         func finish() { finished = true }
+
+        /// No one waits for the load any more: it reports nothing and its steps stop.
+        private(set) var isCancelled = false
+        func cancel() { isCancelled = true; finished = true }
 
         private func post() {
             guard !finished else { return }
