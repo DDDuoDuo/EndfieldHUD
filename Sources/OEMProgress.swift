@@ -36,8 +36,15 @@ struct OEMDisplay: Equatable {
     var showsNames = OEMRules.Display.showsNames
 }
 
+/// The header's map views (OEM's Layered preview, its map and its satellite
+/// images), saved by their raw values.
+enum OEMMapView: String, CaseIterable {
+    case threeD = "3d", twoD = "2d", satellite
+}
+
 /// What OEM keeps between launches: the points' states, the filter panel,
-/// the map switches and live-location consent. Position is never part of it.
+/// the map switches, each region's map view, the 3D Map's links and
+/// landmarks, and live-location consent. Position is never part of it.
 struct OEMProgressState: Equatable, Codable {
     /// Collected point IDs.
     var collected: Set<String> = []
@@ -57,8 +64,24 @@ struct OEMProgressState: Equatable, Codable {
     /// The filter panel's "Share live location" switch.
     var sharesLiveLocation = false
     var agreedRoles: [OEMAgreedRole] = []
+    /// Each region's map view (OEM's way, owner decision 10); a region with
+    /// none opens in `OEMRules.Scene.startView`.
+    var mapViews: [String: OEMMapView] = [:]
+    /// The 3D Map's link kinds left out (`OEMLayerLevel.LinkKind` raw values,
+    /// `OEMRules.Scene.mechanismPathsKey` for the mechanisms' paths).
+    var hiddenLinks: [String] = []
+    /// The 3D Map's landmarks are hidden (they show by default).
+    var hidesLandmarks = false
 
     init() {}
+
+    func mapView(in region: String) -> OEMMapView { mapViews[region] ?? OEMRules.Scene.startView }
+
+    /// Saves `view` for `region`; a region past `maximumMapViews` others is not kept.
+    mutating func setMapView(_ view: OEMMapView, in region: String) {
+        guard Self.isValidTag(region), mapViews[region] != nil || mapViews.count < OEMRules.Progress.maximumMapViews else { return }
+        mapViews[region] = view
+    }
 
     /// The shown types among `types`: every one that is not hidden.
     func shown(in types: OEMTypes) -> Set<String> {
@@ -122,6 +145,8 @@ struct OEMProgressState: Equatable, Codable {
             && (openSections?.count ?? 0) <= OEMRules.Progress.maximumOpenSections && (openSections ?? []).allSatisfy(Self.isValidTag)
             && agreedRoles.count <= OEMRules.Progress.maximumRoles && agreedRoles.allSatisfy(\.isValid)
             && Set(agreedRoles).count == agreedRoles.count
+            && mapViews.count <= OEMRules.Progress.maximumMapViews && mapViews.keys.allSatisfy(Self.isValidTag)
+            && Self.isValidFilter(hiddenLinks)
     }
 
     static func isValidTag(_ value: String) -> Bool {
@@ -135,13 +160,15 @@ struct OEMProgressState: Equatable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case version, collected, goals, stacks, showsBorders, showsNames, hiddenTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
+        case mapViews, hiddenLinks, hidesLandmarks
     }
 
     /// Fields a file lacks keep their defaults and unknown fields are ignored,
     /// so a later version-1 build can add optional fields. The shown-type
     /// list of earlier test builds (`shownTypes`) is one of them: such a file
     /// shows every type once. Goals and the map switches were added that way:
-    /// a file without them has no goals and OEM's switch defaults.
+    /// a file without them has no goals and OEM's switch defaults. The map
+    /// views, links and landmarks came the same way.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         collected = Set(try container.decodeIfPresent([String].self, forKey: .collected) ?? [])
@@ -165,6 +192,19 @@ struct OEMProgressState: Equatable, Codable {
         hidesCollected = try container.decodeIfPresent(Bool.self, forKey: .hidesCollected) ?? false
         sharesLiveLocation = try container.decodeIfPresent(Bool.self, forKey: .sharesLiveLocation) ?? false
         agreedRoles = try container.decodeIfPresent([OEMAgreedRole].self, forKey: .agreedRoles) ?? []
+        // The 3D Map's choices never make the file unreadable either: an
+        // unknown view or a bad region is dropped, a malformed list or switch
+        // keeps its default, and each list keeps what fits under its cap.
+        var views: [String: OEMMapView] = [:]
+        let saved = (try? container.decodeIfPresent([String: String].self, forKey: .mapViews)) ?? [:]
+        for (region, raw) in saved.sorted(by: { $0.key < $1.key })
+        where views.count < OEMRules.Progress.maximumMapViews && Self.isValidTag(region) {
+            if let view = OEMMapView(rawValue: raw) { views[region] = view }
+        }
+        mapViews = views
+        let links = (try? container.decodeIfPresent([String].self, forKey: .hiddenLinks)) ?? []
+        hiddenLinks = Array(links.filter(Self.isValidTag).prefix(OEMRules.Progress.maximumFilters))
+        hidesLandmarks = (try? container.decodeIfPresent(Bool.self, forKey: .hidesLandmarks)) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -180,6 +220,9 @@ struct OEMProgressState: Equatable, Codable {
         try container.encode(hidesCollected, forKey: .hidesCollected)
         try container.encode(sharesLiveLocation, forKey: .sharesLiveLocation)
         try container.encode(agreedRoles, forKey: .agreedRoles)
+        try container.encode(mapViews.mapValues(\.rawValue), forKey: .mapViews)
+        try container.encode(hiddenLinks, forKey: .hiddenLinks)
+        try container.encode(hidesLandmarks, forKey: .hidesLandmarks)
     }
 }
 

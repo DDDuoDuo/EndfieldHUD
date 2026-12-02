@@ -537,6 +537,13 @@ enum OEMRules {
         static let dijiangQuarterTurn = false
         static let dijiangLevel = "base01_lv001"
 
+        // MARK: Page
+
+        /// A region with no saved view opens in this one.
+        static let startView = OEMMapView.threeD
+        /// The saved key of the mechanisms' paths among the hidden link kinds.
+        static let mechanismPathsKey = "mechanismPaths"
+
         // MARK: Frames
 
         /// The drawable is the disc at the HUD's scale, at most `density`
@@ -1053,6 +1060,8 @@ enum OEMRules {
         /// Hidden type keys, unknown ones dropped first (221 types today, 614 in Atlos).
         static let maximumFilters = 1024
         static let maximumOpenSections = 16
+        /// Regions with a saved map view (four today).
+        static let maximumMapViews = 32
         static let saveMergeWindow = MapOperationRules.saveMergeWindow
     }
 }
