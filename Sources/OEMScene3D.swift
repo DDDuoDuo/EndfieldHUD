@@ -418,9 +418,12 @@ enum OEMSceneBuilder {
         func mesh(device: MTLDevice) -> OEMScene3D.Mesh? { OEMSceneBuilder.mesh(vertices, indices: indices, device: device) }
     }
 
-    /// Vertices and indices on the GPU, u16 indices when every vertex fits (OEM's rule).
+    /// Vertices and indices on the GPU: u16 indices when every vertex fits
+    /// (OEM's rule) on an Apple GPU (tile memory), which reads them from any
+    /// 2-byte offset; u32 on Intel and AMD GPUs, whose index offsets must be
+    /// multiples of 4 bytes, which a span (a floor's, a landmark style's) need not start on.
     static func mesh<Vertex>(_ vertices: [Vertex], indices: [UInt32], device: MTLDevice) -> OEMScene3D.Mesh? {
-        let narrow = vertices.count <= Int(UInt16.max)
+        let narrow = vertices.count <= Int(UInt16.max) && HUDMetalFrames.targetStorage(device) != .private
         let indexBuffer = narrow ? HUDMetalFrames.buffer(indices.map { UInt16($0) }, device: device) : HUDMetalFrames.buffer(indices, device: device)
         guard let vertexBuffer = HUDMetalFrames.buffer(vertices, device: device), let indexBuffer else { return nil }
         return OEMScene3D.Mesh(vertices: vertexBuffer, indices: indexBuffer, indexType: narrow ? .uint16 : .uint32, indexCount: indices.count)
@@ -686,9 +689,12 @@ enum OEMSceneBuilder {
                     }
                     segments(line, along: &along, into: &points)
                 }
-                lines.append(OEMScene3D.LineGroup(kind: kind, tiers: tiers, run: HUDMetalShaders.LineRun(
-                    start: UInt32(start), count: UInt32(points.count - start), closed: 0, colour: colour,
-                    width: stroke.width, dashOn: stroke.dash, dashOff: stroke.gap, pairs: 1)))
+                // A group whose links drew no segment (one-point links) draws nothing (as `buildPaths`).
+                if points.count > start {
+                    lines.append(OEMScene3D.LineGroup(kind: kind, tiers: tiers, run: HUDMetalShaders.LineRun(
+                        start: UInt32(start), count: UInt32(points.count - start), closed: 0, colour: colour,
+                        width: stroke.width, dashOn: stroke.dash, dashOff: stroke.gap, pairs: 1)))
+                }
                 markGroups.append(OEMScene3D.MarkGroup(kind: kind, tiers: tiers, span: OEMScene3D.Span(start: markStart, count: marks.count - markStart)))
             }
         }
