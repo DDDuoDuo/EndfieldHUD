@@ -545,7 +545,6 @@ final class MapOperationListColumn {
     /// do nothing (the page has no tabs, as Notes when it folds); the model
     /// values land at once (no timer).
     func setFolded(_ folded: Bool) {
-        typealias L = MapOperationMetric.List
         typealias D = MapOperationDuration
         guard folded != isFolded else { return }
         isFolded = folded
@@ -556,16 +555,10 @@ final class MapOperationListColumn {
         page?.tabs = folded ? nil : tabs
         if folded {
             for control in tabs.controls { control.clearInteractionState(); page?.remove(control) }
-            let from = Self.dropEntrance(tabs.layer)
-            HUDMotion.animate(tabs.layer, "opacity", to: Float(0), duration: D.cardOut, env: env, shown: from.opacity)
-            HUDMotion.animate(tabs.layer, "transform.translation.x", to: -L.cardOutShift * Self.ds, duration: D.cardOut, env: env,
-                              shown: from.shift)
+            Self.foldOut(tabs.layer, side: -1, env: env)
         } else {
             if !isConcealed { page?.add(tabs.controls) }
-            HUDMotion.perform { tabs.layer.opacity = 1; tabs.layer.setValue(0, forKeyPath: "transform.translation.x") }
-            tabs.layer.removeAnimation(forKey: "hud.opacity")
-            tabs.layer.removeAnimation(forKey: "hud.transform.translation.x")
-            HUDMotion.enter(tabs.layer, from: CGPoint(x: -L.cardInShift * Self.ds, y: 0), duration: D.cardIn, env: env)
+            Self.foldIn(tabs.layer, side: -1, env: env)
         }
         let shown = shownCards
         for card in builtInOrder.map(\.card) {
@@ -573,21 +566,12 @@ final class MapOperationListColumn {
             let step = shown.firstIndex { $0 === card }.map { $0 + 1 }
             if folded {
                 leave(card)
-                let from = Self.dropEntrance(card.layer)
-                guard let step else { HUDMotion.perform { card.layer.opacity = 0 }; continue }
-                let delay = Double(step) * D.cardOutStep
-                HUDMotion.animate(card.layer, "opacity", to: Float(0), duration: D.cardOut, delay: delay, env: env, shown: from.opacity)
-                HUDMotion.animate(card.layer, "transform.translation.x", to: -L.cardOutShift * Self.ds, duration: D.cardOut, delay: delay, env: env,
-                                  shown: from.shift)
+                guard let step else { _ = Self.dropEntrance(card.layer); HUDMotion.perform { card.layer.opacity = 0 }; continue }
+                Self.foldOut(card.layer, side: -1, delay: Double(step) * D.cardOutStep, env: env)
             } else {
                 // Cards built just now are in the page already.
                 if page?.controls.contains(where: { $0 === card }) == false { page?.add(card.controls) }
-                HUDMotion.perform { card.layer.opacity = 1; card.layer.setValue(0, forKeyPath: "transform.translation.x") }
-                card.layer.removeAnimation(forKey: "hud.opacity")
-                card.layer.removeAnimation(forKey: "hud.transform.translation.x")
-                guard let step else { continue }
-                HUDMotion.enter(card.layer, from: CGPoint(x: -L.cardInShift * Self.ds, y: 0), duration: D.cardIn,
-                                delay: Double(step) * D.cardInStep, env: env)
+                Self.foldIn(card.layer, side: -1, delay: step.map { Double($0) * D.cardInStep }, env: env)
             }
         }
         HUDMotion.perform { emptyText.isHidden = !cards.isEmpty || folded }
@@ -604,6 +588,29 @@ final class MapOperationListColumn {
         let from = (shown.value(forKeyPath: "opacity"), shown.value(forKeyPath: "transform.translation.x"))
         layer.removeAnimation(forKey: "hud.enter")
         return from
+    }
+
+    /// A card folds out toward `side` (−1 the left, the list's way), `delay`
+    /// late, from where it shows: it fades over `cardOut` while sliding
+    /// `cardOutShift` (the demo's `acOut`). OEM's point card leaves this way too.
+    static func foldOut(_ layer: CALayer, side: CGFloat, delay: CFTimeInterval = 0, env: HUDDesignEnvironment) {
+        typealias D = MapOperationDuration
+        let from = dropEntrance(layer)
+        HUDMotion.animate(layer, "opacity", to: Float(0), duration: D.cardOut, delay: delay, env: env, shown: from.opacity)
+        HUDMotion.animate(layer, "transform.translation.x", to: side * MapOperationMetric.List.cardOutShift * ds, duration: D.cardOut, delay: delay,
+                          env: env, shown: from.shift)
+    }
+
+    /// A card stands at rest again; with a `delay` it comes in, that late,
+    /// from `cardInShift` toward `side` over `cardIn` (the demo's `.st`).
+    /// OEM's point card enters this way too.
+    static func foldIn(_ layer: CALayer, side: CGFloat, delay: CFTimeInterval? = 0, env: HUDDesignEnvironment) {
+        HUDMotion.perform { layer.opacity = 1; layer.setValue(0, forKeyPath: "transform.translation.x") }
+        layer.removeAnimation(forKey: "hud.opacity")
+        layer.removeAnimation(forKey: "hud.transform.translation.x")
+        guard let delay else { return }
+        HUDMotion.enter(layer, from: CGPoint(x: side * MapOperationMetric.List.cardInShift * ds, y: 0), duration: MapOperationDuration.cardIn,
+                        delay: delay, env: env)
     }
 
     /// The column's controls: the fold button, and unfolded the tabs and the built cards with their delete buttons.

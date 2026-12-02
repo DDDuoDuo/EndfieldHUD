@@ -182,6 +182,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The open card's route ends (OEM's other end of its relations): drawn
     /// while the card is open, even when their type is hidden (X6).
     private var cardEnds: Set<Int> = []
+    /// The card's plate on the page; any other plate in `cardHost` is a card
+    /// on its way out (closed, or swapped for another point's).
+    private var cardPlate: CALayer?
     /// The page's layer holding the map; every other layer of the page stands over it.
     private var well: CALayer?
     private(set) var isFilterPanelOpen = false
@@ -350,7 +353,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         keptCard = nil
         guard kept.region == content.regionID, let index = content.points.firstIndex(where: { $0.id == kept.point }),
               shownTypes.contains(content.points[index].type) else { return }
-        openCard(index)
+        openCard(index, animated: false)
     }
 
     deinit {
@@ -476,8 +479,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     override func suspendInput() {
         inputSuspended = true
         hideAreaChip()
-        // A panel on its way out goes now.
+        // A panel or a card on its way out goes now.
         finishPanelLeave()
+        finishCardLeaves()
         let ended = [gesture.release(commit: false), surface.cancelDrag(), surface3D.cancelDrag(), overview.cancelDrag()]
         if ended.contains(true) { cameraUnsettled = true }
         if surface.isActive { surface.deactivate() }
@@ -2136,7 +2140,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// open ring, away from the ring, which then glides clear of the card);
     /// an open filter panel closes for it. Its route ends show while it is
     /// open, even when their type is hidden (X6); its routes are the surface's.
-    private func openCard(_ index: Int) {
+    /// `animated`, it enters from its side (a card already open leaves).
+    private func openCard(_ index: Int, animated: Bool = true) {
         guard !isTransitioning, let point = point(index) else { return }
         if isFilterPanelOpen { closePanel() }
         cardPoint = index
@@ -2144,7 +2149,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface.select(index)
         surface3D.select(index)
         applyFilter()
-        buildCard(index)
+        buildCard(index, entering: animated)
         clearRing(of: index)
         syncControls(page)
     }
@@ -2180,7 +2185,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// of the card (the zoom stays, so the ring stays open). The 3D Map's
     /// camera never moves for a card (OEM's).
     private func clearRing(of index: Int) {
-        guard !surface3D.isShown, let ring = ringFrame(around: index), let card = cardHost.sublayers?.first?.frame,
+        guard !surface3D.isShown, let ring = ringFrame(around: index), let card = cardPlate?.frame,
               ring.intersects(card.insetBy(dx: -HUDMetric.rowGap, dy: -HUDMetric.rowGap)) else { return }
         let shift = card.midX > ring.midX ? card.minX - HUDMetric.rowGap - ring.maxX : card.maxX + HUDMetric.rowGap - ring.minX
         let camera = surface.camera, k = surface.scale
@@ -2188,12 +2193,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The point card's frame on the page (tests).
-    var cardFrame: CGRect? { cardHost.sublayers?.first?.frame }
+    var cardFrame: CGRect? { cardPlate?.frame }
     /// The open card's tick and status line (tests and previews).
     var cardTickForTesting: OEMPointTick? { cardState?.tick }
     var cardStatusForTesting: String? { cardState?.status.text }
 
-    /// Closes the card; one the last page left open no longer comes back either.
+    /// Closes the card, which leaves toward its side; one the last page
+    /// left open no longer comes back either.
     func closeCard() {
         keptCard = nil
         guard cardPoint != nil else { return }
@@ -2201,19 +2207,43 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface.select(nil)
         surface3D.select(nil)
         if !cardEnds.isEmpty { cardEnds = []; applyFilter() }
-        HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
+        dropCard(animated: true)
+        syncControls(page)
+    }
+
+    /// The shown card goes: its controls at once, its plate folding out
+    /// toward its side as Map & Operation's list cards do (removed when that
+    /// ends), or at once without motion.
+    private func dropCard(animated: Bool) {
         cardControls.forEach { $0.clearInteractionState() }
         cardControls = []; cardState = nil; cardIcon = nil
-        syncControls(page)
+        guard let plate = cardPlate else { return }
+        cardPlate = nil
+        guard animated, showsMotion, !env.reducesMotion else { HUDMotion.perform { plate.removeFromSuperlayer() }; return }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak plate] in HUDMotion.perform { plate?.removeFromSuperlayer() } }
+        MapOperationListColumn.foldOut(plate, side: Self.side(of: plate), env: env)
+        CATransaction.commit()
+    }
+
+    /// The disc's side a card stands at: −1 the left, 1 the right.
+    private static func side(of plate: CALayer) -> CGFloat { plate.frame.midX < HUDCentreBackdrop.centre.x ? -1 : 1 }
+
+    /// The cards on their way out go now (a leave).
+    private func finishCardLeaves() {
+        HUDMotion.perform { cardHost.sublayers?.filter { $0 !== cardPlate }.forEach { $0.removeFromSuperlayer() } }
     }
 
     /// The card follows Theme: OEM's tick (the point's icon in corner
     /// brackets), the type's name, its category and floor, its area, the
     /// point's state, the type's collected / total in the region and in the
     /// area (OEM's 主区域 and 子区域, X8), and Open in OEM (D12, D15).
-    private func buildCard(_ index: Int) {
-        HUDMotion.perform { cardHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
-        cardControls = []; cardState = nil; cardIcon = nil
+    /// `entering` (a point clicked), it comes in from its side as Map &
+    /// Operation's list cards do while the card it replaces leaves toward its
+    /// own; otherwise (a page build) it stands at once.
+    private func buildCard(_ index: Int, entering: Bool = false) {
+        let moves = entering && showsMotion
+        dropCard(animated: moves)
         guard let point = point(index), let release, let region else { return }
         let layout = OEMRules.Layout.self, size = layout.cardSize, inset = layout.cardInset
         let type = release.types[point.type]
@@ -2268,10 +2298,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let readout = HUDReadout(id: "oem.card.status", label: name, frame: status.lineFrame, env: env)
         HUDMotion.perform { plate.addSublayer(readout.layer) }
         env.applyScale(to: plate)
+        cardPlate = plate
         cardState = CardState(tick: tick, status: status, readout: readout, regionCount: regionCount, areaCount: areaCount)
         cardIcon = type.map { (tick.icon, $0.icon) }
         cardControls = [tick, readout, open]
         refreshCard(index, animated: false)
+        if moves { MapOperationListColumn.foldIn(plate, side: Self.side(of: plate), env: env) }
     }
 
     /// The card's tick, state and counts follow its point (a click, the
@@ -2732,12 +2764,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         syncMaps()
     }
 
-    /// The 3D Map's camera rests: the card stays on the side away from its point.
+    /// The 3D Map's camera rests: the card stays on the side away from its
+    /// point, crossing over as it does for another point.
     private func cameraSettled3D() {
-        guard !inputSuspended, !isTransitioning, isActive, let cardPoint, let plate = cardHost.sublayers?.first else { return }
-        let x = cardSide(for: cardPoint)
-        guard plate.frame.minX != x else { return }
-        HUDMotion.perform { plate.frame.origin.x = x }
+        guard !inputSuspended, !isTransitioning, isActive, let cardPoint, let plate = cardPlate, plate.frame.minX != cardSide(for: cardPoint) else { return }
+        buildCard(cardPoint, entering: true)
         syncControls(page)
     }
 
