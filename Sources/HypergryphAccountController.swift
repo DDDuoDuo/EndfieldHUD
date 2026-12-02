@@ -1,7 +1,10 @@
 import AppKit
 
 /// One retained owner for both regions. The HUD's existing visible clock calls
-/// tick; this service has no timer, observer loop, or hidden refresh worker.
+/// tick; this service has no observer loop or hidden refresh worker. Its one
+/// timer runs only during OEM's Follow window (`positionLinger`): for at most
+/// 5 minutes after OEM stops showing with Follow on, it paces the live
+/// location reads that the HUD's clock paces while OEM shows.
 final class HypergryphAccountController {
     /// Application policy, not a claimed provider limit. Visible HUD ticks
     /// project recovery locally between ten-minute network samples.
@@ -14,6 +17,12 @@ final class HypergryphAccountController {
     static let positionInterval: TimeInterval = 2
     static let offlinePositionInterval: TimeInterval = 5
     static let positionFailureLimit = 5
+    /// OEM's Follow window: while Follow is on, the reads go on for this long
+    /// after OEM stops showing (the HUD's close, another module), at the
+    /// same cadence and failure stop, on this controller's own timer, and
+    /// the last reading is kept, so OEM showing again within it has the
+    /// player at once. Wall-clock time: a Mac that slept past it ends it on wake.
+    static let positionLinger: TimeInterval = 300
     private static let positionTickSlack: TimeInterval = 0.5
     struct RegionRecord: Codable {
         var linked = false
@@ -119,6 +128,13 @@ final class HypergryphAccountController {
     // busy/refreshing state stay untouched. Readings live in memory only.
     private var oemVisible = false
     private var recording = false
+    /// OEM's Follow is on (the page's): only then does a Follow window open.
+    private var followsPosition = false
+    /// The Follow window while it runs: when it ends and the role it reads,
+    /// and its timer (one at a time, due at the next read or the end).
+    private var positionWindow: (end: Date, roleID: String)?
+    private var positionTimer: WorkModeTimer?
+    private let schedule: WorkModeController.ScheduleTimer
     private var livePositionRoleIDs = Set<String>()
     private var positionRequest: HypergryphAccountRequest?
     private var positionGeneration = 0
@@ -173,8 +189,9 @@ final class HypergryphAccountController {
     }
     /// The Endfield role OEM shows: its live location.
     var oemRole: HypergryphRole? { presentedRole(for: .endfield) }
-    /// Whether live location reads run now: HUD shown, OEM open, not recording,
-    /// linked without a pending sign-in, and the OEM role sharing its location.
+    /// Whether live location reads run now: OEM open in a shown HUD (or its
+    /// Follow window), not recording, linked without a pending sign-in, and
+    /// the OEM role sharing its location.
     var readsLivePosition: Bool { livePositionRole != nil }
     /// Whether live location reads stopped after five failures in a row; they
     /// restart when OEM or the HUD opens again, or the role changes (D5).
@@ -191,10 +208,12 @@ final class HypergryphAccountController {
         if CommandLine.arguments.contains(where: { $0 == "--ui-test" || $0.hasSuffix("smoke-test") || $0.hasPrefix("--render-") }) { return nil }
         return UserProfileStore.applicationDirectory().deletingLastPathComponent().appendingPathComponent("Account/profile-cache.json")
     }
+    /// - schedule: the Follow window's timer (tests run their own).
     init(profile: UserProfileStore? = nil, fileURL: URL? = nil,
          api: HypergryphAccountServing = HypergryphAccountAPI(),
-         vault: HypergryphAccountCredentialVault = HypergryphMemoryCredentialVault(), now: @escaping () -> Date = Date.init) {
-        self.profile = profile; self.fileURL = fileURL; self.api = api; self.vault = vault; self.now = now
+         vault: HypergryphAccountCredentialVault = HypergryphMemoryCredentialVault(), now: @escaping () -> Date = Date.init,
+         schedule: @escaping WorkModeController.ScheduleTimer = WorkModeController.scheduleOnMainRunLoop) {
+        self.profile = profile; self.fileURL = fileURL; self.api = api; self.vault = vault; self.now = now; self.schedule = schedule
         if let saved = Self.readCache(Cache.self, at: fileURL), saved.version == 1 {
             cache = saved; cacheWritesAllowed = true
         } else {
@@ -218,7 +237,7 @@ final class HypergryphAccountController {
         applyProfile()
     }
     deinit {
-        request?.cancel(); positionRequest?.cancel(); avatar?.cancel()
+        request?.cancel(); positionRequest?.cancel(); positionTimer?.invalidate(); avatar?.cancel()
         if let profileObserver { profile?.removeObserver(profileObserver) }
     }
     @discardableResult func observe(_ callback: @escaping () -> Void) -> UUID { let id = UUID(); observers[id] = callback; return id }
@@ -239,25 +258,33 @@ final class HypergryphAccountController {
             } catch { statusMessage = L10n.text("Profile cache could not be saved", "无法保存账户缓存") }
         }
         Array(observers.values).forEach { $0() }
+        // A sign-out, a sign-in again, a role or region change: a Follow window for another role, or none, ends.
+        endPositionWindowIfDone()
     }
     func setVisible(_ value: Bool, accountModule: Bool) {
         moduleVisible = accountModule
-        guard visible != value else { return }; visible = value
+        guard visible != value else { return }
+        let wasShowing = oemShowing
+        visible = value
         if !value {
             generation += 1; request?.cancel(); request = nil; avatar?.cancel(); avatar = nil
             busy = false; login?.cancel(); login = nil
-            cancelPosition(resetFailures: true)
         }
+        oemShowingChanged(from: wasShowing)
     }
     /// Set while OEM is the open module: it allows live location reads.
-    /// Turning it off ends the reads; on again restarts them after a stop.
+    /// Turning it off ends the reads (or opens the Follow window); on again
+    /// restarts them after a stop. The HUD sets it before `setVisible`, so a
+    /// HUD opening on another module keeps a running window as it is.
     func setOEMVisible(_ value: Bool) {
         guard oemVisible != value else { return }
+        let wasShowing = oemShowing
         oemVisible = value
-        if !value { cancelPosition(resetFailures: true) }
+        oemShowingChanged(from: wasShowing)
     }
     /// Recording mode stops live location reads and drops the last reading, so
-    /// the marker hides; reads resume when recording ends.
+    /// the marker hides; reads resume when recording ends (a Follow window
+    /// ends for good). The app sets it whether or not a HUD is shown.
     func setRecordingMode(_ on: Bool) {
         guard recording != on else { return }
         recording = on
@@ -268,9 +295,18 @@ final class HypergryphAccountController {
     func setLivePosition(role: HypergryphRole, enabled: Bool) {
         let updated = enabled ? livePositionRoleIDs.insert(role.id).inserted : livePositionRoleIDs.remove(role.id) != nil
         if updated, !enabled, positionRoleID == role.id { cancelPosition(resetFailures: true) }
+        endPositionWindowIfDone()
+    }
+    /// OEM's Follow on or off (the page's): a Follow window opens only while
+    /// it is on, and turning it off ends one at once.
+    func setFollowsPosition(_ on: Bool) {
+        guard followsPosition != on else { return }
+        followsPosition = on
+        endPositionWindowIfDone()
     }
     func tick() {
-        tickPosition()
+        // The HUD's clock paces OEM's reads while OEM shows; the Follow window has its own timer.
+        if oemShowing { tickPosition() }
         guard visible, record.linked, !record.requiresReconnect, !busy,
               moduleVisible || headerGame != nil,
               now() >= nextRefresh else { return }
@@ -605,11 +641,57 @@ final class HypergryphAccountController {
 
     // MARK: OEM live location and map policy
 
-    /// The role whose live location is read now, or nil while reads must not run.
-    private var livePositionRole: HypergryphRole? {
-        guard visible, oemVisible, !recording, record.linked, !record.requiresReconnect,
-              pendingDisconnects[region] == nil, let role = oemRole, livePositionRoleIDs.contains(role.id) else { return nil }
+    /// OEM shows in a shown HUD: the HUD's clock paces the reads.
+    private var oemShowing: Bool { visible && oemVisible }
+    /// The OEM role while its live location may be read at all: not
+    /// recording, linked with no sign-in pending, and sharing.
+    private var sharingRole: HypergryphRole? {
+        guard !recording, record.linked, !record.requiresReconnect, pendingDisconnects[region] == nil,
+              let role = oemRole, livePositionRoleIDs.contains(role.id) else { return nil }
         return role
+    }
+    /// The role whose live location is read now, or nil while reads must not
+    /// run: while OEM shows, or during the Follow window for that role while
+    /// Follow is on, before the window's end.
+    private var livePositionRole: HypergryphRole? {
+        guard let role = sharingRole else { return nil }
+        if oemShowing { return role }
+        guard let window = positionWindow, window.roleID == role.id, followsPosition, now() < window.end else { return nil }
+        return role
+    }
+    /// OEM started or stopped showing. Showing, the HUD's clock takes the
+    /// reads back (a Follow window ends, its reading kept). Stopping with
+    /// Follow on while the role shares and the reads run opens the Follow
+    /// window; otherwise the reads end and the reading goes.
+    private func oemShowingChanged(from wasShowing: Bool) {
+        guard wasShowing != oemShowing else { return }
+        if oemShowing {
+            positionTimer?.invalidate(); positionTimer = nil; positionWindow = nil
+            return
+        }
+        guard followsPosition, !livePositionStopped, let role = sharingRole else { cancelPosition(resetFailures: true); return }
+        positionWindow = (now().addingTimeInterval(Self.positionLinger), role.id)
+        schedulePositionWindow()
+    }
+    /// The window's timer, due at the next read or the window's end (none while a read runs: its answer sets it).
+    private func schedulePositionWindow() {
+        positionTimer?.invalidate(); positionTimer = nil
+        guard let window = positionWindow, !positionPending else { return }
+        let due = min(nextPosition, window.end)
+        positionTimer = schedule(max(0, due.timeIntervalSince(now())), false, 0) { [weak self] in
+            guard let self else { return }
+            self.positionTimer = nil
+            self.endPositionWindowIfDone()
+            guard self.positionWindow != nil else { return }
+            self.tickPosition()
+            self.schedulePositionWindow()
+        }
+    }
+    /// A Follow window whose role may no longer be read (its end, Follow off,
+    /// sharing off, Recording mode, a sign-out, another role or region) ends
+    /// at once and drops the reading.
+    private func endPositionWindowIfDone() {
+        if positionWindow != nil, !oemShowing, livePositionRole == nil { cancelPosition(resetFailures: true) }
     }
     private func tickPosition() {
         dropPositionOfAnotherRole()
@@ -642,13 +724,18 @@ final class HypergryphAccountController {
         default:
             positionFailures = min(Self.positionFailureLimit, positionFailures + 1)
             nextPosition = started.addingTimeInterval(Self.offlinePositionInterval)
+            // Stopped reads end a Follow window, the reading with it.
+            if livePositionStopped, positionWindow != nil { cancelPosition(resetFailures: true); return }
             if livePositionStopped { positionChanged() }
         }
+        schedulePositionWindow()
     }
-    /// Ends the slot's read and drops its reading. Hiding, OEM closing, a
-    /// role, region or account change also clear the failure stop (D5).
+    /// Ends the slot's read and drops its reading, and a Follow window with
+    /// them. Hiding, OEM closing, a role, region or account change also
+    /// clear the failure stop (D5).
     private func cancelPosition(resetFailures: Bool) {
         let hadReading = mapPosition != nil, wasStopped = livePositionStopped
+        positionTimer?.invalidate(); positionTimer = nil; positionWindow = nil
         positionGeneration += 1; positionRequest?.cancel(); positionRequest = nil; positionPending = false
         positionRoleID = nil; nextPosition = .distantPast; mapPosition = nil
         if resetFailures { positionFailures = 0 }

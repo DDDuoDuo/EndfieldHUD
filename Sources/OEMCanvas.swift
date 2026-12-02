@@ -2318,12 +2318,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     private func askConsent(_ role: HypergryphRole, agreed: OEMAgreedRole) {
-        // The account's own cadence (D5), in whole seconds.
+        // The account's own cadence (D5) in whole seconds, and its Follow window in whole minutes.
         let seconds = String(Int(HypergryphAccountController.positionInterval.rounded()))
+        let minutes = String(Int((HypergryphAccountController.positionLinger / 60).rounded()))
         let request = HUDConfirmRequest(
             id: "oem.share", title: L10n.text("Share live location", "共享实时位置"),
-            message: L10n.text("EndfieldHUD will accept SKPORT's map location policy for this game role and read your position every \(seconds) seconds while OEM is open. Your position is never saved. EndfieldHUD cannot withdraw the policy on your account; turn sharing off here at any time",
-                               "EndfieldHUD 将为此游戏角色接受森空岛 / SKPORT 的地图位置政策，并在 OEM 打开时每 \(seconds) 秒读取一次你的位置。你的位置不会被保存。EndfieldHUD 无法撤回你账号上的该政策；你可随时在此关闭共享"),
+            message: L10n.text("EndfieldHUD will accept SKPORT's map location policy for this game role and read your position every \(seconds) seconds while OEM is open, and for \(minutes) minutes after it closes while Follow is on. Your position is never saved. EndfieldHUD cannot withdraw the policy on your account; turn sharing off here at any time",
+                               "EndfieldHUD 将为此游戏角色接受森空岛 / SKPORT 的地图位置政策，并在 OEM 打开时每 \(seconds) 秒读取一次你的位置；开启跟随时，OEM 关闭后还会继续读取 \(minutes) 分钟。你的位置不会被保存。EndfieldHUD 无法撤回你账号上的该政策；你可随时在此关闭共享"),
             confirmTitle: L10n.text("Share", "共享"), icon: .pin)
         confirm(request, onConfirm: { [weak self] in self?.agree(role, agreed: agreed) })
     }
@@ -2382,6 +2383,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func setFollowing(_ on: Bool) {
         guard following != on else { return }
         following = on
+        // The reads go on for a while after OEM stops showing only while Follow is on (`positionLinger`).
+        account.setFollowsPosition(on)
         // While following, the 3D Map shows every floor (owner decision 9).
         surface3D.setFollowing(on)
         applyFollowLook()

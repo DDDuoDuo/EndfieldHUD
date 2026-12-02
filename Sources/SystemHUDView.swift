@@ -701,7 +701,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // the defaults; the store's observers re-render every card.
         profileStore?.hidesSystemAccount = configuration.recordingMode
         designContext.setRecordingMode(configuration.recordingMode)
-        accountController.setRecordingMode(configuration.recordingMode)
         sourceWatch?.desktopUIDRedacted = configuration.recordingMode
         identityCard.uidRedacted = configuration.recordingMode
         if old.language != configuration.language { facilityChanged() }
@@ -2418,7 +2417,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         projectionCanvas.onOpen = { [weak self] in self?.onOpenProjection?() }
         batteryCanvas.update(snapshot: snapshot, configuration: configuration)
         designContext.setRecordingMode(configuration.recordingMode)
-        accountController.setRecordingMode(configuration.recordingMode)
         chargePlane.content.addSublayer(chargeBadge.layer)
         chargeBadge.onHitRegionChanged = { [weak self] in
             self?.refreshChargeHover()
@@ -2731,9 +2729,10 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
 
     private func updateButtonStates() {
-        accountController.setVisible(window != nil && interactionEnabled && !retracting, accountModule: selectedModule == .account)
-        // OEM open: demand for its role's card and live location reads.
+        // OEM open: demand for its role's card and live location reads. Told before the HUD's own state, so a HUD
+        // opening on another module keeps the Follow window the last close opened (`positionLinger`).
         accountController.setOEMVisible(selectedModule == .oem)
+        accountController.setVisible(window != nil && interactionEnabled && !retracting, accountModule: selectedModule == .account)
         updateAccountPresentation()
         notesInteraction?.setVisible(window != nil && interactionEnabled)
         // A close leaves the notes, the modules and the confirm bar drawn

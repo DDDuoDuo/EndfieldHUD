@@ -31,12 +31,18 @@ final class OverlayController: NSObject {
     private var mediaAssemblyDocuments: MediaAssemblyController?
     private var calendarDocuments: HUDCalendarController?
     private var mapOperationDocuments: MapOperationController?
-    private lazy var accountController: HypergryphAccountController = {
+    /// The account outlives each HUD: OEM's Follow window reads on after a
+    /// close (`positionLinger`), so Recording mode reaches it from here,
+    /// with or without a HUD, once it is made.
+    private var existingAccountController: HypergryphAccountController?
+    private var accountController: HypergryphAccountController {
+        if let existingAccountController { return existingAccountController }
         let controller = HypergryphAccountController(profile: try? profileStore.get(), fileURL: HypergryphAccountController.applicationFile(),
             vault: Self.isDiagnosticRun ? HypergryphMemoryCredentialVault() : HypergryphAccountKeychain())
         controller.onEvent = { [weak self] action in self?.eventLog.record(kind: .accountAction, metadata: ["action": action]) }
-        return controller
-    }()
+        controller.setRecordingMode(configuration.recordingMode)
+        existingAccountController = controller; return controller
+    }
     private lazy var minigameSession: OrbiPomSession = {
         let value = OrbiPomSession(defaults: CommandLine.arguments.contains("--ui-test") ? nil : .standard)
         value.onEvent = { [weak self] action in self?.eventLog.record(kind:.minigameAction, metadata:["action":action]) }
@@ -457,6 +463,7 @@ final class OverlayController: NSObject {
             || self.configuration.customPosition != configuration.customPosition
             || self.configuration.chargeBarLength != configuration.chargeBarLength
         self.configuration = configuration.normalized
+        existingAccountController?.setRecordingMode(self.configuration.recordingMode)
         facilityAlerts.isEnabled = self.configuration.facilityAlerts && !Self.isDiagnosticRun
         projection?.update(configuration: self.configuration)
         indicator.set(snapshot: snapshot, configuration: barConfiguration, preview: preview)
