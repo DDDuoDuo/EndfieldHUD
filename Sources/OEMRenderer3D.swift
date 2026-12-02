@@ -91,6 +91,8 @@ struct OEMOrbitCamera: Equatable {
         var scale: ClosedRange<Float>
         var minimum: SIMD3<Float>
         var maximum: SIMD3<Float>
+        /// The turn allowed (nil: free, the 3D Map's; the Overview's is OEM's).
+        var yaw: ClosedRange<Float>?
 
         /// `scene`'s: out to `zoomOutShare` of its default fit; in to
         /// `closest` box px per scene unit (the region's top 2D zoom), none when nil.
@@ -102,14 +104,15 @@ struct OEMOrbitCamera: Equatable {
             maximum = scene.reach.maximum
         }
 
-        init(elevation: ClosedRange<Float>, scale: ClosedRange<Float>, minimum: SIMD3<Float>, maximum: SIMD3<Float>) {
-            self.elevation = elevation; self.scale = scale; self.minimum = minimum; self.maximum = maximum
+        init(elevation: ClosedRange<Float>, scale: ClosedRange<Float>, minimum: SIMD3<Float>, maximum: SIMD3<Float>, yaw: ClosedRange<Float>? = nil) {
+            self.elevation = elevation; self.scale = scale; self.minimum = minimum; self.maximum = maximum; self.yaw = yaw
         }
     }
 
-    /// Inside `limits`: the tilt and the zoom clamped, the target kept in the level's box.
+    /// Inside `limits`: the turn, the tilt and the zoom clamped, the target kept in the level's box.
     func clamped(_ limits: Limits) -> OEMOrbitCamera {
         var next = self
+        if let turn = limits.yaw { next.yaw = min(turn.upperBound, max(turn.lowerBound, yaw)) }
         next.elevation = min(limits.elevation.upperBound, max(limits.elevation.lowerBound, elevation))
         next.scale = min(limits.scale.upperBound, max(limits.scale.lowerBound, scale))
         next.target = simd_clamp(target, limits.minimum, limits.maximum)
@@ -121,7 +124,7 @@ struct OEMOrbitCamera: Equatable {
     func turned(yaw: Float, elevation: Float, around pivot: SIMD3<Float>, limits: Limits) -> OEMOrbitCamera {
         let before = view
         var next = self
-        next.yaw = yaw + self.yaw
+        next.yaw = limits.yaw.map { min($0.upperBound, max($0.lowerBound, yaw + self.yaw)) } ?? yaw + self.yaw
         next.elevation = min(limits.elevation.upperBound, max(limits.elevation.lowerBound, self.elevation + elevation))
         let after = next.view, offset = target - pivot
         // The turn takes the old view's axes onto the new one's: the target turns with it about the pivot.
