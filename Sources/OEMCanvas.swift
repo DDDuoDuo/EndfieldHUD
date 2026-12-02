@@ -184,6 +184,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The disc stays empty while the 3D Map's area may be kept on disk, at
     /// most `preparingDelay` (no 2D flash on open).
     private var emptyWait: WorkModeTimer?
+    /// Another region's scene is leaving for the next one: the page reads
+    /// the 3D Map's status once both are done (`open3D`).
+    private var holdsLayerStatus = false
     private var indexAsked = false
     /// The wait before a failed 3D index or area is asked for again.
     private var layerRetry: WorkModeTimer?
@@ -946,6 +949,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The 3D Map's status changed: the disc shows it or the 2D map under
     /// its line, unless the page may be leaving (the next showing builds it).
     private func layerStatusChanged() {
+        guard !holdsLayerStatus else { return }
         if case .failed(let failure) = surface3D.status, failure == .offline || failure == .unavailable { scheduleLayerRetry() }
         if wantsOverview, case .failed(let failure) = overview.status, failure == .offline || failure == .unavailable { scheduleLayerRetry() }
         guard renderedLanguage != nil, !inputSuspended, !isTransitioning, isActive else { return }
@@ -1397,7 +1401,19 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// all); another region's scene leaves the disc first. While the area
     /// may be kept on disk the page waits quietly (`startEmptyWait`).
     private func open3D(_ place: OEMLayerPlace?, region: OEMRegion, arrival: SIMD3<Double>? = nil) {
-        if let scene = surface3D.scene, !region.subregions.contains(where: { $0.id == scene.area }) { surface3D.leaveScene() }
+        // Another region's scene leaves and the next opens as one change, so a
+        // kept scene's swap never wakes the 2D map (its names and tiles) in between.
+        let leaving = surface3D.scene.map { scene in !region.subregions.contains { $0.id == scene.area } } ?? false
+        if leaving {
+            holdsLayerStatus = true
+            surface3D.leaveScene()
+        }
+        defer {
+            if leaving {
+                holdsLayerStatus = false
+                layerStatusChanged()
+            }
+        }
         guard let place else {
             surface3D.openMissing(area: markedArea ?? region.subregions.first?.id ?? "", region: region.id)
             return
