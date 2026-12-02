@@ -32,9 +32,13 @@ User-supplied portraits, logos and reference recordings retain their owners' rig
 
 The OEM module shows data from [Open Endfield Map](https://opendfieldmap.org/) by the Terra-Online team ([Atlos](https://github.com/Terra-Online/Atlos), AGPL-3.0): map and satellite images, points, point types, place names, marker icons and OEM's marker look, read from OEM's SDK data channel at `data.opendfieldmap.org`. On 2026-11-30 the OEM team gave DDDuoDuo permission to use the data channel, to keep its images, icons and point data on users' disks, and to use OEM's name and marker look
 
-The app ships a snapshot of OEM's data in `Resources/OEM`: one release's point, place-name and area files, its marker icons (converted to PNG) and its lowest-zoom map images (zoom 0 and 1), so the map opens without a download; sharper images and anything a newer release changes download from the data channel. It also ships a table of type and category names generated from Atlos's locale files, and the OEM page's region logos and its layer, satellite, filter and category icons are drawn from Atlos's SVG shapes
+The app ships a snapshot of OEM's data in `Resources/OEM`: one release's point, place-name and area files, its marker icons (converted to PNG) and its lowest-zoom map images (zoom 0 and 1), so the map opens without a download; sharper images and anything a newer release changes download from the data channel. It also ships a table of type and category names generated from Atlos's locale files, and the OEM page's region logos and its 3D view, layer, satellite, filter and category icons are drawn from Atlos's SVG shapes
 
 The map images and icons are game imagery that belongs to HYPERGRYPH and are excluded from EndfieldHUD's license
+
+On 2026-11-30 the OEM team also gave DDDuoDuo permission to use the data of OEM's Layered preview (分层演示: per-area files with floors, heights, point positions, place names and links; floor meshes; landmark models) and its white models (白模), read from OEM's temporary path `cdn.opendfieldmap.org/_dev/endfield/atlos/layer/` until OEM moves them into its data channel. The 3D Map downloads an area's files when that area is first opened in 3D, and its Overview downloads a region's white models (OEM's Diorama, under `layer/dial/`) when it is first turned on; both are kept on the user's disk. The 3D Map's height colours, link colours and line styles, lights and camera limits, and the Overview's looks follow OEM's Layered preview and Diorama
+
+The floor meshes, landmark models and white models come from the game's files, belong to HYPERGRYPH and are excluded from EndfieldHUD's license
 
 ## Libraries and services
 

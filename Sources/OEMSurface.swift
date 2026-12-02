@@ -90,9 +90,11 @@ enum OEMProjection {
     }
 }
 
-/// The OEM map in the centre disc (PLAN.md section 2, D7, D17, D47): OEM's
-/// map images, flat and top-down, the points picture, place names and the
-/// player marker, dark in both themes.
+/// The OEM map's 2D Map and Satellite view in the centre disc (PLAN.md
+/// section 2, D7, D17, D47): OEM's map images, flat and top-down, the points
+/// picture, place names and the player marker, dark in both themes. The 3D
+/// Map (`OEMSurface3D`) stands over it while it shows; meanwhile this map
+/// only loads the region's icons, which the 3D Map draws (`loadIconsOnly`).
 ///
 /// Layers (surface px, the backdrop disc's square): the dark floor (the
 /// layer's background), `world` (the base floor's tiles or the satellite

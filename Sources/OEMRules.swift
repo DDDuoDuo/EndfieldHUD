@@ -769,7 +769,8 @@ enum OEMRules {
         static let satelliteRaise: CGFloat = 0.5
     }
 
-    /// The camera: flat and top-down (D7). OEM's zoom Z shows one plane unit
+    /// The 2D Map's camera: flat and top-down (D7; the 3D Map turns and tilts
+    /// with `OEMOrbitCamera`, its numbers in `Scene`). OEM's zoom Z shows one plane unit
     /// as 2^(Z − `maxNativeZoom`) OEM screen pixels; one OEM pixel is
     /// `boxPixels` content-box px, so OEM's zoom 0 fits a region in the 860 px disc.
     enum Camera {
