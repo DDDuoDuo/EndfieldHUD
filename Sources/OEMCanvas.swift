@@ -1859,15 +1859,18 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if !progress.edit({ $0.setShown(shown, in: release.types) }) { applyFilter(); syncPanel() }
     }
 
-    /// A card's eye: every type of the card in this region shows, or hides
-    /// (the 3D card's: every one of its items but the Overview, a view and no layer).
+    /// A card's eye: every type of its category shows, or hides, in every
+    /// region (the release's types, as the saved filter is one for all
+    /// regions); the 3D card's: every one of its items but the Overview, a
+    /// view and no layer.
     private func setSection(_ sub: String, shown on: Bool) {
         if sub == OEMRules.Panel.layerSection, let items = layerSection?.types.compactMap(Self.layerItem) {
             guard !isTransitioning, phase == .ready else { return }
             setLayerItems(items.filter { $0 != OEMRules.Panel.overviewItem }, shown: on)
             return
         }
-        guard !isTransitioning, phase == .ready, let release, let types = surface.content?.sections[sub] else { return }
+        guard !isTransitioning, phase == .ready, let release else { return }
+        let types = release.types.all.values.filter { $0.sub == sub }.map(\.key)
         var shown = shownTypes
         if on { shown.formUnion(types) } else { shown.subtract(types) }
         if !progress.edit({ $0.setShown(shown, in: release.types) }) { applyFilter(); syncPanel() }

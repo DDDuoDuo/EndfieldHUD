@@ -5,7 +5,8 @@ import QuartzCore
 /// 1, D8): over the disc's left and centre (`OEMRules.Panel.frame`), on the
 /// point card's plate. One raised card per category of the shown region in
 /// OEM's order, each a header (OEM's category icon, its title in OEM's
-/// words, an eye that shows or hides the whole card, the yellow caret; the
+/// words, an eye that shows or hides the whole category in every region,
+/// lit while every type of the card shows, the yellow caret; the
 /// Archives card also opens OEM's Intel Hub) and, when open, a grid of the
 /// region's types: icon, name and collected / total. A cell shows or hides
 /// its type; hidden cells keep OEM's look (no fill, not dimmed). The pinned
