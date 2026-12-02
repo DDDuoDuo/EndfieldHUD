@@ -170,8 +170,9 @@ struct OEMOrbitCamera: Equatable {
 /// the key light's shadow, three.js's standard material, no tone mapping,
 /// sRGB out), the landmarks' see-through white, OEM's bridge decks, links
 /// through the shared screen-width lines and their end marks, and the flat
-/// pictures over them (markers, badges, names, the veil) from the atlas.
-/// Colours are written premultiplied.
+/// pictures over them (markers, badges, names, the veil) from the atlas, and
+/// the player's halo, beam and arrow as quads in the scene. Colours are
+/// written premultiplied.
 enum OEMSceneShaders {
     enum VertexBuffer { static let uniforms = 0, vertices = 1, style = 2, scale = 3 }
     enum FragmentBuffer { static let uniforms = 0, style = 1 }
@@ -444,6 +445,22 @@ enum OEMSceneShaders {
             return atlas.sample(linear, in.uv) * in.alpha;
         }
 
+        // The player's pictures: a quad in the scene from its top-left corner
+        // (w: its opacity) along its right and bottom edges, its picture whole.
+        struct PlayerQuad { float4 corner; float4 across; float4 along; };
+        struct PlayerOut { float4 position [[position]]; float2 uv; float alpha [[flat]]; };
+        vertex PlayerOut oemPlayerVertex(uint vid [[vertex_id]], constant Uniforms& u [[buffer(0)]], constant PlayerQuad& q [[buffer(1)]]) {
+            float2 corner = unitQuad[vid];
+            PlayerOut out;
+            out.position = u.viewProjection * float4(q.corner.xyz + q.across.xyz * corner.x + q.along.xyz * corner.y, 1);
+            out.uv = corner;
+            out.alpha = q.corner.w;
+            return out;
+        }
+        fragment float4 oemPlayerFragment(PlayerOut in [[stage_in]], texture2d<float> picture [[texture(0)]], sampler linear [[sampler(0)]]) {
+            return picture.sample(linear, in.uv) * in.alpha;
+        }
+
         fragment float4 oemMarkFragment(MarkOut in [[stage_in]]) {
             float cover = 1.0, unit = markCanvas / in.side;
             if (in.shape < 0.5) {
@@ -473,9 +490,10 @@ enum OEMSceneShaders {
 final class OEMScenePrograms {
     typealias Executor = HUDMetalFrames.Executor
 
-    /// The frame pass's pipelines (multisampled, with depth).
+    /// The frame pass's pipelines (multisampled, with depth): the player's
+    /// beam is screen-blended, as 2D's (`WorldMapPinMarker.Player.beamCompositing`).
     enum Pipeline: CaseIterable {
-        case slab, fadedSlab, model, bridge, line, mark, sprite
+        case slab, fadedSlab, model, bridge, line, mark, sprite, player, playerBeam
 
         fileprivate var functions: (vertex: String, fragment: String) {
             switch self {
@@ -485,11 +503,20 @@ final class OEMScenePrograms {
             case .line: return ("oemLineVertex", "hudLineFragment")
             case .mark: return ("oemMarkVertex", "oemMarkFragment")
             case .sprite: return ("oemSpriteVertex", "oemSpriteFragment")
+            case .player, .playerBeam: return ("oemPlayerVertex", "oemPlayerFragment")
             }
         }
     }
-    /// Depth use: written (solid floors and bodies), tested only, none (the ring's lines over everything).
-    enum Depth: CaseIterable { case write, test, none }
+    /// Depth use: written (solid floors and bodies), tested only, none (the
+    /// ring's lines over everything), behind (only where something stands in
+    /// front: the player seen through floors).
+    enum Depth: CaseIterable { case write, test, none, behind }
+    /// The player's pictures (`WorldMapPinArtwork`'s), made once.
+    struct PlayerPictures {
+        let halo: MTLTexture
+        let beam: MTLTexture
+        let arrow: MTLTexture
+    }
 
     let device: MTLDevice
     let queue: MTLCommandQueue
@@ -503,6 +530,8 @@ final class OEMScenePrograms {
     let compare: MTLSamplerState
     /// The sprites' pictures, read between texels at the edges only.
     let linear: MTLSamplerState
+    /// Nil when an image is missing: the 3D Map then draws no player.
+    let player: PlayerPictures?
     private let pipelines: [Pipeline: MTLRenderPipelineState]
     private let depths: [Depth: MTLDepthStencilState]
 
@@ -545,6 +574,8 @@ final class OEMScenePrograms {
             let colour = descriptor.colorAttachments[0]!
             colour.pixelFormat = HUDMetalFrames.colourFormat
             if pipeline != .slab { HUDMetalFrames.blendPremultiplied(colour) }
+            // Screen: the beam lightens what is under it (its picture is premultiplied).
+            if pipeline == .playerBeam { colour.destinationRGBBlendFactor = .oneMinusSourceColor }
             states[pipeline] = try device.makeRenderPipelineState(descriptor: descriptor)
         }
         pipelines = states
@@ -556,7 +587,12 @@ final class OEMScenePrograms {
         var depthStates: [Depth: MTLDepthStencilState] = [:]
         for depth in Depth.allCases {
             let descriptor = MTLDepthStencilDescriptor()
-            descriptor.depthCompareFunction = depth == .write ? .less : depth == .test ? .lessEqual : .always
+            switch depth {
+            case .write: descriptor.depthCompareFunction = .less
+            case .test: descriptor.depthCompareFunction = .lessEqual
+            case .none: descriptor.depthCompareFunction = .always
+            case .behind: descriptor.depthCompareFunction = .greater
+            }
             descriptor.isDepthWriteEnabled = depth == .write
             guard let state = device.makeDepthStencilState(descriptor: descriptor) else { throw Failure.missing }
             depthStates[depth] = state
@@ -573,6 +609,14 @@ final class OEMScenePrograms {
         pictures.sAddressMode = .clampToEdge; pictures.tAddressMode = .clampToEdge
         guard let linear = device.makeSamplerState(descriptor: pictures) else { throw Failure.missing }
         self.linear = linear
+        let art = WorldMapPinArtwork.self
+        if let halo = art.playerHalo.flatMap({ OEMSpriteAtlas.texture($0, device: device) }),
+           let beam = art.playerBeam.flatMap({ OEMSpriteAtlas.texture($0, device: device) }),
+           let arrow = art.playerGlyph.flatMap({ OEMSpriteAtlas.texture($0, device: device) }) {
+            player = PlayerPictures(halo: halo, beam: beam, arrow: arrow)
+        } else {
+            player = nil
+        }
     }
 
     /// The drawable's side for a HUD drawn at `renderScale`: the disc at the
@@ -600,6 +644,8 @@ struct OEMSceneFrame {
     var overlay: OEMSceneOverlay?
     var veil: (texture: MTLTexture, sprite: OEMSceneOverlay.Sprite)?
     var hover: [OEMSceneOverlay.Sprite] = []
+    /// The player's halo, beam and arrow, while its level shows.
+    var player: OEMScenePlayer.Draw?
 
     init(scene: OEMScene3D, camera: OEMOrbitCamera, side: Int, tier: Int?, landmarks: Bool, hiddenLinks: Set<OEMLayerLevel.LinkKind?>) {
         let pixels = Float(side) / Float(OEMProjection.side)
@@ -764,10 +810,10 @@ final class OEMSceneRenderer: HUDMetalRenderer {
     }
 
     /// Over the scene, in the plan's order: the markers (cut by the solid
-    /// floors in front), the header's veil, the names, the ring's lines and
-    /// members, the card's point, the hovered marker.
+    /// floors in front), the header's veil, the names, the player, the
+    /// ring's lines and members, the card's point, the hovered marker.
     private func overlay(_ frame: OEMSceneFrame, _ encoder: MTLRenderCommandEncoder) {
-        guard frame.overlay != nil || frame.veil != nil else { return }
+        guard frame.overlay != nil || frame.veil != nil || frame.player != nil else { return }
         encoder.setCullMode(.none)
         encoder.setFragmentSamplerState(programs.linear, index: 0)
         func sprites(_ range: Range<Int>) {
@@ -791,6 +837,7 @@ final class OEMSceneRenderer: HUDMetalRenderer {
         sprites(overlay?.icons ?? 0..<0)
         if let veil = frame.veil { loose([veil.sprite], veil.texture) }
         sprites(overlay?.names ?? 0..<0)
+        if let player = frame.player, let pictures = programs.player { draw(player, pictures, encoder) }
         if let lines = overlay?.lines, var run = overlay?.lineRun {
             encoder.setRenderPipelineState(programs.pipeline(.line))
             encoder.setDepthStencilState(programs.depth(.none))
@@ -803,6 +850,33 @@ final class OEMSceneRenderer: HUDMetalRenderer {
         sprites(overlay?.ring ?? 0..<0)
         sprites(overlay?.selected ?? 0..<0)
         loose(frame.hover, overlay?.atlas)
+    }
+
+    /// The player as 2D draws it (halo, beam, arrow), the halo and arrow
+    /// lying on the floor just in front of it; then the arrow and the beam
+    /// again, fainter, where a floor stands in front of them (OEM's
+    /// see-through copy), so the player is found under a stack of floors.
+    private func draw(_ player: OEMScenePlayer.Draw, _ pictures: OEMScenePrograms.PlayerPictures, _ encoder: MTLRenderCommandEncoder) {
+        let rules = OEMRules.Scene.self
+        func quad(_ quad: OEMScenePlayer.Quad, _ texture: MTLTexture, _ pipeline: OEMScenePrograms.Pipeline,
+                  _ depth: OEMScenePrograms.Depth, alpha: Float = 1, decal: Bool) {
+            var item = quad
+            item.corner.w *= alpha
+            encoder.setRenderPipelineState(programs.pipeline(pipeline))
+            encoder.setDepthStencilState(programs.depth(depth))
+            encoder.setDepthBias(decal ? rules.decalDepthBias : 0, slopeScale: decal ? rules.decalSlopeBias : 0, clamp: 0)
+            encoder.setVertexBytes(&item, length: MemoryLayout<OEMScenePlayer.Quad>.stride, index: OEMSceneShaders.VertexBuffer.vertices)
+            encoder.setFragmentTexture(texture, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        }
+        encoder.setCullMode(.none)
+        encoder.setFragmentSamplerState(programs.linear, index: 0)
+        quad(player.halo, pictures.halo, .player, .test, decal: true)
+        quad(player.beam, pictures.beam, .playerBeam, .test, decal: false)
+        quad(player.arrow, pictures.arrow, .player, .test, decal: true)
+        quad(player.beam, pictures.beam, .playerBeam, .behind, alpha: rules.beamSeeThrough, decal: false)
+        quad(player.arrow, pictures.arrow, .player, .behind, alpha: rules.arrowSeeThrough, decal: true)
+        encoder.setDepthBias(0, slopeScale: 0, clamp: 0)
     }
 
     /// The shadow map for the scene's casting floors (all, or the picked

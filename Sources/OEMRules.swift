@@ -492,6 +492,51 @@ enum OEMRules {
         /// A name in the reader's locale, else in these (OEM's `nme`).
         static let nameFallbacks = [Channel.fallbackLocale, "zh-CN"]
 
+        // MARK: Player and Follow
+
+        /// The player's arrow lies flat on its floor, `WorldMapPinMarker.Player`'s
+        /// sizes as ground at the view's zoom, grown by 1 / √sin(tilt) up to
+        /// `arrowGrowCap` so a tilted view keeps its size on screen; where a
+        /// floor stands in front, the arrow shows at `arrowSeeThrough` and
+        /// the beam at `beamSeeThrough` of their own (OEM's 24 %). The beam is
+        /// at least `beamMinimumWidth` device px wide.
+        static let arrowGrowCap: Float = 1.6
+        static let arrowSeeThrough: Float = 0.24
+        static let beamSeeThrough: Float = 0.3
+        static let beamMinimumWidth: Float = 3
+        /// The arrow and halo lie on the floor drawn just in front of it (the briefing's decals).
+        static let decalDepthBias = MapOperationMetric.Briefing.decalDepthBias
+        static let decalSlopeBias = MapOperationMetric.Briefing.decalSlopeBias
+        /// The arrow points the way the player walked between two readings
+        /// of one level (owner decision 5; OEM's `IA`): a move of at least
+        /// `headingMinimumMove` metres that is no jump (farther across than
+        /// `jumpAcross` or up or down than `jumpUp`, each a distance plus a
+        /// speed times the time between, that time at most `jumpTimeCap`)
+        /// and no more than `readingGap` after the last; otherwise the last
+        /// way stays. A move under `stillAcross` across and `stillUp` up or
+        /// down is standing still: no glide and no frame.
+        static let headingMinimumMove = 1.0
+        static let jumpAcross = (distance: 80.0, speed: 45.0)
+        static let jumpUp = (distance: 120.0, speed: 75.0)
+        static let jumpTimeCap: TimeInterval = 2
+        static let readingGap: TimeInterval = 4
+        static let stillAcross = 0.2
+        static let stillUp = 0.4
+        /// A reading's glide (`Follow.glide`) draws a frame per `glideStep`
+        /// device px the scene or the arrow moves on the disc, at most
+        /// `maximumGlideFrames`, no faster than `followFrameInterval`; a move
+        /// under `skipGlideBelow` box px lands at once.
+        static let glideStep: Float = 2
+        static let maximumGlideFrames = 27
+        static let followFrameInterval = HUDRuntimeAppearance.lowPowerFrameInterval
+        static let skipGlideBelow: CGFloat = 2
+        /// A glide's last step counts as its end this close to it (a clock's rounding).
+        static let glideEndTolerance = 1e-6
+        /// OEM's 3D code reads Dijiang's ship (`base01_lv001`) as (−z, y, x),
+        /// its 2D code as it comes; off until one reading on the ship settles it.
+        static let dijiangQuarterTurn = false
+        static let dijiangLevel = "base01_lv001"
+
         // MARK: Frames
 
         /// The drawable is the disc at the HUD's scale, at most `density`

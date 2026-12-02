@@ -37,6 +37,13 @@ import simd
 /// changes or the camera rests at another turn, tilt or zoom). Presses and
 /// hover find a marker by OEM's hit squares, passing one a floor hides.
 ///
+/// The player's arrow lies on its floor in the level it stands in, its beam
+/// up from it, both seen faintly through floors in front (`OEMScenePlayer`);
+/// each reading glides it, and with Follow on the camera's target with it,
+/// in as many frames as the move on the disc needs. Turns, tilts and zooms
+/// pivot on it while Follow is on. 2D's pulse ring stands over it on the
+/// disc, placed after each frame and hidden while anything moves.
+///
 /// Frames are drawn on demand only: a scene landing, a camera, floor,
 /// landmark, link or scale change asks for one; the latest wins and at most
 /// one is drawn per frame interval (`HUDRuntimeAppearance`'s, 30 a second
@@ -197,6 +204,33 @@ final class OEMSurface3D {
     /// The floor tier picked (nil: every floor, M).
     private(set) var tier: Int?
 
+    // MARK: State: the player
+
+    /// The last reading and the way the arrow points (nil before the first
+    /// move: north), in memory only.
+    private(set) var reading: OEMScenePlayer.Reading?
+    private var heading: SIMD2<Double>?
+    /// The arrow as drawn now (its scene point and way), while its level shows.
+    private(set) var drawnPlayer: (anchor: SIMD3<Float>, direction: SIMD2<Float>)?
+    /// A reading's glide: the arrow's, and the camera's target with it while Follow keeps the player in the middle.
+    private struct PlayerGlide {
+        let from: SIMD3<Float>
+        let to: SIMD3<Float>
+        let turnFrom: SIMD2<Float>
+        let turnTo: SIMD2<Float>
+        let start: TimeInterval
+        /// Nil once a gesture or a glide took the camera.
+        var camera: (from: SIMD3<Float>, to: SIMD3<Float>)?
+    }
+    private var playerGlide: PlayerGlide?
+    private var playerTimer: WorkModeTimer?
+    /// Follow keeps the player in the middle (the page's): turns, tilts and zooms pivot on it.
+    private(set) var following = false
+    /// 2D's pulse ring over the arrow (made with the first reading).
+    private var pulse: CALayer?
+    /// Map's gate for idle loops (the pulse ring).
+    var ambient: () -> Bool = { HUDRuntimeAppearance.ambientEnabled }
+
     // MARK: State: markers and names
 
     private var content: OEMRegionContent?
@@ -349,7 +383,9 @@ final class OEMSurface3D {
         loading = false
         if self.scene?.level != scene.level {
             stopMotion()
+            stopPlayerGlide()
             drag = nil
+            drawnPlayer = nil
             if let shown = self.scene, let camera { views[shown.level] = View(camera: camera, tier: tier) }
             let limits = OEMOrbitCamera.Limits(scene: scene, closest: closestScale(scene))
             let kept = views[scene.level]
@@ -368,6 +404,8 @@ final class OEMSurface3D {
             refreshPoints()
             refreshNames()
             requestLayout()
+            // The player's level landed: its arrow shows (with Follow, the view goes to it).
+            placePlayer(.cut, follows: following)
         }
         refreshStatus()
         requestFrame()
@@ -401,13 +439,17 @@ final class OEMSurface3D {
         setCamera(camera.clamped(limits))
     }
 
-    /// Box px per scene unit at the region's top 2D zoom, through the
-    /// level's own game-to-map transform (so the same ground shows as wide
-    /// in both views); nil while the region is not known.
-    private func closestScale(_ scene: OEMScene3D) -> Float? {
+    /// Box px per scene unit at the region's top 2D zoom (the closest).
+    private func closestScale(_ scene: OEMScene3D) -> Float? { shownRegion.flatMap { scale(zoom: $0.maxZoom, scene) } }
+
+    /// Box px per scene unit at the 2D `zoom`, through the level's own
+    /// game-to-map transform (so the same ground shows as wide in both
+    /// views); nil while the region is not known.
+    func scale(zoom: Double, _ scene: OEMScene3D) -> Float? {
         guard let region = shownRegion, let transform = OEMLayerResolver.transform(of: scene.level, in: region) else { return nil }
-        return Float(OEMProjection.scale(region.maxZoom, region: region) * CGFloat(region.pixelScale) * CGFloat(abs(transform.scaleX)))
+        return Float(OEMProjection.scale(zoom, region: region) * CGFloat(region.pixelScale) * CGFloat(abs(transform.scaleX)))
     }
+
 
     private func programsSettled(_ programs: OEMScenePrograms?) {
         if let programs { self.programs = programs } else { programsFailed = true }
@@ -441,8 +483,9 @@ final class OEMSurface3D {
         move(to: camera)
     }
 
-    /// One step of a move: the camera within the limits, and a frame.
-    private func move(to next: OEMOrbitCamera) {
+    /// One step of a move: the camera within the limits, and a frame
+    /// (`frame` false: the caller asks for it).
+    private func move(to next: OEMOrbitCamera, frame: Bool = true) {
         guard scene != nil else { return }
         let clamped = limits.map(next.clamped) ?? next
         guard clamped != camera else { return }
@@ -451,7 +494,7 @@ final class OEMSurface3D {
         }
         hovered = nil
         camera = clamped
-        requestFrame()
+        if frame { requestFrame() }
     }
 
     // MARK: Camera motion
@@ -469,7 +512,9 @@ final class OEMSurface3D {
     func beginDrag(at point: CGPoint, panning: Bool) {
         stopMotion()
         guard let camera, point.x.isFinite, point.y.isFinite else { drag = nil; return }
-        drag = Drag(start: point, last: point, panning: panning, pivot: pivot(at: point), from: camera, time: hooks.now())
+        let pivot = panning ? .zero : followPivot ?? self.pivot(at: point)
+        drag = Drag(start: point, last: point, panning: panning, pivot: pivot, from: camera, time: hooks.now())
+        updatePulse()
     }
 
     /// The press moved: once past `WorldMapSurface.dragThreshold` it turns
@@ -500,7 +545,7 @@ final class OEMSurface3D {
     @discardableResult func endDrag() -> CGPoint? {
         guard let current = drag else { return nil }
         drag = nil
-        guard current.moved else { return current.start }
+        guard current.moved else { updatePulse(); return current.start }
         if current.panning || reducesMotion() || !startDamping(current) { settle() }
         return nil
     }
@@ -509,14 +554,16 @@ final class OEMSurface3D {
     @discardableResult func cancelDrag() -> Bool {
         guard let current = drag else { return false }
         drag = nil
+        updatePulse()
         return current.moved
     }
 
-    /// The wheel or a pinch: zooms by `factor` about the point under `point` (box px).
+    /// The wheel or a pinch: zooms by `factor` about the point under
+    /// `point` (box px), or about the player while Follow is on.
     func zoom(at point: CGPoint, factor: Double) {
         guard let camera, let limits else { return }
         stopMotion()
-        move(to: camera.zoomed(at: point, factor: factor, limits: limits))
+        move(to: camera.zoomed(at: followPivot.map(camera.project) ?? point, factor: factor, limits: limits))
     }
 
     /// The arrows: the view moves `delta` box px.
@@ -526,12 +573,16 @@ final class OEMSurface3D {
         move(to: camera.panned(by: delta, limits: limits))
     }
 
-    /// Shift and the arrows: turns and tilts about the floor point at the disc's centre.
+    /// Shift and the arrows (and VoiceOver's rotation and tilt): turns and
+    /// tilts about the floor point at the disc's centre, or the player while Follow is on.
     func turn(yaw: Float, elevation: Float) {
         guard let camera, let limits else { return }
         stopMotion()
-        move(to: camera.turned(yaw: yaw, elevation: elevation, around: pivot(at: OEMProjection.centre), limits: limits))
+        move(to: camera.turned(yaw: yaw, elevation: elevation, around: followPivot ?? pivot(at: OEMProjection.centre), limits: limits))
     }
+
+    /// What turns, tilts and zooms pivot on while Follow is on (owner decision 7): the arrow.
+    private var followPivot: SIMD3<Float>? { following ? drawnPlayer?.anchor : nil }
 
     /// A wheel, pinch or key gesture ended: the camera rests.
     func endGesture() { settle() }
@@ -613,11 +664,13 @@ final class OEMSurface3D {
         settle()
     }
 
-    /// A glide or damping stops where it is, and its timer goes.
+    /// A glide or damping stops where it is, and its timer goes; a
+    /// reading's glide leaves the camera where it is (the arrow glides on).
     private func stopMotion() {
         timer?.invalidate()
         timer = nil
         motion = nil
+        playerGlide?.camera = nil
     }
 
     /// The camera rests: the markers group again for a new turn, tilt or
@@ -626,10 +679,11 @@ final class OEMSurface3D {
         if let overlay, let camera, overlay.camera.yaw != camera.yaw || overlay.camera.elevation != camera.elevation || overlay.camera.scale != camera.scale {
             requestLayout()
         }
+        updatePulse()
         onCameraSettled?()
     }
 
-    /// Picks a floor tier (nil: every floor).
+    /// Picks a floor tier (nil: every floor) where the camera is.
     func setTier(_ tier: Int?) {
         guard tier != self.tier else { return }
         self.tier = tier
@@ -638,6 +692,7 @@ final class OEMSurface3D {
         requestLayout()
         requestFrame()
     }
+
 
     /// Shows or hides the landmarks; an area built without them loads them first.
     func setLandmarks(_ shown: Bool) {
@@ -663,6 +718,180 @@ final class OEMSurface3D {
         if let target = hooks.target { offscreen.map { presenter?.release([$0]) }; offscreen = target(programs.device, side) }
         requestLayout()
         requestFrame()
+    }
+
+    // MARK: The player
+
+    /// A reading (nil: none, or Recording mode). The arrow shows while its
+    /// level is the shown one: it glides there over `Follow.glide`, and when
+    /// `follows` (Follow on and the page's map free) the camera's target with
+    /// it (yaw, tilt and zoom stay); a first reading, another level, a jump,
+    /// a gap, Reduce Motion or `animated` false move it at once; standing
+    /// still draws nothing.
+    func setPlayer(_ next: OEMScenePlayer.Reading?, animated: Bool, follows: Bool = false) {
+        guard let next, [next.game.x, next.game.y, next.game.z].allSatisfy(\.isFinite) else {
+            reading = nil
+            stopPlayerGlide()
+            if drawnPlayer != nil { drawnPlayer = nil; requestFrame() }
+            updatePulse()
+            return
+        }
+        let previous = reading
+        reading = next
+        heading = OEMScenePlayer.heading(from: previous, to: next, kept: heading)
+        placePlayer(animated && !reducesMotion() ? OEMScenePlayer.step(from: previous, to: next) : .cut, follows: follows)
+        if previous?.online != next.online { updatePulse() }
+    }
+
+    /// Follow on or off (the page's). While it is on every floor shows
+    /// (owner decision 9, OEM's way), and turns, tilts and zooms pivot on the player.
+    func setFollowing(_ on: Bool) {
+        guard on != following else { return }
+        following = on
+        guard on else { playerGlide?.camera = nil; return }
+        setTier(nil)
+    }
+
+    /// Follow pressed: the view glides to the player, at least as close as
+    /// 2D's Follow zoom; false when the player's level does not show.
+    @discardableResult func followPlayer() -> Bool {
+        guard let anchor = playerGlide?.to ?? drawnPlayer?.anchor, let camera else { return false }
+        glide(to: centred(on: anchor, camera: camera, zoomIn: true))
+        return true
+    }
+
+    /// The player's scene point on its floor (the floor rule, section 9),
+    /// or at the reading's height where no floor is near.
+    private func playerAnchor(_ reading: OEMScenePlayer.Reading, in scene: OEMScene3D) -> SIMD3<Float> {
+        var anchor = scene.placement.scene(reading.game)
+        if let floor = scene.floor(atGame: reading.game) { anchor.y = floor.height }
+        return anchor
+    }
+
+    /// The 2D map's up in the shown level, on the scene's x and z.
+    private func north(_ scene: OEMScene3D) -> SIMD2<Float> {
+        let transform = shownRegion.flatMap { OEMLayerResolver.transform(of: scene.level, in: $0) } ?? .identity
+        return OEMScenePlayer.scene(OEMScenePlayer.north(transform))
+    }
+
+    /// `camera` with its target on `point`, and at least 2D's Follow zoom when `zoomIn`.
+    private func centred(on point: SIMD3<Float>, camera: OEMOrbitCamera, zoomIn: Bool) -> OEMOrbitCamera {
+        var next = camera
+        next.target = point
+        if zoomIn, let scene, let closer = scale(zoom: OEMRules.Follow.zoom, scene) { next.scale = max(camera.scale, closer) }
+        return limits.map(next.clamped) ?? next
+    }
+
+    /// The arrow goes where the last reading puts it in the shown level (see `setPlayer`).
+    private func placePlayer(_ step: OEMScenePlayer.Step, follows wanted: Bool) {
+        guard let reading, let scene, scene.level == reading.level, let camera else {
+            // Another level shows (or none yet): the arrow waits for its level.
+            stopPlayerGlide()
+            if drawnPlayer != nil { drawnPlayer = nil; requestFrame() }
+            updatePulse()
+            return
+        }
+        let target = playerAnchor(reading, in: scene), way = heading.map(OEMScenePlayer.scene) ?? north(scene)
+        // Follow moves the camera only while nothing else does.
+        let follows = wanted && drag == nil && motion == nil
+        guard let current = drawnPlayer, step != .cut else {
+            stopPlayerGlide()
+            drawnPlayer = (target, way)
+            if follows { move(to: centred(on: target, camera: camera, zoomIn: true), frame: false) }
+            requestFrame()
+            return
+        }
+        if step == .still, way == current.direction { return }
+        let rules = OEMRules.Scene.self, from = current.anchor
+        let start = camera.project(from), end = camera.project(target), moved = hypot(end.x - start.x, end.y - start.y)
+        let disc = CGRect(x: 0, y: 0, width: OEMProjection.side, height: OEMProjection.side)
+        // Off the disc with Follow off, or a move too small to see, lands at once (off the disc with no frame).
+        let seen = follows || disc.contains(start) || disc.contains(end)
+        guard seen, moved >= rules.skipGlideBelow, isActive else {
+            stopPlayerGlide()
+            drawnPlayer = (target, way)
+            if follows { move(to: centred(on: target, camera: camera, zoomIn: false), frame: false) }
+            if seen { requestFrame() }
+            return
+        }
+        // A frame per `glideStep` device px of the move on the disc (Follow moves the scene as much).
+        let pixels = Float(programs.map { CGFloat($0.side(renderScale: contentsScale)) / OEMProjection.side } ?? contentsScale)
+        let frames = max(1, min(rules.maximumGlideFrames, Int((Float(moved) * pixels / rules.glideStep).rounded(.up))))
+        let interval = max(rules.followFrameInterval, OEMRules.Follow.glide / Double(frames))
+        stopPlayerGlide()
+        playerGlide = PlayerGlide(from: from, to: target, turnFrom: current.direction, turnTo: way, start: hooks.now(),
+                                  camera: follows ? (camera.target, target) : nil)
+        playerTimer = hooks.schedule(interval, true, 0) { [weak self] in self?.playerTick() }
+        updatePulse()
+    }
+
+    /// A step of a reading's glide (`WorldMapLayerCoordinates.moveTiming`, as 2D's): one frame.
+    private func playerTick() {
+        guard isActive, let glide = playerGlide, let camera else { stopPlayerGlide(); return }
+        let t = min(1, max(0, (hooks.now() - glide.start) / OEMRules.Follow.glide))
+        // The last step lands within a clock tick of the glide's end, exactly where it was going.
+        let done = t >= 1 - OEMRules.Scene.glideEndTolerance
+        let eased = done ? 1 : Float(HUDSourceScalarCurve.ease(t, CAMediaTimingFunction(name: WorldMapLayerCoordinates.moveTiming)))
+        drawnPlayer = done ? (glide.to, glide.turnTo)
+            : (glide.from + (glide.to - glide.from) * eased, OEMScenePlayer.turned(glide.turnFrom, glide.turnTo, progress: eased))
+        if let follow = glide.camera {
+            var next = camera
+            next.target = done ? follow.to : follow.from + (follow.to - follow.from) * eased
+            move(to: next, frame: false)
+        }
+        if done { stopPlayerGlide() }
+        requestFrame()
+    }
+
+    private func stopPlayerGlide() {
+        playerTimer?.invalidate()
+        playerTimer = nil
+        playerGlide = nil
+    }
+
+    /// The pulse ring over the arrow (2D's loop, no frames): at the arrow's
+    /// spot on the disc while nothing moves, under Map's gate for idle loops.
+    private func updatePulse() {
+        let moving = drag != nil || motion != nil || playerGlide != nil
+        guard let drawn = drawnPlayer, let camera, isActive, !moving else {
+            if let pulse, !pulse.isHidden { HUDMotion.perform { pulse.isHidden = true }; WorldMapPinMarker.setPulse(pulse, pulsing: false, selected: false) }
+            return
+        }
+        let ring = pulse ?? makePulse(), at = camera.project(drawn.anchor)
+        HUDMotion.perform {
+            ring.position = at
+            ring.opacity = reading?.online == false ? OEMRules.Position.offlineOpacity : 1
+            ring.isHidden = false
+        }
+        WorldMapPinMarker.setPulse(ring, pulsing: !reducesMotion() && ambient(), selected: false)
+    }
+
+    /// Map's pin with only its pulse ring, in the player's colour, over the Metal layer.
+    private func makePulse() -> CALayer {
+        let marker = WorldMapPinMarker.make(name: "oem.surface3d.pulse", scale: OEMRules.Position.markerScale, contentsScale: contentsScale)
+        HUDMotion.perform {
+            for part in marker.sublayers ?? [] {
+                part.isHidden = part.name != WorldMapPinMarker.pulseName
+                (part as? CAShapeLayer)?.strokeColor = WorldMapPinArtwork.color(for: .player).cgColor
+            }
+            marker.isHidden = true
+            layer.addSublayer(marker)
+        }
+        pulse = marker
+        return marker
+    }
+
+    /// The pulse loop running (Map's count of idle loops).
+    var pulseAnimationCount: Int { pulse.map { WorldMapPinMarker.pulseCount(in: $0) } ?? 0 }
+
+    /// The motion setting changed: the ring follows.
+    func refreshMotionPreference() { updatePulse() }
+
+    /// The player's pictures for a frame: while its level shows and the programs have them.
+    private func playerDraw(camera: OEMOrbitCamera, side: Int) -> OEMScenePlayer.Draw? {
+        guard let drawn = drawnPlayer, let scene, let reading, reading.level == scene.level else { return nil }
+        return OEMScenePlayer.draw(anchor: drawn.anchor, direction: drawn.direction, north: north(scene), camera: camera,
+                                   pixels: Float(side) / Float(OEMProjection.side), online: reading.online)
     }
 
     // MARK: Markers and names
@@ -922,6 +1151,7 @@ final class OEMSurface3D {
         if needsLoad { load() }
         requestLayout()
         requestFrame()
+        updatePulse()
     }
 
     /// An area asked for whose scene (with the landmarks when they show) is
@@ -942,10 +1172,17 @@ final class OEMSurface3D {
         // The frame timer stops: a glide lands where it was going, a damping stops where it is.
         let landing: OEMOrbitCamera?
         if case .glide(_, let to, _)? = motion { landing = to } else { landing = nil }
+        // A reading's glide lands where it was going, the camera with it.
+        if let glide = playerGlide {
+            drawnPlayer = (glide.to, glide.turnTo)
+            if let follow = glide.camera, var next = camera { next.target = follow.to; camera = limits.map(next.clamped) ?? next }
+        }
         stopMotion()
+        stopPlayerGlide()
         drag = nil
         hovered = nil
         if let landing { move(to: landing) }
+        updatePulse()
         if loading {
             loading = false
             request += 1
@@ -999,6 +1236,8 @@ final class OEMSurface3D {
         frame.overlay = overlay?.scene === scene ? overlay : nil
         frame.veil = veilSprite(programs: programs, side: side)
         frame.hover = hoverSprites
+        frame.player = playerDraw(camera: camera, side: side)
+        updatePulse()
         let frames = self.frames, offscreen = self.offscreen, drawn = self.drawn
         if metal.isHidden { HUDMotion.perform { metal.isHidden = false } }
         presenter.request({ frame }, scene: scene, target: {
