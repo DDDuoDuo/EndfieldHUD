@@ -679,6 +679,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     private func switchRegion(to id: String) {
         guard id != regionID else { return }
+        // The disc cross-fades to the next region as it does between map views.
+        if showsMotion { HUDMotion.crossFade(disc, duration: OEMRules.Scene.switchFade, env: env) }
         if let regionID, surface.region?.id == regionID { cameras[regionID] = surface.camera }
         regionID = id
         closeCard()
@@ -705,6 +707,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     override func buildPage(_ page: HUDDesignPage) {
+        isBuildingPage = true
+        defer { isBuildingPage = false }
         renderedState = currentState
         // The map stays dark in either Theme (D17): the header's text keeps the dark Theme's colours.
         header.staysOnDark = true
@@ -908,6 +912,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// every floor there (OEM's), where in 2D it is the main floor. The
     /// Overview has none (it shows whole areas, not their floors).
     private func buildFloorStrip() {
+        // Another region's or level's floors cross-fade in place of the last (`switchFade`).
+        if showsMotion { HUDMotion.crossFade(floorHost, duration: OEMRules.Scene.switchFade, env: env) }
         HUDMotion.perform { floorHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         floorStrip = nil; floorArea = nil; floorIDs = []
         stripLevel = surface3D.isShown ? surface3D.scene?.level : nil
@@ -966,6 +972,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func buildAreaStrip() {
         hideAreaChip()
         MapOperationPanel.stepAside(areaHost, isFilterPanelOpen, shift: OEMRules.Panel.areaStripAside, animated: false, env: env)
+        // Another region's areas cross-fade in place of the last, as the floor strip does.
+        if showsMotion { HUDMotion.crossFade(areaHost, duration: OEMRules.Scene.switchFade, env: env) }
         HUDMotion.perform { areaHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         areaStrip = nil; areaScroll = nil; jumpAreas = []
         guard let region, let manifest = release?.manifest else { return }
@@ -1051,18 +1059,28 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         chip.setTitle(areaStrip.segments[index].label)
         let segment = areaStrip.segments[index].layer.frame
         let size = chip.layer.bounds.size
+        let appears = areaChip == nil || chip.layer.opacity == 0
         HUDMotion.perform {
+            if areaChip == nil { chip.layer.opacity = 0 }
             chip.layer.frame.origin = CGPoint(x: areaScroll.layer.frame.maxX + HUDMetric.rowGap,
                                               y: areaScroll.layer.frame.minY + segment.midY - areaScroll.offset - size.height / 2)
-            chip.layer.isHidden = false
             if chip.layer.superlayer !== chipHost { chipHost.addSublayer(chip.layer) }
         }
         if areaChip == nil { env.applyScale(to: chip.layer); areaChip = chip }
+        // It fades in as the HUD's slider bubble does; moving along the strip it follows at once.
+        if appears { fadeAreaChip(in: true) }
     }
 
     private func hideAreaChip() {
-        guard let areaChip, !areaChip.layer.isHidden else { return }
-        HUDMotion.perform { areaChip.layer.isHidden = true }
+        guard let areaChip, areaChip.layer.opacity > 0 else { return }
+        fadeAreaChip(in: false)
+    }
+
+    /// The chip fades in or out over the bubble's fade (at once while the page may be leaving).
+    private func fadeAreaChip(in shows: Bool) {
+        guard let areaChip else { return }
+        HUDMotion.animate(areaChip.layer, "opacity", to: Float(shows ? 1 : 0), duration: showsMotion ? HUDDuration.bubbleFade : 0, timing: HUDEasing.ease,
+                          env: env)
     }
 
     /// The lower right: Follow (or the account line when SKPORT / Skland has
@@ -1169,7 +1187,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The bar's look: indeterminate while the total is unknown.
     private var downloadIndeterminate: Bool?
 
+    /// The line and its bar cross-fade as they come, change and go, as the disc does between views.
     private func clearEmptyLine() {
+        if emptyMessage != nil, showsMotion { HUDMotion.crossFade(emptyHost, duration: OEMRules.Scene.switchFade, env: env) }
         HUDMotion.perform { emptyHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
         emptyMessage = nil; downloadBar = nil; downloadIndeterminate = nil
     }
@@ -1196,6 +1216,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// over the dark Theme's separator grey), so it reads over a bright map.
     private func buildEmptyLine(_ message: String, download: OEMLayerProgress?) {
         clearEmptyLine()
+        if showsMotion { HUDMotion.crossFade(emptyHost, duration: OEMRules.Scene.switchFade, env: env) }
         emptyMessage = message
         let layout = OEMRules.Layout.self, style = HUDType.labelCJK.colored(HUDTheme.dark.textOnDark)
         let plate = HUDLayer.plain("oem.empty.plate"), text = HUDTextLayer(message, style: style, alignment: .center)
@@ -1401,7 +1422,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func applyMapView(animated: Bool, fromFlat: Bool = false) {
         guard phase == .ready, progress.isLoaded, let region, surface.region?.id == region.id else { return }
         if savedView(region) == .threeD { sync3DRegion(region) }
+        let satellite = surface.showsSatellite
         surface.setSatellite(savedView(region) == .satellite && region.satellite != nil)
+        // 2D Map and Satellite cross-fade as the 3D Map and the 2D map do (`refresh3D`).
+        if animated, showsMotion, surface.showsSatellite != satellite { HUDMotion.crossFade(disc, duration: OEMRules.Scene.switchFade, env: env) }
         if chosenView(region) == .threeD {
             // The 3D Map's programs compile once a run, from its first use.
             surface3D.prepare()
@@ -1797,8 +1821,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The page shows and takes input: changes move (Reduce Motion aside);
-    /// otherwise, and on a page build, they land at once.
-    private var showsMotion: Bool { renderedLanguage != nil && isActive && !inputSuspended && !isTransitioning }
+    /// otherwise, and on a page build (the first, a Theme or language
+    /// rebuild), they land at once.
+    private var showsMotion: Bool { renderedLanguage != nil && isActive && !inputSuspended && !isTransitioning && !isBuildingPage }
+    private var isBuildingPage = false
 
     private func dismissPanel(_ leaving: OEMFilterPanel) {
         leaving.controls.forEach { $0.clearInteractionState() }
@@ -1822,8 +1848,17 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Filter's look follows the panel, at its own left edge (`restyle`
     /// keeps a button's centre and never narrows it).
     private func restyleFilterButton() {
-        filterButton?.restyle(kind: isFilterPanelOpen ? .primary : .secondary, title: L10n.text("FILTERS", "筛选"))
-        filterButton?.place(at: OEMRules.Layout.filterButton)
+        guard let filterButton else { return }
+        restyle(filterButton, on: isFilterPanelOpen, title: L10n.text("FILTERS", "筛选"))
+        filterButton.place(at: OEMRules.Layout.filterButton)
+    }
+
+    /// Filters and Follow turn yellow while on: the new look cross-fades over
+    /// the hover's time, as a button's hover fades (at once on a page build).
+    private func restyle(_ button: HUDButton, on: Bool, title: String) {
+        let kind: HUDButton.Kind = on ? .primary : .secondary
+        if kind != button.kind, showsMotion { HUDMotion.crossFade(button.layer, duration: HUDDuration.hover, env: env) }
+        button.restyle(kind: kind, title: title)
     }
 
     /// The panel opened or closed: the area strip it covers and the update
@@ -2475,7 +2510,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     private func applyFollowLook() {
         guard let followButton, !isTransitioning, !inputSuspended else { return }
-        followButton.restyle(kind: following ? .primary : .secondary, title: L10n.text("FOLLOW", "跟随"))
+        restyle(followButton, on: following, title: L10n.text("FOLLOW", "跟随"))
         placeFollowButton(followButton)
     }
 
