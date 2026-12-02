@@ -79,6 +79,15 @@ final class HUDConfirmBand {
         applyPalette()
     }
 
+    /// A taller or shorter band (the confirm bar's longer descriptions): the
+    /// lower hairline follows its bottom edge.
+    func setHeight(_ height: CGFloat) {
+        HUDMotion.perform {
+            layer.frame.size.height = height
+            hairlines.last?.frame.origin.y = height - 1
+        }
+    }
+
     /// The standard band in the current Theme (light: a pale band).
     func applyPalette() {
         let charcoal = HUDColor.tone(0x181818, 0.97)
@@ -123,9 +132,14 @@ final class HUDConfirmBand {
 /// The projected band across the lower disc (spec §2.18): edge-faded charcoal,
 /// hairlines, a yellow (or red) double-bar marker, title and description on
 /// the left, Cancel above Confirm on the right. The spec's pixel-step blocks
-/// on the top edge are left out at the owner's request.
+/// on the top edge are left out at the owner's request. A description longer
+/// than `messageLines` grows the bar upward from its bottom edge by a line
+/// per line, up to `maximumMessageLines` (past them it is cut); the pills
+/// keep their place against the band's middle.
 final class HUDConfirmBar {
     static let size = CGSize(width: 620, height: 112)
+    static let messageLines = 2
+    static let maximumMessageLines = 6
     let layer = HUDLayer.plain("confirm")
     let env: HUDDesignEnvironment
     private let band = HUDConfirmBand(size: HUDConfirmBar.size)
@@ -171,6 +185,9 @@ final class HUDConfirmBar {
         pills = [cancel, confirm]
         let alert = request.style == .alert
         let tone = alert ? HUDColor.white(1) : request.danger ? HUDColor.red : HUDColor.accentInk
+        // The description's lines (`messageLines` but for a longer one) and their pitch.
+        var lines = Self.messageLines
+        let lineStep = HUDType.confirmDescription.size * HUDType.confirmDescription.lineHeight
         band.setStyle(alert: alert)
         HUDConfirmBand.setMarker(marker, tone: tone)
         HUDMotion.perform {
@@ -201,10 +218,17 @@ final class HUDConfirmBar {
             } else {
                 message.text = request.message
                 message.textStyle = alert ? HUDType.confirmDescription.colored(HUDColor.white(0.9)) : HUDType.confirmDescription
-                message.maximumLines = 2
-                message.lineFrame = CGRect(x: belowLeft, y: 21.25 + 8, width: columnWidth - belowLeft, height: 36)
+                let width = columnWidth - belowLeft
+                let needed = HUDText.lines(HUDText.attributed([HUDText.Run(request.message, message.textStyle)], language: HUDTextLanguage.tag()),
+                                           width: width, maximumLines: 0, truncate: false).count
+                lines = min(max(needed, Self.messageLines), Self.maximumMessageLines)
+                message.maximumLines = lines
+                message.lineFrame = CGRect(x: belowLeft, y: 21.25 + 8, width: width, height: lineStep * CGFloat(lines))
             }
-            var y: CGFloat = 18
+            let grown = lineStep * CGFloat(lines - Self.messageLines), height = Self.size.height + grown
+            layer.frame = CGRect(x: layer.frame.minX, y: layer.frame.maxY - height, width: Self.size.width, height: height)
+            column.frame.size.height = 80 + grown
+            var y: CGFloat = 18 + grown / 2
             for pill in pills {
                 let size = pill.layer.bounds.size
                 pill.layer.frame = CGRect(x: Self.size.width - 34 - size.width, y: y, width: size.width, height: size.height)
@@ -212,6 +236,7 @@ final class HUDConfirmBar {
                 y += size.height + 11
             }
         }
+        band.setHeight(layer.bounds.height)
         env.applyScale(to: layer)
     }
 
@@ -252,6 +277,8 @@ final class HUDConfirmBar {
 
     var titleTextForTesting: String { title.text }
     var messageTextForTesting: String { message.text }
+    var messageForTesting: HUDTextLayer { message }
+    var bandForTesting: CALayer { band.layer }
     var imageForTesting: CGImage? { image.isHidden ? nil : image.contents.map { $0 as! CGImage } }
 }
 
