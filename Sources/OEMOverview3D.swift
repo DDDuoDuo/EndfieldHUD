@@ -161,6 +161,8 @@ final class OEMOverview3D {
     /// stays, one that failed is asked for again (the loader paces retries).
     func open(_ region: String) {
         guard Self.offers(region), region != self.region || failure != nil || (scene?.region != region && !loading) else { return }
+        // Its programs compile on its first use, while its files load (it shows only once both are there).
+        hooks.prepare()
         if let shown = scene, let camera { views[shown.region] = camera }
         self.region = region
         failure = nil
