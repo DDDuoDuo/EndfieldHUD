@@ -544,9 +544,11 @@ enum OEMLayerJSON {
         return number.doubleValue
     }
 
-    /// An exact integer of any sign within `coordinateLimit` (a NaN, a fraction or 1e300 is refused).
+    /// An exact integer of any sign within `coordinateLimit` (a NaN, a fraction, 1e300 or -2^63 is refused).
     static func integer(_ value: Any?) throws -> Int {
-        guard let integer = Int(exactly: try number(value)), abs(integer) <= Int(OEMRules.Layer.coordinateLimit) else {
+        // A range check, never `abs`: -2^63 has no positive twin and would trap.
+        let limit = Int(OEMRules.Layer.coordinateLimit)
+        guard let integer = Int(exactly: try number(value)), (-limit...limit).contains(integer) else {
             throw OEMLoadError.invalidData
         }
         return integer
