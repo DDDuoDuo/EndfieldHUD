@@ -806,7 +806,7 @@ extension LocalizationCatalog {
         R("Map tilt", "地图倾斜", "地圖傾斜", "地図の傾き", "지도 기울기"),
         // OEM's map: the filter panel (its categories and types are OEM's own
         // words), the floor and area strips, the map-view switch, the point
-        // card, Follow, the live location consent and the credit line
+        // card, Follow, the live location consent and the credit
         R("FILTERS", "筛选", "篩選", "フィルター", "필터"),
         R("Show all", "全部显示", "全部顯示", "すべて表示", "모두 표시"),
         R("Hide all", "全部隐藏", "全部隱藏", "すべて非表示", "모두 숨기기"),

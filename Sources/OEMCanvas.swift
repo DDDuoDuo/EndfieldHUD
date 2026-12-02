@@ -19,9 +19,9 @@ import QuartzCore
 /// the region tabs (Q / E), the floor strip on the right (in 3D, the shown
 /// area's floors, M all of them), the area strip on the left (`[` / `]`),
 /// the Filter button and its panel at the lower left, Follow (or the
-/// account line) at the lower right, the map-view switch in the header,
-/// the point card, and the credit line along the lower rim. One state line
-/// stands in place of the map while
+/// account line) at the lower right, the credit between them (a button to
+/// OEM's site), the map-view switch in the header, and the point card. One
+/// state line stands in place of the map while
 /// there is none to show (loading, nothing kept offline, an Intel Mac on
 /// macOS 10.15 (D3), a manifest this build cannot read). Whatever stands over
 /// the map takes presses, hover, the wheel and pinches before a marker under
@@ -126,6 +126,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// regions with two and three views swaps them instead of building one.
     private var mapViewSwitches: [[OEMMapView]: HUDSegmentedControl] = [:]
     private var filterButton: HUDButton?
+    /// The credit on the Filter button's row: a button to OEM's site.
+    private(set) var creditButton: HUDButton?
     private var floorStrip: HUDSegmentedControl?
     private var floorArea: HUDScrollArea?
     /// The floor strip's floors, top to bottom (the 3D Map's tiers while it shows).
@@ -610,7 +612,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         self.well = well
         page.stagger(well)
-        regionTabs = nil; filterButton = nil; isFilterPanelOpen = isFilterPanelOpen && phase == .ready
+        regionTabs = nil; filterButton = nil; creditButton = nil; isFilterPanelOpen = isFilterPanelOpen && phase == .ready
         guard phase == .ready, let manifest = release?.manifest else {
             hosts.forEach { host in HUDMotion.perform { host.removeFromSuperlayer() } }
             buildState(page)
@@ -646,6 +648,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         filter.place(at: OEMRules.Layout.filterButton)
         filterButton = filter
         let credit = makeCredit(manifest, locale: locale)
+        creditButton = credit
         HUDMotion.perform {
             [floorHost, areaHost, lowerHost].forEach(page.layer.addSublayer)
             page.layer.addSublayer(filter.layer)
@@ -733,18 +736,44 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
-    /// The credit line along the lower rim, OEM's map data in OEM's own
-    /// name (HYPERGRYPH's game imagery is credited in CREDITS.md): a dark
-    /// chip, legible over bright images and markers.
-    private func makeCredit(_ manifest: OEMManifest, locale: String) -> HUDChip {
+    /// The credit, OEM's map data in OEM's own name (HYPERGRYPH's game
+    /// imagery is credited in CREDITS.md): a button like Filter and Follow,
+    /// placed on their row with them (`placeCredit`), that opens OEM's site.
+    private func makeCredit(_ manifest: OEMManifest, locale: String) -> HUDButton {
         let brand = manifest.controls?[locale]?.brandName ?? manifest.controls?[OEMRules.Channel.fallbackLocale]?.brandName
             ?? OEMRules.Channel.brandName
-        let chip = HUDChip(L10n.text("Map data \(OEMText.display(brand))", "地图数据 \(OEMText.display(brand))"), variant: .dark, env: env)
-        let size = chip.layer.bounds.size
-        HUDMotion.perform {
-            chip.layer.frame.origin = CGPoint(x: ((HUDMetric.box.width - size.width) / 2).rounded(), y: OEMRules.Layout.creditCentreY - size.height / 2)
-        }
-        return chip
+        let button = HUDButton(id: "oem.credit", title: L10n.text("Map data \(OEMText.display(brand))", "地图数据 \(OEMText.display(brand))"),
+                               icon: .ext, kind: .secondary, size: .small, staysOnDark: true, env: env)
+        button.onActivate = { [weak self] in self?.openSite() }
+        button.place(at: .zero)
+        return button
+    }
+
+    /// The credit on the Filter button's row, centred on the page; where
+    /// the lower right's control on the row (Follow, or the account line)
+    /// leaves too little room for that, centred in the room between Filter
+    /// and it, `rowGap` clear of each.
+    private func placeCredit() {
+        guard let credit = creditButton, let filter = filterButton else { return }
+        let width = credit.layer.bounds.width, gap = HUDMetric.rowGap
+        let left = filter.layer.frame.maxX + gap
+        let lower = [followButton?.layer.frame, accountLine?.layer.frame].compactMap { $0 }.filter { $0.maxY > OEMRules.Layout.followTop }
+        let right = (lower.map(\.minX).min() ?? OEMRules.Layout.lowerRight) - gap
+        let centred = ((HUDMetric.box.width - width) / 2).rounded()
+        let x = centred >= left && centred + width <= right ? centred : (left + (right - left - width) / 2).rounded()
+        credit.place(at: CGPoint(x: x, y: OEMRules.Layout.filterButton.y))
+    }
+
+    /// The room on Filter's row between Filter and a control whose left edge is `right`, `rowGap` clear of each.
+    private func creditRoom(right: CGFloat) -> CGFloat {
+        guard let filter = filterButton else { return .infinity }
+        return right - HUDMetric.rowGap - (filter.layer.frame.maxX + HUDMetric.rowGap)
+    }
+
+    /// The credit pressed: OEM's site in the browser (`OEMRules.Site`, by the HUD's language).
+    private func openSite() {
+        guard !isTransitioning, let url = URL(string: OEMRules.Site.addresses().home) else { return }
+        openURL(url)
     }
 
     /// The region's own chrome, in place: the floor strip, the satellite
@@ -926,7 +955,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The lower right: Follow (or the account line when SKPORT / Skland has
-    /// no Endfield role); over it, while OEM's data needs an app update
+    /// no Endfield role, one row up where it leaves the credit too little
+    /// room on the row); over it, while OEM's data needs an app update
     /// (Q19), a note saying so.
     private func buildLowerRight() {
         HUDMotion.perform { lowerHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
@@ -946,14 +976,18 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
                 : L10n.text("Link an account", "关联账号")
             let line = HUDChip(text, variant: .dark, env: env)
             let size = line.layer.bounds.size
+            // On Filter's row beside the credit where both fit; one row up where they do not (a long line).
+            let onRow = creditRoom(right: layout.lowerRight - size.width) >= (creditButton?.layer.bounds.width ?? 0)
             HUDMotion.perform {
-                line.layer.frame.origin = CGPoint(x: layout.lowerRight - size.width, y: layout.followTop + (HUDButton.Size.small.height - size.height) / 2)
+                line.layer.frame.origin = CGPoint(x: layout.lowerRight - size.width,
+                                                  y: onRow ? layout.followTop + (HUDButton.Size.small.height - size.height) / 2 : layout.noticeTop)
                 lowerHost.addSublayer(line.layer)
             }
             accountLine = line
         }
         buildUpdateNotice()
         env.applyScale(to: lowerHost)
+        placeCredit()
     }
 
     /// "Map data needs an app update" while the map shows the last release
@@ -961,11 +995,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// the account line; the open filter panel covers it.
     private func buildUpdateNotice() {
         guard release?.updateNeeded == true else { return }
-        let layout = OEMRules.Layout.self
+        let layout = OEMRules.Layout.self, row = layout.followTop - layout.noticeTop
+        let raised = accountLine.map { $0.layer.frame.maxY <= layout.followTop } ?? false
         let notice = HUDChip(L10n.text("Map data needs an app update", "地图数据需要新版应用"), variant: .dark, env: env)
         let size = notice.layer.bounds.size
         HUDMotion.perform {
-            notice.layer.frame.origin = CGPoint(x: layout.lowerRight - size.width, y: layout.noticeTop)
+            notice.layer.frame.origin = CGPoint(x: layout.lowerRight - size.width, y: raised ? layout.noticeTop - row : layout.noticeTop)
             notice.layer.isHidden = isFilterPanelOpen
             lowerHost.addSublayer(notice.layer)
         }
@@ -1085,13 +1120,14 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The page's controls in their stacking order (later on top): the
-    /// tabs, the floor strip, Filter, the lower-right column, the panel, the
-    /// card; and the areas that take their own presses.
+    /// tabs, the floor strip, Filter, the credit, the lower right, the panel,
+    /// the card; and the areas that take their own presses.
     private func syncControls(_ page: HUDDesignPage) {
         var mapControls: [HUDControl] = []
         if let floorStrip { mapControls += floorStrip.segments }
         if let areaStrip, showsAreaStrip { mapControls += areaStrip.segments }
         if let filterButton { mapControls.append(filterButton) }
+        if let creditButton { mapControls.append(creditButton) }
         mapControls += lowerControls + panelControls + cardControls
         for control in page.controls where control.id.hasPrefix("oem.") && !(regionTabs?.controls.contains { $0 === control } ?? false)
             && !(mapViewSwitch?.segments.contains { $0 === control } ?? false) {
@@ -1104,7 +1140,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Every layer drawn over the map, in box px (the owner's layer rule:
     /// it takes presses, hover, the wheel and pinches before any marker
     /// under it): the header with the region tabs, each shown layer the page
-    /// stacks over the map's well (Filter, the credit line), and each shown
+    /// stacks over the map's well (Filter, the credit), and each shown
     /// layer of the hosts (the strips, the area chip, the lower-right column,
     /// the empty line, the panel, the card). Read from the layers at every
     /// use, so an overlay added later is covered without being listed, and a
@@ -1845,7 +1881,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The Archives card's OEM Intel Hub, in the browser (as Open in OEM, D15).
     private func openIntelHub() {
-        guard !isTransitioning, phase == .ready, let url = URL(string: OEMRules.Channel.pointLinkBase + OEMRules.Panel.intelHubPath) else { return }
+        guard !isTransitioning, phase == .ready, let url = URL(string: OEMRules.Site.addresses().intelHub) else { return }
         openURL(url)
     }
 

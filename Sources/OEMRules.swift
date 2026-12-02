@@ -23,13 +23,32 @@ enum OEMRules {
         static let fallbackLocale = "en-US"
         /// The floor drawn as the base layer when a region has it (else its first floor).
         static let mainFloor = "M"
-        /// A point's page on OEM: `oem.re/{token}` (D15).
-        static let pointLinkBase = "https://oem.re/"
         /// OEM's own name for the credit line when the manifest's controls give none.
         static let brandName = "Open Endfield Map"
         /// The release check: the channel is asked at most this often (Q17);
         /// between checks the stored or built-in release opens with no request.
         static let checkInterval: TimeInterval = 24 * 60 * 60
+    }
+
+    /// OEM's website, opened in the browser by the credit (its home page),
+    /// Open in OEM (a point's page, D15: the address, then the point's
+    /// `OEMPointLink` token) and the Archives card's Intel Hub. The Simplified
+    /// Chinese HUD opens OEM's Chinese site (`opendfieldmap.cn`, the same point
+    /// pages and its Intel Hub), every other language its global one
+    /// (`oem.re`, which leads to `opendfieldmap.org`).
+    enum Site {
+        struct Addresses: Equatable {
+            let home: String
+            let point: String
+            let intelHub: String
+        }
+        static let global = Addresses(home: "https://opendfieldmap.org/", point: "https://oem.re/", intelHub: "https://oem.re/intel")
+        static let chinese = Addresses(home: "https://opendfieldmap.cn/", point: "https://opendfieldmap.cn/", intelHub: "https://opendfieldmap.cn/intel/")
+
+        /// The site for the HUD's language (read when a link is pressed).
+        static func addresses(for language: AppLanguage = L10n.resolvedLanguage) -> Addresses {
+            language == .simplifiedChinese ? chinese : global
+        }
     }
 
     /// The built-in snapshot, `Resources/OEM` (written by the local
@@ -112,7 +131,7 @@ enum OEMRules {
         static let scriptPrefix = "/_dev/endfield/atlos/assets/index-"
         /// OEM's home page (its path "/" only), which names the main script.
         static let siteHost = "opendfieldmap.org"
-        static let siteURL = URL(string: "https://opendfieldmap.org/")!
+        static let siteURL = URL(string: Site.global.home)!
         /// The main script's address in the home page; its group is the
         /// build id (the script's name, which changes with every OEM build).
         static let entryPattern = #"https://cdn\.opendfieldmap\.org/_dev/endfield/atlos/assets/index-([A-Za-z0-9_-]+)\.js"#
@@ -1004,8 +1023,9 @@ enum OEMRules {
         /// The lower-left Filter button; its panel stands above it (`Panel`).
         static let filterButton = CGPoint(x: 24, y: 480)
         /// The lower right, right-aligned: the Follow button (or the account
-        /// line) on the Filter button's row, and one row over it the note
-        /// that OEM's data needs an app update.
+        /// line, one row up where it leaves the credit too little room) on
+        /// the Filter button's row, and one row over it the note that OEM's
+        /// data needs an app update.
         static let lowerRight: CGFloat = 566
         static let followTop: CGFloat = 480
         static let noticeTop: CGFloat = 452
@@ -1048,8 +1068,6 @@ enum OEMRules {
         static let progressHeight = MapOperationMetric.Panel.progressBar * MapOperationMetric.demoScale
         static let progressSweep: CGFloat = 0.3
         static let progressCycle: TimeInterval = 1.2
-        /// The credit line along the lower rim (its centre line), a dark chip.
-        static let creditCentreY: CGFloat = 528
         /// The map's clear window in the 3D views (box px): between the area
         /// strip and the floor strip, `rowGap` clear of each, from the
         /// strips' top to `rowGap` over the Filter and Follow row. A side
@@ -1097,9 +1115,8 @@ enum OEMRules {
         /// OEM's card order (Atlos `markFilter` sections); a category OEM adds later goes after, by key.
         static let sectionOrder = ["collection", "archives", "exploration", "natural", "valuable", "combat", "npc", "facility", "mob", "boss"]
         /// The card (OEM's Archives) whose header has OEM's Intel Hub button,
-        /// which opens `Channel.pointLinkBase` + `intelHubPath`.
+        /// which opens `Site`'s Intel Hub.
         static let intelHubSection = "archives"
-        static let intelHubPath = "intel"
         /// The 3D Map's card: its key (never saved as open or closed), its
         /// cells' keys (`layerSection` + "." + an item), the landmarks' item,
         /// and the link kinds named by OEM's marker types.

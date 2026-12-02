@@ -988,8 +988,9 @@ enum OEMGrouping {
 
 // MARK: - Point links
 
-/// `oem.re/{token}` for a point (D15): v = (id × 25214903917 + 11) mod 2^36,
-/// in base 62 (0-9a-zA-Z) padded to 7 characters. IDs are all digits and below 2^36.
+/// A point's page on OEM's site (D15, `OEMRules.Site`): the token is
+/// v = (id × 25214903917 + 11) mod 2^36, in base 62 (0-9a-zA-Z) padded to 7
+/// characters. IDs are all digits and below 2^36.
 enum OEMPointLink {
     static func token(for id: String) -> String? {
         let rules = OEMRules.PointLink.self
@@ -1011,8 +1012,9 @@ enum OEMPointLink {
         return String(token.reversed())
     }
 
-    static func url(for id: String) -> URL? {
-        token(for: id).flatMap { URL(string: OEMRules.Channel.pointLinkBase + $0) }
+    /// The point's page on the site for `language` (the HUD's by default).
+    static func url(for id: String, language: AppLanguage = L10n.resolvedLanguage) -> URL? {
+        token(for: id).flatMap { URL(string: OEMRules.Site.addresses(for: language).point + $0) }
     }
 }
 
