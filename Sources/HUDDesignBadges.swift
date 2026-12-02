@@ -435,14 +435,17 @@ final class HUDScrollArea {
     }
 
     /// Smooth scrolling: content and thumb glide (.2 s E) from where they are
-    /// on screen to `value`; unanimated (a drag) they follow at once.
+    /// on screen to `value`; unanimated (a drag) they follow at once. Each
+    /// glides from where its top shows, so content that grew or shrank in the
+    /// same change (a card opened) keeps its top in place.
     func setOffset(_ value: CGFloat, animated: Bool, env: HUDDesignEnvironment) {
-        let starts = [content, thumb].map { ($0.presentation() ?? $0).position.y }
+        let tops = [content, thumb].map { ($0.presentation() ?? $0).frame.minY }
         let before = offset
         setOffset(value)
         if offset != before { scrollBar.noteScroll() }
-        for (item, start) in zip([content, thumb], starts) {
+        for (item, top) in zip([content, thumb], tops) {
             item.removeAnimation(forKey: "hud.scroll")
+            let start = top + item.bounds.height * item.anchorPoint.y
             guard animated, !env.reducesMotion, abs(start - item.position.y) > 0.01 else { continue }
             let glide = CABasicAnimation(keyPath: "position.y")
             glide.fromValue = start; glide.toValue = item.position.y
