@@ -121,6 +121,8 @@ final class OEMFilterPanel {
     /// Intel Hub and the cells built), so the card moves as one; and its plate.
     private var groups: [String: CALayer] = [:]
     private var plates: [String: CALayer] = [:]
+    /// Each eye's glyph as drawn: eye-off while none of its card's layers shows.
+    private var eyesShowingNone: [String: Bool] = [:]
     /// The pinned footer's two rows (the map switches, then Hide collected and Share live location).
     private let footerRows = [HUDLayer.plain("oem.panel.switches"), HUDLayer.plain("oem.panel.toggles")]
     private let message: HUDTextLayer
@@ -238,7 +240,7 @@ final class OEMFilterPanel {
             cell.set(shown: shown.contains(key), collected: counts ? collected(key) : cell.collected, total: cell.total)
             cell.isEnabled = editable
         }
-        for section in model.sections { syncEye(section) }
+        for section in model.sections { syncEye(section, animated: true) }
         for (toggle, on) in [(stacksSwitch, display.stacks), (bordersSwitch, display.showsBorders), (namesSwitch, display.showsNames), (hidesCollected, hides)] {
             toggle.setOn(on, animated: false); toggle.isEnabled = editable
         }
@@ -340,7 +342,7 @@ final class OEMFilterPanel {
     private func build(offset: CGFloat) {
         HUDMotion.perform { cardsLayer.sublayers?.forEach { $0.removeFromSuperlayer() } }
         (headers as [HUDControl] + Array(eyes.values) + (intelHub.map { [$0] } ?? []) + Array(cells.values)).forEach { $0.clearInteractionState() }
-        headers = []; eyes = [:]; intelHub = nil; cells = [:]; groups = [:]; plates = [:]
+        headers = []; eyes = [:]; intelHub = nil; cells = [:]; groups = [:]; plates = [:]; eyesShowingNone = [:]
         let sections = model.message == nil ? model.sections : []
         let counts = sections.map { (sub: $0.sub, count: $0.types.count) }
         var laid = Self.layout(counts, open: model.open, width: area.layer.bounds.width)
@@ -377,7 +379,7 @@ final class OEMFilterPanel {
             }
             headers.append(header); eyes[section.sub] = eye
             groups[section.sub] = group; plates[section.sub] = plate
-            syncEye(section)
+            syncEye(section, animated: false)
             if section.sub == OEMRules.Panel.intelHubSection {
                 // OEM's Intel Hub beside the Archives title; it never opens or closes the card.
                 let hub = HUDButton(id: "oem.filter.intel", title: L10n.text("OEM Intel Hub", "收集专题"), icon: .ext, kind: .secondary, size: .small, env: env)
@@ -393,13 +395,17 @@ final class OEMFilterPanel {
     }
 
     /// The eye: on while every layer cell of the card shows (a view switch
-    /// counts for none), off while none shows; with no layer cell it does nothing.
-    private func syncEye(_ section: Section) {
+    /// counts for none), off while none shows; with no layer cell it does
+    /// nothing. `animated` (a press), its plate fades by itself and its glyph
+    /// cross-fades between eye and eye-off over `HUDDuration.toggleLabel`.
+    private func syncEye(_ section: Section, animated: Bool) {
         guard let eye = eyes[section.sub] else { return }
         let layers = section.types.filter { !section.switches.contains($0) }
-        let count = layers.filter(model.shown.contains).count
+        let count = layers.filter(model.shown.contains).count, showsNone = count == 0
+        if animated, eyesShowingNone[section.sub] != showsNone { HUDMotion.crossFade(eye.layer, duration: HUDDuration.toggleLabel, env: env) }
+        eyesShowingNone[section.sub] = showsNone
         eye.isOn = !layers.isEmpty && count == layers.count
-        eye.setIcon(count == 0 ? .eyeoff : .eye)
+        eye.setIcon(showsNone ? .eyeoff : .eye)
         eye.label = eye.isOn ? L10n.text("Hide all", "全部隐藏") : L10n.text("Show all", "全部显示")
         eye.isEnabled = model.editable && !layers.isEmpty
     }
@@ -516,7 +522,9 @@ final class OEMSectionHeader: HUDControl {
 /// One type in a card: its icon, name and collected / total. Shown, it has
 /// OEM's grey fill, a light bar down its left edge and the collected share
 /// in yellow from the left; complete, the fill turns orange and the bar
-/// yellow; hidden, it keeps OEM's look with no fill, not dimmed.
+/// yellow; hidden, it keeps OEM's look with no fill, not dimmed. Its fill
+/// fades lighter under the pointer, a press gives the HUD's press feedback,
+/// and a change (shown or hidden, a new count) fades from the look it had.
 final class OEMTypeCell: HUDControl {
     let key: String
     private(set) var isShown: Bool
@@ -552,6 +560,9 @@ final class OEMTypeCell: HUDControl {
             layer.bounds = CGRect(origin: .zero, size: size)
             fill.frame = layer.bounds
             bar.frame = CGRect(x: 0, y: 0, width: rules.barWidth, height: size.height)
+            // The share grows from the left as points are collected.
+            progress.anchorPoint = .zero
+            progress.frame = CGRect(x: 0, y: 0, width: 0, height: size.height)
             iconLayer.frame = CGRect(x: rules.cellPadding, y: (size.height - side) / 2, width: side, height: side)
             iconLayer.contentsGravity = .resizeAspect
             iconLayer.contents = icon
@@ -561,7 +572,7 @@ final class OEMTypeCell: HUDControl {
             count.lineFrame = CGRect(x: textX, y: top + nameStyle.size + rules.cellPadding, width: textWidth, height: countStyle.size)
             [fill, progress, bar, iconLayer, name, count].forEach(layer.addSublayer)
         }
-        render()
+        render(duration: 0)
         setTarget(layer.bounds)
     }
 
@@ -575,26 +586,41 @@ final class OEMTypeCell: HUDControl {
     func set(shown: Bool, collected: Int, total: Int) {
         guard shown != isShown || collected != self.collected else { return }
         isShown = shown; self.collected = collected
-        render()
+        render(duration: HUDDuration.toggleLabel)
     }
 
-    private func render() {
-        let rules = OEMRules.Panel.self, hovered = isHovered && isEnabled
+    /// The grey fill while shown, lighter under the pointer.
+    private var fillColor: CGColor {
+        isShown ? (isHovered && isEnabled ? HUDColor.secondaryButtonHover : HUDColor.secondaryButton) : HUDColor.clear
+    }
+
+    /// The look for the state: at once (`duration` 0, the cell built), else
+    /// faded there from what shows, the count's text cross-fading.
+    private func render(duration: CFTimeInterval) {
+        let rules = OEMRules.Panel.self
         let share = total > 0 ? min(1, CGFloat(collected) / CGFloat(total)) : 0
         label = counted ? title + " " + String(collected) + "/" + String(total) : title
+        let countText = counted ? String(collected) + "/" + String(total) : ""
+        if duration > 0, count.text != countText { HUDMotion.crossFade(count, duration: duration, env: env) }
         HUDMotion.perform {
-            fill.backgroundColor = isShown ? (hovered ? HUDColor.secondaryButtonHover : HUDColor.secondaryButton) : HUDColor.clear
-            bar.isHidden = !isShown
-            bar.backgroundColor = isComplete ? HUDColor.yellow : HUDColor.textOnDark
-            progress.isHidden = !isShown || share == 0
-            progress.frame = CGRect(x: 0, y: 0, width: layer.bounds.width * (isComplete ? 1 : share), height: layer.bounds.height)
-            progress.backgroundColor = isComplete ? HUDColor.orange.copy(alpha: rules.completeAlpha) : HUDColor.yellow.copy(alpha: rules.progressAlpha)
-            count.text = counted ? String(collected) + "/" + String(total) : ""
+            count.text = countText
             count.color = isComplete ? HUDColor.foreground(1) : HUDColor.caption
         }
+        func fade(_ part: CALayer, _ keyPath: String, _ value: Any) {
+            HUDMotion.animate(part, keyPath, to: value, duration: duration, timing: HUDEasing.ease, env: env)
+        }
+        fade(fill, "backgroundColor", fillColor)
+        fade(bar, "opacity", Float(isShown ? 1 : 0))
+        fade(bar, "backgroundColor", isComplete ? HUDColor.yellow : HUDColor.textOnDark)
+        fade(progress, "opacity", Float(isShown && share > 0 ? 1 : 0))
+        fade(progress, "bounds.size.width", layer.bounds.width * (isComplete ? 1 : share))
+        fade(progress, "backgroundColor", isComplete ? HUDColor.orange.copy(alpha: rules.completeAlpha)! : HUDColor.yellow.copy(alpha: rules.progressAlpha)!)
     }
 
-    override func hoverChanged() { render(); applyHoverMotion(lift: 1, pressScale: 0.965, brighten: nil) }
+    override func hoverChanged() {
+        HUDMotion.animate(fill, "backgroundColor", to: fillColor, duration: HUDDuration.hover, timing: HUDEasing.ease, env: env)
+        applyHoverMotion(lift: 1, pressScale: 0.965, brighten: nil)
+    }
     override func pressChanged() { applyHoverMotion(lift: 1, pressScale: 0.965, brighten: nil) }
     override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
     override var accessibilityRole: HUDAccessibilityItem.Role? { .toggle(isShown) }
