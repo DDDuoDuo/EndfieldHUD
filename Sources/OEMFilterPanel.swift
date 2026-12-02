@@ -291,19 +291,19 @@ final class OEMFilterPanel {
         onControlsChanged?()
     }
 
-    /// Where each card showed (its group's origin and its plate's height, as
-    /// on screen) and whether it was open.
-    private var shownCards: [String: (origin: CGPoint, height: CGFloat, open: Bool)] {
-        var shown: [String: (origin: CGPoint, height: CGFloat, open: Bool)] = [:]
-        for (sub, group) in groups {
-            guard let plate = plates[sub] else { continue }
-            shown[sub] = ((group.presentation() ?? group).frame.origin, (plate.presentation() ?? plate).bounds.height, model.open.contains(sub))
+    /// Where each card showed, as on screen: its group's origin, its plate's
+    /// height and its caret's turn.
+    private var shownCards: [String: (origin: CGPoint, height: CGFloat, caret: CATransform3D)] {
+        var shown: [String: (origin: CGPoint, height: CGFloat, caret: CATransform3D)] = [:]
+        for (card, header) in zip(cards, headers) {
+            guard let group = groups[card.sub], let plate = plates[card.sub] else { continue }
+            shown[card.sub] = ((group.presentation() ?? group).frame.origin, (plate.presentation() ?? plate).bounds.height, header.shownCaret)
         }
         return shown
     }
 
     /// The cards just built carry on from where they showed (`reload`).
-    private func carry(_ shown: [String: (origin: CGPoint, height: CGFloat, open: Bool)], opened: Set<String>,
+    private func carry(_ shown: [String: (origin: CGPoint, height: CGFloat, caret: CATransform3D)], opened: Set<String>,
                        leaving: [(layer: CALayer, sub: String)]) {
         for (index, card) in cards.enumerated() {
             guard let group = groups[card.sub], let plate = plates[card.sub], let was = shown[card.sub] else { continue }
@@ -315,7 +315,7 @@ final class OEMFilterPanel {
                 HUDMotion.perform { plate.bounds.size.height = was.height }
                 HUDMotion.animate(plate, "bounds.size.height", to: card.frame.height, duration: HUDDuration.listSlide, timing: HUDEasing.listSlide, env: env)
             }
-            if headers.indices.contains(index), was.open != model.open.contains(card.sub) { headers[index].turnCaret(from: was.open) }
+            if headers.indices.contains(index) { headers[index].turnCaret(from: was.caret) }
         }
         // The scroll glides from where it showed (a reveal, or a shorter list's last offset).
         area.setOffset(area.offset, animated: true, env: env)
@@ -497,10 +497,15 @@ final class OEMSectionHeader: HUDControl {
         setTarget(layer.bounds)
     }
 
-    /// A header built for a card just opened or closed by hand: its caret
-    /// turns from the way it pointed (`HUDDuration.caret`).
-    func turnCaret(from wasOpen: Bool) {
-        HUDDropdown.renderCaret(caret, open: wasOpen, hovered: false, animated: false, env: env)
+    /// The caret's turn as drawn now (the next header's `turnCaret`).
+    var shownCaret: CATransform3D { (caret.presentation() ?? caret).transform }
+
+    /// A header built for a card opened or closed by hand: its caret turns
+    /// on from the way the last header's showed (`HUDDuration.caret`), so a
+    /// quick second press turns it back from where it stands.
+    func turnCaret(from shown: CATransform3D) {
+        guard !CATransform3DEqualToTransform(shown, caret.transform) else { return }
+        HUDMotion.perform { caret.transform = shown }
         HUDDropdown.renderCaret(caret, open: open, hovered: false, env: env)
     }
 
