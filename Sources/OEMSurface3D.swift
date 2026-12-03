@@ -276,7 +276,8 @@ final class OEMSurface3D {
         let turnTo: SIMD2<Float>
         let start: TimeInterval
         /// Nil once a gesture or a glide took the camera; Follow's zoom and
-        /// turn, which pivot on the arrow, hand it on (`gestureMove(to:)`).
+        /// turn, which pivot on the arrow, hand it on (`gestureMove(to:)`),
+        /// and so does Follow's glide landing before it (`tick`)
         var camera: (from: OEMOrbitCamera, to: OEMOrbitCamera)?
         /// How far along its path the last frame drew it (eased).
         var drawn: Float = 0
@@ -926,7 +927,14 @@ final class OEMSurface3D {
         case .glide(let from, let to, let start, _, let follows):
             let progress = glideProgress(since: start)
             move(to: OEMOrbitCamera.between(from, to, progress: progress.eased))
-            if progress.done { finishMotion() } else { self.motion = .glide(from: from, to: to, start: start, drawn: progress.eased, follows: follows) }
+            guard progress.done else { self.motion = .glide(from: from, to: to, start: start, drawn: progress.eased, follows: follows); return }
+            stopMotion()
+            // Follow's glide lands before a reading's glide it went to: the camera goes on with that glide from here, so a
+            // zoom or a turn about the arrow as drawn still ends with it in the middle (`gestureMove(to:)`)
+            if follows, following, let glide = playerGlide, glide.camera == nil, glide.drawn < 1, let camera = self.camera {
+                playerGlide?.camera = Self.carried(camera, to: glide.to, at: glide.drawn)
+            }
+            settle()
         }
     }
 
