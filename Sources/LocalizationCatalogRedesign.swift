@@ -619,6 +619,10 @@ extension LocalizationCatalog {
         R("ESTABLISHING UPLINK", "正在建立连接", "正在建立連線", "アップリンク確立中", "업링크 연결 중"),
         R("COMMENCE BRIEFING", "开始任务简报", "開始任務簡報", "ブリーフィング開始", "브리핑 시작"),
         R("TERRA_CARTOGRAPHY / SURVEY NET", "泰拉测绘 / 勘测网络", "泰拉測繪 / 勘測網路", "テラ測量 / 調査網", "테라 측량 / 조사망"),
+        // OEM's intro (the same cover, Talos-II's survey)
+        R("COMMENCE SURVEY", "开始勘测", "開始勘測", "調査開始", "조사 시작"),
+        R("TALOS_II_CARTOGRAPHY / SURVEY NET", "塔卫二测绘 / 勘测网络", "塔衛二測繪 / 勘測網路", "タロII測量 / 調査網", "탈로스-II 측량 / 조사망"),
+        R("UPLINK FAILED", "连接失败", "連線失敗", "アップリンク失敗", "업링크 연결 실패"),
         R("authorisation key", "授权密钥", "授權密鑰", "認証キー", "인증 키"),
         // Operation tags' band (the demo keeps OPERATION in English in every language)
         R("OPERATION", "OPERATION", "OPERATION", "OPERATION", "OPERATION"),

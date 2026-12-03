@@ -979,7 +979,7 @@ extension MapOperationMetric {
         static let crtWidth: CGFloat = 560, crtHeight: CGFloat = 2
         static let crtShowShare: Double = 0.55
         static let plateBorder: CGFloat = 1
-        static let captionShare: CGFloat = 0.75
+        static let captionShare: CGFloat = 0.8
         static let scanHeight: CGFloat = 3, scanOverrun: CGFloat = 40
         static let scanFadeShare: Double = 0.9
         static let loader = CGSize(width: 330, height: 96)

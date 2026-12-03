@@ -58,6 +58,13 @@ enum MapIntro {
             Texts(uplink: L10n.text("ESTABLISHING UPLINK", "正在建立连接"), commence: L10n.text("COMMENCE BRIEFING", "开始任务简报"),
                   caption: L10n.text("TERRA_CARTOGRAPHY / SURVEY NET", "泰拉测绘 / 勘测网络"), failure: nil)
         }
+
+        /// OEM's lines: Talos-II's survey, with UPLINK FAILED for a failed load.
+        static var oem: Texts {
+            Texts(uplink: L10n.text("ESTABLISHING UPLINK", "正在建立连接"), commence: L10n.text("COMMENCE SURVEY", "开始勘测"),
+                  caption: L10n.text("TALOS_II_CARTOGRAPHY / SURVEY NET", "塔卫二测绘 / 勘测网络"),
+                  failure: L10n.text("UPLINK FAILED", "连接失败"))
+        }
     }
 
     /// The first part of the count's run, which repeats while the cover waits
