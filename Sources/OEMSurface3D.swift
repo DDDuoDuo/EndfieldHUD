@@ -1064,9 +1064,9 @@ final class OEMSurface3D {
     /// only where the arrow first shows on a level opened on OEM's default
     /// fit, or after Follow's press that came before it showed. Standing
     /// still draws nothing, unless Follow glides the camera back to an arrow
-    /// a gesture left off the middle. It points along `heading` (game x and
-    /// z in the reading's frame), the way the page decided for both maps;
-    /// nil: north.
+    /// a gesture left off the middle, or the player goes online or offline.
+    /// It points along `heading` (game x and z in the reading's frame), the
+    /// way the page decided for both maps; nil: north.
     func setPlayer(_ next: OEMScenePlayer.Reading?, heading way: SIMD2<Double>? = nil, animated: Bool, follows: Bool = false) {
         guard let next, [next.game.x, next.game.y, next.game.z].allSatisfy(\.isFinite) else {
             reading = nil
@@ -1078,9 +1078,12 @@ final class OEMSurface3D {
         let previous = reading
         reading = next
         heading = way
-        let step = OEMScenePlayer.step(from: previous, to: next)
-        placePlayer(animated && !reducesMotion() ? step : .cut, follows: follows)
-        if previous?.online != next.online { updatePulse() }
+        let step = animated && !reducesMotion() ? OEMScenePlayer.step(from: previous, to: next) : .cut
+        placePlayer(step, follows: follows)
+        guard previous?.online != next.online else { return }
+        // Online or offline changes the arrow's look: a still step draws it now (the others draw their own frames)
+        if step == .still, drawnPlayer != nil { requestFrame() }
+        updatePulse()
     }
 
     /// Follow on or off (the page's). While it is on every floor shows
