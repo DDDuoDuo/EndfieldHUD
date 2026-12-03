@@ -944,12 +944,20 @@ final class OEMSurface3D {
     }
 
     /// A glide or damping stops where it is, and its timer goes; a
-    /// reading's glide leaves the camera where it is (the arrow glides on).
+    /// reading's glide leaves the camera where it is (`takeGlideCamera`)
     private func stopMotion() {
         timer?.invalidate()
         timer = nil
         motion = nil
-        playerGlide?.camera = nil
+        takeGlideCamera()
+    }
+
+    /// A gesture, a glide or Follow's end takes the camera from a reading's
+    /// glide: the arrow glides on, and a glide that only moved the camera
+    /// (Follow bringing a standing arrow back to the middle) ends
+    private func takeGlideCamera() {
+        guard let glide = playerGlide, glide.camera != nil else { return }
+        if glide.from == glide.to, glide.turnFrom == glide.turnTo { stopPlayerGlide() } else { playerGlide?.camera = nil }
     }
 
     /// The camera rests: the markers group again for a new turn, tilt or
@@ -1078,7 +1086,7 @@ final class OEMSurface3D {
     func setFollowing(_ on: Bool) {
         guard on != following else { return }
         following = on
-        guard on else { playerGlide?.camera = nil; pressWaits = false; return }
+        guard on else { takeGlideCamera(); pressWaits = false; return }
         overview = nil
         setTier(nil)
     }
