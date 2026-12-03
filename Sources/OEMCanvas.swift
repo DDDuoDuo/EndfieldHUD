@@ -48,6 +48,12 @@ import QuartzCore
 /// sub-page swap in flight) is kept, and the next showing (`makeContent`,
 /// `didActivate`) builds from it. Esc closes the point card, then a group's
 /// ring, then the filter panel, then the HUD.
+///
+/// OEM's first loading showing of each day opens with Map & Operation's
+/// intro (`MapIntro`'s cover with OEM's lines, then `OEMIntro`'s build): the
+/// cover waits for the chosen view's load, with UPLINK FAILED on a failed
+/// one, and the header, the region tabs and the map's controls come in
+/// behind it (`playEntrance`, `syncIntro`).
 final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// What the page shows.
     enum Phase: Equatable {
@@ -219,6 +225,49 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var downloadBar: (track: CALayer, fill: CALayer)?
     private var emptyMessage: String?
 
+    // MARK: State: the intro
+
+    /// The intro's cover and its scan line (`MapIntro`, `OEMIntro`), the top
+    /// two layers of the disc: over the 2D map (its names and player too),
+    /// the 3D Map and the Overview, under every control host (they stand on
+    /// the page over the disc's well). Both move with the disc into each
+    /// rebuilt page (the release landing) and share its rim fade.
+    private let cover = HUDLayer.plain("map.intro"), scan = HUDLayer.gradient("oem.intro.scan")
+    /// The cover's showing and its mode, while it is up.
+    private var intro: (showing: MapIntro.Showing, mode: IntroMode)?
+    private enum IntroMode {
+        /// The day's opening: the page waits behind it (`opening`).
+        case opening
+        /// In the map's place, under the page's controls (`showCoverInPlace`).
+        case inPlace
+    }
+    /// Raised by each showing: the end of an older one no longer reaches the page.
+    private var introToken = 0
+    /// The opening's hold on the page: its entrance's offset, when the
+    /// header and the region tabs enter, and (once loaded) when the map's
+    /// controls do (`holdPage`).
+    private var opening: (offset: CGPoint, headerAt: CFTimeInterval, controlsAt: CFTimeInterval?)?
+    /// The build under the scan line and the view it builds: once it has
+    /// started, any other view ends the intro.
+    private var introBuild: (build: OEMIntro.Build, view: IntroView)?
+    private struct IntroView: Equatable {
+        let region: String?
+        let view: OEMMapView?
+        let overview: Bool
+    }
+    /// The day the opening was last used (one date string, `OEMRules.Intro`),
+    /// and whether it is used today as this page last read or marked it.
+    private let openingDay: HUDDailyMark
+    private var openingDayUsed = false
+    /// The page left while a cover played: the disc is paused on that frame.
+    private var introHeld = false
+    /// A sub-page swap is under way: its entrance is no module entrance.
+    private var swapsPage = false
+    /// The state box (loading, unavailable) on the page, which a cover stands for.
+    private weak var stateBox: CALayer?
+    /// The key of the cover's holds on the page (kept through the HUD's open, `keepsEntranceAnimation`).
+    private static let introHoldKey = MapIntro.key + ".hold"
+
     // MARK: State: live position
 
     /// Follow keeps the player centred (D13): on when OEM first shows in
@@ -267,11 +316,15 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// - decodesWebP: whether this Mac reads OEM's images (`OEMLoader.decodesWebP`); tests pass false for D3.
     /// - layerHooks, overviewHooks: the 3D Map's and its Overview's loads and frames (tests); the app's read `loader.layers`.
+    /// - openingDay: the day the opening was last used: the app's is in the
+    ///   user's defaults, others (tests, previews) keep theirs in memory.
     init(context: HUDDesignContext, loader: OEMLoader, progress: OEMProgressController, account: HypergryphAccountController,
-         decodesWebP: Bool = OEMLoader.decodesWebP, layerHooks: OEMSurface3D.Hooks? = nil, overviewHooks: OEMOverview3D.Hooks? = nil) {
+         decodesWebP: Bool = OEMLoader.decodesWebP, layerHooks: OEMSurface3D.Hooks? = nil, overviewHooks: OEMOverview3D.Hooks? = nil,
+         openingDay: HUDDailyMark = .memory()) {
         self.loader = loader
         self.progress = progress
         self.account = account
+        self.openingDay = openingDay
         surface = OEMSurface(env: context.env, loader: loader)
         surface3D = OEMSurface3D(hooks: layerHooks ?? .live(loader.layers), contentsScale: context.env.renderScale)
         overview = OEMOverview3D(hooks: overviewHooks ?? .live(loader.layers), contentsScale: context.env.renderScale)
@@ -280,6 +333,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         gesture.onBegin = { [weak self] in self?.context.onLockParallax?() }
         gesture.onEnd = { [weak self] commit in self?.gestureEnded(commit: commit) }
         surface.onPicture = { [weak self] in self?.pictureLanded() }
+        surface.onLocalImages = { [weak self] in self?.syncIntro() }
         surface.onIconsLanded = { [weak self] in self?.iconsLanded() }
         surface3D.onStatusChange = { [weak self] in self?.layerStatusChanged() }
         surface3D.reducesMotion = { [env = context.env] in env.reducesMotion }
@@ -299,8 +353,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             disc.addSublayer(surface.layer)
             disc.addSublayer(surface3D.layer)
             disc.addSublayer(overview.layer)
+            cover.isHidden = true; scan.isHidden = true
+            disc.addSublayer(scan)
+            disc.addSublayer(cover)
             for host in hosts { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
         }
+        env.applyScale(to: scan)
         if let memory = progress.pageMemory { restore(memory) }
         if progress.isLoaded { applyFilter() }
     }
@@ -372,16 +430,30 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     var downloadBarForTesting: (track: CALayer, fill: CALayer)? { downloadBar }
     var areaStripForTesting: HUDSegmentedControl? { areaStrip }
     var areaChipForTesting: HUDChip? { areaChip }
+    /// The intro's showing while a cover is up, and whether it stands in the map's place (tests).
+    var introForTesting: (showing: MapIntro.Showing, inPlace: Bool)? { intro.map { ($0.showing, $0.mode == .inPlace) } }
 
     // MARK: HUDDiscMapContent
 
-    /// The player's pulse ring while it shows (Map's gate), on either map.
-    var pulseAnimationCount: Int { surface.pulseAnimationCount + surface3D.pulseAnimationCount }
+    /// The player's pulse ring while it shows (Map's gate), on either map;
+    /// and while a cover waits for the load, its loader's loops and the
+    /// page's layers it holds meanwhile (they run until the outcome).
+    var pulseAnimationCount: Int { surface.pulseAnimationCount + surface3D.pulseAnimationCount + introWaitCount }
+
+    private var introWaitCount: Int {
+        guard let intro, intro.showing.isShown, !intro.showing.isLoaded else { return 0 }
+        func count(_ layer: CALayer) -> Int {
+            (layer.animationKeys()?.count ?? 0) + (layer.mask.map(count) ?? 0) + (layer.sublayers ?? []).reduce(0) { $0 + count($1) }
+        }
+        return count(cover) + (introControls + [stateBox].compactMap { $0 }).filter { $0.animation(forKey: Self.introHoldKey) != nil }.count
+    }
 
     /// Starts the release while the shell deploys; the rim fade is made
     /// ready, and the 3D Map's programs compile (once a run) when the shown
-    /// region opens in it (`applyMapView` starts them for a later one).
+    /// region opens in it (`applyMapView` starts them for a later one). A
+    /// cover held since the page left ends.
     func prepareForPresentation() {
+        endHeldIntro()
         if discFade.contents == nil { HUDMotion.perform { discFade.contents = HUDCentreBackdrop.mask } }
         if wants3D { surface3D.prepare() }
         requestRelease()
@@ -397,6 +469,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isActive else { return }
             self.imagesRelease = nil
+            self.endHeldIntro()
             self.surface.releaseImages()
             self.surface3D.releaseFrames()
             self.overview.releaseFrames()
@@ -405,9 +478,14 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         DispatchQueue.main.asyncAfter(deadline: .now() + HUDModuleContent.transitionDuration, execute: work)
     }
 
+    /// Reduce Motion turned on ends the opening as a skip does (the header
+    /// and the controls show at once), and a cover still moving in the map's
+    /// place stands still.
     func refreshMotionPreference() {
         surface.refreshMotionPreference()
         surface3D.refreshMotionPreference()
+        guard env.reducesMotion, let intro else { return }
+        if intro.mode == .opening { skipIntro() } else if intro.showing.form != .still { showCoverInPlace() }
     }
 
     // MARK: Lifecycle
@@ -471,6 +549,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         stopLayerRetry()
         cameraUnsettled = false
         progress.flush()
+        holdIntro()
     }
 
     override func willLeave() { didDeactivate() }
@@ -508,7 +587,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// `navigate` stops input too; the page it installs (now, or when the
     /// swap lands from the latest state) is not leaving.
     override func navigate(dx: CGFloat, dy: CGFloat = 0) {
+        swapsPage = true
         super.navigate(dx: dx, dy: dy)
+        // Reduce Motion installs the page at once, without an entrance.
+        if !isTransitioning { swapsPage = false }
         inputSuspended = false
         if isActive { syncMaps() }
     }
@@ -535,6 +617,322 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         } else {
             positionChanged()
         }
+    }
+
+    // MARK: Intro
+
+    /// The end of the HUD's open keeps the intro's tracks, and its holds on the page, running with the entrance.
+    override func keepsEntranceAnimation(_ key: String) -> Bool {
+        super.keepsEntranceAnimation(key) || MapIntro.owns(key)
+    }
+
+    /// OEM's module entrance (the HUD's open, a switch in, the one after
+    /// the boot log) opens with the intro when it is the day's (`opensWithIntro`):
+    /// the header and the region tabs enter when a run loaded in time
+    /// reaches its marks, the map's controls with the build itself
+    /// (`holdPage`). A sub-page swap's entrance, and every other, is the standard one.
+    override func playEntrance(from offset: CGPoint, delay: CFTimeInterval) {
+        let subpage = swapsPage
+        swapsPage = false
+        guard !subpage, opensWithIntro() else { super.playEntrance(from: offset, delay: delay); return }
+        endIntro()
+        playCover(.opening, mode: .opening, delay: delay)
+        opening = (offset, CACurrentMediaTime() + delay + MapOperationDuration.introMarks, nil)
+        holdPage()
+        super.playEntrance(from: offset, delay: delay + MapOperationDuration.introMarks)
+        syncIntro()
+    }
+
+    /// The day's opening plays: motion is not reduced, OEM is still loading,
+    /// and neither its chosen view nor its failure has shown on a page today
+    /// (the day read afresh, so a page left open past midnight sees the new one).
+    private func opensWithIntro() -> Bool {
+        guard !env.reducesMotion, introOutcome == .loading else { return false }
+        openingDayUsed = openingDay.isUsedToday
+        return !openingDayUsed
+    }
+
+    /// A cover of `form` on the disc, with OEM's lines.
+    private func playCover(_ form: MapIntro.Form, mode: IntroMode, delay: CFTimeInterval = 0) {
+        introToken += 1
+        let token = introToken
+        let showing = MapIntro.playCover(form, on: cover, frame: disc.bounds, texts: .oem, delay: delay, env: env) { [weak self] in
+            self?.introEnded(token)
+        }
+        intro = (showing, mode)
+    }
+
+    /// While the opening plays, the disc shows at once under its cover (an
+    /// entrance would hide the cover with it) and only the region tabs
+    /// enter, with the header; the map's controls wait for the build
+    /// (`holdPage`). While any cover is up, the state box waits behind it.
+    override func playPageEntrance(from offset: CGPoint, delay: CFTimeInterval) {
+        guard intro != nil else { super.playPageEntrance(from: offset, delay: delay); return }
+        let waiting = (opening != nil ? introControls + [well].compactMap { $0 } : []) + [stateBox].compactMap { $0 }
+        HUDMotion.stagger(page.staggered.filter { row in !waiting.contains { $0 === row } }, from: offset, delay: delay, env: env)
+    }
+
+    /// The page's layers over the map that the opening keeps back until its
+    /// build, in their entrance order: the strips, Filter, the lower right
+    /// and the credit, then the line's, the panel's, the card's and the
+    /// chip's hosts (a kept panel or card comes back with them).
+    private var introControls: [CALayer] {
+        [floorHost, areaHost] + [filterButton?.layer].compactMap { $0 } + [lowerHost] + [creditButton?.layer].compactMap { $0 }
+            + [emptyHost, panelHost, cardHost, chipHost]
+    }
+
+    /// What a cover keeps back on the page, at each page build and as the
+    /// opening starts: the opening holds the map's controls until it is
+    /// loaded, then they enter as its build reaches its marks; any cover
+    /// holds the state box, which it stands for. A hold is no motion, so it
+    /// applies under Reduce Motion too.
+    private func holdPage() {
+        if let opening {
+            if let at = opening.controlsAt {
+                enterControls(from: opening.offset, delay: at - CACurrentMediaTime())
+            } else {
+                introControls.forEach { HUDMotion.hold($0, key: Self.introHoldKey) }
+            }
+        }
+        if intro != nil, let stateBox { HUDMotion.hold(stateBox, key: Self.introHoldKey) }
+    }
+
+    /// The map's controls come in one after another from `delay`, as any
+    /// page's rows do (at once under Reduce Motion).
+    private func enterControls(from offset: CGPoint, delay: CFTimeInterval) {
+        let layers = introControls
+        layers.forEach { $0.removeAnimation(forKey: Self.introHoldKey) }
+        HUDMotion.stagger(layers, from: offset, delay: delay, env: env)
+    }
+
+    /// Nothing on the page waits for a cover any more.
+    private func releasePage() {
+        (introControls + [stateBox].compactMap { $0 }).forEach { $0.removeAnimation(forKey: Self.introHoldKey) }
+    }
+
+    /// Where the chosen view's load stands, for the cover.
+    private enum IntroOutcome {
+        case loading
+        /// The view shows: on the 2D Map and Satellite the region's points
+        /// drawn over the view's local images, on the 3D Map its area's
+        /// scene, with the Overview on the region's Overview.
+        case loaded
+        /// A load OEM tries again: its data, the region's points, the 3D
+        /// Map's or the Overview's files (offline, or could not be loaded).
+        case failed
+        /// An answer no retry changes (an app update needed, no 3D map for
+        /// the area, none on this Mac): the intro carries on as if loaded,
+        /// with nothing to build.
+        case final
+    }
+
+    private var introOutcome: IntroOutcome {
+        switch phase {
+        case .loading: return .loading
+        case .unavailable: return .failed
+        case .unsupported, .updateNeeded: return .final
+        case .ready: break
+        }
+        guard progress.isLoaded, let region, surface.region?.id == region.id else { return .loading }
+        if wants3D {
+            let status = wantsOverview ? overview.status : surface3D.status, shown = wantsOverview ? overview.isShown : surface3D.isShown
+            switch status {
+            case .ready: return shown ? .loaded : .loading
+            case .failed(.offline), .failed(.unavailable): return .failed
+            case .failed: return .final
+            case .idle, .preparing: return .loading
+            }
+        }
+        if surface.content == nil, let failure = regionFailures[region.id] { return failure == .updateNeeded ? .final : .failed }
+        return surface.content?.regionID == region.id && surface.shown != nil && surface.showsLocalImages ? .loaded : .loading
+    }
+
+    /// The share of the chosen 3D view's download that is in, while its size is known.
+    private var introShare: Double? {
+        guard wants3D, case .preparing(let download?) = wantsOverview ? overview.status : surface3D.status else { return nil }
+        return download.fraction
+    }
+
+    /// The view the page shows now.
+    private var shownIntroView: IntroView { IntroView(region: regionID, view: region.map(chosenView), overview: wantsOverview) }
+
+    /// What builds for the view that shows (`OEMIntro`).
+    private var introTargets: OEMIntro.Targets {
+        if overview.isShown {
+            let parts = overview.introTargets
+            return OEMIntro.Targets(wiped: [parts.picture].compactMap { $0 }, outlines: [parts.names])
+        }
+        if surface3D.isShown {
+            let parts = surface3D.introTargets
+            return OEMIntro.Targets(wiped: [parts.picture].compactMap { $0 }, marks: [parts.pulse].compactMap { $0 })
+        }
+        let parts = surface.introTargets
+        return OEMIntro.Targets(wiped: [parts.build], outlines: parts.outlines, marks: parts.marks)
+    }
+
+    /// The cover follows the chosen view's load, the view read again each
+    /// time (one chosen anew while loading is the one waited for): a
+    /// download's share moves its count; a failure shows UPLINK FAILED; loaded,
+    /// or a final answer, it carries on to its end with the view building
+    /// under the scan line (nothing builds for a final answer), and the
+    /// opening's controls enter at the build's marks. Once a build has
+    /// started, any other view ends the intro. The first time today that
+    /// the chosen view or its failure shows on a page, with or without a
+    /// cover, the day is used.
+    private func syncIntro() {
+        guard intro != nil || !openingDayUsed, renderedLanguage != nil, isActive, !inputSuspended, !isTransitioning else { return }
+        let outcome = introOutcome
+        if outcome != .loading, !openingDayUsed {
+            openingDay.use()
+            openingDayUsed = true
+        }
+        guard let intro, intro.showing.isShown, !introHeld else { return }
+        if let built = introBuild {
+            if built.view != shownIntroView { endAnimation() }
+            return
+        }
+        let showing = intro.showing
+        switch outcome {
+        case .loading:
+            if let share = introShare { showing.share(share) }
+        case .failed:
+            showing.failed()
+        case .loaded, .final:
+            showing.loaded()
+            guard let start = showing.buildStart else { return }
+            introBuild = (OEMIntro.play(outcome == .loaded ? introTargets : OEMIntro.Targets(), scan: scan, over: disc.bounds, start: start, env: env),
+                          shownIntroView)
+            if let opening {
+                let at = start + MapOperationDuration.introMarks
+                self.opening = (opening.offset, opening.headerAt, at)
+                enterControls(from: opening.offset, delay: at - CACurrentMediaTime())
+            }
+        }
+    }
+
+    /// The cover played to its end and went: the page shows as it is, its line too.
+    private func introEnded(_ token: Int) {
+        guard token == introToken else { return }
+        intro = nil; introBuild = nil; opening = nil
+        releasePage()
+        if phase == .ready { refreshEmptyLine() }
+    }
+
+    /// The opening is up: input only ends it (a press on a control already in also acts).
+    private var introTakesInput: Bool { intro?.mode == .opening }
+
+    /// A cover stands over the map: the map under it takes no hover, press or pointer.
+    private var coverUp: Bool { intro?.showing.isShown == true }
+
+    /// Any press, key, wheel or pinch ends the opening, as with Map &
+    /// Operation's: the build stops where it stands and the view shows as
+    /// it is; the header and the map's controls come in now (at once under
+    /// Reduce Motion). While OEM still loads or has failed, the cover carries
+    /// on in the map's place (`showCoverInPlace`): there is no map to show yet.
+    private func skipIntro() {
+        guard let intro, intro.mode == .opening, let opening else { return }
+        let waiting = CACurrentMediaTime() < opening.headerAt
+        self.opening = nil
+        endBuild()
+        if intro.showing.isLoaded { endCover() } else { showCoverInPlace() }
+        enterControls(from: .zero, delay: 0)
+        if waiting { if env.reducesMotion { endEntrance() } else { super.playEntrance(from: .zero, delay: 0) } }
+        guard self.intro == nil else { return }
+        releasePage()
+        if phase == .ready { refreshEmptyLine() }
+    }
+
+    /// The intro ends where it stands: the opening as a skip ends it, a cover in the map's place at once.
+    private func endAnimation() {
+        if introTakesInput { skipIntro(); return }
+        endIntro()
+        if phase == .ready { refreshEmptyLine() }
+    }
+
+    /// The cover in the map's place, under the page's controls, and the
+    /// one way to show it: a skipped opening's cover carries on there;
+    /// otherwise one comes in over `switchFade` (`MapIntro.Form.inPlace`),
+    /// standing still under Reduce Motion (`.still`). Its outcomes and build
+    /// follow `syncIntro`, as the opening's do. Which loading states show it
+    /// is the caller's to decide.
+    private func showCoverInPlace() {
+        let still = env.reducesMotion
+        if let intro, intro.showing.isShown, intro.mode == .opening, !still { self.intro = (intro.showing, .inPlace); return }
+        if let intro, intro.showing.isShown, intro.mode == .inPlace, (intro.showing.form == .still) == still { return }
+        endBuild()
+        endCover()
+        playCover(still ? .still : .inPlace, mode: .inPlace)
+        holdPage()
+        syncIntro()
+    }
+
+    /// The build's tracks go: the view shows as it is.
+    private func endBuild() {
+        introBuild?.build.end()
+        introBuild = nil
+    }
+
+    /// The cover goes now; its own end no longer reaches the page.
+    private func endCover() {
+        introToken += 1
+        intro = nil
+        MapIntro.remove(from: [cover, scan])
+        MapIntro.hide(cover)
+        HUDMotion.perform { scan.isHidden = true }
+    }
+
+    /// The intro ends at once, whatever its mode: no cover, no build, nothing held on the page.
+    private func endIntro() {
+        endBuild()
+        endCover()
+        opening = nil
+        releasePage()
+    }
+
+    /// The page leaves while a cover plays (a module switch): the disc holds
+    /// that frame, paused, so nothing half-built shows through the leave.
+    /// The next showing (`prepareForPresentation`) or the release of the
+    /// page's images ends it.
+    private func holdIntro() {
+        guard coverUp, !introHeld else { return }
+        introHeld = true
+        HUDMotion.perform { disc.timeOffset = disc.convertTime(CACurrentMediaTime(), from: nil); disc.speed = 0 }
+    }
+
+    /// The frame held since the page left ends: the disc plays again, without the intro.
+    private func endHeldIntro() {
+        guard introHeld else { return }
+        introHeld = false
+        HUDMotion.perform { disc.speed = 1; disc.timeOffset = 0 }
+        endIntro()
+    }
+
+    /// Any press ends the opening. As with Map & Operation's intro, a press
+    /// on the map, or on a control the opening still holds back, does
+    /// nothing else; a control already in and the shell around the disc act as usual.
+    @discardableResult
+    override func pointerDown(at point: CGPoint, event: NSEvent? = nil) -> Bool {
+        guard isActive, !isTransitioning, introTakesInput, let opening else { return super.pointerDown(at: point, event: event) }
+        let pressed = self.control(atBox: point), held = pressed.map { holdsBack($0, headerAt: opening.headerAt, controlsAt: opening.controlsAt) } ?? false
+        skipIntro()
+        if pressed != nil ? held : WorldMapCanvas.onMap(point) { return true }
+        return super.pointerDown(at: point, event: event)
+    }
+
+    /// The opening still holds `control` back: the header's and the region
+    /// tabs' until they enter, the map's until the build's marks.
+    private func holdsBack(_ control: HUDControl, headerAt: CFTimeInterval, controlsAt: CFTimeInterval?) -> Bool {
+        let now = CACurrentMediaTime()
+        guard now >= headerAt else { return true }
+        let inHeader = header.controls.contains { $0 === control } || regionTabs?.controls.contains { $0 === control } == true
+        return !inHeader && (controlsAt.map { now < $0 } ?? true)
+    }
+
+    /// A right press only ends the opening (OEM's map has no menu).
+    override func handleRightPointerDown(at point: CGPoint) -> Bool {
+        guard introTakesInput else { return false }
+        skipIntro()
+        return WorldMapCanvas.onMap(point)
     }
 
     // MARK: Release
@@ -648,6 +1046,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             // The open panel lists the region's cards from the top, or where the last page left it (`restoreKept`).
             if self.isFilterPanelOpen, self.keptPanelOffset == nil { self.reloadPanel(offset: 0) }
             self.restoreKept()
+            self.syncIntro()
         }
     }
 
@@ -686,7 +1085,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func switchRegion(to id: String) {
         guard id != regionID else { return }
         // The disc cross-fades to the next region as it does between map views.
-        if showsMotion { HUDMotion.crossFade(disc, duration: OEMRules.Scene.switchFade, env: env) }
+        if showsMotion { crossFadeDisc() }
         if let regionID, surface.region?.id == regionID { cameras[regionID] = surface.camera }
         regionID = id
         closeCard()
@@ -716,6 +1115,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         isBuildingPage = true
         defer { isBuildingPage = false }
         renderedState = currentState
+        stateBox = nil
         // The map stays dark in either Theme (D17): the header's text keeps the dark Theme's colours.
         header.staysOnDark = true
         mapViewSwitches = [:]
@@ -737,6 +1137,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard phase == .ready, let manifest = release?.manifest else {
             hosts.forEach { host in HUDMotion.perform { host.removeFromSuperlayer() } }
             buildState(page)
+            holdPage()
             return
         }
         // Region names are OEM's data, in the place-name locale for the UI language.
@@ -784,6 +1185,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if isFilterPanelOpen { buildPanel(offset: panel?.offset ?? 0) }
         if let cardPoint { buildCard(cardPoint) }
         syncControls(page)
+        holdPage()
     }
 
     /// The one line shown in place of the map.
@@ -808,6 +1210,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             page.layer.addSublayer(state)
         }
         page.stagger(state)
+        stateBox = state
     }
 
     /// The header's map-view switch with OEM's icons (its 3D view, layers
@@ -1202,8 +1605,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         emptyMessage = nil; downloadBar = nil; downloadIndeterminate = nil
     }
 
-    /// What the line says now, nil for none.
+    /// What the line says now, nil for none (none while a cover stands for it).
     private var emptyLineMessage: String? {
+        guard !coverUp else { return nil }
         if wantsOverview {
             return overview.isShown || emptyWait != nil ? nil : overview.status.line
         }
@@ -1433,7 +1837,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let satellite = surface.showsSatellite
         surface.setSatellite(savedView(region) == .satellite && region.satellite != nil)
         // 2D Map and Satellite cross-fade as the 3D Map and the 2D map do (`refresh3D`).
-        if animated, showsMotion, surface.showsSatellite != satellite { HUDMotion.crossFade(disc, duration: OEMRules.Scene.switchFade, env: env) }
+        if animated, showsMotion, surface.showsSatellite != satellite { crossFadeDisc() }
         if chosenView(region) == .threeD {
             // The 3D Map's programs compile once a run, from its first use.
             surface3D.prepare()
@@ -1716,7 +2120,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         // under the 3D Map or its Overview, nor in their place while they prepare.
         let hidesFlat = wants3D
         if show != surface3D.isShown || showOverview != overview.isShown || hidesFlat != surface.layer.isHidden {
-            if animated { HUDMotion.crossFade(disc, duration: OEMRules.Scene.switchFade, env: env) }
+            if animated { crossFadeDisc() }
             // The ring, the hover and a gesture end with the switch.
             surface.closeSpread(); surface3D.closeSpread()
             surface.hover(at: nil); surface3D.hover(at: nil); overview.hover(at: nil)
@@ -1730,13 +2134,22 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if stripLevel != (surface3D.isShown ? surface3D.scene?.level : nil) || stripOverview != overview.isShown { buildFloorStrip(); syncControls(page) }
     }
 
+    /// The disc cross-fades to what it shows next over `switchFade`, except
+    /// under a cover, which hides the swap already (a fade would draw a still
+    /// copy of its loader over the moving one).
+    private func crossFadeDisc() {
+        guard !coverUp else { return }
+        HUDMotion.crossFade(disc, duration: OEMRules.Scene.switchFade, env: env)
+    }
+
     /// Each map works while it shows and the page is live: the hidden 2D
     /// map loads only its icons while the 3D Map is chosen (the 3D markers
     /// draw with them). A 3D view that no longer shows lets go of its frames
     /// (drawables, targets, shadow map, atlas) once the switch's fade has
     /// passed: one 3D view holds GPU memory at a time.
     private func syncMaps() {
-        defer { releaseHiddenFrames() }
+        // The intro reads the views as they stand now (a 3D view's Metal layer is made as it activates).
+        defer { releaseHiddenFrames(); syncIntro() }
         let live = isActive && !inputSuspended && !isTransitioning
         // The Overview keeps loading while it waits under its line; it stops when its switch or the 3D Map is left.
         if !wantsOverview { overview.deactivate() }
@@ -2713,6 +3126,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func pictureLanded() {
         guard !inputSuspended, !isTransitioning, phase == .ready else { return }
         if let cardPoint, let point = point(cardPoint), !shownTypes.contains(point.type) { closeCard() }
+        syncIntro()
     }
 
     // MARK: Input
@@ -2735,6 +3149,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// under it, or pans with Shift (or Command) held, as OEM's site.
     override func handlePointerDown(at point: CGPoint, event: NSEvent?) -> Bool {
         guard onMap(point) else { return false }
+        // Under a cover the press finds no map.
+        if coverUp { return true }
         resumeInput()
         gesture.release(commit: true)
         let panning = !(event?.modifierFlags.intersection([.shift, .command]).isEmpty ?? true)
@@ -2873,7 +3289,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// overlays as they stand after the move (a marker under the chip is
     /// hovered only once the chip has gone).
     override func handlePointerMoved(at point: CGPoint?) {
-        guard phase == .ready, !isTransitioning, !gesture.isHeld else { return }
+        guard phase == .ready, !isTransitioning, !gesture.isHeld, !coverUp else { return }
         updateAreaChip(at: point)
         let onDisc = point.flatMap { onMap($0) ? local($0) : nil }
         if overview.isShown { overview.hover(at: onDisc) } else if surface3D.isShown { surface3D.hover(at: onDisc) } else if showsFlat { surface.hover(at: onDisc) }
@@ -2881,6 +3297,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The wheel zooms at the pointer; over the floor strip or the open panel it scrolls them.
     override func handleScroll(at point: CGPoint, delta: CGPoint, event: NSEvent?) -> Bool {
+        // During the opening the wheel over the disc only ends it, the data loaded or not.
+        if introTakesInput, WorldMapCanvas.onMap(point) { skipIntro(); return true }
         if isFilterPanelOpen, let panel, panel.frame.contains(point), !gesture.isHeld {
             guard !isTransitioning else { return true }
             panel.scroll(by: delta.y)
@@ -2904,6 +3322,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     override func handleMagnify(at point: CGPoint, magnification: CGFloat) -> Bool {
+        // During the opening a pinch over the disc only ends it.
+        if introTakesInput, WorldMapCanvas.onMap(point) { skipIntro(); return true }
         guard onMap(point) else { return false }
         resumeInput()
         if let factor = HUDMapGestures.pinchFactor(magnification) { zoom(at: local(point), factor: factor) }
@@ -2940,6 +3360,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// tabs; the two keys right of P (`[` / `]` on US) jump to the previous
     /// or next area, wrapping, while the area strip shows.
     override func handleKey(_ event: NSEvent) -> Bool {
+        // During the opening every key only ends it (Esc too: the HUD stays open), the data loaded or not.
+        if introTakesInput { skipIntro(); return true }
         guard phase == .ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         if event.keyCode == 53 {
             if cardPoint != nil { closeCard(); return true }
@@ -3029,7 +3451,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// hover the last pointer move found, as Map's: no second hit test).
     override func cursor(at point: CGPoint?) -> NSCursor? {
         if surface.isDragging || surface3D.isDragging || overview.isDragging { return .closedHand }
-        guard isActive, let point, onMap(point) else { return nil }
+        guard isActive, let point, onMap(point), !coverUp else { return nil }
         if overview.isShown { return overview.hovered != nil ? .pointingHand : .openHand }
         if surface3D.isShown { return surface3D.hovered != nil || surface3D.portal(at: local(point)) != nil ? .pointingHand : .openHand }
         guard showsFlat else { return nil }
@@ -3102,6 +3524,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// VoiceOver's rotation and tilt sliders turn and tilt the 3D Map (about
     /// the disc's centre, or the player while Follow is on), or the Overview within OEM's turn.
     override func adjustAccessibilitySlider(_ id: String, value: Double) {
+        // VoiceOver's use of a control ends the opening, then the control acts.
+        if introTakesInput { skipIntro() }
         guard id == Self.rotationItem || id == Self.tiltItem, !isTransitioning, phase == .ready, let camera = camera3D, value.isFinite else {
             super.adjustAccessibilitySlider(id, value: value); return
         }
@@ -3122,6 +3546,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// A marker's item runs its click (on the marker the shown picture has for it now).
     override func performAccessibilityAction(_ id: String) {
+        // VoiceOver's use of a control ends the opening, then the control acts.
+        if introTakesInput { skipIntro() }
         let markers = showsFlat ? surface.shown?.markers ?? [] : []
         if id.hasPrefix(Self.pointItem), let index = Int(id.dropFirst(Self.pointItem.count)) {
             if markers.contains(where: { $0.members == [index] }) { advance(index) }

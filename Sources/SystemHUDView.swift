@@ -389,7 +389,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
          reader: ReaderController = ReaderController(loadStore: { try ReaderStore(directory: ReaderStore.applicationDirectory()) }),
          mediaAssembly: MediaAssemblyController = MediaAssemblyController(), calendar: HUDCalendarController = .fixture(),
          mapOperation: MapOperationController = .fixture(),
-         oemLoader: OEMLoader = .fixture(), oemProgress: OEMProgressController = .fixture(),
+         oemLoader: OEMLoader = .fixture(), oemProgress: OEMProgressController = .fixture(), oemOpeningDay: HUDDailyMark = .memory(),
          minigame: OrbiPomSession = OrbiPomSession(), account: HypergryphAccountController? = nil,
          facility: FacilityAlertMonitor? = nil, initialConfiguration: AppConfiguration = .defaults,
          initialSnapshot: BatterySnapshot = .unavailable, initialModule: HUDModule = .power) {
@@ -419,7 +419,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         profileStore?.hidesSystemAccount = configuration.recordingMode
         self.accountController = account ?? HypergryphAccountController(profile: try? profile.get())
         accountController.showsHeaderGauge = configuration.overlayLayout.showsSanity
-        oemCanvas = OEMCanvas(context: context, loader: oemLoader, progress: oemProgress, account: accountController)
+        oemCanvas = OEMCanvas(context: context, loader: oemLoader, progress: oemProgress, account: accountController, openingDay: oemOpeningDay)
         switch profile {
         case .success(let store): profileCanvas = PersonalProfileCanvas(context: context, store: store, workSeconds: { workMode.trackedWorkSeconds },
                                                                          minigameBest: { minigame.bestSoFar })

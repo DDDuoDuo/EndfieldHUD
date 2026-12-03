@@ -487,7 +487,7 @@ enum MapIntro {
     }
 
     /// The cover hides and lets go of its layers.
-    private static func hide(_ cover: CALayer) {
+    static func hide(_ cover: CALayer) {
         HUDMotion.perform { cover.isHidden = true; cover.sublayers?.forEach { $0.removeFromSuperlayer() } }
     }
 

@@ -1004,6 +1004,14 @@ enum OEMRules {
         static let zoom: Double = 3
     }
 
+    /// OEM's opening (Map & Operation's intro, `MapIntro` and `OEMIntro`):
+    /// its steps, sizes and colours are Map & Operation's. It plays on OEM's
+    /// first loading showing of each day; the day it was used is one date
+    /// string in the user's defaults under `dayKey` (`HUDDailyMark`).
+    enum Intro {
+        static let dayKey = "oemOpeningLastDay"
+    }
+
     /// The page's controls over the map, in content-box px (the disc's centre
     /// is `HUDCentreBackdrop.centre`). Everything stays inside the module's
     /// 440 × 440 frame and the map's input circle, clear of the shell's bottom plates.

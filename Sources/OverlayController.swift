@@ -88,6 +88,9 @@ final class OverlayController: NSObject {
         let value = OEMProgressController()
         oemProgressDocuments = value; return value
     }
+    /// OEM's opening plays on its first loading showing of each day: the day
+    /// it was used, in the user's defaults (in memory for diagnostic runs).
+    private let oemOpeningDay = OverlayController.isDiagnosticRun ? HUDDailyMark.memory() : HUDDailyMark(key: OEMRules.Intro.dayKey)
     private var archiveController: ArchiveController {
         if let archiveDocuments { return archiveDocuments }
         let value = ArchiveController(store: ArchiveStore(directory: ArchiveStore.applicationDirectory()))
@@ -936,7 +939,7 @@ final class OverlayController: NSObject {
                                      settings: settingsController, profile: profileStore, mapStore: mapStore,
                                      archive: archiveController, reader: readerController,
                                      mediaAssembly: mediaAssemblyController, calendar: calendarController, mapOperation: mapOperationController,
-                                     oemLoader: oemLoader, oemProgress: oemProgress,
+                                     oemLoader: oemLoader, oemProgress: oemProgress, oemOpeningDay: oemOpeningDay,
                                      minigame: minigameSession, account: accountController,
                                      facility: facilityAlerts, initialConfiguration: configuration, initialSnapshot: snapshot ?? .unavailable,
                                      initialModule: opening)
