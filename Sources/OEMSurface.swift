@@ -175,6 +175,10 @@ final class OEMSurface {
     /// closed or moved on: drawn in its look until the next picture draws it.
     private let leftMark = Focus(name: "oem.left")
     private var player: CALayer?
+    /// The player arrow's glyph, the part of the marker that turns (found as the marker is made)
+    private var playerGlyph: CALayer?
+    /// The way the glyph was last turned to (`WorldMapPinMarker.playerTurn`): once its turn has landed it points there
+    private var playerWay: CGFloat?
 
     private(set) var region: OEMRegion?
     private(set) var camera = OEMCamera(center: .zero, zoom: 0)
@@ -1049,21 +1053,24 @@ final class OEMSurface {
             marker.add(glide, forKey: Self.playerGlideKey)
         }
         if let glyph = playerGlyph {
-            let turnKey = "transform.rotation.z"
-            let shown = ((glyph.presentation() ?? glyph).value(forKeyPath: turnKey) as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0
-            let next = shown + remainder(WorldMapPinMarker.playerTurn(toward: heading) - shown, 2 * .pi)
-            if next != shown || glyph.animation(forKey: "oem.player.turn") != nil {
-                HUDMotion.animate(glyph, turnKey, to: next, duration: glides ? duration : 0, timing: timing, env: env,
-                                  key: "oem.player.turn", shown: shown)
+            let turnKey = "transform.rotation.z", way = WorldMapPinMarker.playerTurn(toward: heading)
+            let turning = glyph.animation(forKey: Self.playerTurnKey) != nil
+            // The same way with no turn running: the glyph already points along it (nothing to read or turn)
+            if turning || way != playerWay {
+                let shown = ((glyph.presentation() ?? glyph).value(forKeyPath: turnKey) as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0
+                let next = shown + remainder(way - shown, 2 * .pi)
+                if next != shown || turning {
+                    HUDMotion.animate(glyph, turnKey, to: next, duration: glides ? duration : 0, timing: timing, env: env,
+                                      key: Self.playerTurnKey, shown: shown)
+                }
+                playerWay = way
             }
         }
         updatePulse()
     }
 
     private static let playerGlideKey = "oem.player.glide"
-
-    /// The player arrow's glyph: the part of the marker that turns.
-    private var playerGlyph: CALayer? { player?.sublayers?.first { $0.name == WorldMapPinMarker.playerGlyphName } }
+    private static let playerTurnKey = "oem.player.turn"
 
     var playerPoint: CGPoint? { playerPlane }
 
@@ -1092,6 +1099,7 @@ final class OEMSurface {
         HUDMotion.perform { marker.isHidden = true; overlay.addSublayer(marker) }
         env.applyScale(to: marker)
         player = marker
+        playerGlyph = marker.sublayers?.first { $0.name == WorldMapPinMarker.playerGlyphName }
         return marker
     }
 
