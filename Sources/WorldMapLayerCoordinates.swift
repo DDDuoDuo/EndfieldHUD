@@ -16,14 +16,14 @@ enum WorldMapLayerCoordinates {
         let anchorPoint: CGPoint
         let transform: CGAffineTransform
     }
-    static func capture(_ layer: CALayer) -> Presentation {
-        let current = layer.presentation() ?? layer
-        return Presentation(position: current.position, bounds: current.bounds,
-                            anchorPoint: current.anchorPoint, transform: current.affineTransform())
+    static func capture(_ layer: CALayer) -> Presentation { held(layer.presentation() ?? layer) }
+    /// The frame the layer holds as set, not as drawn: where a move starts
+    /// when the camera was set earlier in the same turn (not drawn yet).
+    static func held(_ layer: CALayer) -> Presentation {
+        Presentation(position: layer.position, bounds: layer.bounds, anchorPoint: layer.anchorPoint, transform: layer.affineTransform())
     }
     static func rebase(_ layer: CALayer, to bounds: CGRect) {
-        let current = Presentation(position: layer.position, bounds: layer.bounds,
-                                   anchorPoint: layer.anchorPoint, transform: layer.affineTransform())
+        let current = held(layer)
         layer.position = rebasedPosition(current, bounds: bounds, anchorPoint: layer.anchorPoint)
         layer.bounds = bounds
     }

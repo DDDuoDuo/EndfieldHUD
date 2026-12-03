@@ -653,8 +653,9 @@ final class OEMSurface {
     /// An animated move (Follow, a group's zoom, an area jump), over
     /// `duration` (`WorldMapLayerCoordinates`' own move unless Follow glides
     /// with the player marker); Reduce Motion lands at once. It settles as a
-    /// gesture's end when it lands.
-    func setCamera(_ next: OEMCamera, animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration) {
+    /// gesture's end when it lands. `fromHeld` starts it from the camera as
+    /// set rather than as drawn (set earlier in the same turn).
+    func setCamera(_ next: OEMCamera, animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration, fromHeld: Bool = false) {
         guard let region else { return }
         let constrained = OEMProjection.constrained(next, region: region)
         settleMove()
@@ -664,7 +665,7 @@ final class OEMSurface {
         let flies = animated && !env.reducesMotion && isActive
         painter.exactRequested = false
         painter.cameraAnimationEnds = flies ? CACurrentMediaTime() + duration : 0
-        applyCamera(animated: flies, duration: duration)
+        applyCamera(animated: flies, duration: duration, fromHeld: fromHeld)
         guard flies else { endGesture(); return }
         moving = true
         moveToken += 1
@@ -693,14 +694,15 @@ final class OEMSurface {
 
     /// One transaction: `world` and `overlay` take the camera's affine
     /// transform; a new zoom sets the shown marks' counter-scale.
-    private func applyCamera(animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration) {
+    private func applyCamera(animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration, fromHeld: Bool = false) {
         let k = scale
         let position = CGPoint(x: OEMProjection.centre.x - camera.center.x * k, y: OEMProjection.centre.y - camera.center.y * k)
         let transform = CGAffineTransform(scaleX: k, y: k)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for item in [world, overlay] {
             WorldMapLayerCoordinates.apply(item, position: position, transform: transform,
-                                           from: animated ? WorldMapLayerCoordinates.capture(item) : nil, duration: duration)
+                                           from: animated ? (fromHeld ? WorldMapLayerCoordinates.held(item) : WorldMapLayerCoordinates.capture(item)) : nil,
+                                           duration: duration)
         }
         if appliedScale != k {
             appliedScale = k
@@ -760,10 +762,40 @@ final class OEMSurface {
     /// Zooms by `factor` keeping the plane point under `point` in place.
     func zoom(at point: CGPoint, factor: Double) { zoom(factor, about: .pointer(point)) }
 
-    /// Zooms by `factor` keeping the plane point `anchor` where it stands on
-    /// screen once a camera move in flight stops (Follow's zoom, about the
-    /// arrow as drawn: it stays in place).
-    func zoom(keeping anchor: CGPoint, factor: Double) { zoom(factor, about: .plane(anchor)) }
+    /// Follow's zoom: by `factor` about the player arrow as drawn, which keeps
+    /// its spot on screen. A reading's glide still running with the camera
+    /// goes on from there: the arrow's and the camera's moves restart together
+    /// over the time the glide had left, on one curve, so the arrow holds that
+    /// spot to the end. False while the arrow is hidden (nothing zoomed).
+    func zoomAboutPlayer(factor: Double) -> Bool {
+        guard let marker = player, let drawn = drawnPlayerPoint, let plane = playerPlane else { return false }
+        let left = playerGlideLeft(marker), followed = moving
+        zoom(factor, about: .plane(drawn))
+        guard left > 0, followed, drawn != plane else { return true }
+        glidePlayer(marker, from: drawn, to: plane, duration: left)
+        // From the zoomed view as set: it is not drawn yet.
+        setCamera(OEMCamera(center: CGPoint(x: camera.center.x + plane.x - drawn.x, y: camera.center.y + plane.y - drawn.y), zoom: camera.zoom),
+                  animated: true, duration: left, fromHeld: true)
+        return true
+    }
+
+    private static let playerGlideKey = "oem.player.glide"
+
+    /// The arrow's glide toward its reading, on the camera's curve (`WorldMapLayerCoordinates`).
+    private func glidePlayer(_ marker: CALayer, from: CGPoint, to: CGPoint, duration: TimeInterval) {
+        let glide = CABasicAnimation(keyPath: "position")
+        glide.fromValue = NSValue(point: from); glide.toValue = NSValue(point: to)
+        glide.duration = duration; glide.timingFunction = CAMediaTimingFunction(name: WorldMapLayerCoordinates.moveTiming)
+        marker.add(glide, forKey: Self.playerGlideKey)
+    }
+
+    /// The time left of the arrow's glide toward its reading (0 when none runs).
+    private func playerGlideLeft(_ marker: CALayer) -> TimeInterval {
+        guard let glide = marker.animation(forKey: Self.playerGlideKey) else { return 0 }
+        // Not committed yet: it has not started.
+        guard glide.beginTime > 0 else { return glide.duration }
+        return max(0, glide.beginTime + glide.duration - marker.convertTime(CACurrentMediaTime(), from: nil))
+    }
 
     /// What a zoom step keeps in place: the plane point under a surface
     /// point, or a plane point where it stands on screen.
@@ -1000,15 +1032,10 @@ final class OEMSurface {
             marker.opacity = online ? 1 : OEMRules.Position.offlineOpacity
             marker.position = plane
             marker.transform = Self.counterScale(scale)
-            marker.removeAnimation(forKey: "oem.player.glide")
+            marker.removeAnimation(forKey: Self.playerGlideKey)
         }
         let timing = CAMediaTimingFunction(name: WorldMapLayerCoordinates.moveTiming)
-        if glides {
-            let glide = CABasicAnimation(keyPath: "position")
-            glide.fromValue = NSValue(point: from); glide.toValue = NSValue(point: plane)
-            glide.duration = duration; glide.timingFunction = timing
-            marker.add(glide, forKey: "oem.player.glide")
-        }
+        if glides { glidePlayer(marker, from: from, to: plane, duration: duration) }
         if let glyph = playerGlyph {
             let turnKey = "transform.rotation.z"
             let shown = ((glyph.presentation() ?? glyph).value(forKeyPath: turnKey) as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0

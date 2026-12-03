@@ -745,11 +745,18 @@ final class OEMSurface3D {
     }
 
     /// The wheel or a pinch: zooms by `factor` about the point under
-    /// `point` (box px), or about the player while Follow is on.
+    /// `point` (box px), or about the player while Follow is on. Follow's
+    /// zoom keeps a reading's glide moving the camera, shifted by what the
+    /// zoom moved the view, so the arrow holds its spot to the end.
     func zoom(at point: CGPoint, factor: Double) {
         guard let camera, let limits else { return }
+        let pivot = followPivot, follow = pivot == nil ? nil : playerGlide?.camera
         stopMotion()
-        move(to: camera.zoomed(at: followPivot.map(camera.project) ?? point, factor: factor, limits: limits))
+        move(to: camera.zoomed(at: pivot.map(camera.project) ?? point, factor: factor, limits: limits))
+        if let follow, let zoomed = self.camera {
+            let shift = zoomed.target - camera.target
+            playerGlide?.camera = (follow.from + shift, follow.to + shift)
+        }
     }
 
     /// The arrows: the view moves `delta` box px.
