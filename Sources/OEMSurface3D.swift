@@ -998,8 +998,9 @@ final class OEMSurface3D {
     /// `follows` (Follow on and the page's map free) the camera's target with
     /// it (yaw, tilt and zoom stay); a first reading, another level, a jump,
     /// a gap, Reduce Motion or `animated` false move it at once; standing
-    /// still draws nothing. It points along `heading` (game x and z in the
-    /// reading's frame), the way the page decided for both maps; nil: north.
+    /// still draws nothing, unless Follow glides the camera back to an arrow
+    /// a gesture left off the middle. It points along `heading` (game x and z
+    /// in the reading's frame), the way the page decided for both maps; nil: north.
     func setPlayer(_ next: OEMScenePlayer.Reading?, heading way: SIMD2<Double>? = nil, animated: Bool, follows: Bool = false) {
         guard let next, [next.game.x, next.game.y, next.game.z].allSatisfy(\.isFinite) else {
             reading = nil
@@ -1074,26 +1075,32 @@ final class OEMSurface3D {
             requestFrame()
             return
         }
-        if step == .still, way == current.direction { return }
-        let rules = OEMRules.Scene.self, from = current.anchor
-        let start = camera.project(from), end = camera.project(target), moved = hypot(end.x - start.x, end.y - start.y)
+        // Standing still the arrow stays where it is drawn; Follow still
+        // brings it back to the middle when a gesture left it off (2D's
+        // Follow centres every reading).
+        let still = step == .still && way == current.direction, goal = still ? current.anchor : target
+        let rules = OEMRules.Scene.self, from = current.anchor, centre = OEMProjection.centre
+        let start = camera.project(from), end = camera.project(goal)
+        // What moves on the disc: the arrow, and with Follow the scene under it as far as the arrow's end lies from the middle.
+        let moved = max(hypot(end.x - start.x, end.y - start.y), follows ? hypot(end.x - centre.x, end.y - centre.y) : 0)
+        if still, moved < rules.skipGlideBelow { return }
         let disc = CGRect(x: 0, y: 0, width: OEMProjection.side, height: OEMProjection.side)
         // Off the disc with Follow off, or a move too small to see, lands at once (off the disc with no frame).
         let seen = follows || disc.contains(start) || disc.contains(end)
         guard seen, moved >= rules.skipGlideBelow, isActive, isShown else {
             stopPlayerGlide()
-            drawnPlayer = (target, way)
-            if follows { move(to: centred(on: target, camera: camera, zoomIn: false), frame: false) }
+            drawnPlayer = (goal, way)
+            if follows { move(to: centred(on: goal, camera: camera, zoomIn: false), frame: false) }
             if seen { requestFrame() }
             return
         }
-        // A frame per `glideStep` device px of the move on the disc (Follow moves the scene as much).
+        // A frame per `glideStep` device px of that move.
         let pixels = Float(programs.map { CGFloat($0.side(renderScale: contentsScale)) / OEMProjection.side } ?? contentsScale)
         let frames = max(1, min(rules.maximumGlideFrames, Int((Float(moved) * pixels / rules.glideStep).rounded(.up))))
         let interval = max(rules.followFrameInterval, OEMRules.Follow.glide / Double(frames))
         stopPlayerGlide()
-        playerGlide = PlayerGlide(from: from, to: target, turnFrom: current.direction, turnTo: way, start: hooks.now(),
-                                  camera: follows ? (camera.target, target) : nil)
+        playerGlide = PlayerGlide(from: from, to: goal, turnFrom: current.direction, turnTo: way, start: hooks.now(),
+                                  camera: follows ? (camera.target, goal) : nil)
         playerTimer = hooks.schedule(interval, true, 0) { [weak self] in self?.playerTick() }
         updatePulse()
     }
