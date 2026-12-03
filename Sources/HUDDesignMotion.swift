@@ -53,10 +53,12 @@ enum HUDMotion {
                         timing: CAMediaTimingFunction = HUDEasing.standard, delay: CFTimeInterval = 0,
                         env: HUDDesignEnvironment, key: String? = nil, shown: Any? = nil) {
         let key = key ?? "hud." + keyPath
-        let from = shown ?? (layer.presentation() ?? layer).value(forKeyPath: keyPath)
+        // The start shown now is read only for a move (a set at once or under Reduce Motion needs none)
+        let moves = duration > 0 && !env.reducesMotion
+        let from = moves ? shown ?? (layer.presentation() ?? layer).value(forKeyPath: keyPath) : nil
         perform { layer.setValue(value, forKeyPath: keyPath) }
         layer.removeAnimation(forKey: key)
-        guard !env.reducesMotion, duration > 0, layer.superlayer != nil || layer.presentation() != nil else { return }
+        guard moves, layer.superlayer != nil || layer.presentation() != nil else { return }
         let animation = CABasicAnimation(keyPath: keyPath)
         animation.fromValue = from; animation.toValue = value
         animation.duration = duration; animation.timingFunction = timing
