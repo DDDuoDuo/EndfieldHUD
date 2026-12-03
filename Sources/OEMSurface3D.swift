@@ -377,6 +377,10 @@ final class OEMSurface3D {
     var shadowPassesForTesting: Int { presenter?.renderer.shadowPasses ?? 0 }
     /// The Metal layer while the page holds frames (tests).
     var metalLayerForTesting: CAMetalLayer? { metal }
+    /// What the intro builds (`OEMIntro`): the Metal layer, which wipes up
+    /// over the frame the scene draws anyway, and the player's pulse ring,
+    /// which enters with the points.
+    var introTargets: (picture: CALayer?, pulse: CALayer?) { (metal, pulse) }
     /// The offscreen target the frames are drawn into (tests and previews).
     var offscreenForTesting: MTLTexture? { offscreen }
 

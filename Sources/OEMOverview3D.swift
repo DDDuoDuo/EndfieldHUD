@@ -156,6 +156,9 @@ final class OEMOverview3D {
     /// The Metal layer, its drawables and targets are held (a hidden Overview lets go of them).
     var holdsFrames: Bool { presenter != nil }
     var offscreenForTesting: MTLTexture? { offscreen }
+    /// What the intro builds (`OEMIntro`): the Metal layer, which wipes up,
+    /// and the areas' names, which fade in.
+    var introTargets: (picture: CALayer?, names: CALayer) { (metal, nameLayer) }
     /// The names shown (tests).
     var shownNames: [String] {
         names.filter { !$0.layer.isHidden }.compactMap { ($0.layer.sublayers?.first as? HUDTextLayer)?.text }

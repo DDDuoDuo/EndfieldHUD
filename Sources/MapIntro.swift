@@ -19,7 +19,8 @@ import QuartzCore
 /// rest follows as it does from `introCommence` in a run loaded in time: the
 /// cover fades from `introReveal` and the intro ends at `introEnd`, both later
 /// by as much as the load was. The map's own build plays under the cover from
-/// `Showing.buildStart`, with the shared scan line (`sweep`) and fade (`fadeIn`).
+/// `Showing.buildStart`, with the shared scan line (`sweep`), fade (`fadeIn`)
+/// and marks' entrance (`enterMark`).
 enum MapIntro {
     static let key = "map.intro"
     typealias D = MapOperationDuration
@@ -535,6 +536,17 @@ enum MapIntro {
         fadeIn.duration = D.introOutlineFade; fadeIn.beginTime = layer.convertTime(start, from: nil) + D.introOutlines
         fadeIn.fillMode = .backwards
         layer.add(fadeIn, forKey: key)
+    }
+
+    /// A mark enters as the build reaches the marks: it fades in to its
+    /// opacity over `HUDDuration.entrance` from `start + introMarks`, `index`
+    /// steps of the list stagger (`HUDMotion.staggerDelay`) after the first.
+    static func enterMark(_ mark: CALayer, start: CFTimeInterval, index: Int) {
+        let enter = CABasicAnimation(keyPath: "opacity")
+        enter.fromValue = 0; enter.toValue = mark.opacity
+        enter.duration = HUDDuration.entrance; enter.timingFunction = HUDEasing.standard
+        enter.beginTime = mark.convertTime(start, from: nil) + D.introMarks + HUDMotion.staggerDelay(index); enter.fillMode = .backwards
+        mark.add(enter, forKey: key)
     }
 
     /// Removes the intro's tracks from `layers` and their sublayers.

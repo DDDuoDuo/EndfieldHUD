@@ -26,14 +26,7 @@ enum TerraIntro {
         HUDMotion.wipe(targets.relief, from: .bottom, duration: D.introBuild, delay: delay + D.introReveal, env: env, key: MapIntro.key)
         MapIntro.sweep(targets.scan, over: targets.world, height: Layout.scanHeight, overrun: Layout.scanOverrun, start: start)
         for layer in targets.overlays { MapIntro.fadeIn(layer, start: start) }
-        let base = targets.scan.convertTime(start, from: nil)
-        for (index, mark) in targets.marks.enumerated() {
-            let enter = CABasicAnimation(keyPath: "opacity")
-            enter.fromValue = 0; enter.toValue = mark.opacity
-            enter.duration = HUDDuration.entrance; enter.timingFunction = HUDEasing.standard
-            enter.beginTime = base + D.introMarks + HUDMotion.staggerDelay(index); enter.fillMode = .backwards
-            mark.add(enter, forKey: MapIntro.key)
-        }
+        for (index, mark) in targets.marks.enumerated() { MapIntro.enterMark(mark, start: start, index: index) }
     }
 
     /// The outlines have not begun to fade in yet.

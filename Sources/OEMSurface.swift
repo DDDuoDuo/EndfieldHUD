@@ -99,9 +99,10 @@ enum OEMProjection {
 /// Layers (surface px, the backdrop disc's square): the dark floor (the
 /// layer's background), `world` (the base floor's tiles or the satellite
 /// view, a dimming veil and another floor's tiles over it, the area borders,
-/// an area's flash, the routes, then the points picture), the header veil,
-/// then `overlay` (the place names, the hovered and the selected marker, the
-/// player). `world` and `overlay` carry the camera's one affine transform;
+/// an area's flash, the routes, then the points picture) inside `build` (the
+/// disc's size, which the intro's build wipes up, `OEMIntro`), the header
+/// veil, then `overlay` (the place names, the hovered and the selected
+/// marker, the player). `world` and `overlay` carry the camera's one affine transform;
 /// names, markers, line widths, dashes, dots and bubbles keep their size
 /// through counter-scales set only when the zoom changes.
 ///
@@ -159,6 +160,8 @@ final class OEMSurface {
     private(set) var contentsScale: CGFloat
 
     private let world = HUDLayer.plain("oem.world")
+    /// The disc-sized layer around `world` (whose own bounds are empty): the intro's build wipes it.
+    private let build = HUDLayer.plain("oem.build")
     private let baseTiles = HUDLayer.plain("oem.tiles.base")
     private let dim = HUDLayer.plain("oem.tiles.dim")
     private let floorTiles = HUDLayer.plain("oem.tiles.floor")
@@ -216,6 +219,16 @@ final class OEMSurface {
     private var localToken = 0
     /// Built-in stand-in tiles asked for and not landed yet.
     private var standInsAsked: Set<String> = []
+    /// The view's tiles were worked out for the shown region (`refreshTiles`).
+    private var tilesAsked = false
+    /// Wanted tiles of the built-in copy the loader reads with the rest
+    /// (OEM's coarsest zooms), not in yet; and those it could not read.
+    private var localPending: Set<String> = []
+    private var localMisses: Set<String> = []
+    /// The view's local images were in at the last look (`noteLocalImages`).
+    private var localImagesNoted = false
+    /// The view's local images came in (`showsLocalImages`).
+    var onLocalImages: (() -> Void)?
     /// The region's icon batch is out: the points picture waits for it, so
     /// markers never draw for a moment without their icons (a first open, a
     /// return to the module after its images were let go).
@@ -319,11 +332,13 @@ final class OEMSurface {
             picture.anchorPoint = .zero; picture.contentsGravity = .resize
             picture.minificationFilter = .linear; picture.magnificationFilter = .linear
             [baseTiles, dim, floorTiles, borderHost, routeHost, picture].forEach(world.addSublayer)
+            build.frame = layer.bounds
+            build.addSublayer(world)
             scrim.contentsGravity = .resize; scrim.isHidden = true
             [labelLayer, leftMark.mark, hoverMark.mark, selectedMark.mark].forEach(overlay.addSublayer)
             // The veil darkens the images and the points under the header;
             // the names, the hovered and selected markers and the player stand over it (D47).
-            [world, scrim, overlay].forEach(layer.addSublayer)
+            [build, scrim, overlay].forEach(layer.addSublayer)
         }
         painter.hasData = { [unowned self] in region != nil && content != nil && !awaitingIcons }
         painter.needsPaint = { [unowned self] in pointsNeedPaint }
@@ -343,6 +358,7 @@ final class OEMSurface {
     func show(region next: OEMRegion, types: OEMTypes, places: OEMPlaces?, camera start: OEMCamera? = nil) {
         moveToken += 1; moving = false; drag = nil
         localToken += 1; standInsAsked = []; iconMisses = []; awaitingIcons = false; iconsLanded = false
+        tilesAsked = false; localPending = []; localMisses = []; localImagesNoted = false
         region = next; self.types = types; self.places = places
         floorID = next.mainFloor.id
         content = nil
@@ -591,6 +607,7 @@ final class OEMSurface {
         routeWork?.cancel(); routeWork = nil
         routeDrawings.values.forEach { $0.stopAnimations() }
         localToken += 1; standInsAsked = []; awaitingIcons = false; iconsLanded = false
+        tilesAsked = false; localPending = []; localImagesNoted = false
         paintCache.release(on: Self.paintQueue)
         installQueue = []; installWork?.cancel(); installWork = nil
         HUDMotion.perform {
@@ -1093,6 +1110,14 @@ final class OEMSurface {
     var iconImages: [String: CGImage] { icons }
     var playerLayer: CALayer? { player }
 
+    /// What the intro builds (`OEMIntro`): the disc-sized layer around the
+    /// map's images, borders, routes and points, which wipes up; the
+    /// borders, the routes and the place names, which fade in; and the
+    /// points picture and the shown player marker, which enter after them.
+    var introTargets: (build: CALayer, outlines: [CALayer], marks: [CALayer]) {
+        (build, [borderHost, routeHost, labelLayer], [picture] + [player].compactMap { $0 }.filter { !$0.isHidden })
+    }
+
     private func makePlayer() -> CALayer {
         let marker = WorldMapPinMarker.make(name: "oem.player", scale: OEMRules.Position.markerScale, contentsScale: contentsScale)
         WorldMapPinMarker.style(marker, as: .player, scale: OEMRules.Position.markerScale, contentsScale: contentsScale)
@@ -1538,6 +1563,12 @@ final class OEMSurface {
             }
         }
         wanted = next; wantedOrder = order; requestTiles = requests
+        localPending = Set(order.compactMap { key in
+            guard tiles[key]?.loaded != true, let request = next[key]?.request, request.local != nil, loader.image(for: request) == nil,
+                  !localMisses.contains(request.key) else { return nil }
+            return request.key
+        })
+        tilesAsked = true
         loadStandIns(standIns)
         for key in order where tiles[key]?.loaded != true && !installQueue.contains(key) {
             if let item = next[key], loader.image(for: item.request) != nil { installQueue.append(key) }
@@ -1546,6 +1577,23 @@ final class OEMSurface {
         pushWanted()
         // Images in memory install from the next frame on, never inside the event that asked for them.
         scheduleInstalls()
+        noteLocalImages()
+    }
+
+    /// The view's images found on this Mac are on screen: its tiles were
+    /// worked out, the built-in stand-ins asked for have been read, nothing
+    /// read waits to install, and the wanted tiles of the built-in copy are
+    /// in (or could not be read). A tile only the network has may still be on
+    /// its way, with its stand-in under it. The intro waits for this (`OEMCanvas`).
+    var showsLocalImages: Bool {
+        isActive && !imagesReleased && tilesAsked && standInsAsked.isEmpty && installQueue.isEmpty && localPending.isEmpty
+    }
+
+    /// Tells the page when the view's local images have come in (once each time).
+    private func noteLocalImages() {
+        let shows = showsLocalImages
+        defer { localImagesNoted = shows }
+        if shows, !localImagesNoted { onLocalImages?() }
     }
 
     /// A built-in coarser tile asked for under a missing one.
@@ -1603,6 +1651,7 @@ final class OEMSurface {
             }
             self.loadStandIns(coarser)
             self.scheduleInstalls()
+            self.noteLocalImages()
         }
     }
 
@@ -1649,7 +1698,14 @@ final class OEMSurface {
             onIconsLanded?()
             return
         }
-        guard isActive, let found = requestTiles[request.key], case .success = result else { return }
+        guard isActive, let found = requestTiles[request.key] else { return }
+        let local = localPending.remove(request.key) != nil
+        guard case .success = result else {
+            // A built-in tile that could not be read is not waited for again in this region.
+            if local, case .failure(let error) = result, error != .cancelled { localMisses.insert(request.key) }
+            noteLocalImages()
+            return
+        }
         if !installQueue.contains(found.key) { installQueue.append(found.key) }
         if installWork == nil { drainInstalls() }
     }
@@ -1671,6 +1727,7 @@ final class OEMSurface {
         // A wanted image the loader's memory let go of before it was installed is asked for again.
         if evicted { pushWanted() }
         scheduleInstalls()
+        noteLocalImages()
     }
 
     /// One tile's image into its layer (made on first use); false when it is
