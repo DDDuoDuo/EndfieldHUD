@@ -196,17 +196,7 @@ enum HUDMotion {
                      fadeFrom: Float? = nil, env: HUDDesignEnvironment, key: String = "hud.wipe") {
         removeWipe(layer, key: key)
         guard !env.reducesMotion else { return }
-        let anchor: CGPoint
-        switch origin {
-        case .left: anchor = CGPoint(x: 0, y: 0.5)
-        case .top: anchor = CGPoint(x: 0.5, y: 0)
-        case .bottom: anchor = CGPoint(x: 0.5, y: 1)
-        case .centerX: anchor = CGPoint(x: 0.5, y: 0.5)
-        }
-        let mask = wipeMask(over: layer, anchor: anchor)
-        layer.mask = mask
-        let grow = CABasicAnimation(keyPath: wipeAxis(origin))
-        grow.fromValue = 0; grow.toValue = 1; grow.duration = duration; grow.timingFunction = timing
+        let (mask, grow) = maskWipe(layer, from: origin, duration: duration, timing: timing)
         let begin = delay != 0 ? layer.convertTime(CACurrentMediaTime(), from: nil) + delay : 0
         if delay != 0 { grow.beginTime = begin; grow.fillMode = .backwards }
         CATransaction.begin()
@@ -223,6 +213,38 @@ enum HUDMotion {
             layer.add(fade, forKey: key + ".fade")
         }
         CATransaction.commit()
+    }
+
+    /// A wipe whose grow the caller places (the map intro's ticks, which
+    /// repeat, stand still and carry on): the mask is put on `layer` as
+    /// `wipe` puts it and stays until `removeWipe` or the layer's next wipe,
+    /// and `place` gets the grow (from nothing to the whole layer over
+    /// `duration` with `timing`, not yet added) with the mask, to add it to
+    /// the mask inside the caller's own groups and keys.
+    static func wipe(_ layer: CALayer, from origin: WipeOrigin, duration: CFTimeInterval,
+                     timing: CAMediaTimingFunction = HUDEasing.standard, env: HUDDesignEnvironment,
+                     placing place: (_ grow: CABasicAnimation, _ mask: CALayer) -> Void) {
+        removeWipe(layer)
+        guard !env.reducesMotion else { return }
+        let (mask, grow) = maskWipe(layer, from: origin, duration: duration, timing: timing)
+        place(grow, mask)
+    }
+
+    /// A wipe's mask, put on `layer`, and its grow (not yet added).
+    private static func maskWipe(_ layer: CALayer, from origin: WipeOrigin, duration: CFTimeInterval,
+                                 timing: CAMediaTimingFunction) -> (mask: CALayer, grow: CABasicAnimation) {
+        let anchor: CGPoint
+        switch origin {
+        case .left: anchor = CGPoint(x: 0, y: 0.5)
+        case .top: anchor = CGPoint(x: 0.5, y: 0)
+        case .bottom: anchor = CGPoint(x: 0.5, y: 1)
+        case .centerX: anchor = CGPoint(x: 0.5, y: 0.5)
+        }
+        let mask = wipeMask(over: layer, anchor: anchor)
+        layer.mask = mask
+        let grow = CABasicAnimation(keyPath: wipeAxis(origin))
+        grow.fromValue = 0; grow.toValue = 1; grow.duration = duration; grow.timingFunction = timing
+        return (mask, grow)
     }
 
     /// Stops every animation in a subtree, its masks' too (a map surface
