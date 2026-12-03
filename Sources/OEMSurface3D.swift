@@ -776,23 +776,28 @@ final class OEMSurface3D {
     /// A zoom's or a turn's step: the camera takes `next` at once and a glide
     /// or damping stops. While Follow is on (the step pivots on the arrow),
     /// Follow's move still running goes on from `next` on its own clock to
-    /// where it was going, the arrow in the middle, so it never stops part
-    /// way: Follow's glide to the player (`next`'s turn, tilt and zoom kept)
-    /// or a reading's glide's camera.
+    /// where it was going, the arrow in the middle: Follow's glide to the
+    /// player (`next`'s turn, tilt and zoom kept) on its running frame timer,
+    /// landing at once when its eased progress has reached its end, or a
+    /// reading's glide's camera.
     private func gestureMove(to next: OEMOrbitCamera) {
         let follows = followPivot != nil, running = motion, follow = playerGlide?.camera
-        stopMotion()
+        motion = nil
+        playerGlide?.camera = nil
         move(to: next)
-        guard follows, let camera else { return }
-        if case .glide(_, let to, let start, true)? = running {
-            let progress = glideProgress(since: start)
-            guard !progress.done else { return }
-            var from = camera, end = camera
+        if follows, let camera, case .glide(_, let to, let start, true)? = running {
+            var end = camera
             end.target = to.target
-            from.target = Self.start(through: camera.target, to: to.target, at: progress.eased)
+            let eased = glideProgress(since: start).eased
+            guard eased < 1 else { move(to: end); finishMotion(); return }
+            // The frame timer runs on: a new one would first fire a whole interval later, so steps closer than that would hold the glide.
+            var from = camera
+            from.target = Self.start(through: camera.target, to: to.target, at: eased)
             motion = .glide(from: from, to: end, start: start, follows: true)
-            startTimer()
-        } else if let follow, let glide = playerGlide, glide.drawn < 1 {
+            return
+        }
+        stopMotion()
+        if follows, let camera, let follow, let glide = playerGlide, glide.drawn < 1 {
             // From the glide as drawn, which the arrow and the step's pivot show.
             playerGlide?.camera = (Self.start(through: camera.target, to: follow.to, at: glide.drawn), follow.to)
         }
