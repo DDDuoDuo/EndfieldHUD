@@ -826,17 +826,19 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// Any press, key, wheel or pinch ends the opening, as with Map &
     /// Operation's: the build stops where it stands and the view shows as
-    /// it is; the header and the map's controls come in now (at once under
-    /// Reduce Motion). While OEM still loads or has failed, the cover carries
-    /// on in the map's place (`showCoverInPlace`): there is no map to show yet.
+    /// it is; the header and the map's controls that still wait come in now
+    /// (at once under Reduce Motion), and those already coming in carry on.
+    /// While OEM still loads or has failed, the cover carries on in the
+    /// map's place (`showCoverInPlace`): there is no map to show yet.
     private func skipIntro() {
         guard let intro, intro.mode == .opening, let opening else { return }
-        let waiting = CACurrentMediaTime() < opening.headerAt
+        let now = CACurrentMediaTime()
+        let headerWaits = now < opening.headerAt, controlsWait = opening.controlsAt.map { now < $0 } ?? true
         self.opening = nil
         endBuild()
         if intro.showing.isLoaded { endCover() } else { showCoverInPlace() }
-        enterControls(from: .zero, delay: 0)
-        if waiting { if env.reducesMotion { endEntrance() } else { super.playEntrance(from: .zero, delay: 0) } }
+        if controlsWait { enterControls(from: .zero, delay: 0) }
+        if headerWaits { if env.reducesMotion { endEntrance() } else { super.playEntrance(from: .zero, delay: 0) } }
         guard self.intro == nil else { return }
         releasePage()
         if phase == .ready { refreshEmptyLine() }
