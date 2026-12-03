@@ -815,14 +815,16 @@ final class OEMSurface3D {
     /// drew it, on its running frame timer, landing at once when that frame
     /// drew its end, or a reading's glide's camera.
     private func gestureMove(to next: OEMOrbitCamera) {
-        let follows = followPivot != nil, running = motion, follow = playerGlide?.camera
+        let follows = followPivot != nil, running = motion, follow = playerGlide?.camera, shown = camera
         motion = nil
         playerGlide?.camera = nil
-        move(to: next)
+        // The step's frame waits until the moves going on are set again: with none set, its pulse ring would show
+        move(to: next, frame: false)
+        defer { if camera != shown { requestFrame() } }
         if follows, let camera, case .glide(_, let to, let start, let drawn, true)? = running {
             var end = camera
             end.target = to.target
-            guard drawn < 1 else { move(to: end); finishMotion(); return }
+            guard drawn < 1 else { move(to: end, frame: false); finishMotion(); return }
             // The frame timer runs on: a new one would first fire a whole interval later, so steps closer than that would hold the glide.
             var from = camera
             from.target = Self.start(through: camera.target, to: to.target, at: drawn)
