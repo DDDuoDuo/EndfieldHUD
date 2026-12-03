@@ -314,6 +314,8 @@ enum MapIntro {
             guard isShown, commence == nil, !hasFailed, value.isFinite else { return }
             let phase = min(max(value, 0), 1) * pass
             guard form != .still else { showStill(phase: phase); return }
+            // The same share again (the page syncs on every change) leaves the tracks as they are.
+            if case .standing(let current) = fill.state, current == phase { return }
             HUDMotion.perform { changeFill(to: .standing(phase), at: CACurrentMediaTime() - start) }
         }
 
