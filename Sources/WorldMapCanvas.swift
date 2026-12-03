@@ -436,7 +436,7 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The end of the HUD's open keeps the Terra intro's tracks running with the entrance.
     override func keepsEntranceAnimation(_ key: String) -> Bool {
-        super.keepsEntranceAnimation(key) || TerraIntro.owns(key)
+        super.keepsEntranceAnimation(key) || MapIntro.owns(key)
     }
 
     /// Assignment titles are user text (D25): the cards are redacted with the

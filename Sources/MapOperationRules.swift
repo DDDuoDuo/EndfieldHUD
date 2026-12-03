@@ -971,10 +971,10 @@ extension MapOperationMetric {
         static let lineWidth: CGFloat = 1
     }
 
-    /// The Terra intro's loader (demo px; the loader is centred on the disc).
+    /// The map intro's loader (`MapIntro`; demo px; the loader is centred on the disc).
     /// The CRT line shows fully at `crtShowShare` of its run, then fades; the
     /// caption takes `captionShare` of the plate's width. The scan line is in
-    /// world units: `scanHeight` high, running `scanOverrun` past each side.
+    /// Terra's world units: `scanHeight` high, running `scanOverrun` past each side.
     enum Intro {
         static let crtWidth: CGFloat = 560, crtHeight: CGFloat = 2
         static let crtShowShare: Double = 0.55
@@ -1094,8 +1094,9 @@ enum MapOperationDuration {
     /// The player's ground rings.
     static let groundRing: TimeInterval = 2.4
     static let groundRingOffset: TimeInterval = 1.2
-    /// The Terra intro, from its start: the loader, its fill, the second line,
-    /// the relief build with its scan line, the outlines, the marks and the end.
+    /// The map intro (`MapIntro`), from its start: the loader, its fill, the
+    /// second line, the build with its scan line (Terra's relief), the outlines,
+    /// the marks and the end.
     static let introLoader: TimeInterval = 0.38
     static let introFill: TimeInterval = 0.95
     static let introCommence: TimeInterval = 1.15

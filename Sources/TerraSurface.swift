@@ -206,7 +206,7 @@ final class TerraSurface {
     private let pinTilt = CATransformLayer(), pinPlane = CATransformLayer()
     private var planes: [CALayer] { [labelPlane, pinPlane] }
     private let scrim = HUDLayer.plain("terra.scrim")
-    private let cover = HUDLayer.plain("terra.intro")
+    private let cover = HUDLayer.plain("map.intro")
     private var labels: [Label] = []
     private var geographyLabels: [Place] = []
     private var player: (mark: CALayer, marker: CALayer, rings: [CAShapeLayer])?
@@ -284,9 +284,9 @@ final class TerraSurface {
     /// kept while the layers let go of their images behind the other map.
     private(set) var reliefImage: CGImage?
     private var imagesReleased = false
-    /// The intro's start (media time) while it plays, and whether its build
+    /// The intro's cover while it plays (`MapIntro`), and whether its build
     /// (which needs the data) was played.
-    private var introStart: CFTimeInterval?
+    private var intro: MapIntro.Showing?
     private var introBuilt = false
     /// The map left while its intro played: the surface's layer is paused on that frame.
     private var introHeld = false
@@ -488,7 +488,7 @@ final class TerraSurface {
         // running lands without one (`TerraFogLayer.canAnimate`).
         fog.endDissolve()
         if isIntroPlaying && !introHeld {
-            introStart = nil; introBuilt = false; introHeld = true
+            intro = nil; introBuilt = false; introHeld = true
             HUDMotion.perform { layer.timeOffset = layer.convertTime(CACurrentMediaTime(), from: nil); layer.speed = 0 }
         } else if !introHeld { stopAnimations() }
     }
@@ -1432,9 +1432,9 @@ final class TerraSurface {
                     // In the country view the block waits hidden for the leave.
                     if block.layer.opacity < 1 && self.model.country == nil {
                         // During the intro the block fades in with the outlines.
-                        if let start = self.introStart, self.isIntroPlaying, TerraIntro.overlaysWait(start: start) {
+                        if let start = self.intro?.buildStart, self.isIntroPlaying, TerraIntro.overlaysWait(start: start) {
                             HUDMotion.perform { block.layer.opacity = 1 }
-                            TerraIntro.fadeIn(overlay: block.layer, start: start)
+                            MapIntro.fadeIn(block.layer, start: start)
                         } else {
                             HUDMotion.animate(block.layer, "opacity", to: Float(1), duration: HUDDuration.hover, env: self.env, key: Self.blockFadeKey)
                         }
@@ -2384,39 +2384,43 @@ final class TerraSurface {
 
     // MARK: Intro
 
-    /// The Terra intro (DESIGN §2): a CRT line, the hatched loader with
-    /// ESTABLISHING UPLINK and its count, then the relief builds from the
-    /// bottom under a scan line, the outlines fade in and the marks enter.
-    /// Core Animation plays all of it (no timers); every model value holds
-    /// the end state, so `skipIntro` only removes the animations. The build
-    /// waits for the data when it is still loading, and keeps the same start.
+    /// The Terra intro (DESIGN §2): the shared cover (`MapIntro`: a CRT line,
+    /// the hatched loader with ESTABLISHING UPLINK and its count), then the
+    /// relief builds from the bottom under a scan line, the outlines fade in
+    /// and the marks enter (`TerraIntro`). The cover is told the map is
+    /// loaded at its start, so it runs its fixed length (`introEnd`) whatever
+    /// the data does. Core Animation plays all of it (no timers); every model
+    /// value holds the end state, so `skipIntro` only removes the animations.
+    /// The build waits for the data when it is still loading, and keeps the same start.
     func playIntro(delay: CFTimeInterval) {
         guard !env.reducesMotion else { return }
         skipIntro()
-        let start = CACurrentMediaTime() + delay
-        introStart = start; introBuilt = false
-        TerraIntro.playCover(on: self, cover: cover, start: start)
+        let showing = MapIntro.playCover(.opening, on: cover, frame: layer.bounds, texts: .mapOperation, delay: delay, env: env) { [weak self] in
+            self?.introEnded()
+        }
+        showing.loaded(at: showing.start)
+        intro = showing; introBuilt = false
         playIntroBuild()
     }
 
     /// The intro's build, once the data is installed and the intro still plays.
     private func playIntroBuild() {
-        guard let start = introStart, !introBuilt, data != nil, isIntroPlaying,
+        guard let start = intro?.buildStart, !introBuilt, data != nil, isIntroPlaying,
               CACurrentMediaTime() < start + MapOperationDuration.introEnd else { return }
         introBuilt = true
         TerraIntro.playBuild(on: self, start: start)
     }
 
     /// The intro's end track finished: it is over.
-    func introEnded() { introStart = nil; introBuilt = false }
+    private func introEnded() { intro = nil; introBuilt = false }
 
     /// Any click or key skips it, as with the boot log.
     func skipIntro() {
         if introHeld { endHeldIntro(); return }
-        introStart = nil; introBuilt = false
+        intro = nil; introBuilt = false
         guard !cover.isHidden || (cover.animationKeys()?.isEmpty == false) else { return }
-        TerraIntro.remove(from: [cover, relief, outlines, fog.layer, pickOutlines, places, scan] + blocks.values.map(\.layer) + allMarks + planes)
-        HUDMotion.removeWipe(relief, key: TerraIntro.key)
+        MapIntro.remove(from: [cover, relief, outlines, fog.layer, pickOutlines, places, scan] + blocks.values.map(\.layer) + allMarks + planes)
+        HUDMotion.removeWipe(relief, key: MapIntro.key)
         HUDMotion.perform { cover.isHidden = true; scan.isHidden = true; cover.sublayers?.forEach { $0.removeFromSuperlayer() } }
     }
 
@@ -2425,11 +2429,11 @@ final class TerraSurface {
     /// The intro has not reached its marks yet: the header and the page,
     /// which enter with the marks, still wait.
     var introHoldsEntrance: Bool {
-        guard isIntroPlaying, let start = introStart else { return false }
+        guard isIntroPlaying, let start = intro?.buildStart else { return false }
         return CACurrentMediaTime() < start + MapOperationDuration.introMarks
     }
 
-    /// The intro's targets, read by `TerraIntro`.
+    /// The intro's targets, read by `TerraIntro`'s build.
     var introTargets: (relief: CALayer, overlays: [CALayer], scan: CAGradientLayer, marks: [CALayer], world: CGRect, env: HUDDesignEnvironment) {
         (relief, [outlines, fog.layer, pickOutlines, places] + blocks.values.map(\.layer), scan, allMarks.filter { !$0.isHidden }, world.bounds, env)
     }
