@@ -239,10 +239,11 @@ final class OEMSurface3D {
         var time: TimeInterval
     }
     private var drag: Drag?
-    /// A turn's damping after its drag (about the drag's pivot), or a glide.
+    /// A turn's damping after its drag (about the drag's pivot), or a glide
+    /// (`follows`: Follow's, to the player, which Follow's zoom and turn carry on).
     private enum Motion {
         case damping(velocity: SIMD2<Float>, pivot: SIMD3<Float>, last: TimeInterval)
-        case glide(from: OEMOrbitCamera, to: OEMOrbitCamera, start: TimeInterval)
+        case glide(from: OEMOrbitCamera, to: OEMOrbitCamera, start: TimeInterval, follows: Bool)
     }
     private var motion: Motion?
     /// The frame timer: it runs only while a glide or a damping does.
@@ -267,8 +268,11 @@ final class OEMSurface3D {
         let turnFrom: SIMD2<Float>
         let turnTo: SIMD2<Float>
         let start: TimeInterval
-        /// Nil once a gesture or a glide took the camera.
+        /// Nil once a gesture or a glide took the camera; Follow's zoom and
+        /// turn, which pivot on the arrow, hand it on (`gestureMove(to:)`).
         var camera: (from: SIMD3<Float>, to: SIMD3<Float>)?
+        /// How far along its path the last frame drew it (eased).
+        var drawn: Float = 0
     }
     private var playerGlide: PlayerGlide?
     private var playerTimer: WorkModeTimer?
@@ -745,18 +749,10 @@ final class OEMSurface3D {
     }
 
     /// The wheel or a pinch: zooms by `factor` about the point under
-    /// `point` (box px), or about the player while Follow is on. Follow's
-    /// zoom keeps a reading's glide moving the camera, shifted by what the
-    /// zoom moved the view, so the arrow holds its spot to the end.
+    /// `point` (box px), or about the player while Follow is on (`gestureMove(to:)`).
     func zoom(at point: CGPoint, factor: Double) {
         guard let camera, let limits else { return }
-        let pivot = followPivot, follow = pivot == nil ? nil : playerGlide?.camera
-        stopMotion()
-        move(to: camera.zoomed(at: pivot.map(camera.project) ?? point, factor: factor, limits: limits))
-        if let follow, let zoomed = self.camera {
-            let shift = zoomed.target - camera.target
-            playerGlide?.camera = (follow.from + shift, follow.to + shift)
-        }
+        gestureMove(to: camera.zoomed(at: followPivot.map(camera.project) ?? point, factor: factor, limits: limits))
     }
 
     /// The arrows: the view moves `delta` box px.
@@ -767,29 +763,66 @@ final class OEMSurface3D {
     }
 
     /// Shift and the arrows (and VoiceOver's rotation and tilt): turns and
-    /// tilts about the floor point at the disc's centre, or the player while Follow is on.
+    /// tilts about the floor point at the disc's centre, or the player while
+    /// Follow is on (`gestureMove(to:)`).
     func turn(yaw: Float, elevation: Float) {
         guard let camera, let limits else { return }
-        stopMotion()
-        move(to: camera.turned(yaw: yaw, elevation: elevation, around: followPivot ?? pivot(at: OEMProjection.centre), limits: limits))
+        gestureMove(to: camera.turned(yaw: yaw, elevation: elevation, around: followPivot ?? pivot(at: OEMProjection.centre), limits: limits))
     }
 
     /// What turns, tilts and zooms pivot on while Follow is on (owner decision 7): the arrow.
     private var followPivot: SIMD3<Float>? { following ? drawnPlayer?.anchor : nil }
 
+    /// A zoom's or a turn's step: the camera takes `next` at once and a glide
+    /// or damping stops. While Follow is on (the step pivots on the arrow),
+    /// Follow's move still running goes on from `next` on its own clock to
+    /// where it was going, the arrow in the middle, so it never stops part
+    /// way: Follow's glide to the player (`next`'s turn, tilt and zoom kept)
+    /// or a reading's glide's camera.
+    private func gestureMove(to next: OEMOrbitCamera) {
+        let follows = followPivot != nil, running = motion, follow = playerGlide?.camera
+        stopMotion()
+        move(to: next)
+        guard follows, let camera else { return }
+        if case .glide(_, let to, let start, true)? = running {
+            let progress = glideProgress(since: start)
+            guard !progress.done else { return }
+            var from = camera, end = camera
+            end.target = to.target
+            from.target = Self.start(through: camera.target, to: to.target, at: progress.eased)
+            motion = .glide(from: from, to: end, start: start, follows: true)
+            startTimer()
+        } else if let follow, let glide = playerGlide, glide.drawn < 1 {
+            // From the glide as drawn, which the arrow and the step's pivot show.
+            playerGlide?.camera = (Self.start(through: camera.target, to: follow.to, at: glide.drawn), follow.to)
+        }
+    }
+
+    /// Where a straight move to `end` starts so that it passes `now` when
+    /// `eased` (below 1) of the way along: a move going on from a new view on its own clock.
+    private static func start(through now: SIMD3<Float>, to end: SIMD3<Float>, at eased: Float) -> SIMD3<Float> {
+        (now - end * eased) / (1 - eased)
+    }
+
     /// A wheel, pinch or key gesture ended: the camera rests.
     func endGesture() { settle() }
 
-    /// Glides to `next` (smoothstep over `floorGlide`); under Reduce Motion,
-    /// or while the page is away, it lands at once.
-    func glide(to next: OEMOrbitCamera) {
+    /// Glides to `next` (smoothstep over `floorGlide`; `follows`: Follow's
+    /// to the player); under Reduce Motion, or while the page is away, it lands at once.
+    func glide(to next: OEMOrbitCamera, follows: Bool = false) {
         guard let camera, let limits else { return }
         stopMotion()
         let end = next.clamped(limits)
         guard end != camera else { settle(); return }
         guard isActive, isShown, !reducesMotion() else { move(to: end); settle(); return }
-        motion = .glide(from: camera, to: end, start: hooks.now())
+        motion = .glide(from: camera, to: end, start: hooks.now(), follows: follows)
         startTimer()
+    }
+
+    /// How far a glide begun at `start` is now (smoothstep over `floorGlide`).
+    private func glideProgress(since start: TimeInterval) -> (done: Bool, eased: Float) {
+        let t = Float(min(1, max(0, (hooks.now() - start) / OEMRules.Scene.floorGlide)))
+        return (t >= 1, t * t * (3 - 2 * t))
     }
 
     /// Pressing 3D Map again: every floor, and a glide to OEM's default view.
@@ -846,10 +879,10 @@ final class OEMSurface3D {
             let step = velocity * Float(rules.dampingTime) * (1 - decay), left = velocity * decay
             move(to: camera.turned(yaw: step.x, elevation: step.y, around: pivot, limits: limits))
             if Self.rests(left) { finishMotion() } else { self.motion = .damping(velocity: left, pivot: pivot, last: now) }
-        case .glide(let from, let to, let start):
-            let t = Float(min(1, max(0, (now - start) / rules.floorGlide)))
-            move(to: OEMOrbitCamera.between(from, to, progress: t * t * (3 - 2 * t)))
-            if t >= 1 { finishMotion() }
+        case .glide(let from, let to, let start, _):
+            let progress = glideProgress(since: start)
+            move(to: OEMOrbitCamera.between(from, to, progress: progress.eased))
+            if progress.done { finishMotion() }
         }
     }
 
@@ -996,7 +1029,7 @@ final class OEMSurface3D {
     /// 2D's Follow zoom; false when the player's level does not show.
     @discardableResult func followPlayer() -> Bool {
         guard let anchor = playerGlide?.to ?? drawnPlayer?.anchor, let camera else { return false }
-        glide(to: centred(on: anchor, camera: camera, zoomIn: true))
+        glide(to: centred(on: anchor, camera: camera, zoomIn: true), follows: true)
         return true
     }
 
@@ -1071,7 +1104,7 @@ final class OEMSurface3D {
         let t = min(1, max(0, (hooks.now() - glide.start) / OEMRules.Follow.glide))
         // The last step lands within a clock tick of the glide's end, exactly where it was going.
         let done = t >= 1 - OEMRules.Scene.glideEndTolerance
-        let eased = done ? 1 : Float(HUDSourceScalarCurve.ease(t, CAMediaTimingFunction(name: WorldMapLayerCoordinates.moveTiming)))
+        let eased = done ? 1 : Float(WorldMapLayerCoordinates.eased(t))
         drawnPlayer = done ? (glide.to, glide.turnTo)
             : (glide.from + (glide.to - glide.from) * eased, OEMScenePlayer.turned(glide.turnFrom, glide.turnTo, progress: eased))
         if let follow = glide.camera {
@@ -1079,7 +1112,7 @@ final class OEMSurface3D {
             next.target = done ? follow.to : follow.from + (follow.to - follow.from) * eased
             move(to: next, frame: false)
         }
-        if done { stopPlayerGlide() }
+        if done { stopPlayerGlide() } else { playerGlide?.drawn = eased }
         requestFrame()
     }
 
@@ -1427,7 +1460,7 @@ final class OEMSurface3D {
     /// with the camera it carries), a damping stops where it is, a press ends.
     private func landMotion() {
         let landing: OEMOrbitCamera?
-        if case .glide(_, let to, _)? = motion { landing = to } else { landing = nil }
+        if case .glide(_, let to, _, _)? = motion { landing = to } else { landing = nil }
         if let glide = playerGlide {
             drawnPlayer = (glide.to, glide.turnTo)
             if let follow = glide.camera, var next = camera { next.target = follow.to; camera = limits.map(next.clamped) ?? next }
