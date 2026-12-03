@@ -240,10 +240,11 @@ final class OEMSurface3D {
     }
     private var drag: Drag?
     /// A turn's damping after its drag (about the drag's pivot), or a glide
-    /// (`follows`: Follow's, to the player, which Follow's zoom and turn carry on).
+    /// (`drawn`: how far along its path the last frame drew it, eased;
+    /// `follows`: Follow's, to the player, which Follow's zoom and turn carry on).
     private enum Motion {
         case damping(velocity: SIMD2<Float>, pivot: SIMD3<Float>, last: TimeInterval)
-        case glide(from: OEMOrbitCamera, to: OEMOrbitCamera, start: TimeInterval, follows: Bool)
+        case glide(from: OEMOrbitCamera, to: OEMOrbitCamera, start: TimeInterval, drawn: Float, follows: Bool)
     }
     private var motion: Motion?
     /// The frame timer: it runs only while a glide or a damping does.
@@ -777,23 +778,22 @@ final class OEMSurface3D {
     /// or damping stops. While Follow is on (the step pivots on the arrow),
     /// Follow's move still running goes on from `next` on its own clock to
     /// where it was going, the arrow in the middle: Follow's glide to the
-    /// player (`next`'s turn, tilt and zoom kept) on its running frame timer,
-    /// landing at once when its eased progress has reached its end, or a
-    /// reading's glide's camera.
+    /// player (`next`'s turn, tilt and zoom kept) from where its last frame
+    /// drew it, on its running frame timer, landing at once when that frame
+    /// drew its end, or a reading's glide's camera.
     private func gestureMove(to next: OEMOrbitCamera) {
         let follows = followPivot != nil, running = motion, follow = playerGlide?.camera
         motion = nil
         playerGlide?.camera = nil
         move(to: next)
-        if follows, let camera, case .glide(_, let to, let start, true)? = running {
+        if follows, let camera, case .glide(_, let to, let start, let drawn, true)? = running {
             var end = camera
             end.target = to.target
-            let eased = glideProgress(since: start).eased
-            guard eased < 1 else { move(to: end); finishMotion(); return }
+            guard drawn < 1 else { move(to: end); finishMotion(); return }
             // The frame timer runs on: a new one would first fire a whole interval later, so steps closer than that would hold the glide.
             var from = camera
-            from.target = Self.start(through: camera.target, to: to.target, at: eased)
-            motion = .glide(from: from, to: end, start: start, follows: true)
+            from.target = Self.start(through: camera.target, to: to.target, at: drawn)
+            motion = .glide(from: from, to: end, start: start, drawn: drawn, follows: true)
             return
         }
         stopMotion()
@@ -820,7 +820,7 @@ final class OEMSurface3D {
         let end = next.clamped(limits)
         guard end != camera else { settle(); return }
         guard isActive, isShown, !reducesMotion() else { move(to: end); settle(); return }
-        motion = .glide(from: camera, to: end, start: hooks.now(), follows: follows)
+        motion = .glide(from: camera, to: end, start: hooks.now(), drawn: 0, follows: follows)
         startTimer()
     }
 
@@ -884,10 +884,10 @@ final class OEMSurface3D {
             let step = velocity * Float(rules.dampingTime) * (1 - decay), left = velocity * decay
             move(to: camera.turned(yaw: step.x, elevation: step.y, around: pivot, limits: limits))
             if Self.rests(left) { finishMotion() } else { self.motion = .damping(velocity: left, pivot: pivot, last: now) }
-        case .glide(let from, let to, let start, _):
+        case .glide(let from, let to, let start, _, let follows):
             let progress = glideProgress(since: start)
             move(to: OEMOrbitCamera.between(from, to, progress: progress.eased))
-            if progress.done { finishMotion() }
+            if progress.done { finishMotion() } else { self.motion = .glide(from: from, to: to, start: start, drawn: progress.eased, follows: follows) }
         }
     }
 
@@ -1472,7 +1472,7 @@ final class OEMSurface3D {
     /// with the camera it carries), a damping stops where it is, a press ends.
     private func landMotion() {
         let landing: OEMOrbitCamera?
-        if case .glide(_, let to, _, _)? = motion { landing = to } else { landing = nil }
+        if case .glide(_, let to, _, _, _)? = motion { landing = to } else { landing = nil }
         if let glide = playerGlide {
             drawnPlayer = (glide.to, glide.turnTo)
             if let follow = glide.camera, var next = camera { next.target = follow.to; camera = limits.map(next.clamped) ?? next }
