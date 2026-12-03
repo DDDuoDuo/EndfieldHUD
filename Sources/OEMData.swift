@@ -182,13 +182,15 @@ struct OEMManifest: Decodable {
         OEMLocale.resolve(requested, available: locales.keys.sorted(), fallback: fallbackLocale ?? OEMRules.Channel.fallbackLocale)
     }
 
-    /// The region, subregion and map point of a game position (`OEMLevelTable`),
-    /// or nil for an unknown map or level ID or a region this release lacks.
+    /// The region, subregion and map point of a live reading's x and z
+    /// (`OEMLevelTable`, `OEMGameTransform.game(reading:)`), or nil for an
+    /// unknown map or level ID or a region this release lacks.
     func locate(mapID: String?, levelID: String?, gameX: Double, gameZ: Double) -> OEMLocation? {
         guard gameX.isFinite, gameZ.isFinite, let place = OEMLevelTable.place(mapID: mapID, levelID: levelID),
               let region = region(place.regionID) else { return nil }
         let subregion = place.subregionID.flatMap { id in region.subregions.first { $0.id == id } }
-        let point = region.transform(subregion: subregion?.id).map(gameX: gameX, gameZ: gameZ)
+        let transform = region.transform(subregion: subregion?.id), game = transform.game(reading: SIMD2(gameX, gameZ))
+        let point = transform.map(gameX: game.x, gameZ: game.y)
         guard point.x.isFinite, point.z.isFinite else { return nil }
         return OEMLocation(regionID: region.id, subregionID: subregion?.id, point: point)
     }
@@ -213,8 +215,10 @@ struct OEMLocation: Equatable {
     let point: OEMMapPoint
 }
 
-/// Game X / Z to map coordinates: `rotateClockwise90` regions (Dijiang) swap
-/// the axes first (map x from game z, map z from −game x).
+/// Game X / Z in OEM's data frame (its points and 3D files) to map
+/// coordinates: `rotateClockwise90` regions (Dijiang) swap the axes first
+/// (map x from game z, map z from −game x). A live reading comes into that
+/// frame through `game(reading:)`.
 struct OEMGameTransform: Decodable, Equatable {
     let scaleX: Double
     let scaleZ: Double
@@ -252,6 +256,18 @@ struct OEMGameTransform: Decodable, Equatable {
     func game(_ point: OEMMapPoint) -> (x: Double, z: Double) {
         let x = (point.x - offsetX) / scaleX, z = (point.z - offsetZ) / scaleZ
         return rotateClockwise90 ? (-z, x) : (x, z)
+    }
+
+    /// A live reading's x and z (or a way between two readings) in OEM's
+    /// data frame. The game's readings are not turned with the data: OEM's
+    /// map places them on its floor plans as they come, a reading's x along
+    /// the map's x and its z along the map's z (OEM commit f4f45a70, "align
+    /// live Dijiang positions with the 2D floor plan"), and OEM's 3D files
+    /// hold Dijiang's ship at (−z, y, x) of a reading. So on a
+    /// `rotateClockwise90` region the reading (x, z) is the data's (−z, x);
+    /// elsewhere it is the data's as it comes.
+    func game(reading: SIMD2<Double>) -> SIMD2<Double> {
+        rotateClockwise90 ? SIMD2(-reading.y, reading.x) : reading
     }
 }
 

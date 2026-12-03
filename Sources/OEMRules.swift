@@ -554,10 +554,6 @@ enum OEMRules {
         static let skipGlideBelow: CGFloat = 2
         /// A glide's last step counts as its end this close to it (a clock's rounding).
         static let glideEndTolerance = 1e-6
-        /// OEM's 3D code reads Dijiang's ship (`base01_lv001`) as (−z, y, x),
-        /// its 2D code as it comes; off until one reading on the ship settles it.
-        static let dijiangQuarterTurn = false
-        static let dijiangLevel = "base01_lv001"
 
         // MARK: Page
 

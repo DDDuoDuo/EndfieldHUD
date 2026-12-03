@@ -1065,8 +1065,8 @@ final class OEMSurface3D {
     /// fit, or after Follow's press that came before it showed. Standing
     /// still draws nothing, unless Follow glides the camera back to an arrow
     /// a gesture left off the middle, or the player goes online or offline.
-    /// It points along `heading` (game x and z in the reading's frame), the
-    /// way the page decided for both maps; nil: north.
+    /// It points along `heading` (x and z in OEM's data frame, as `next`'s
+    /// game), the way the page decided for both maps; nil: north.
     func setPlayer(_ next: OEMScenePlayer.Reading?, heading way: SIMD2<Double>? = nil, animated: Bool, follows: Bool = false) {
         guard let next, [next.game.x, next.game.y, next.game.z].allSatisfy(\.isFinite) else {
             reading = nil

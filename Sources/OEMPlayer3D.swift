@@ -70,8 +70,10 @@ enum OEMScenePlayer {
     }
 
     /// The way `way` (game x and z) on a region's 2D plane at the game point
-    /// `game`, through the level's transform: the plane step from that point
-    /// toward the one a step along it, as a unit step (nil where it has none).
+    /// `game`, both in OEM's data frame (`OEMGameTransform.game(reading:)`
+    /// for a live reading), through the level's transform: the plane step
+    /// from that point toward the one a step along it, as a unit step (nil
+    /// where it has none).
     static func plane(_ way: SIMD2<Double>, at game: SIMD2<Double>, transform: OEMGameTransform, region: OEMRegion) -> CGVector? {
         let from = region.plane(transform.map(gameX: game.x, gameZ: game.y))
         let to = region.plane(transform.map(gameX: game.x + way.x, gameZ: game.y + way.y))
