@@ -1016,15 +1016,26 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// Any press ends the opening. As with Map & Operation's intro, a press
     /// on the map, or on a control the opening still holds back, does
-    /// nothing else; a control already in and the shell around the disc act as usual.
+    /// nothing else; a control already in and the shell around the disc act
+    /// as usual. So does any press during the build in the map's place.
     @discardableResult
     override func pointerDown(at point: CGPoint, event: NSEvent? = nil) -> Bool {
-        guard isActive, !isTransitioning, introTakesInput, let opening else { return super.pointerDown(at: point, event: event) }
-        let pressed = self.control(atBox: point), held = pressed.map { holdsBack($0, headerAt: opening.headerAt, controlsAt: opening.controlsAt) } ?? false
+        guard isActive, !isTransitioning, introTakesInput || buildsInPlace else { return super.pointerDown(at: point, event: event) }
+        let pressed = self.control(atBox: point)
+        guard let opening else {
+            endAnimation()
+            if pressed == nil, onMap(point) { return true }
+            return super.pointerDown(at: point, event: event)
+        }
+        let held = pressed.map { holdsBack($0, headerAt: opening.headerAt, controlsAt: opening.controlsAt) } ?? false
         skipIntro()
         if pressed != nil ? held : WorldMapCanvas.onMap(point) { return true }
         return super.pointerDown(at: point, event: event)
     }
+
+    /// The view builds under the cover in the map's place (loaded, or a
+    /// final answer playing out): a press, key, wheel or pinch on the map ends it.
+    private var buildsInPlace: Bool { intro?.mode == .inPlace && introBuild != nil }
 
     /// The opening still holds `control` back: the header's and the region
     /// tabs' until they enter, the map's until the build's marks.
@@ -1035,10 +1046,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         return !inHeader && (controlsAt.map { now < $0 } ?? true)
     }
 
-    /// A right press only ends the opening (OEM's map has no menu).
+    /// A right press only ends the opening, or the build in the map's place (OEM's map has no menu).
     override func handleRightPointerDown(at point: CGPoint) -> Bool {
-        guard introTakesInput else { return false }
-        skipIntro()
+        guard introTakesInput || buildsInPlace else { return false }
+        endAnimation()
         return WorldMapCanvas.onMap(point)
     }
 
@@ -3209,6 +3220,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         phase == .ready && WorldMapCanvas.onMap(point) && !chromeRects.contains { $0.contains(point) }
     }
 
+    /// On the disc while a cover stands in the map's place (OEM's data
+    /// loading or failed too): there is no map there to take input.
+    private func onCover(_ point: CGPoint) -> Bool {
+        coverUp && WorldMapCanvas.onMap(point) && !chromeRects.contains { $0.contains(point) }
+    }
+
     /// The input circle, which overflows the content box.
     override var hitBounds: CGRect { super.hitBounds.union(WorldMapCanvas.circleFrame) }
     override var isDragging: Bool { super.isDragging || surface.isDragging || surface3D.isDragging || overview.isDragging }
@@ -3217,9 +3234,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// A press on the map. On the 3D Map it turns and tilts about the floor
     /// under it, or pans with Shift (or Command) held, as OEM's site.
     override func handlePointerDown(at point: CGPoint, event: NSEvent?) -> Bool {
+        // Under a cover a press on the disc finds no map and does nothing.
+        if coverUp { return onCover(point) }
         guard onMap(point) else { return false }
-        // Under a cover the press finds no map.
-        if coverUp { return true }
         resumeInput()
         gesture.release(commit: true)
         let panning = !(event?.modifierFlags.intersection([.shift, .command]).isEmpty ?? true)
@@ -3368,8 +3385,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The wheel zooms at the pointer; over the floor strip or the open panel it scrolls them.
     override func handleScroll(at point: CGPoint, delta: CGPoint, event: NSEvent?) -> Bool {
-        // During the opening the wheel over the disc only ends it, the data loaded or not.
+        // During the opening the wheel over the disc only ends it, the data loaded or not; so it does
+        // the build in the map's place.
         if introTakesInput, WorldMapCanvas.onMap(point) { skipIntro(); return true }
+        if buildsInPlace, onMap(point) { endAnimation(); return true }
         if isFilterPanelOpen, let panel, panel.frame.contains(point), !gesture.isHeld {
             guard !isTransitioning else { return true }
             panel.scroll(by: delta.y)
@@ -3385,6 +3404,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             floorArea.scroll(by: delta.y)
             return true
         }
+        // A waiting cover takes the wheel on the disc: no map zooms under it.
+        if onCover(point) { return true }
         guard gesture.isHeld ? WorldMapCanvas.onMap(point) && phase == .ready : onMap(point) else { return false }
         resumeInput()
         if let factor = HUDMapGestures.wheelFactor(event, delta: delta) { zoom(at: local(point), factor: factor) }
@@ -3393,8 +3414,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     override func handleMagnify(at point: CGPoint, magnification: CGFloat) -> Bool {
-        // During the opening a pinch over the disc only ends it.
+        // During the opening a pinch over the disc only ends it; so it does the build in the map's place.
         if introTakesInput, WorldMapCanvas.onMap(point) { skipIntro(); return true }
+        if buildsInPlace, onMap(point) { endAnimation(); return true }
+        // A waiting cover takes it: no map zooms under it.
+        if onCover(point) { return true }
         guard onMap(point) else { return false }
         resumeInput()
         if let factor = HUDMapGestures.pinchFactor(magnification) { zoom(at: local(point), factor: factor) }
@@ -3431,8 +3455,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// tabs; the two keys right of P (`[` / `]` on US) jump to the previous
     /// or next area, wrapping, while the area strip shows.
     override func handleKey(_ event: NSEvent) -> Bool {
-        // During the opening every key only ends it (Esc too: the HUD stays open), the data loaded or not.
-        if introTakesInput { skipIntro(); return true }
+        // During the opening every key only ends it (Esc too: the HUD stays open), the data loaded or not;
+        // so does every key during the build in the map's place.
+        if introTakesInput || buildsInPlace { endAnimation(); return true }
         guard phase == .ready, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         if event.keyCode == 53 {
             if cardPoint != nil { closeCard(); return true }
@@ -3454,6 +3479,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             jump(to: event.keyCode == keys.nextKeyCode ? ((current ?? -1) + 1) % count : ((current ?? count) - 1 + count) % count)
             return true
         }
+        // Under a cover in the map's place the keys move no map: there is none to show yet.
+        if coverUp { return false }
         if surface3D.isShown || overview.isShown, event.modifierFlags.contains(.shift), let turn = Self.keyTurn(event.keyCode) {
             // Shift and the arrows turn and tilt the 3D Map (a turn keeps Follow).
             resumeInput()
