@@ -610,19 +610,21 @@ final class OEMTypeCell: HUDControl {
         label = counted ? title + " " + String(collected) + "/" + String(total) : title
         let countText = counted ? String(collected) + "/" + String(total) : ""
         if duration > 0, count.text != countText { HUDMotion.crossFade(count, duration: duration, env: env) }
+        let looks: [(part: CALayer, keyPath: String, value: Any)] = [
+            (fill, "backgroundColor", fillColor),
+            (bar, "opacity", Float(isShown ? 1 : 0)),
+            (bar, "backgroundColor", isComplete ? HUDColor.yellow : HUDColor.textOnDark),
+            (progress, "opacity", Float(isShown && share > 0 ? 1 : 0)),
+            (progress, "bounds.size.width", layer.bounds.width * (isComplete ? 1 : share)),
+            (progress, "backgroundColor", isComplete ? HUDColor.orange.copy(alpha: rules.completeAlpha)! : HUDColor.yellow.copy(alpha: rules.progressAlpha)!)]
         HUDMotion.perform {
             count.text = countText
             count.color = isComplete ? HUDColor.foreground(1) : HUDColor.caption
+            // A cell being built has no fade to cancel: its look lands in this one transaction
+            if duration <= 0 { looks.forEach { $0.part.setValue($0.value, forKeyPath: $0.keyPath) } }
         }
-        func fade(_ part: CALayer, _ keyPath: String, _ value: Any) {
-            HUDMotion.animate(part, keyPath, to: value, duration: duration, timing: HUDEasing.ease, env: env)
-        }
-        fade(fill, "backgroundColor", fillColor)
-        fade(bar, "opacity", Float(isShown ? 1 : 0))
-        fade(bar, "backgroundColor", isComplete ? HUDColor.yellow : HUDColor.textOnDark)
-        fade(progress, "opacity", Float(isShown && share > 0 ? 1 : 0))
-        fade(progress, "bounds.size.width", layer.bounds.width * (isComplete ? 1 : share))
-        fade(progress, "backgroundColor", isComplete ? HUDColor.orange.copy(alpha: rules.completeAlpha)! : HUDColor.yellow.copy(alpha: rules.progressAlpha)!)
+        guard duration > 0 else { return }
+        for look in looks { HUDMotion.animate(look.part, look.keyPath, to: look.value, duration: duration, timing: HUDEasing.ease, env: env) }
     }
 
     override func hoverChanged() {

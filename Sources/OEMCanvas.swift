@@ -1799,8 +1799,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         restyleFilterButton()
         if let back = leavingPanel, showsMotion {
             leavingPanel = nil
-            panel = back
+            // Laid out before it is the panel again, so its controls are routed once, by panelChanged
             back.reload(panelModel, offset: back.offset)
+            panel = back
             panelControls = back.controls
             MapOperationPanel.slideIn(back.layer, side: OEMRules.Panel.side, env: env)
         } else {
