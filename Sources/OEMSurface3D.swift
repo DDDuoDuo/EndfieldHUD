@@ -1105,12 +1105,13 @@ final class OEMSurface3D {
             return
         }
         let target = playerAnchor(reading, in: scene), way = heading.map(OEMScenePlayer.scene) ?? north(scene)
-        // Follow moves the camera only while nothing else does.
-        let follows = wanted && drag == nil && motion == nil
+        // Follow moves the camera only while nothing else does; its own glide to the player goes on to the arrow's new end.
+        let follows = wanted && drag == nil && motion == nil, retargets = wanted && drag == nil
         guard let current = drawnPlayer, step != .cut else {
             stopPlayerGlide()
             drawnPlayer = (target, way)
             if follows { move(to: centred(on: target, camera: camera, zoomIn: true), frame: false) }
+            if retargets { retargetFollow(to: target) }
             requestFrame()
             return
         }
@@ -1118,6 +1119,7 @@ final class OEMSurface3D {
         // brings it back to the middle when a gesture left it off (2D's
         // Follow centres every reading).
         let still = step == .still && way == current.direction, goal = still ? current.anchor : target
+        if retargets { retargetFollow(to: goal) }
         let rules = OEMRules.Scene.self, from = current.anchor, centre = OEMProjection.centre
         let start = camera.project(from), end = camera.project(goal)
         // What moves on the disc: the arrow, and with Follow the scene under it as far as the arrow's end lies from the middle.
@@ -1142,6 +1144,15 @@ final class OEMSurface3D {
                                   camera: follows ? (camera.target, goal) : nil)
         playerTimer = hooks.schedule(interval, true, 0) { [weak self] in self?.playerTick() }
         updatePulse()
+    }
+
+    /// Follow's glide to the player takes `point` (where the arrow goes now)
+    /// as its end, going on from where its last frame drew it on its own clock.
+    private func retargetFollow(to point: SIMD3<Float>) {
+        guard case .glide(var from, let to, let start, let drawn, true)? = motion, drawn < 1, let camera else { return }
+        let end = centred(on: point, camera: to, zoomIn: false)
+        from.target = Self.start(through: camera.target, to: end.target, at: drawn)
+        motion = .glide(from: from, to: end, start: start, drawn: drawn, follows: true)
     }
 
     /// A step of a reading's glide (`WorldMapLayerCoordinates.moveTiming`, as 2D's): one frame.
