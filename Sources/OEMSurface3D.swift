@@ -1031,10 +1031,12 @@ final class OEMSurface3D {
     /// level is the shown one: it glides there over `Follow.glide`, and when
     /// `follows` (Follow on and the page's map free) the camera's target with
     /// it (yaw, tilt and zoom stay); a first reading, another level, a jump,
-    /// a gap, Reduce Motion or `animated` false move it at once; standing
-    /// still draws nothing, unless Follow glides the camera back to an arrow
-    /// a gesture left off the middle. It points along `heading` (game x and z
-    /// in the reading's frame), the way the page decided for both maps; nil: north.
+    /// a gap, Reduce Motion or `animated` false move it at once (with Follow
+    /// the camera comes in to at least 2D's Follow zoom only for the first
+    /// four); standing still draws nothing, unless Follow glides the camera
+    /// back to an arrow a gesture left off the middle. It points along
+    /// `heading` (game x and z in the reading's frame), the way the page
+    /// decided for both maps; nil: north.
     func setPlayer(_ next: OEMScenePlayer.Reading?, heading way: SIMD2<Double>? = nil, animated: Bool, follows: Bool = false) {
         guard let next, [next.game.x, next.game.y, next.game.z].allSatisfy(\.isFinite) else {
             reading = nil
@@ -1046,7 +1048,8 @@ final class OEMSurface3D {
         let previous = reading
         reading = next
         heading = way
-        placePlayer(animated && !reducesMotion() ? OEMScenePlayer.step(from: previous, to: next) : .cut, follows: follows)
+        let step = OEMScenePlayer.step(from: previous, to: next)
+        placePlayer(animated && !reducesMotion() ? step : .cut, follows: follows, jumps: step == .cut)
         if previous?.online != next.online { updatePulse() }
     }
 
@@ -1095,8 +1098,10 @@ final class OEMSurface3D {
         return limits.map(next.clamped) ?? next
     }
 
-    /// The arrow goes where the last reading puts it in the shown level (see `setPlayer`).
-    private func placePlayer(_ step: OEMScenePlayer.Step, follows wanted: Bool) {
+    /// The arrow goes where the last reading puts it in the shown level (see
+    /// `setPlayer`); `jumps`: the reading is a first one, on another level,
+    /// a jump or after a gap (not one Reduce Motion or `animated` false cuts).
+    private func placePlayer(_ step: OEMScenePlayer.Step, follows wanted: Bool, jumps: Bool = false) {
         guard let reading, let scene, scene.level == reading.level, let camera else {
             // Another level shows (or none yet): the arrow waits for its level.
             stopPlayerGlide()
@@ -1108,9 +1113,11 @@ final class OEMSurface3D {
         // Follow moves the camera only while nothing else does; its own glide to the player goes on to the arrow's new end.
         let follows = wanted && drag == nil && motion == nil, retargets = wanted && drag == nil
         guard let current = drawnPlayer, step != .cut else {
+            // With Follow the view comes in to 2D's Follow zoom where the arrow first shows on the level, or jumps.
+            let zoomIn = drawnPlayer == nil || jumps
             stopPlayerGlide()
             drawnPlayer = (target, way)
-            if follows { move(to: centred(on: target, camera: camera, zoomIn: true), frame: false) }
+            if follows { move(to: centred(on: target, camera: camera, zoomIn: zoomIn), frame: false) }
             if retargets { retargetFollow(to: target) }
             requestFrame()
             return
