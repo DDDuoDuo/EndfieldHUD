@@ -1134,10 +1134,11 @@ final class OEMSurface3D {
         // Follow centres every reading).
         let still = step == .still && way == current.direction, goal = still ? current.anchor : target
         if retargets { retargetFollow(to: goal) }
-        let rules = OEMRules.Scene.self, from = current.anchor, centre = OEMProjection.centre
-        let start = camera.project(from), end = camera.project(goal)
-        // What moves on the disc: the arrow, and with Follow the scene under it as far as the arrow's end lies from the middle.
-        let moved = max(hypot(end.x - start.x, end.y - start.y), follows ? hypot(end.x - centre.x, end.y - centre.y) : 0)
+        let rules = OEMRules.Scene.self, from = current.anchor, followed = centred(on: goal, camera: camera, zoomIn: false)
+        let start = camera.project(from), end = camera.project(goal), reached = followed.project(goal)
+        // What moves on the disc: the arrow, and with Follow the scene under it as far as the camera can take the arrow's
+        // end towards the middle (within the level's box: none where it already stands as close as it may).
+        let moved = max(hypot(end.x - start.x, end.y - start.y), follows ? hypot(end.x - reached.x, end.y - reached.y) : 0)
         if still, moved < rules.skipGlideBelow { return }
         let disc = CGRect(x: 0, y: 0, width: OEMProjection.side, height: OEMProjection.side)
         // Off the disc with Follow off, or a move too small to see, lands at once (off the disc with no frame).
@@ -1145,7 +1146,7 @@ final class OEMSurface3D {
         guard seen, moved >= rules.skipGlideBelow, isActive, isShown else {
             stopPlayerGlide()
             drawnPlayer = (goal, way)
-            if follows { move(to: centred(on: goal, camera: camera, zoomIn: false), frame: false) }
+            if follows { move(to: followed, frame: false) }
             if seen { requestFrame() }
             return
         }
