@@ -3289,11 +3289,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The area chip follows the pointer first, so the hover sees the
     /// overlays as they stand after the move (a marker under the chip is
-    /// hovered only once the chip has gone).
+    /// hovered only once the chip has gone). The opening takes no hover (its
+    /// strip waits behind it); under a cover in the map's place the strip
+    /// shows its chip and the covered map hovers nothing.
     override func handlePointerMoved(at point: CGPoint?) {
-        guard phase == .ready, !isTransitioning, !gesture.isHeld, !coverUp else { return }
+        guard phase == .ready, !isTransitioning, !gesture.isHeld, !introTakesInput else { return }
         updateAreaChip(at: point)
-        let onDisc = point.flatMap { onMap($0) ? local($0) : nil }
+        let onDisc = point.flatMap { onMap($0) && !coverUp ? local($0) : nil }
         if overview.isShown { overview.hover(at: onDisc) } else if surface3D.isShown { surface3D.hover(at: onDisc) } else if showsFlat { surface.hover(at: onDisc) }
     }
 
