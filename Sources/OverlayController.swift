@@ -1154,12 +1154,7 @@ final class OverlayController: NSObject {
     /// is turned off or motion is reduced. Diagnostic runs never touch the date.
     private func consumeDailyBootLog() -> Bool {
         guard configuration.dailyBootLog, !HUDRuntimeAppearance.reduceMotion, !Self.isDiagnosticRun else { return false }
-        let parts = Calendar.current.dateComponents([.year, .month, .day], from: Date())
-        let today = String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
-        let key = "dailyBootLogLastDay"
-        guard UserDefaults.standard.string(forKey: key) != today else { return false }
-        UserDefaults.standard.set(today, forKey: key)
-        return true
+        return HUDDailyMark(key: "dailyBootLogLastDay").consume()
     }
 
     private func finishSystemOpening(_ token: Int) {
