@@ -20,8 +20,9 @@ import simd
 /// An area opens (`open`) through the 3D loader (kept or downloaded, each
 /// file checked), then its scene builds on `OEMScene3D.buildQueue` and
 /// lands on the main thread; the scene before stays until then.
-/// `status` says what the page shows: the line words a failure, which is
-/// final until the page opens an area again (the loader paces retries).
+/// `status` says what the page shows: its loader while the area prepares
+/// or failed, a line for an answer no retry changes; a failure is final
+/// until the page opens an area again (the loader paces retries).
 ///
 /// The camera moves as OEM's site moves it: a drag turns and tilts about
 /// the floor point under the press, Shift pans, the wheel and pinches zoom
@@ -85,15 +86,14 @@ final class OEMSurface3D {
         case ready
         case failed(Failure)
 
-        /// The line the page shows in place of the 3D Map.
+        /// The line the page shows in place of the 3D Map for an answer no
+        /// retry changes; a load preparing or failed (offline, could not be
+        /// loaded) has none: the page's loader stands for it.
         var line: String? {
             switch self {
-            case .idle, .ready: return nil
-            case .preparing: return L10n.text("Preparing 3D map", "正在准备 3D 地图")
-            case .failed(.offline): return L10n.text("Connect to the internet to download the 3D map", "连接网络以下载 3D 地图")
-            case .failed(.unavailable): return L10n.text("3D map data could not be loaded", "无法载入 3D 地图数据")
             case .failed(.notInIndex): return L10n.text("No 3D map for this area", "此区域没有 3D 地图")
             case .failed(.unsupported): return L10n.text("3D map is not available on this Mac", "此 Mac 无法使用 3D 地图")
+            case .idle, .preparing, .ready, .failed(.offline), .failed(.unavailable): return nil
             }
         }
     }
@@ -478,10 +478,10 @@ final class OEMSurface3D {
 
     /// OEM's 3D index once known, and its read (the loader's, kept or downloaded).
     var index: OEMLayerIndex? { hooks.index() }
-    /// Reads the index; when none can be had, the line says why (`indexFailed`) until an area opens.
+    /// Reads the index; when none can be had, the status says why (`indexFailed`) until an area opens.
     func loadIndex(_ completion: @escaping (Result<OEMLayerIndex, OEMLayerFailure>) -> Void) { hooks.loadIndex(completion) }
 
-    /// No index could be had: nothing loads, and the line says why.
+    /// No index could be had: nothing loads, and the status says why.
     func indexFailed(_ reason: OEMLayerFailure) {
         if loading { hooks.cancelLoad() }
         request += 1
@@ -1590,8 +1590,8 @@ final class OEMSurface3D {
 
     /// The page leaves, or the 3D Map is left: no frame is drawn from now on
     /// (one still queued is dropped), and a load or build under way stops,
-    /// shown or not (a first download under the line too: `resumeLoad`
-    /// starts it again). The last frame stays on screen through the page's transition.
+    /// shown or not (a first download under the page's loader too:
+    /// `resumeLoad` starts it again). The last frame stays on screen through the page's transition.
     func deactivate() {
         stopLoad()
         guard isActive else { refreshStatus(); return }

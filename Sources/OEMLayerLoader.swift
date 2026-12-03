@@ -18,7 +18,7 @@ struct OEMOverviewDownload {
 }
 
 /// What an area's first open waits on: bytes received out of the total, nil
-/// while the total is unknown (the bar is then indeterminate).
+/// while the total is unknown (the page's loader then repeats its count).
 struct OEMLayerProgress: Equatable {
     let received: Int
     let total: Int?
@@ -26,12 +26,12 @@ struct OEMLayerProgress: Equatable {
     var fraction: Double? { total.map { $0 > 0 ? min(1, Double(received) / Double($0)) : 1 } }
 }
 
-/// Why an area has no 3D view; the page words these.
+/// Why an area has no 3D view; the page shows these.
 enum OEMLayerFailure: Error, Equatable {
-    /// Nothing kept and no connection ("Connect to the internet to download the 3D map").
+    /// Nothing kept and no connection (the page's loader reads UPLINK FAILED).
     case offline
     /// A download, a check or discovery failed, the server asked for a
-    /// pause, or requests stopped after failures ("3D map data could not be loaded").
+    /// pause, or requests stopped after failures (UPLINK FAILED too).
     case unavailable
     /// The index lists no such area ("No 3D map for this area").
     case notInIndex

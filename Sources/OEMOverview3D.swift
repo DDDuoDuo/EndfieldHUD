@@ -21,7 +21,7 @@ import simd
 /// A region opens (`open`) through the 3D loader (its pack kept, else
 /// downloaded on this first use, each file checked), builds on
 /// `OEMScene3D.buildQueue` and lands on the main thread. `status` says
-/// what the page shows (the 3D Map's lines and bar).
+/// what the page shows (the 3D Map's: its loader, or a line).
 ///
 /// The camera is OEM's on its panel: from the default view a drag turns up
 /// to `yawRange` and tilts up to `pitchRange`, Shift pans, the wheel and

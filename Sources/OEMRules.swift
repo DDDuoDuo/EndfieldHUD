@@ -563,9 +563,9 @@ enum OEMRules {
         /// fades in over `areaFade` (both cut under Reduce Motion).
         static let switchFade: TimeInterval = 0.2
         static let areaFade: TimeInterval = 0.2
-        /// While an area that may be kept on disk builds, the page waits this
-        /// long with no line on the empty disc before the line shows (no
-        /// flash of it on open).
+        /// While an area that may be kept on disk builds, or OEM's data loads
+        /// as the page appears, the page waits this long with nothing on the
+        /// empty disc before the loader shows (no flash of it on open).
         static let preparingDelay = HUDDuration.entrance
         /// A floor picked keeps the turn and tilt and fills this share of the
         /// map's window with its slabs (OEM's `Lt`, of its view).
@@ -1059,20 +1059,11 @@ enum OEMRules {
         static let tickIconAlpha: CGFloat = 0.8
         /// A type's name too long for the card's title line, even shrunk, wraps onto at most this many lines.
         static let cardTitleLines = 2
-        /// The line at the disc's centre while the map cannot show (a
-        /// region's points could not load, the 3D Map's states); the open
-        /// filter panel shows a region's failure in its grid instead.
+        /// The line at the disc's centre for an answer no retry changes (no
+        /// 3D map for the area or the place, none on this Mac, a region's
+        /// data needing an app update); the open filter panel shows a
+        /// region's in its grid instead.
         static let emptyLineWidth: CGFloat = 320
-        /// The bar under the line while the 3D Map's first download runs, on
-        /// the line's plate: `progressWidth` wide, `progressGap` over the
-        /// plate's foot, Map's progress bar's height (in box px); with no
-        /// total, `progressSweep` of it runs across once per `progressCycle`
-        /// (it stands still under Reduce Motion).
-        static let progressWidth: CGFloat = 200
-        static let progressGap = HUDMetric.rowGap
-        static let progressHeight = MapOperationMetric.Panel.progressBar * MapOperationMetric.demoScale
-        static let progressSweep: CGFloat = 0.3
-        static let progressCycle: TimeInterval = 1.2
         /// The map's clear window in the 3D views (box px): between the area
         /// strip and the floor strip, `rowGap` clear of each, from the
         /// strips' top to `rowGap` over the Filter and Follow row. A side

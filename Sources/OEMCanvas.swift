@@ -13,18 +13,19 @@ import QuartzCore
 /// region's areas), 2D Map and, where the region has
 /// satellite images, Satellite; each region keeps its own (owner decision
 /// 10), a region with none opening in 3D Map. Until the 3D Map's area is
-/// there its line shows on the dark disc (and a bar while it downloads),
-/// after a kept area's empty wait: the 2D map shows only as the chosen
-/// view, never under a 3D view; while Follow stands where OEM has no 3D
-/// data, the 2D Map shows by itself (owner decision 8). Over them stand
+/// there the disc stays dark: the 2D map shows only as the chosen view,
+/// never under a 3D view; while Follow stands where OEM has no 3D data,
+/// the 2D Map shows by itself (owner decision 8). Over them stand
 /// the region tabs (Q / E), the floor strip on the right (in 3D, the shown
 /// area's floors, M all of them), the area strip on the left (`[` / `]`),
 /// the Filter button and its panel at the lower left, Follow (or the
 /// account line) at the lower right, the credit between them (a button to
-/// OEM's site), the map-view switch in the header, and the point card. One
-/// state line stands in place of the map while
-/// there is none to show (loading, nothing kept offline, an Intel Mac on
-/// macOS 10.15 (D3), a manifest this build cannot read). Whatever stands over
+/// OEM's site), the map-view switch in the header, and the point card.
+/// While OEM loads past a quiet wait, or a load failed, the map intro's
+/// loader stands in the map's place (`syncLoader`); an answer no retry
+/// changes (an Intel Mac on macOS 10.15 (D3), a manifest this build cannot
+/// read, no 3D map for the area, the place or on this Mac) is said in its
+/// place instead. Whatever stands over
 /// the map takes presses, hover, the wheel and pinches before a marker under
 /// it (`chromeRects`). While the 3D Map shows, the map's gestures move its
 /// camera (a drag turns and tilts, Shift pans, Shift and the arrows turn and
@@ -53,7 +54,8 @@ import QuartzCore
 /// intro (`MapIntro`'s cover with OEM's lines, then `OEMIntro`'s build): the
 /// cover waits for the chosen view's load, with UPLINK FAILED on a failed
 /// one, and the header, the region tabs and the map's controls come in
-/// behind it (`playEntrance`, `syncIntro`).
+/// behind it (`playEntrance`, `syncIntro`). Every other load shows the same
+/// cover from its loader on, in the map's place under the page's controls.
 final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// What the page shows.
     enum Phase: Equatable {
@@ -109,8 +111,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var contents: [String: OEMRegionContent] = [:]
     private var regionRequest = 0
     private var regionLoading: String?
-    /// Regions whose points could not load (offline with nothing kept): a
-    /// line says so over the map; the next showing of the region tries again.
+    /// Regions whose points could not load (offline with nothing kept): the
+    /// loader reads UPLINK FAILED in the map's place (a line, for data that
+    /// needs an app update); the next showing of the region tries again.
     private var regionFailures: [String: OEMLoadError] = [:]
     /// Each region's camera when it was left, so coming back keeps the view.
     private var cameras: [String: OEMCamera] = [:]
@@ -208,8 +211,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// reading once Follow is off (`showPosition3D`).
     private(set) var flatForPlayer = false
     /// The disc stays empty while the 3D Map's area may be kept on disk, at
-    /// most `preparingDelay` (no 2D flash on open).
+    /// most `preparingDelay` (no 2D flash on open), and while OEM's data
+    /// loads from the moment the page appears (no loader on a quick reopen).
     private var emptyWait: WorkModeTimer?
+    /// The page appeared in this showing (its entrance, else its activation).
+    private var appeared = false
     /// Another region's scene is leaving for the next one: the page reads
     /// the 3D Map's status once both are done (`open3D`).
     private var holdsLayerStatus = false
@@ -221,8 +227,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var stripOverview = false
     /// A region change builds its chrome at its end (`switchRegion`).
     private var buildsRegionChrome = false
-    /// The bar under the line while the 3D Map's first download runs.
-    private var downloadBar: (track: CALayer, fill: CALayer)?
+    /// The final answer the disc's line shows.
     private var emptyMessage: String?
 
     // MARK: State: the intro
@@ -250,10 +255,23 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The build under the scan line and the view it builds: once it has
     /// started, any other view ends the intro.
     private var introBuild: (build: OEMIntro.Build, view: IntroView)?
+    /// The view the cover in the map's place waits for: another view,
+    /// region or area ends it (`syncLoader`).
+    private var loaderView: IntroView?
+    /// A view of the page: its region, its map view (nil until OEM's data
+    /// is in) and the Overview, and on the 3D Map the area asked for (nil
+    /// until known).
     private struct IntroView: Equatable {
         let region: String?
         let view: OEMMapView?
         let overview: Bool
+        let area: String?
+
+        /// `next` only tells what this one did not know yet: the view once
+        /// OEM's data is in, or then the 3D Map's area.
+        func learns(_ next: IntroView) -> Bool {
+            view == nil || area == nil && region == next.region && view == next.view && overview == next.overview
+        }
     }
     /// The day the opening was last used (one date string, `OEMRules.Intro`),
     /// and whether it is used today as this page last read or marked it.
@@ -263,7 +281,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var introHeld = false
     /// A sub-page swap is under way: its entrance is no module entrance.
     private var swapsPage = false
-    /// The state box (loading, unavailable) on the page, which a cover stands for.
+    /// The state box (an older macOS, an app update needed) on the page,
+    /// which waits behind a cover until it ends.
     private weak var stateBox: CALayer?
     /// The key of the cover's holds on the page (kept through the HUD's open, `keepsEntranceAnimation`).
     private static let introHoldKey = MapIntro.key + ".hold"
@@ -427,7 +446,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     var regionTabsForTesting: HUDTabs? { regionTabs }
     var floorStripForTesting: HUDSegmentedControl? { floorStrip }
     var mapViewSwitchForTesting: HUDSegmentedControl? { mapViewSwitch }
-    var downloadBarForTesting: (track: CALayer, fill: CALayer)? { downloadBar }
     var areaStripForTesting: HUDSegmentedControl? { areaStrip }
     var areaChipForTesting: HUDChip? { areaChip }
     /// The intro's showing while a cover is up, and whether it stands in the map's place (tests).
@@ -485,7 +503,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface.refreshMotionPreference()
         surface3D.refreshMotionPreference()
         guard env.reducesMotion, let intro else { return }
-        if intro.mode == .opening || intro.showing.isLoaded { endAnimation() } else if intro.showing.form != .still { showCoverInPlace() }
+        if intro.mode == .opening || intro.showing.isLoaded {
+            endAnimation()
+        } else if intro.showing.form != .still {
+            showCoverInPlace()
+            syncIntro()
+        }
     }
 
     // MARK: Lifecycle
@@ -505,6 +528,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     override func didActivate() {
         hasShown = true
         inputSuspended = false
+        appear(after: 0)
         imagesRelease?.cancel(); imagesRelease = nil
         // D12: edits a failed write kept are written again when OEM shows.
         progress.retryPendingSaves()
@@ -546,6 +570,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface3D.deactivate()
         overview.deactivate()
         endEmptyWait()
+        appeared = false
         stopLayerRetry()
         cameraUnsettled = false
         progress.flush()
@@ -630,11 +655,19 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// the boot log) opens with the intro when it is the day's (`opensWithIntro`):
     /// the header and the region tabs enter when a run loaded in time
     /// reaches its marks, the map's controls with the build itself
-    /// (`holdPage`). A sub-page swap's entrance, and every other, is the standard one.
+    /// (`holdPage`). A sub-page swap's entrance, and every other, is the
+    /// standard one; a module entrance without the opening is where the
+    /// page appears (`appear`).
     override func playEntrance(from offset: CGPoint, delay: CFTimeInterval) {
         let subpage = swapsPage
         swapsPage = false
-        guard !subpage, opensWithIntro() else { super.playEntrance(from: offset, delay: delay); return }
+        guard !subpage, opensWithIntro() else {
+            if !subpage { appear(after: delay) }
+            super.playEntrance(from: offset, delay: delay)
+            return
+        }
+        // The opening stands for the data's load: no quiet wait.
+        appeared = true
         endIntro()
         playCover(.opening, mode: .opening, delay: delay)
         opening = (offset, CACurrentMediaTime() + delay + MapOperationDuration.introMarks, nil)
@@ -650,6 +683,15 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard !env.reducesMotion, introOutcome == .loading else { return false }
         openingDayUsed = openingDay.isUsedToday
         return !openingDayUsed
+    }
+
+    /// The page appears in this showing, `delay` from now: while OEM's data
+    /// still loads, the loader waits quietly from then (`startEmptyWait`),
+    /// so a quick reopen shows nothing in the map's place. Once a showing.
+    private func appear(after delay: CFTimeInterval) {
+        guard !appeared else { return }
+        appeared = true
+        if phase == .loading { startEmptyWait(after: delay) }
     }
 
     /// A cover of `form` on the disc, with OEM's lines.
@@ -684,8 +726,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// What a cover keeps back on the page, at each page build and as the
     /// opening starts: the opening holds the map's controls until it is
     /// loaded, then they enter as its build reaches its marks; any cover
-    /// holds the state box, which it stands for. A hold is no motion, so it
-    /// applies under Reduce Motion too.
+    /// holds the state box (a final answer that came while it waited)
+    /// until it ends. A hold is no motion, so it applies under Reduce Motion too.
     private func holdPage() {
         if let opening {
             if let at = opening.controlsAt {
@@ -754,7 +796,36 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The view the page shows now.
-    private var shownIntroView: IntroView { IntroView(region: regionID, view: region.map(chosenView), overview: wantsOverview) }
+    private var shownIntroView: IntroView {
+        IntroView(region: regionID, view: region.map(chosenView), overview: wantsOverview,
+                  area: wants3D && !wantsOverview ? surface3D.place?.area : nil)
+    }
+
+    /// The page's state is a load the loader stands for in the map's place:
+    /// OEM's data still loading past the quiet wait, or failed; the 3D Map's
+    /// or the Overview's area asked for, downloading, or put together past
+    /// the quiet wait (a download needs none, `open3D`), over a shown scene
+    /// too, or failed where OEM tries again; the 2D map's region failed. The
+    /// final answers keep their lines (`emptyLineMessage`).
+    private var wantsLoader: Bool {
+        switch phase {
+        case .loading: return emptyWait == nil
+        case .unavailable: return true
+        case .unsupported, .updateNeeded: return false
+        case .ready: break
+        }
+        guard let region else { return false }
+        if wants3D {
+            if wantsOverview, overview.isShown { return false }
+            switch wantsOverview ? overview.status : surface3D.status {
+            case .idle, .preparing: return emptyWait == nil
+            case .failed(.offline), .failed(.unavailable): return true
+            case .ready, .failed: return false
+            }
+        }
+        guard surface.content == nil, let failure = regionFailures[region.id] else { return false }
+        return failure != .updateNeeded
+    }
 
     /// What builds for the view that shows (`OEMIntro`).
     private var introTargets: OEMIntro.Targets {
@@ -775,23 +846,27 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// download's share moves its count; a failure shows UPLINK FAILED; loaded,
     /// or a final answer, it carries on to its end with the view building
     /// under the scan line (nothing builds for a final answer), and the
-    /// opening's controls enter at the build's marks. Once a build has
-    /// started, any other view ends the intro. The first time today that
-    /// the chosen view or its failure shows on a page, with or without a
-    /// cover, the day is used.
+    /// opening's controls enter at the build's marks (`followLoad`). Once a
+    /// build has started, any other view ends the intro, and the new state
+    /// decides what shows (`syncLoader`). The first time today that the
+    /// chosen view or its failure shows on a page, with or without a cover,
+    /// the day is used.
     private func syncIntro() {
-        guard intro != nil || !openingDayUsed, renderedLanguage != nil, isActive, !inputSuspended, !isTransitioning else { return }
-        let outcome = introOutcome
-        if outcome != .loading, !openingDayUsed {
+        guard renderedLanguage != nil, isActive, !inputSuspended, !isTransitioning else { return }
+        if introOutcome != .loading, !openingDayUsed {
             openingDay.use()
             openingDayUsed = true
         }
-        guard let intro, intro.showing.isShown, !introHeld else { return }
-        if let built = introBuild {
-            if built.view != shownIntroView { endAnimation() }
-            return
-        }
-        let showing = intro.showing
+        guard !introHeld else { return }
+        if let built = introBuild, built.view != shownIntroView { endAnimation() }
+        syncLoader()
+        followLoad()
+    }
+
+    /// The cover that waits follows its view's load (as `syncIntro` says).
+    private func followLoad() {
+        guard let intro, intro.showing.isShown, introBuild == nil else { return }
+        let showing = intro.showing, outcome = introOutcome
         switch outcome {
         case .loading:
             if let share = introShare { showing.share(share) }
@@ -810,10 +885,34 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
+    /// The loader in the map's place follows the page's state, wherever the
+    /// disc's state may change (`refreshEmptyLine`, `syncIntro`): it waits
+    /// for one view, and a change of that view, its region or its area
+    /// ends it (the disc cross-fading as between views; what the view did
+    /// not know yet, it learns). With no cover up, a load the loader stands
+    /// for shows it (`wantsLoader`) and follows that load at once: still
+    /// loading or failed, as a loaded view wants none. A load that ends
+    /// later is `syncIntro`'s, once the view has its frames.
+    private func syncLoader() {
+        guard renderedLanguage != nil, isActive, !inputSuspended, !isTransitioning, !introHeld else { return }
+        if let intro, intro.mode == .inPlace, intro.showing.isShown, !intro.showing.isLoaded, let waited = loaderView {
+            let shown = shownIntroView
+            if waited.learns(shown) {
+                loaderView = shown
+            } else if waited != shown {
+                endIntro()
+                if showsMotion { crossFadeDisc() }
+            }
+        }
+        guard !coverUp, wantsLoader else { return }
+        showCoverInPlace()
+        followLoad()
+    }
+
     /// The cover played to its end and went: the page shows as it is, its line too.
     private func introEnded(_ token: Int) {
         guard token == introToken else { return }
-        intro = nil; introBuild = nil; opening = nil
+        intro = nil; introBuild = nil; opening = nil; loaderView = nil
         releasePage()
         if phase == .ready { refreshEmptyLine() }
     }
@@ -839,7 +938,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if intro.showing.isLoaded { endCover() } else { showCoverInPlace() }
         if controlsWait { enterControls(from: .zero, delay: 0) }
         if headerWaits { if env.reducesMotion { endEntrance() } else { super.playEntrance(from: .zero, delay: 0) } }
-        guard self.intro == nil else { return }
+        // A cover still standing in the map's place (a still one new) follows the load.
+        guard self.intro == nil else { syncIntro(); return }
         releasePage()
         if phase == .ready { refreshEmptyLine() }
     }
@@ -854,18 +954,22 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The cover in the map's place, under the page's controls, and the
     /// one way to show it: a skipped opening's cover carries on there;
     /// otherwise one comes in over `switchFade` (`MapIntro.Form.inPlace`),
-    /// standing still under Reduce Motion (`.still`). Its outcomes and build
-    /// follow `syncIntro`, as the opening's do. Which loading states show it
-    /// is the caller's to decide.
+    /// standing still under Reduce Motion (`.still`). It waits for the view
+    /// that shows now (`loaderView`). Its outcomes and build follow
+    /// `syncIntro`, as the opening's do, which the caller runs after it.
     private func showCoverInPlace() {
         let still = env.reducesMotion
-        if let intro, intro.showing.isShown, intro.mode == .opening, !still { self.intro = (intro.showing, .inPlace); return }
+        if let intro, intro.showing.isShown, intro.mode == .opening, !still {
+            self.intro = (intro.showing, .inPlace)
+            loaderView = shownIntroView
+            return
+        }
         if let intro, intro.showing.isShown, intro.mode == .inPlace, (intro.showing.form == .still) == still { return }
         endBuild()
         endCover()
         playCover(still ? .still : .inPlace, mode: .inPlace)
+        loaderView = shownIntroView
         holdPage()
-        syncIntro()
     }
 
     /// The build's tracks go: the view shows as it is.
@@ -878,6 +982,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func endCover() {
         introToken += 1
         intro = nil
+        loaderView = nil
         MapIntro.remove(from: [cover, scan])
         MapIntro.hide(cover)
         HUDMotion.perform { scan.isHidden = true }
@@ -1190,23 +1295,17 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         holdPage()
     }
 
-    /// The one line shown in place of the map.
+    /// The final answer shown in place of the page while OEM cannot show
+    /// at all; while its data loads or failed to, the loader stands in the
+    /// map's place instead (`syncLoader`).
     private func buildState(_ page: HUDDesignPage) {
-        let title: String, detail: String?
+        let detail: String
         switch phase {
-        case .loading, .ready:
-            title = L10n.text("Loading…", "正在载入…"); detail = nil
-        case .unavailable:
-            title = L10n.text("Unavailable", "不可用")
-            detail = L10n.text("Connect to the internet to download the map", "连接网络以下载地图")
-        case .unsupported:
-            title = L10n.text("Unavailable", "不可用")
-            detail = L10n.text("OEM requires macOS 11 or later", "OEM 需要 macOS 11 或更新版本")
-        case .updateNeeded:
-            title = L10n.text("Unavailable", "不可用")
-            detail = L10n.text("Map data needs an app update", "地图数据需要新版应用")
+        case .loading, .ready, .unavailable: return
+        case .unsupported: detail = L10n.text("OEM requires macOS 11 or later", "OEM 需要 macOS 11 或更新版本")
+        case .updateNeeded: detail = L10n.text("Map data needs an app update", "地图数据需要新版应用")
         }
-        let state = HUDEmptyState.make(title: title.uppercased(), subtitle: detail, env: env)
+        let state = HUDEmptyState.make(title: L10n.text("Unavailable", "不可用").uppercased(), subtitle: detail, env: env)
         HUDMotion.perform {
             state.frame.origin = CGPoint(x: 0, y: HUDMetric.headerHeight + (HUDMetric.bodyHeight - state.bounds.height) / 2)
             page.layer.addSublayer(state)
@@ -1556,13 +1655,16 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         HUDMotion.perform { button.layer.frame.origin = CGPoint(x: layout.lowerRight - button.layer.bounds.width, y: layout.followTop) }
     }
 
-    /// The 3D Map's status changed: the disc shows it or its line, unless
+    /// The 3D Map's status changed: the disc shows it, its loader or its line, unless
     /// the page may be leaving (the next showing builds it).
     private func layerStatusChanged() {
         guard !holdsLayerStatus else { return }
         if case .failed(let failure) = surface3D.status, failure == .offline || failure == .unavailable { scheduleLayerRetry() }
         if wantsOverview, case .failed(let failure) = overview.status, failure == .offline || failure == .unavailable { scheduleLayerRetry() }
         guard renderedLanguage != nil, !inputSuspended, !isTransitioning, isActive else { return }
+        // A load that starts with nothing to download yet (an area or a pack that may be kept, a scene built again)
+        // waits quietly before the loader shows; bytes to download end the wait (`refresh3D`).
+        if wants3D, case .preparing(nil) = (wantsOverview ? overview.status : surface3D.status) { startEmptyWait() }
         refresh3D(animated: true)
         syncMaps()
         markShownArea()
@@ -1572,42 +1674,31 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if isFilterPanelOpen, case .ready = surface3D.status { reloadPanel(offset: panel?.offset ?? 0) }
     }
 
-    /// The line at the disc's centre while the region's points could not
-    /// load (nothing kept offline); the open filter panel shows it in its grid.
-    /// The 3D Map's come first: while it is chosen and cannot draw its area,
-    /// its status (and under it the first download's bar, bytes received of
-    /// the total, indeterminate while that is unknown, updated in place);
-    /// once it shows, "No 3D map for this place" while the player stands
-    /// where OEM has none and Follow is off. The Overview's status and bar
-    /// stand in for the 3D Map's while its switch is on. The disc's empty wait shows none.
+    /// The disc's state in the map's place: first the loader, for a load
+    /// (`syncLoader`, which the open filter panel never hides: it stands in
+    /// the map's place, under the panel); then the line at the disc's centre
+    /// for a final answer. The 3D Map's come first: while it is chosen and
+    /// cannot draw its area because none is there or this Mac cannot draw
+    /// it; once it shows, "No 3D map for this place" while the player stands
+    /// where OEM has none and Follow is off. The Overview's stands in for
+    /// the 3D Map's while its switch is on. Then the 2D map's region whose
+    /// data needs an app update; the open filter panel shows that in its
+    /// grid instead. The disc's empty wait shows none.
     private func refreshEmptyLine() {
+        syncLoader()
         guard !isFilterPanelOpen, let message = emptyLineMessage else { clearEmptyLine(); return }
-        var download: OEMLayerProgress?
-        if wantsOverview {
-            if !overview.isShown, case .preparing(let progress) = overview.status { download = progress }
-        } else if wants3D, case .preparing(let progress) = surface3D.status {
-            // On the dark disc (the 2D map hides while the 3D Map is chosen), or over the shown scene while the next area
-            // of the region downloads.
-            download = progress
-        }
-        if message != emptyMessage || (download == nil) != (downloadBar == nil) || download.map({ $0.total == nil }) != downloadIndeterminate {
-            buildEmptyLine(message, download: download)
-        } else if let download, let downloadBar {
-            HUDMotion.perform { downloadBar.fill.bounds.size.width = OEMRules.Layout.progressWidth * CGFloat(download.fraction ?? 0) }
-        }
+        if message != emptyMessage { buildEmptyLine(message) }
     }
 
-    /// The bar's look: indeterminate while the total is unknown.
-    private var downloadIndeterminate: Bool?
-
-    /// The line and its bar cross-fade as they come, change and go, as the disc does between views.
+    /// The line cross-fades as it comes, changes and goes, as the disc does between views.
     private func clearEmptyLine() {
         if emptyMessage != nil, showsMotion { HUDMotion.crossFade(emptyHost, duration: OEMRules.Scene.switchFade, env: env) }
         HUDMotion.perform { emptyHost.sublayers?.forEach { $0.removeFromSuperlayer() } }
-        emptyMessage = nil; downloadBar = nil; downloadIndeterminate = nil
+        emptyMessage = nil
     }
 
-    /// What the line says now, nil for none (none while a cover stands for it).
+    /// The final answer the line says now, nil for none (none while a cover
+    /// stands over the map, nor for a load, which the loader stands for).
     private var emptyLineMessage: String? {
         guard !coverUp else { return nil }
         if wantsOverview {
@@ -1617,54 +1708,28 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             return emptyWait == nil ? surface3D.status.line : nil
         }
         if wants3D, surface3D.isShown {
-            if let line = surface3D.status.line { return emptyWait == nil ? line : nil }
             return playerOff3D && !following ? L10n.text("No 3D map for this place", "此处没有 3D 地图") : nil
         }
-        guard surface.content == nil, let regionID, let failure = regionFailures[regionID] else { return nil }
-        return failure == .updateNeeded ? L10n.text("Map data needs an app update", "地图数据需要新版应用")
-            : L10n.text("Connect to the internet to download the map", "连接网络以下载地图")
+        guard surface.content == nil, let regionID, regionFailures[regionID] == .updateNeeded else { return nil }
+        return L10n.text("Map data needs an app update", "地图数据需要新版应用")
     }
 
-    /// The line's plate at the disc's centre, and the download's bar under
-    /// the line on the same plate (Map's progress bar: the theme's yellow
-    /// over the dark Theme's separator grey), so it reads over a bright map.
-    private func buildEmptyLine(_ message: String, download: OEMLayerProgress?) {
+    /// The line's plate at the disc's centre (dark in either Theme), so it reads over a bright map.
+    private func buildEmptyLine(_ message: String) {
         clearEmptyLine()
         if showsMotion { HUDMotion.crossFade(emptyHost, duration: OEMRules.Scene.switchFade, env: env) }
         emptyMessage = message
         let layout = OEMRules.Layout.self, style = HUDType.labelCJK.colored(HUDTheme.dark.textOnDark)
         let plate = HUDLayer.plain("oem.empty.plate"), text = HUDTextLayer(message, style: style, alignment: .center)
         let height = style.size * 2, centre = HUDCentreBackdrop.centre
-        let barRoom = download == nil ? 0 : layout.progressHeight + layout.progressGap
         HUDMotion.perform {
-            plate.frame = CGRect(x: centre.x - layout.emptyLineWidth / 2, y: centre.y - height / 2, width: layout.emptyLineWidth, height: height + barRoom)
+            plate.frame = CGRect(x: centre.x - layout.emptyLineWidth / 2, y: centre.y - height / 2, width: layout.emptyLineWidth, height: height)
             plate.backgroundColor = HUDColor.counterBackground
             text.lineFrame = CGRect(x: 0, y: (height - style.size) / 2, width: layout.emptyLineWidth, height: style.size)
             plate.addSublayer(text)
             emptyHost.addSublayer(plate)
         }
         env.applyScale(to: plate)
-        guard let download else { return }
-        let frame = CGRect(x: centre.x - layout.progressWidth / 2, y: plate.frame.minY + height, width: layout.progressWidth,
-                           height: layout.progressHeight)
-        // The plate stays dark in either Theme (D17): the track is the dark Theme's.
-        let bar = MapOperationPanel.progressBar(frame: frame, track: HUDTheme.dark.separator)
-        let indeterminate = download.total == nil
-        HUDMotion.perform {
-            bar.track.masksToBounds = true
-            bar.fill.bounds.size.width = layout.progressWidth * (indeterminate ? layout.progressSweep : CGFloat(download.fraction ?? 0))
-            emptyHost.addSublayer(bar.track)
-        }
-        if indeterminate, !env.reducesMotion {
-            // With no total a part of the bar runs across (Core Animation's loop; no frame is drawn).
-            let sweep = CABasicAnimation(keyPath: "position.x")
-            sweep.fromValue = -layout.progressWidth * layout.progressSweep
-            sweep.toValue = layout.progressWidth
-            sweep.duration = layout.progressCycle; sweep.repeatCount = .infinity; sweep.timingFunction = HUDEasing.linear
-            bar.fill.add(sweep, forKey: "oem.download.sweep")
-        }
-        downloadBar = bar
-        downloadIndeterminate = indeterminate
     }
 
     /// The page's controls in their stacking order (later on top): the
@@ -1868,7 +1933,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     // MARK: Overview
 
     /// Opens `region`'s Overview (its pack kept, else downloaded on this first
-    /// use, under the line and its bar); while it may be kept the page waits quietly.
+    /// use, under the loader); while it may be kept the page waits quietly.
     private func openOverview(_ region: OEMRegion) {
         refreshOverviewAreas(region)
         overview.open(region.id, areaStrip: !region.jumpAreas.isEmpty)
@@ -1939,8 +2004,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// OEM's 3D index, read once: the switch and the 3D Map follow when it
-    /// lands. When none can be had the line says why, and it is asked for
-    /// again after `OEMRules.Layer.retryAfter` (`retryLayer`) or at the next showing.
+    /// lands. When none can be had the loader reads UPLINK FAILED (offline,
+    /// could not be loaded), and it is asked for again after
+    /// `OEMRules.Layer.retryAfter` (`retryLayer`) or at the next showing.
     private func requestLayerIndex() {
         guard !indexAsked else { return }
         indexAsked = true
@@ -2060,7 +2126,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard case .preparing = surface3D.status else { return }
         startEmptyWait()
         surface3D.isKept(place) { [weak self] kept in
-            // A download is needed: the line and its bar show at once.
+            // A download is needed: the loader shows at once.
             guard let self, !kept, self.surface3D.place == place else { return }
             self.endEmptyWait()
             self.refresh3D(animated: false)
@@ -2068,11 +2134,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
-    /// The quiet wait while a kept area builds (at most `preparingDelay`):
-    /// no line and no bar on the empty disc; a download ends it at once.
-    private func startEmptyWait() {
+    /// The quiet wait while a kept area builds, or OEM's data loads as the
+    /// page appears `delay` from now (at most `preparingDelay` after that):
+    /// no loader on the empty disc; a download ends it at once.
+    private func startEmptyWait(after delay: TimeInterval = 0) {
         guard emptyWait == nil else { return }
-        emptyWait = surface3D.schedule(OEMRules.Scene.preparingDelay) { [weak self] in
+        emptyWait = surface3D.schedule(delay + OEMRules.Scene.preparingDelay) { [weak self] in
             guard let self, self.emptyWait != nil else { return }
             self.endEmptyWait()
             guard !self.inputSuspended, !self.isTransitioning, self.isActive else { return }
@@ -2088,8 +2155,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The 3D Map shows while it is chosen and its area's scene is there (a
     /// region's scene stays while the next area loads), and while the disc
-    /// waits empty for a kept area; otherwise its line shows on the dark
-    /// disc while it is chosen, and the 2D map while it is not. With its
+    /// waits empty for a kept area; otherwise the dark disc shows its loader
+    /// or its line while it is chosen, and the 2D map while it is not. With its
     /// Overview switch on, the Overview shows in its place once the region's is there.
     private func refresh3D(animated: Bool) {
         guard phase == .ready, let region else { return }
@@ -2109,7 +2176,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             switch surface3D.status {
             case .ready: show = true; endEmptyWait()
             case .preparing(let download):
-                // A download needs no quiet wait: the line and its bar show at once.
+                // A download needs no quiet wait: the loader shows at once.
                 if download != nil { endEmptyWait() }
                 let waits = emptyWait != nil && (surface3D.isShown || !surface.isActive)
                 show = waits || (holds3D(region) && surface3D.isShown && surface3D.scene.map { scene in region.subregions.contains { $0.id == scene.area } } == true)
@@ -2153,7 +2220,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         // The intro reads the views as they stand now (a 3D view's Metal layer is made as it activates).
         defer { releaseHiddenFrames(); syncIntro() }
         let live = isActive && !inputSuspended && !isTransitioning
-        // The Overview keeps loading while it waits under its line; it stops when its switch or the 3D Map is left.
+        // The Overview keeps loading while it waits under the loader; it stops when its switch or the 3D Map is left.
         if !wantsOverview { overview.deactivate() }
         if overview.isShown {
             if surface.isActive { surface.deactivate() }
@@ -2169,7 +2236,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The 2D map is the chosen view: only then does it take the map's
-    /// input (with the 3D Map chosen, the disc waits for it under its line).
+    /// input (with the 3D Map chosen, the disc waits for it under its loader).
     private var showsFlat: Bool { !wants3D }
 
     private func releaseHiddenFrames() {
@@ -3231,7 +3298,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface3D.closeSpread()
         gesture.release(commit: false)
         manualMove()
-        // As an area jump: its first download shows its line and bar over the shown scene.
+        // As an area jump: its first download shows the loader over the shown scene.
         open3D(OEMLayerPlace(level: portal.target, area: area, exact: true), region: region, arrival: portal.arrival)
         refresh3D(animated: false)
         syncMaps()
