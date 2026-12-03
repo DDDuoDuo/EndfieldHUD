@@ -479,13 +479,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// Reduce Motion turned on ends the opening as a skip does (the header
-    /// and the controls show at once), and a cover still moving in the map's
-    /// place stands still.
+    /// and the controls show at once) and a build in the map's place (the
+    /// view shows as it is); a cover still waiting in the map's place stands still.
     func refreshMotionPreference() {
         surface.refreshMotionPreference()
         surface3D.refreshMotionPreference()
         guard env.reducesMotion, let intro else { return }
-        if intro.mode == .opening { skipIntro() } else if intro.showing.form != .still { showCoverInPlace() }
+        if intro.mode == .opening || intro.showing.isLoaded { endAnimation() } else if intro.showing.form != .still { showCoverInPlace() }
     }
 
     // MARK: Lifecycle
