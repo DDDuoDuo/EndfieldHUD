@@ -473,12 +473,14 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// Any click or key skips the intro, as with the boot log; the header and
-    /// the page enter at once unless they already began with the marks.
+    /// the page enter at once unless they already began with the marks
+    /// (under Reduce Motion they show at once, with no entrance).
     private func skipIntro() {
         guard terra.isIntroPlaying else { return }
         let waiting = terra.introHoldsEntrance
         terra.skipIntro()
-        if waiting { super.playEntrance(from: .zero, delay: 0) }
+        guard waiting else { return }
+        if env.reducesMotion { endEntrance() } else { super.playEntrance(from: .zero, delay: 0) }
     }
 
     /// Any press skips the intro. As `HUDBootLog` takes one, a press on the
@@ -2010,8 +2012,10 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// Reduce Motion changed: the bar's waveform plays or stands still as
     /// the countdown on screen allows (a briefing ends at its next tick).
+    /// Turned on, it ends a Terra intro still playing, as a skip does.
     func refreshMotionPreference() {
         focusBar?.setWaving(viewingFocus && HUDRuntimeAppearance.ambientEnabled)
+        if env.reducesMotion { skipIntro() }
     }
 
     /// The countdown runs on screen: Work Mode's ticks, and the bar's

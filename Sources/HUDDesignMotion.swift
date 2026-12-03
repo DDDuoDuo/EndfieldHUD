@@ -128,6 +128,14 @@ enum HUDMotion {
     /// the end of the HUD's open keeps running instead of cutting them off.
     static let entranceKeys: Set<String> = ["hud.enter", "hud.wipe", "hud.wipe.fade", "hud.grow"]
 
+    /// Ends every entrance track in a subtree at once (`entranceKeys`, a
+    /// wipe's mask included), so what waited to enter shows at rest.
+    static func removeEntrance(in layer: CALayer) {
+        for key in layer.animationKeys() ?? [] where entranceKeys.contains(key) { layer.removeAnimation(forKey: key) }
+        removeWipe(layer)
+        layer.sublayers?.forEach { removeEntrance(in: $0) }
+    }
+
     /// The finite exits: a module or sub-page leave, the confirm bar's bandOut.
     static let exitKeys: Set<String> = ["module.leave", "hud.page.leave", "hud.header.leave", "hud.bandOut"]
 

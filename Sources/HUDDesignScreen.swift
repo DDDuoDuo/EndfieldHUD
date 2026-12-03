@@ -293,6 +293,15 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
         HUDMotion.stagger(page.staggered, from: offset, delay: delay, env: env)
     }
 
+    /// The entrance ends where it stands (Reduce Motion turned on while it
+    /// plays or waits): the header's and the page rows' entrance tracks go,
+    /// so both show at once.
+    func endEntrance() {
+        entrance = nil
+        if showsHeader { HUDMotion.removeEntrance(in: header.layer) }
+        page.staggered.forEach { HUDMotion.removeEntrance(in: $0) }
+    }
+
     /// Whether the end of the HUD's open keeps an animation `key` under this
     /// canvas running (an entrance's), instead of cutting it off.
     func keepsEntranceAnimation(_ key: String) -> Bool { HUDMotion.entranceKeys.contains(key) }
