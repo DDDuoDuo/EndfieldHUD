@@ -716,10 +716,11 @@ final class OEMSurface {
         let transform = CGAffineTransform(scaleX: k, y: k)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for item in [world, overlay] {
-            let from = start.map {
+            // Only a move needs its start (a pan or a wheel step lands at once)
+            let from = animated ? start.map {
                 WorldMapLayerCoordinates.Presentation(position: position($0.center), bounds: item.bounds, anchorPoint: item.anchorPoint, transform: transform)
-            } ?? WorldMapLayerCoordinates.capture(item)
-            WorldMapLayerCoordinates.apply(item, position: position(camera.center), transform: transform, from: animated ? from : nil,
+            } ?? WorldMapLayerCoordinates.capture(item) : nil
+            WorldMapLayerCoordinates.apply(item, position: position(camera.center), transform: transform, from: from,
                                            duration: duration, begin: start?.begin ?? 0)
         }
         if appliedScale != k {
