@@ -2655,6 +2655,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         guard let place = playerPlace, !waiting else {
             surface3D.setPlayer(nil, animated: false)
+            // Follow's press: the 3D Map comes in to 2D's Follow zoom where the arrow first shows
+            if follows, zoomIn { surface3D.followPlayer() }
             refreshEmptyLine()
             return
         }
@@ -2670,9 +2672,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             open3D(place, region: region)
             refresh3D(animated: animated)
             syncMaps()
-        } else if follows, zoomIn, surface3D.isShown {
-            surface3D.followPlayer()
         }
+        // Follow's press: the view glides to the player, or comes in to 2D's Follow zoom once the player's level shows
+        if follows, zoomIn { surface3D.followPlayer() }
         refreshEmptyLine()
     }
 

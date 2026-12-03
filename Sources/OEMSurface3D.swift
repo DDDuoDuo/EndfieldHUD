@@ -282,6 +282,12 @@ final class OEMSurface3D {
     private var playerTimer: WorkModeTimer?
     /// Follow keeps the player in the middle (the page's): turns, tilts and zooms pivot on it.
     private(set) var following = false
+    /// The shown level opened on OEM's default fit (no view kept for it) and its arrow has not shown yet: with Follow,
+    /// the arrow's first showing comes in to 2D's Follow zoom
+    private var fitted = false
+    /// Follow's press came while the arrow did not show (its level not yet shown): with Follow, its first showing comes
+    /// in to 2D's Follow zoom
+    private var pressWaits = false
     /// 2D's pulse ring over the arrow (made with the first reading).
     private var pulse: CALayer?
     /// Map's gate for idle loops (the pulse ring).
@@ -543,6 +549,7 @@ final class OEMSurface3D {
             let window = self.window(for: scene)
             let limits = OEMOrbitCamera.Limits(scene: scene, closest: closestScale(scene), window: window)
             let kept = views[scene.level]
+            fitted = kept == nil
             self.limits = limits
             camera = (kept?.camera ?? OEMOrbitCamera(fitting: scene, window: window)).clamped(limits)
             tier = kept?.tier.flatMap { tier in scene.slabs.contains { $0.tier == tier } ? tier : nil }
@@ -1031,12 +1038,14 @@ final class OEMSurface3D {
     /// level is the shown one: it glides there over `Follow.glide`, and when
     /// `follows` (Follow on and the page's map free) the camera's target with
     /// it (yaw, tilt and zoom stay); a first reading, another level, a jump,
-    /// a gap, Reduce Motion or `animated` false move it at once (with Follow
-    /// the camera comes in to at least 2D's Follow zoom only for the first
-    /// four); standing still draws nothing, unless Follow glides the camera
-    /// back to an arrow a gesture left off the middle. It points along
-    /// `heading` (game x and z in the reading's frame), the way the page
-    /// decided for both maps; nil: north.
+    /// a gap, Reduce Motion or `animated` false move it at once. With Follow
+    /// the camera keeps its zoom: it comes in to at least 2D's Follow zoom
+    /// only where the arrow first shows on a level opened on OEM's default
+    /// fit, or after Follow's press that came before it showed. Standing
+    /// still draws nothing, unless Follow glides the camera back to an arrow
+    /// a gesture left off the middle. It points along `heading` (game x and
+    /// z in the reading's frame), the way the page decided for both maps;
+    /// nil: north.
     func setPlayer(_ next: OEMScenePlayer.Reading?, heading way: SIMD2<Double>? = nil, animated: Bool, follows: Bool = false) {
         guard let next, [next.game.x, next.game.y, next.game.z].allSatisfy(\.isFinite) else {
             reading = nil
@@ -1049,7 +1058,7 @@ final class OEMSurface3D {
         reading = next
         heading = way
         let step = OEMScenePlayer.step(from: previous, to: next)
-        placePlayer(animated && !reducesMotion() ? step : .cut, follows: follows, jumps: step == .cut)
+        placePlayer(animated && !reducesMotion() ? step : .cut, follows: follows)
         if previous?.online != next.online { updatePulse() }
     }
 
@@ -1058,14 +1067,20 @@ final class OEMSurface3D {
     func setFollowing(_ on: Bool) {
         guard on != following else { return }
         following = on
-        guard on else { playerGlide?.camera = nil; return }
+        guard on else { playerGlide?.camera = nil; pressWaits = false; return }
         overview = nil
         setTier(nil)
     }
 
     /// Follow pressed: the view glides to the player, at least as close as
-    /// 2D's Follow zoom; false when the player's level does not show.
-    @discardableResult func followPlayer() -> Bool { glideToPlayer(zoomIn: true) }
+    /// 2D's Follow zoom; while the arrow does not show (its level not yet
+    /// shown), the view comes in to that zoom where it first shows. False
+    /// when the arrow does not show
+    @discardableResult func followPlayer() -> Bool {
+        let glides = glideToPlayer(zoomIn: true)
+        pressWaits = !glides
+        return glides
+    }
 
     /// Follow's glide to the player (where a reading's glide takes it), at
     /// least as close as 2D's Follow zoom when `zoomIn`; false when the
@@ -1098,10 +1113,8 @@ final class OEMSurface3D {
         return limits.map(next.clamped) ?? next
     }
 
-    /// The arrow goes where the last reading puts it in the shown level (see
-    /// `setPlayer`); `jumps`: the reading is a first one, on another level,
-    /// a jump or after a gap (not one Reduce Motion or `animated` false cuts).
-    private func placePlayer(_ step: OEMScenePlayer.Step, follows wanted: Bool, jumps: Bool = false) {
+    /// The arrow goes where the last reading puts it in the shown level (see `setPlayer`)
+    private func placePlayer(_ step: OEMScenePlayer.Step, follows wanted: Bool) {
         guard let reading, let scene, scene.level == reading.level, let camera else {
             // Another level shows (or none yet): the arrow waits for its level.
             stopPlayerGlide()
@@ -1113,8 +1126,10 @@ final class OEMSurface3D {
         // Follow moves the camera only while nothing else does; its own glide to the player goes on to the arrow's new end.
         let follows = wanted && drag == nil && motion == nil, retargets = wanted && drag == nil
         guard let current = drawnPlayer, step != .cut else {
-            // With Follow the view comes in to 2D's Follow zoom where the arrow first shows on the level, or jumps.
-            let zoomIn = drawnPlayer == nil || jumps
+            // With Follow the view keeps its zoom; it comes in to 2D's Follow zoom only where the arrow first shows on a
+            // level opened on OEM's default fit, or after Follow's press that came before it showed
+            let zoomIn = drawnPlayer == nil && (fitted || pressWaits)
+            if drawnPlayer == nil { fitted = false; pressWaits = false }
             stopPlayerGlide()
             drawnPlayer = (target, way)
             if follows { move(to: centred(on: target, camera: camera, zoomIn: zoomIn), frame: false) }
