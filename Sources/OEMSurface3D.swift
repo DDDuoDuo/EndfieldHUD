@@ -40,10 +40,11 @@ import simd
 ///
 /// The player's arrow lies on its floor in the level it stands in, its beam
 /// up from it, both seen faintly through floors in front (`OEMScenePlayer`);
-/// each reading glides it, and with Follow on the camera's target with it,
-/// in as many frames as the move on the disc needs. Turns, tilts and zooms
-/// pivot on it while Follow is on. 2D's pulse ring stands over it on the
-/// disc, placed after each frame and hidden while anything moves.
+/// each reading glides it, and with Follow on the camera's target with it
+/// (from where Follow's glide drew it, when one runs), in as many frames as
+/// the move on the disc needs. Turns, tilts and zooms pivot on it while
+/// Follow is on. 2D's pulse ring stands over it on the disc, placed after
+/// each frame and hidden while anything moves.
 ///
 /// Frames are drawn on demand only: a scene landing, a camera, floor,
 /// landmark, link or scale change asks for one; the latest wins and at most
@@ -265,7 +266,9 @@ final class OEMSurface3D {
     private var heading: SIMD2<Double>?
     /// The arrow as drawn now (its scene point and way), while its level shows.
     private(set) var drawnPlayer: (anchor: SIMD3<Float>, direction: SIMD2<Float>)?
-    /// A reading's glide: the arrow's, and the camera's target with it while Follow keeps the player in the middle.
+    /// A reading's glide: the arrow's, and the camera with it while Follow
+    /// keeps the player in the middle (its target, and the zoom Follow's
+    /// press still makes when the reading came during its glide)
     private struct PlayerGlide {
         let from: SIMD3<Float>
         let to: SIMD3<Float>
@@ -274,7 +277,7 @@ final class OEMSurface3D {
         let start: TimeInterval
         /// Nil once a gesture or a glide took the camera; Follow's zoom and
         /// turn, which pivot on the arrow, hand it on (`gestureMove(to:)`).
-        var camera: (from: SIMD3<Float>, to: SIMD3<Float>)?
+        var camera: (from: OEMOrbitCamera, to: OEMOrbitCamera)?
         /// How far along its path the last frame drew it (eased).
         var drawn: Float = 0
     }
@@ -829,8 +832,8 @@ final class OEMSurface3D {
         // A turn's damping that waited to hand Follow's move on: it goes on from the step.
         if follows, case .damping(_, _, _, true)? = running { glideToPlayer(zoomIn: false); return }
         if follows, let camera, let follow, let glide = playerGlide, glide.drawn < 1 {
-            // From the glide as drawn, which the arrow and the step's pivot show.
-            playerGlide?.camera = (Self.start(through: camera.target, to: follow.to, at: glide.drawn), follow.to)
+            // From the glide as drawn, which the arrow and the step's pivot show (the step's zoom kept)
+            playerGlide?.camera = Self.carried(camera, to: follow.to.target, at: glide.drawn)
         }
     }
 
@@ -1123,8 +1126,10 @@ final class OEMSurface3D {
             return
         }
         let target = playerAnchor(reading, in: scene), way = heading.map(OEMScenePlayer.scene) ?? north(scene)
-        // Follow moves the camera only while nothing else does; its own glide to the player goes on to the arrow's new end.
-        let follows = wanted && drag == nil && motion == nil, retargets = wanted && drag == nil
+        // Follow moves the camera only while nothing else does; its own glide to the player hands the camera to a moving
+        // reading's glide, or takes a cut's new spot as its end
+        var follows = wanted && drag == nil && motion == nil
+        let retargets = wanted && drag == nil
         guard let current = drawnPlayer, step != .cut else {
             // With Follow the view keeps its zoom; it comes in to 2D's Follow zoom only where the arrow first shows on a
             // level opened on OEM's default fit, or after Follow's press that came before it showed
@@ -1141,19 +1146,27 @@ final class OEMSurface3D {
         // where it was going (the reading again, Follow's press); with Follow
         // it takes the camera on from where it is, as `gestureMove(to:)` hands it on.
         if step == .still, let glide = playerGlide, way == glide.turnTo, glide.drawn < 1 {
-            if follows, glide.camera == nil { playerGlide?.camera = (Self.start(through: camera.target, to: glide.to, at: glide.drawn), glide.to) }
+            if follows, glide.camera == nil { playerGlide?.camera = Self.carried(camera, to: glide.to, at: glide.drawn) }
             return
         }
         // Else standing still the arrow stays where it is drawn; Follow still
         // brings it back to the middle when a gesture left it off (2D's
-        // Follow centres every reading).
+        // Follow centres every reading), and its glide running already ends on it
         let still = step == .still && way == current.direction, goal = still ? current.anchor : target
-        if retargets { retargetFollow(to: goal) }
-        let rules = OEMRules.Scene.self, from = current.anchor, followed = centred(on: goal, camera: camera, zoomIn: false)
-        let start = camera.project(from), end = camera.project(goal), reached = followed.project(goal)
-        // What moves on the disc: the arrow, and with Follow the scene under it as far as the camera can take the arrow's
-        // end towards the middle (within the level's box: none where it already stands as close as it may).
-        let moved = max(hypot(end.x - start.x, end.y - start.y), follows ? hypot(end.x - reached.x, end.y - reached.y) : 0)
+        // A move while Follow's glide runs: that glide stops where its last frame drew it, and this reading's glide takes
+        // the camera on from there with the arrow, with the zoom Follow's press still makes, on the reading's clock as the
+        // 2D map's Follow does
+        var lead = camera
+        if retargets, !still, case .glide(_, let to, _, _, true)? = motion {
+            stopMotion()
+            follows = true
+            lead = to
+        }
+        let rules = OEMRules.Scene.self, from = current.anchor, followed = centred(on: goal, camera: lead, zoomIn: false)
+        let start = camera.project(from), end = camera.project(goal)
+        // What moves on the disc: the arrow, and with Follow the scene as far as the camera can take the arrow's end
+        // towards the middle (within the level's box: none where it already stands as close as it may)
+        let moved = max(hypot(end.x - start.x, end.y - start.y), follows ? Self.sceneMove(from: camera, to: followed) : 0)
         if still, moved < rules.skipGlideBelow { return }
         let disc = CGRect(x: 0, y: 0, width: OEMProjection.side, height: OEMProjection.side)
         // Off the disc with Follow off, or a move too small to see, lands at once (off the disc with no frame).
@@ -1170,14 +1183,38 @@ final class OEMSurface3D {
         let frames = max(1, min(rules.maximumGlideFrames, Int((Float(moved) * pixels / rules.glideStep).rounded(.up))))
         let interval = max(rules.followFrameInterval, OEMRules.Follow.glide / Double(frames))
         stopPlayerGlide()
+        var carries = lead
+        carries.target = goal
         playerGlide = PlayerGlide(from: from, to: goal, turnFrom: current.direction, turnTo: way, start: hooks.now(),
-                                  camera: follows ? (camera.target, goal) : nil)
+                                  camera: follows ? (camera, carries) : nil)
         playerTimer = hooks.schedule(interval, true, 0) { [weak self] in self?.playerTick() }
         updatePulse()
     }
 
-    /// Follow's glide to the player takes `point` (where the arrow goes now)
-    /// as its end, going on from where its last frame drew it on its own clock.
+    /// How far the scene moves on the disc from `camera` to `next` at most
+    /// (box px): at the disc's corners, where a zoom moves it most (a pan
+    /// moves it alike everywhere)
+    private static func sceneMove(from camera: OEMOrbitCamera, to next: OEMOrbitCamera) -> CGFloat {
+        let side = OEMProjection.side
+        return [CGPoint.zero, CGPoint(x: side, y: 0), CGPoint(x: 0, y: side), CGPoint(x: side, y: side)].map { corner in
+            let moved = next.project(camera.unproject(corner))
+            return hypot(moved.x - corner.x, moved.y - corner.y)
+        }.max() ?? 0
+    }
+
+    /// A reading's glide's camera from `camera` (as drawn now) to `point`,
+    /// turn, tilt and zoom as drawn, passing `camera` at `drawn` of the
+    /// glide's way (eased): it goes on on that glide's clock
+    private static func carried(_ camera: OEMOrbitCamera, to point: SIMD3<Float>, at drawn: Float) -> (from: OEMOrbitCamera, to: OEMOrbitCamera) {
+        var from = camera, end = camera
+        end.target = point
+        from.target = start(through: camera.target, to: point, at: drawn)
+        return (from, end)
+    }
+
+    /// A cut while Follow's glide to the player runs: the glide takes
+    /// `point` (where the arrow now stands) as its end, going on from where
+    /// its last frame drew it on its own clock
     private func retargetFollow(to point: SIMD3<Float>) {
         guard case .glide(var from, let to, let start, let drawn, true)? = motion, drawn < 1, let camera else { return }
         let end = centred(on: point, camera: to, zoomIn: false)
@@ -1187,7 +1224,7 @@ final class OEMSurface3D {
 
     /// A step of a reading's glide (`WorldMapLayerCoordinates.moveTiming`, as 2D's): one frame.
     private func playerTick() {
-        guard isActive, let glide = playerGlide, let camera else { stopPlayerGlide(); return }
+        guard isActive, let glide = playerGlide, camera != nil else { stopPlayerGlide(); return }
         let t = min(1, max(0, (hooks.now() - glide.start) / OEMRules.Follow.glide))
         // The last step lands within a clock tick of the glide's end, exactly where it was going.
         let done = t >= 1 - OEMRules.Scene.glideEndTolerance
@@ -1195,9 +1232,7 @@ final class OEMSurface3D {
         drawnPlayer = done ? (glide.to, glide.turnTo)
             : (glide.from + (glide.to - glide.from) * eased, OEMScenePlayer.turned(glide.turnFrom, glide.turnTo, progress: eased))
         if let follow = glide.camera {
-            var next = camera
-            next.target = done ? follow.to : follow.from + (follow.to - follow.from) * eased
-            move(to: next, frame: false)
+            move(to: done ? follow.to : OEMOrbitCamera.between(follow.from, follow.to, progress: eased), frame: false)
         }
         if done { stopPlayerGlide() } else { playerGlide?.drawn = eased }
         requestFrame()
@@ -1550,7 +1585,7 @@ final class OEMSurface3D {
         if case .glide(_, let to, _, _, _)? = motion { landing = to } else { landing = nil }
         if let glide = playerGlide {
             drawnPlayer = (glide.to, glide.turnTo)
-            if let follow = glide.camera, var next = camera { next.target = follow.to; camera = limits.map(next.clamped) ?? next }
+            if let follow = glide.camera { camera = limits.map(follow.to.clamped) ?? follow.to }
         }
         stopMotion()
         stopPlayerGlide()
