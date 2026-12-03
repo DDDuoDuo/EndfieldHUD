@@ -31,7 +31,8 @@ enum OEMScenePlayer {
         case cut
         /// It glides to the new place.
         case glide
-        /// It stands: no glide and no frame.
+        /// It stands: the arrow stays (a glide under way goes on), and the step
+        /// draws nothing unless Follow glides the camera back to an arrow left off the middle.
         case still
     }
 

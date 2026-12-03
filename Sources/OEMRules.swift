@@ -535,7 +535,8 @@ enum OEMRules {
         /// speed times the time between, that time at most `jumpTimeCap`)
         /// and no more than `readingGap` after the last; otherwise the last
         /// way stays. A move under `stillAcross` across and `stillUp` up or
-        /// down is standing still: no glide and no frame.
+        /// down is standing still: the arrow stays, and nothing is drawn
+        /// unless Follow glides the camera back to an arrow left off the middle.
         static let headingMinimumMove = 1.0
         static let jumpAcross = (distance: 80.0, speed: 45.0)
         static let jumpUp = (distance: 120.0, speed: 75.0)
