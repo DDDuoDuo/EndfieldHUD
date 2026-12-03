@@ -1115,7 +1115,14 @@ final class OEMSurface3D {
             requestFrame()
             return
         }
-        // Standing still the arrow stays where it is drawn; Follow still
+        // Standing still while a reading's glide runs, the glide goes on to
+        // where it was going (the reading again, Follow's press); with Follow
+        // it takes the camera on from where it is, as `gestureMove(to:)` hands it on.
+        if step == .still, let glide = playerGlide, way == glide.turnTo, glide.drawn < 1 {
+            if follows, glide.camera == nil { playerGlide?.camera = (Self.start(through: camera.target, to: glide.to, at: glide.drawn), glide.to) }
+            return
+        }
+        // Else standing still the arrow stays where it is drawn; Follow still
         // brings it back to the middle when a gesture left it off (2D's
         // Follow centres every reading).
         let still = step == .still && way == current.direction, goal = still ? current.anchor : target
