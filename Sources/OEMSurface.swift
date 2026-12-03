@@ -261,6 +261,8 @@ final class OEMSurface {
     private var appliedScale: CGFloat = 0
     private var moveToken = 0
     private var moving = false
+    /// The move running is Follow's (`setCamera(follows:)`), which Follow's zoom carries on.
+    private var followsMove = false
     private struct Label {
         let source: OEMLabel
         let text: String
@@ -653,24 +655,34 @@ final class OEMSurface {
     /// An animated move (Follow, a group's zoom, an area jump), over
     /// `duration` (`WorldMapLayerCoordinates`' own move unless Follow glides
     /// with the player marker); Reduce Motion lands at once. It settles as a
-    /// gesture's end when it lands. `fromHeld` starts it from the camera as
-    /// set rather than as drawn (set earlier in the same turn).
-    func setCamera(_ next: OEMCamera, animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration, fromHeld: Bool = false) {
+    /// gesture's end when it lands. `follows`: Follow's move to the player,
+    /// which Follow's zoom carries on (`zoomAboutPlayer`).
+    func setCamera(_ next: OEMCamera, animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration, follows: Bool = false) {
         guard let region else { return }
         let constrained = OEMProjection.constrained(next, region: region)
         settleMove()
         guard constrained != camera else { return }
         if constrained.zoom != camera.zoom { dropSpread() }
         camera = constrained
+        fly(animated: animated, clock: (0, duration), follows: follows)
+    }
+
+    /// The camera as set goes on the layers: a move over `clock` (begin 0:
+    /// as it commits) from `start`, the camera's centre when the clock began
+    /// (nil: as drawn now); at once when it does not fly. It settles as a
+    /// gesture's end when it lands.
+    private func fly(animated: Bool, clock: (begin: CFTimeInterval, duration: TimeInterval), from start: CGPoint? = nil, follows: Bool) {
         let flies = animated && !env.reducesMotion && isActive
+        let left = clock.begin > 0 ? clock.begin + clock.duration - world.convertTime(CACurrentMediaTime(), from: nil) : clock.duration
         painter.exactRequested = false
-        painter.cameraAnimationEnds = flies ? CACurrentMediaTime() + duration : 0
-        applyCamera(animated: flies, duration: duration, fromHeld: fromHeld)
+        painter.cameraAnimationEnds = flies ? CACurrentMediaTime() + left : 0
+        applyCamera(animated: flies, duration: clock.duration, start: start.map { ($0, clock.begin) })
         guard flies else { endGesture(); return }
         moving = true
+        followsMove = follows
         moveToken += 1
         let token = moveToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + left) { [weak self] in
             guard let self, self.moveToken == token, self.moving, self.isActive else { return }
             self.moving = false
             self.endGesture()
@@ -693,16 +705,22 @@ final class OEMSurface {
     }
 
     /// One transaction: `world` and `overlay` take the camera's affine
-    /// transform; a new zoom sets the shown marks' counter-scale.
-    private func applyCamera(animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration, fromHeld: Bool = false) {
+    /// transform; a new zoom sets the shown marks' counter-scale. Animated,
+    /// they move from where they are drawn, or with `start` on a clock begun
+    /// at its time (both layers keep the surface's clock) from its centre at
+    /// this zoom.
+    private func applyCamera(animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration,
+                             start: (center: CGPoint, begin: CFTimeInterval)? = nil) {
         let k = scale
-        let position = CGPoint(x: OEMProjection.centre.x - camera.center.x * k, y: OEMProjection.centre.y - camera.center.y * k)
+        func position(_ center: CGPoint) -> CGPoint { CGPoint(x: OEMProjection.centre.x - center.x * k, y: OEMProjection.centre.y - center.y * k) }
         let transform = CGAffineTransform(scaleX: k, y: k)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for item in [world, overlay] {
-            WorldMapLayerCoordinates.apply(item, position: position, transform: transform,
-                                           from: animated ? (fromHeld ? WorldMapLayerCoordinates.held(item) : WorldMapLayerCoordinates.capture(item)) : nil,
-                                           duration: duration)
+            let from = start.map {
+                WorldMapLayerCoordinates.Presentation(position: position($0.center), bounds: item.bounds, anchorPoint: item.anchorPoint, transform: transform)
+            } ?? WorldMapLayerCoordinates.capture(item)
+            WorldMapLayerCoordinates.apply(item, position: position(camera.center), transform: transform, from: animated ? from : nil,
+                                           duration: duration, begin: start?.begin ?? 0)
         }
         if appliedScale != k {
             appliedScale = k
@@ -763,38 +781,26 @@ final class OEMSurface {
     func zoom(at point: CGPoint, factor: Double) { zoom(factor, about: .pointer(point)) }
 
     /// Follow's zoom: by `factor` about the player arrow as drawn, which keeps
-    /// its spot on screen. A reading's glide still running with the camera
-    /// goes on from there: the arrow's and the camera's moves restart together
-    /// over the time the glide had left, on one curve, so the arrow holds that
-    /// spot to the end. False while the arrow is hidden (nothing zoomed).
+    /// its spot on screen. Follow's move still running (with a reading's
+    /// glide, or alone toward the arrow) goes on from the zoomed view on its
+    /// own clock, never restarting its pace, to where it was going: the
+    /// arrow in the middle. The arrow's glide runs on as it is (it lies on
+    /// the plane, which a zoom never moves). False while the arrow is hidden
+    /// (nothing zoomed).
     func zoomAboutPlayer(factor: Double) -> Bool {
-        guard let marker = player, let drawn = drawnPlayerPoint, let plane = playerPlane else { return false }
-        let left = playerGlideLeft(marker), followed = moving
+        guard let drawn = drawnPlayerPoint else { return false }
+        let follow = moving && followsMove ? WorldMapLayerCoordinates.clock(world) : nil, end = camera.center
         zoom(factor, about: .plane(drawn))
-        guard left > 0, followed, drawn != plane else { return true }
-        glidePlayer(marker, from: drawn, to: plane, duration: left)
-        // From the zoomed view as set: it is not drawn yet.
-        setCamera(OEMCamera(center: CGPoint(x: camera.center.x + plane.x - drawn.x, y: camera.center.y + plane.y - drawn.y), zoom: camera.zoom),
-                  animated: true, duration: left, fromHeld: true)
+        guard let follow, let region else { return true }
+        let elapsed = follow.begin > 0 ? world.convertTime(CACurrentMediaTime(), from: nil) - follow.begin : 0
+        let eased = CGFloat(WorldMapLayerCoordinates.eased(elapsed / follow.duration))
+        let next = OEMProjection.constrained(OEMCamera(center: end, zoom: camera.zoom), region: region)
+        guard eased < 1, next != camera else { return true }
+        // The path on that clock that passes the zoomed view now and ends there: where it stood as the clock began.
+        let now = camera.center, start = CGPoint(x: (now.x - next.center.x * eased) / (1 - eased), y: (now.y - next.center.y * eased) / (1 - eased))
+        camera = next
+        fly(animated: true, clock: follow, from: start, follows: true)
         return true
-    }
-
-    private static let playerGlideKey = "oem.player.glide"
-
-    /// The arrow's glide toward its reading, on the camera's curve (`WorldMapLayerCoordinates`).
-    private func glidePlayer(_ marker: CALayer, from: CGPoint, to: CGPoint, duration: TimeInterval) {
-        let glide = CABasicAnimation(keyPath: "position")
-        glide.fromValue = NSValue(point: from); glide.toValue = NSValue(point: to)
-        glide.duration = duration; glide.timingFunction = CAMediaTimingFunction(name: WorldMapLayerCoordinates.moveTiming)
-        marker.add(glide, forKey: Self.playerGlideKey)
-    }
-
-    /// The time left of the arrow's glide toward its reading (0 when none runs).
-    private func playerGlideLeft(_ marker: CALayer) -> TimeInterval {
-        guard let glide = marker.animation(forKey: Self.playerGlideKey) else { return 0 }
-        // Not committed yet: it has not started.
-        guard glide.beginTime > 0 else { return glide.duration }
-        return max(0, glide.beginTime + glide.duration - marker.convertTime(CACurrentMediaTime(), from: nil))
     }
 
     /// What a zoom step keeps in place: the plane point under a surface
@@ -1035,7 +1041,12 @@ final class OEMSurface {
             marker.removeAnimation(forKey: Self.playerGlideKey)
         }
         let timing = CAMediaTimingFunction(name: WorldMapLayerCoordinates.moveTiming)
-        if glides { glidePlayer(marker, from: from, to: plane, duration: duration) }
+        if glides {
+            let glide = CABasicAnimation(keyPath: "position")
+            glide.fromValue = NSValue(point: from); glide.toValue = NSValue(point: plane)
+            glide.duration = duration; glide.timingFunction = timing
+            marker.add(glide, forKey: Self.playerGlideKey)
+        }
         if let glyph = playerGlyph {
             let turnKey = "transform.rotation.z"
             let shown = ((glyph.presentation() ?? glyph).value(forKeyPath: turnKey) as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0
@@ -1047,6 +1058,8 @@ final class OEMSurface {
         }
         updatePulse()
     }
+
+    private static let playerGlideKey = "oem.player.glide"
 
     /// The player arrow's glyph: the part of the marker that turns.
     private var playerGlyph: CALayer? { player?.sublayers?.first { $0.name == WorldMapPinMarker.playerGlyphName } }

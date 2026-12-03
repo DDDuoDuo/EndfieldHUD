@@ -2597,7 +2597,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let online = position.isOnline && !account.livePositionStopped
         surface.setPlayer(plane, heading: way, online: online, animated: animated, duration: glide)
         // The 2D map follows under the 3D Map too, for the way back.
-        if follows { surface.setCamera(OEMCamera(center: plane, zoom: zoom), animated: animated, duration: glide) }
+        if follows { surface.setCamera(OEMCamera(center: plane, zoom: zoom), animated: animated, duration: glide, follows: true) }
         // The 3D Map and its Overview read it only where the region's saved view is the 3D Map (pressing it reads it then).
         guard savedView(target) == .threeD else { playerOff3D = false; return }
         showPosition3D(position, region: target, plane: plane, online: online, animated: animated, follows: follows, free: free, zoomIn: zoomIn)
@@ -2925,8 +2925,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The 2D map's zoom: with Follow on and the player shown, about the
-    /// arrow as drawn, which stays where it is on screen, also while a
-    /// reading's glide runs (as on the 3D Map); otherwise at `point`.
+    /// arrow as drawn, which stays where it is on screen, and Follow's move
+    /// still running goes on to centre it (as on the 3D Map); otherwise at
+    /// `point`.
     private func zoomFlat(at point: CGPoint, factor: Double) {
         guard following, surface.zoomAboutPlayer(factor: factor) else { surface.zoom(at: point, factor: factor); return }
     }
