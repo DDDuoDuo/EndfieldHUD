@@ -273,10 +273,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             view == nil || area == nil && region == next.region && view == next.view && overview == next.overview
         }
     }
-    /// The day the opening was last used (one date string, `OEMRules.Intro`),
-    /// and whether it is used today as this page last read or marked it.
+    /// The day the opening was last used (one date string, `OEMRules.Intro`).
     private let openingDay: HUDDailyMark
-    private var openingDayUsed = false
     /// The page left while a cover played: the disc is paused on that frame.
     private var introHeld = false
     /// A sub-page swap is under way: its entrance is no module entrance.
@@ -681,8 +679,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// (the day read afresh, so a page left open past midnight sees the new one).
     private func opensWithIntro() -> Bool {
         guard !env.reducesMotion, introOutcome == .loading else { return false }
-        openingDayUsed = openingDay.isUsedToday
-        return !openingDayUsed
+        return !openingDay.isUsedToday
     }
 
     /// The page appears in this showing, `delay` from now: while OEM's data
@@ -858,13 +855,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// build has started, any other view ends the intro, and the new state
     /// decides what shows (`syncLoader`). The first time today that the
     /// chosen view or its failure shows on a page, with or without a cover,
-    /// the day is used.
+    /// the day is used: the mark is read each time, so a page left open
+    /// past midnight uses the new day too (`use` writes only a new day).
     private func syncIntro() {
         guard renderedLanguage != nil, isActive, !inputSuspended, !isTransitioning else { return }
-        if introOutcome != .loading, !openingDayUsed {
-            openingDay.use()
-            openingDayUsed = true
-        }
+        if introOutcome != .loading { openingDay.use() }
         guard !introHeld else { return }
         if let built = introBuild, built.view != shownIntroView { endAnimation() }
         syncLoader()
