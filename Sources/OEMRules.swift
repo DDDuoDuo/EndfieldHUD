@@ -86,7 +86,7 @@ enum OEMRules {
         /// The most any JSON file may declare (the manifest's `bytes` is the
         /// exact cap of each file; this bounds a damaged declaration).
         static let jsonMaximumBytes = 16 * 1024 * 1024
-        /// Tiles are 3 to 20 KB and icons under 64 KB.
+        /// The built-in map tiles are 0.6 to 86 KB and the built-in icons 1.7 to 24 KB.
         static let imageMaximumBytes = 2 * 1024 * 1024
         /// The largest declared image accepted before decoding (tiles are 500 × 500).
         static let imageMaximumPixels = 2048 * 2048
