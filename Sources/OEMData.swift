@@ -443,6 +443,7 @@ struct OEMRegion: Decodable {
     let initialView: OEMView?
     /// Top to bottom, as OEM lists them.
     let floors: [OEMTileLayer]
+    /// The main floor's satellite view; nil when the region has none it can show (`satelliteView`).
     let satellite: OEMTileLayer?
     let subregions: [OEMSubregion]
     let points: [OEMAsset]
@@ -492,10 +493,9 @@ struct OEMRegion: Decodable {
         maxNativeZoom = nativeZoom
         self.maxZoom = maxZoom
         initialView = try? container.decodeIfPresent(OEMView.self, forKey: .initialView)
-        self.floors = try floors.map { try Self.layer($0, regionID: id, coverage: coverage, satellite: false, nativeZoom: nativeZoom) }
-        self.satellite = try satellite.flatMap { floor in
-            try floor.coverage.map { try Self.layer(floor, regionID: id, coverage: $0, satellite: true, nativeZoom: nativeZoom) }
-        }
+        let layers = try floors.map { try Self.layer($0, regionID: id, coverage: coverage, satellite: false, nativeZoom: nativeZoom) }
+        self.floors = layers
+        self.satellite = satellite.flatMap { Self.satelliteView($0, main: Self.mainFloor(of: layers), regionID: id, nativeZoom: nativeZoom) }
         subregions = (try? container.decodeIfPresent([Failable<OEMSubregion>].self, forKey: .subregions))?.compactMap(\.value) ?? []
         self.points = points
         self.labels = labels
@@ -539,11 +539,24 @@ struct OEMRegion: Decodable {
                             coverage: rows, versions: versions)
     }
 
+    /// The main floor's satellite view, or nil when it fails its checks
+    /// (`layer`), belongs to another floor or covers no tile: OEM's site
+    /// offers Satellite only where the main floor's satellite coverage has
+    /// rows (`hasSatelliteTiles`). A bad satellite costs the region its
+    /// Satellite only, never the region or its map.
+    private static func satelliteView(_ floor: Floor, main: OEMTileLayer, regionID: String, nativeZoom: Int) -> OEMTileLayer? {
+        guard floor.id == main.id, let source = floor.coverage,
+              let view = try? layer(floor, regionID: regionID, coverage: source, satellite: true, nativeZoom: nativeZoom),
+              !view.extents.isEmpty else { return nil }
+        return view
+    }
+
     /// 2^`maxNativeZoom`: OEM pixels (and plane units) per map unit.
     var pixelScale: Double { pow(2, Double(maxNativeZoom)) }
 
     /// The base floor: M when the region has it, else its first (OEM's rule).
-    var mainFloor: OEMTileLayer { floors.first { $0.id == OEMRules.Channel.mainFloor } ?? floors[0] }
+    var mainFloor: OEMTileLayer { Self.mainFloor(of: floors) }
+    private static func mainFloor(of floors: [OEMTileLayer]) -> OEMTileLayer { floors.first { $0.id == OEMRules.Channel.mainFloor } ?? floors[0] }
     func floor(_ id: String) -> OEMTileLayer? { floors.first { $0.id == id } }
 
     func name(locale: String) -> String { OEMText.display(locales[locale] ?? name ?? id) }
