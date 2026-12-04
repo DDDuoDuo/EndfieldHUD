@@ -95,7 +95,7 @@ enum OEMChannel: Equatable {
 
 // MARK: - Manifest
 
-/// OEM's labels for its own controls (`brandName` is the credit line's name).
+/// OEM's labels for its own controls (the English locale's `brandName` is the credit line's name).
 struct OEMControls: Decodable, Equatable {
     let brandName: String?
     let termsOfService: String?

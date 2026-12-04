@@ -842,7 +842,7 @@ extension LocalizationCatalog {
           "EndfieldHUD はこのゲームキャラクターについて SKPORT のマップ位置ポリシーに同意し、OEM を開いている間 {0} 秒ごとに現在地を読み取ります。追従がオンのときは、OEM を閉じた後も {1} 分間読み取りを続けます。現在地は保存されません。EndfieldHUD はアカウント上のポリシーへの同意を取り消せません。共有はここでいつでもオフにできます",
           "EndfieldHUD가 이 게임 캐릭터에 대해 SKPORT의 지도 위치 정책에 동의하고, OEM이 열려 있는 동안 {0}초마다 위치를 읽습니다. 따라가기가 켜져 있으면 OEM을 닫은 뒤에도 {1}분 동안 계속 읽습니다. 위치는 저장되지 않습니다. EndfieldHUD는 계정의 정책 동의를 철회할 수 없으며, 공유는 여기에서 언제든지 끌 수 있습니다"),
         R("Live location could not start", "无法开始共享位置", "無法開始共享位置", "位置の共有を開始できませんでした", "위치 공유를 시작할 수 없습니다"),
-        R("Map data {0}", "地图数据 {0}", "地圖資料 {0}", "地図データ {0}", "지도 데이터 {0}"),
+        R("Powered by {0}", "Powered by {0}", "Powered by {0}", "Powered by {0}", "Powered by {0}"),
         // Earth city names (EarthCityNames)
         R("Pago Pago", "帕果帕果", "帕果帕果", "パゴパゴ", "파고파고"),
         R("Honolulu", "檀香山", "檀香山", "ホノルル", "호놀룰루"),

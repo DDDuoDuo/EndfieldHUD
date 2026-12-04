@@ -19,7 +19,8 @@ enum OEMRules {
         static let path = "/channels/stable.json"
         /// The only manifest schema this build reads; any other asks for an app update.
         static let schemaVersion = 1
-        /// The manifest's own fallback when it names none.
+        /// OEM's English locale: the manifest's own fallback when it names
+        /// none, and the locale whose brand the credit shows.
         static let fallbackLocale = "en-US"
         /// The floor drawn as the base layer when a region has it (else its first floor).
         static let mainFloor = "M"

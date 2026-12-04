@@ -1301,7 +1301,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         filter.onActivate = { [weak self] in self?.toggleFilterPanel() }
         filter.place(at: OEMRules.Layout.filterButton)
         filterButton = filter
-        let credit = makeCredit(manifest, locale: locale)
+        let credit = makeCredit(manifest)
         creditButton = credit
         HUDMotion.perform {
             [floorHost, areaHost, lowerHost].forEach(page.layer.addSublayer)
@@ -1386,13 +1386,14 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
-    /// The credit, OEM's map data in OEM's own name (HYPERGRYPH's game
-    /// imagery is credited in CREDITS.md): a button like Filter and Follow,
-    /// placed on their row with them (`placeCredit`), that opens OEM's site.
-    private func makeCredit(_ manifest: OEMManifest, locale: String) -> HUDButton {
-        let brand = manifest.controls?[locale]?.brandName ?? manifest.controls?[OEMRules.Channel.fallbackLocale]?.brandName
-            ?? OEMRules.Channel.brandName
-        let button = HUDButton(id: "oem.credit", title: L10n.text("Map data \(OEMText.display(brand))", "地图数据 \(OEMText.display(brand))"),
+    /// The credit, "Powered by" and OEM's English name in every language
+    /// (the manifest's English brand, else `OEMRules.Channel.brandName`;
+    /// HYPERGRYPH's game imagery is credited in CREDITS.md): a button like
+    /// Filter and Follow, placed on their row with them (`placeCredit`),
+    /// that opens OEM's site.
+    private func makeCredit(_ manifest: OEMManifest) -> HUDButton {
+        let brand = OEMText.display(manifest.controls?[OEMRules.Channel.fallbackLocale]?.brandName ?? OEMRules.Channel.brandName)
+        let button = HUDButton(id: "oem.credit", title: L10n.text("Powered by \(brand)", "Powered by \(brand)"),
                                icon: .ext, kind: .secondary, size: .small, staysOnDark: true, env: env)
         button.onActivate = { [weak self] in self?.openSite() }
         button.place(at: .zero)
