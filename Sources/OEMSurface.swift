@@ -281,7 +281,7 @@ final class OEMSurface {
 
     // MARK: State: camera and names
 
-    private var drag: (start: CGPoint, center: CGPoint, moved: Bool)?
+    private var drag: (start: CGPoint, center: CGPoint, moved: Bool, cutMove: Bool)?
     private var appliedScale: CGFloat = 0
     private var moveToken = 0
     private var moving = false
@@ -817,8 +817,8 @@ final class OEMSurface {
 
     /// A press on the map: an animated move lands where it is first.
     func beginDrag(at point: CGPoint) {
-        settleMove()
-        drag = (point, camera.center, false)
+        let cutMove = settleMove()
+        drag = (point, camera.center, false, cutMove)
     }
 
     /// Pans once the press moved past `WorldMapSurface.dragThreshold`; returns
@@ -836,19 +836,21 @@ final class OEMSurface {
         return true
     }
 
-    /// Ends a press: its start point for a click, nil for a pan (the camera settles).
+    /// Ends a press: its start point for a click, nil for a pan (the camera
+    /// settles). A press that cut a move short settles the camera where it stopped
     @discardableResult func endDrag() -> CGPoint? {
         guard let current = drag else { return nil }
         drag = nil
-        if current.moved { endGesture(); return nil }
-        return current.start
+        if current.moved || current.cutMove { endGesture() }
+        return current.moved ? nil : current.start
     }
 
-    /// Drops a press without settling (input suspended). Returns whether the camera moved.
+    /// Drops a press without settling (input suspended). Returns whether the
+    /// camera moved (or a move was cut short) and needs `endGesture`
     @discardableResult func cancelDrag() -> Bool {
         guard let current = drag else { return false }
         drag = nil
-        return current.moved
+        return current.moved || current.cutMove
     }
 
     /// Zooms by `factor` keeping the plane point under `point` in place.
