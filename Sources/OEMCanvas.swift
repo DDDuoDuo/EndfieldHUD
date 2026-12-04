@@ -252,6 +252,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// header and the region tabs enter, and (once loaded) when the map's
     /// controls do (`holdPage`).
     private var opening: (offset: CGPoint, headerAt: CFTimeInterval, controlsAt: CFTimeInterval?)?
+    /// The page's last module entrance came with the opening, which shows
+    /// the disc at once: what is left of that entrance never brings the
+    /// disc's well in (`playPageEntrance`).
+    private var openedWithIntro = false
     /// The build under the scan line and the view it builds: once it has
     /// started, any other view ends the intro.
     private var introBuild: (build: OEMIntro.Build, view: IntroView)?
@@ -659,7 +663,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     override func playEntrance(from offset: CGPoint, delay: CFTimeInterval) {
         let subpage = swapsPage
         swapsPage = false
-        guard !subpage, opensWithIntro() else {
+        openedWithIntro = !subpage && opensWithIntro()
+        guard openedWithIntro else {
             if !subpage { appear(after: delay) }
             super.playEntrance(from: offset, delay: delay)
             return
@@ -701,13 +706,18 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         intro = (showing, mode)
     }
 
-    /// While the opening plays, the disc shows at once under its cover (an
-    /// entrance would hide the cover with it) and only the region tabs
-    /// enter, with the header; the map's controls wait for the build
-    /// (`holdPage`). While any cover is up, the state box waits behind it.
+    /// While the opening plays, only the region tabs enter, with the header;
+    /// the map's controls wait for the build (`holdPage`). The disc shows at
+    /// once under the opening's cover, so no part of an entrance that began
+    /// with the opening brings its well in (`openedWithIntro`): not a skip's,
+    /// nor an in-place re-render's in phase (an entrance would hide the
+    /// cover, or the map in it, with it). While any cover is up, the state
+    /// box waits behind it.
     override func playPageEntrance(from offset: CGPoint, delay: CFTimeInterval) {
-        guard intro != nil else { super.playPageEntrance(from: offset, delay: delay); return }
-        let waiting = (opening != nil ? introControls + [well].compactMap { $0 } : []) + [stateBox].compactMap { $0 }
+        var waiting = opening != nil ? introControls : []
+        if openedWithIntro, let well { waiting.append(well) }
+        if intro != nil, let stateBox { waiting.append(stateBox) }
+        guard !waiting.isEmpty else { super.playPageEntrance(from: offset, delay: delay); return }
         HUDMotion.stagger(page.staggered.filter { row in !waiting.contains { $0 === row } }, from: offset, delay: delay, env: env)
     }
 
@@ -928,8 +938,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// Any press, key, wheel or pinch ends the opening, as with Map &
     /// Operation's: the build stops where it stands and the view shows as
-    /// it is; the header and the map's controls that still wait come in now
-    /// (at once under Reduce Motion), and those already coming in carry on.
+    /// it is; the header, the region tabs and the map's controls that still
+    /// wait come in now (at once under Reduce Motion), and those already
+    /// coming in carry on. The disc stays as it stands (`playPageEntrance`).
     /// While OEM still loads or has failed, the cover carries on in the
     /// map's place (`showCoverInPlace`): there is no map to show yet.
     private func skipIntro() {
