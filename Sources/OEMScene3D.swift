@@ -1036,12 +1036,12 @@ struct OEMSceneGrid {
     /// the top at or over it), looked for in `OEMRules.Scene.groundStep`
     /// steps along it: where a ray that meets no triangle passes under a
     /// floor through a gap the floors leave open (a cliff's face, a
-    /// building's footprint). In direction lengths, as `hit`; `floors` as in `hit`
-    func under(from start: SIMD3<Float>, along direction: SIMD3<Float>, within limit: Float, floors kept: Set<Int>? = nil) -> Float? {
+    /// building's footprint). In direction lengths, as `hit`
+    func under(from start: SIMD3<Float>, along direction: SIMD3<Float>, within limit: Float) -> Float? {
         guard Self.isUsable(start), Self.isUsable(direction), direction != .zero, limit.isFinite, limit >= 0 else { return nil }
         for along in stride(from: Float(0), through: limit, by: OEMRules.Scene.groundStep / simd_length(direction)) {
             let p = start + direction * along
-            if surfaces(x: p.x, z: p.z).contains(where: { $0.height >= p.y && kept?.contains($0.floor) ?? true }) { return along }
+            if surfaces(x: p.x, z: p.z).contains(where: { $0.height >= p.y }) { return along }
         }
         return nil
     }

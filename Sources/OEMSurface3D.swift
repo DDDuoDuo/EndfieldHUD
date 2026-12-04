@@ -896,10 +896,8 @@ final class OEMSurface3D {
     /// target's height, inside the level's box.
     private func pivot(at point: CGPoint) -> SIMD3<Float> {
         guard let scene, let camera else { return .zero }
-        let (start, forward, length) = Self.sight(camera, scene, at: point), solid = solidFloors
-        let hit = scene.grid.hit(from: start, along: forward, within: length, floors: solid)
-            ?? solid.flatMap { _ in scene.grid.hit(from: start, along: forward, within: length) }
-        if let hit { return start + forward * hit.distance }
+        let (start, forward, length) = Self.sight(camera, scene, at: point)
+        if let hit = firstFloor(from: start, along: forward, within: length) { return start + forward * hit.distance }
         let along = forward.y < 0 ? (camera.target.y - start.y) / forward.y : 0
         return simd_clamp(start + forward * along, scene.reach.minimum, scene.reach.maximum)
     }
@@ -911,12 +909,18 @@ final class OEMSurface3D {
     /// cliff's face, a building's footprint); nil where it passes under no floor
     var centreFloor: SIMD3<Float>? {
         guard let scene, let camera else { return nil }
-        let (start, forward, length) = Self.sight(camera, scene, at: OEMProjection.centre), grid = scene.grid, solid = solidFloors
-        func along(_ floors: Set<Int>?) -> Float? {
-            grid.hit(from: start, along: forward, within: length, floors: floors)?.distance
-                ?? grid.under(from: start, along: forward, within: length, floors: floors)
-        }
-        return (along(solid) ?? solid.flatMap { _ in along(nil) }).map { start + forward * $0 }
+        let (start, forward, length) = Self.sight(camera, scene, at: OEMProjection.centre)
+        let along = firstFloor(from: start, along: forward, within: length)?.distance ?? scene.grid.under(from: start, along: forward, within: length)
+        return along.map { start + forward * $0 }
+    }
+
+    /// The first floor a view's line meets: the picked floor's (solid)
+    /// before the faded ones; any while every floor shows
+    private func firstFloor(from start: SIMD3<Float>, along forward: SIMD3<Float>, within length: Float) -> OEMSceneGrid.Hit? {
+        guard let scene else { return nil }
+        let solid = solidFloors
+        return scene.grid.hit(from: start, along: forward, within: length, floors: solid)
+            ?? solid.flatMap { _ in scene.grid.hit(from: start, along: forward, within: length) }
     }
 
     /// The view's line through `point` (box px): its start before the
