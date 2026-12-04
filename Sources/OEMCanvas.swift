@@ -2234,7 +2234,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             if !show, surface3D.isShown { syncFlatCamera() }
             surface3D.setShown(show)
             overview.setShown(showOverview)
-            HUDMotion.perform { surface.layer.isHidden = hidesFlat }
+            surface.setHidden(hidesFlat)
         }
         guard !buildsRegionChrome else { return }
         refreshEmptyLine()

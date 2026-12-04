@@ -1939,11 +1939,23 @@ final class OEMSurface {
     func setShowsNames(_ on: Bool) {
         guard on != showsNames else { return }
         showsNames = on
-        HUDMotion.perform {
-            labelLayer.isHidden = !on
-            if !on { visibleLabels.forEach { labels[$0].mark?.isHidden = true } }
-        }
-        if on { settleLabels() } else { shownLabels = []; visibleLabels = []; labelPick = nil }
+        HUDMotion.perform { labelLayer.isHidden = !on }
+        if on { settleLabels() } else { dropLabels() }
+    }
+
+    /// The 2D map hidden behind a 3D view, or shown again. Its names go with
+    /// it, as on a region change: the first settle once it shows sets them at
+    /// once, with no swap fade over the switch.
+    func setHidden(_ hidden: Bool) {
+        HUDMotion.perform { layer.isHidden = hidden }
+        if hidden { dropLabels() }
+    }
+
+    /// Every name hidden and the kind shown forgotten: the next settle picks
+    /// the kind again and shows it at once.
+    private func dropLabels() {
+        HUDMotion.perform { visibleLabels.forEach { labels[$0].mark?.isHidden = true } }
+        shownLabels = []; visibleLabels = []; labelPick = nil
     }
 
     /// Names with a drawn mark (tests: names off builds none).
