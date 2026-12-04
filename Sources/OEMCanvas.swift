@@ -1141,12 +1141,12 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if surface.region?.id != region.id {
             // A region opening in the 3D Map asks for no 2D tile before its scene (`applyMapView` decides).
             if chosenView(region) == .threeD, surface.isActive { surface.deactivate() }
-            surface.show(region: region, types: release.types, places: release.places, camera: cameras[region.id], satellite: satelliteChosen(region))
-            // A page a new HUD built: the floor the last page left the region on.
-            if let floor = keptFloor, floor.region == region.id {
-                surface.setFloor(floor.id)
-                syncFloorStrip()
-            }
+            // A page a new HUD built opens on the floor the last page left the region on; the camera then keeps to that
+            // floor's pan area (the main floor's under another floor, where the satellite view never shows).
+            let floor = keptFloor.flatMap { $0.region == region.id ? $0.id : nil }
+            surface.show(region: region, types: release.types, places: release.places, camera: cameras[region.id], floor: floor,
+                         satellite: satelliteChosen(region))
+            if floor != nil { syncFloorStrip() }
             keptFloor = nil
             applyFilter()
         }

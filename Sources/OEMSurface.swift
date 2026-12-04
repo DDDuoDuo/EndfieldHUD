@@ -355,16 +355,18 @@ final class OEMSurface {
 
     // MARK: Data
 
-    /// Shows `region` at `camera` (its initial view when nil), on its main
-    /// floor, with the satellite view chosen when `satellite` (as
-    /// `setSatellite` chooses it), and no points until `setContent`. The
-    /// camera keeps to the pan area of the images shown. Its tiles start loading.
-    func show(region next: OEMRegion, types: OEMTypes, places: OEMPlaces?, camera start: OEMCamera? = nil, satellite chosen: Bool = false) {
+    /// Shows `region` at `camera` (its initial view when nil), on `floor`
+    /// where the region has it (else its main floor), with the satellite
+    /// view chosen when `satellite` (as `setSatellite` chooses it), and no
+    /// points until `setContent`. The camera keeps to the pan area of the
+    /// images shown on that floor. Its tiles start loading.
+    func show(region next: OEMRegion, types: OEMTypes, places: OEMPlaces?, camera start: OEMCamera? = nil, floor: String? = nil,
+              satellite chosen: Bool = false) {
         moveToken += 1; moving = false; drag = nil
         localToken += 1; standInsAsked = []; iconMisses = []; awaitingIcons = false; iconsLanded = false
         tilesAsked = false; localPending = []; localMisses = []; localImagesNoted = false
         region = next; self.types = types; self.places = places
-        floorID = next.mainFloor.id
+        floorID = floor.flatMap { next.floor($0)?.id } ?? next.mainFloor.id
         satellite = chosen
         content = nil
         contentRevision += 1; filterRevision += 1; dataRevision += 1
