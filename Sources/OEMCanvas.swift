@@ -1141,7 +1141,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if surface.region?.id != region.id {
             // A region opening in the 3D Map asks for no 2D tile before its scene (`applyMapView` decides).
             if chosenView(region) == .threeD, surface.isActive { surface.deactivate() }
-            surface.show(region: region, types: release.types, places: release.places, camera: cameras[region.id])
+            surface.show(region: region, types: release.types, places: release.places, camera: cameras[region.id], satellite: satelliteChosen(region))
             // A page a new HUD built: the floor the last page left the region on.
             if let floor = keptFloor, floor.region == region.id {
                 surface.setFloor(floor.id)
@@ -1823,6 +1823,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The region's saved view (this session's while the progress takes no edits).
     private func savedView(_ region: OEMRegion) -> OEMMapView { sessionViews[region.id] ?? progress.state.mapView(in: region.id) }
 
+    /// Satellite is the region's saved view and the region has it (the 2D
+    /// map's choice; it shows on the main floor only).
+    private func satelliteChosen(_ region: OEMRegion) -> Bool { savedView(region) == .satellite && region.satellite != nil }
+
     /// The view the region shows: its saved one, but the 2D Map where OEM's
     /// 3D index lists none of its areas or Follow stands where OEM has no 3D
     /// data, and where Satellite has no images or another floor shows.
@@ -1930,7 +1934,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard phase == .ready, progress.isLoaded, let region, surface.region?.id == region.id else { return }
         if savedView(region) == .threeD { sync3DRegion(region) }
         let satellite = surface.showsSatellite
-        surface.setSatellite(savedView(region) == .satellite && region.satellite != nil)
+        surface.setSatellite(satelliteChosen(region))
         // 2D Map and Satellite cross-fade as the 3D Map and the 2D map do (`refresh3D`).
         if animated, showsMotion, surface.showsSatellite != satellite { crossFadeDisc() }
         if chosenView(region) == .threeD {
@@ -2280,15 +2284,16 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The 2D map takes the 3D Map's place as the 3D Map goes: the ground
-    /// under the 3D view's middle at the same width, its floor where it has
-    /// it. Satellite keeps the main floor, the only one it shows on (OEM's
-    /// site goes to the main floor with Satellite).
+    /// under the 3D view's middle at the same width (within the pan area of
+    /// the images it shows), its floor where it has it. Satellite keeps the
+    /// main floor, the only one it shows on (OEM's site goes to the main
+    /// floor with Satellite).
     private func syncFlatCamera() {
         guard let region, let scene = surface3D.scene, let camera = surface3D.camera, region.subregions.contains(where: { $0.id == scene.area }),
               let transform = OEMLayerResolver.transform(of: scene.level, in: region), let zoom = surface3D.zoom(of: camera, scene) else { return }
         let game = scene.placement.game(camera.target), point = region.plane(transform.map(gameX: game.x, gameZ: game.z))
         guard point.x.isFinite, point.y.isFinite else { return }
-        surface.setCamera(OEMProjection.constrained(OEMCamera(center: point, zoom: zoom), region: region), animated: false)
+        surface.setCamera(OEMCamera(center: point, zoom: zoom), animated: false)
         guard !surface.showsSatellite else { return }
         let id = surface3D.tier.map(OEMFloorID.from(tier:)).flatMap { region.floor($0)?.id } ?? region.mainFloor.id
         surface.setFloor(id)

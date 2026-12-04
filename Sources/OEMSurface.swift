@@ -41,28 +41,30 @@ enum OEMProjection {
         plane(CGRect(x: 0, y: 0, width: side, height: side), camera: camera, scale: k)
     }
 
-    /// The area the centre may stand in: the main floor's images (the pan
-    /// limit), widened by `OEMRules.Camera.panMargin` at the scale `k`.
-    static func panArea(_ region: OEMRegion, scale k: CGFloat) -> CGRect {
+    /// The area the centre may stand in: the images of `base`, the base
+    /// layer shown (the pan limit: OEM's site limits panning by the images
+    /// it shows), widened by `OEMRules.Camera.panMargin` at the scale `k`.
+    static func panArea(_ region: OEMRegion, base: OEMTileLayer, scale k: CGFloat) -> CGRect {
         let margin = OEMRules.Camera.panMargin / k
-        return (region.coveredBounds(region.mainFloor) ?? region.bounds).insetBy(dx: -margin, dy: -margin)
+        return (region.coveredBounds(base) ?? region.bounds).insetBy(dx: -margin, dy: -margin)
     }
 
-    /// The camera within the region's zoom range and pan area.
-    static func constrained(_ camera: OEMCamera, region: OEMRegion) -> OEMCamera {
+    /// The camera within the region's zoom range and the pan area of `base`.
+    static func constrained(_ camera: OEMCamera, region: OEMRegion, base: OEMTileLayer) -> OEMCamera {
         let zoom = camera.zoom.isFinite ? min(region.maxZoom, max(region.minZoom, camera.zoom)) : region.minZoom
-        let area = panArea(region, scale: scale(zoom, region: region))
+        let area = panArea(region, base: base, scale: scale(zoom, region: region))
         let x = camera.center.x.isFinite ? camera.center.x : area.midX, y = camera.center.y.isFinite ? camera.center.y : area.midY
         return OEMCamera(center: CGPoint(x: min(area.maxX, max(area.minX, x)), y: min(area.maxY, max(area.minY, y))), zoom: zoom)
     }
 
-    /// OEM's first view of a region: its initial view, else the middle of its images at its lowest zoom.
+    /// OEM's first view of a region: its initial view, else the middle of
+    /// its main floor's images at its lowest zoom, within the main floor's pan area.
     static func initial(_ region: OEMRegion) -> OEMCamera {
         guard let view = region.initialView, view.x.isFinite, view.z.isFinite, view.zoom.isFinite else {
             let area = region.coveredBounds(region.mainFloor) ?? region.bounds
-            return constrained(OEMCamera(center: CGPoint(x: area.midX, y: area.midY), zoom: region.minZoom), region: region)
+            return constrained(OEMCamera(center: CGPoint(x: area.midX, y: area.midY), zoom: region.minZoom), region: region, base: region.mainFloor)
         }
-        return constrained(OEMCamera(center: region.plane(pixelX: view.x, z: view.z), zoom: view.zoom), region: region)
+        return constrained(OEMCamera(center: region.plane(pixelX: view.x, z: view.z), zoom: view.zoom), region: region, base: region.mainFloor)
     }
 
     /// The tiles a view shows: the covered tiles of `layer` at its tile zoom
@@ -354,13 +356,16 @@ final class OEMSurface {
     // MARK: Data
 
     /// Shows `region` at `camera` (its initial view when nil), on its main
-    /// floor, with no points until `setContent`. Its tiles start loading.
-    func show(region next: OEMRegion, types: OEMTypes, places: OEMPlaces?, camera start: OEMCamera? = nil) {
+    /// floor, with the satellite view chosen when `satellite` (as
+    /// `setSatellite` chooses it), and no points until `setContent`. The
+    /// camera keeps to the pan area of the images shown. Its tiles start loading.
+    func show(region next: OEMRegion, types: OEMTypes, places: OEMPlaces?, camera start: OEMCamera? = nil, satellite chosen: Bool = false) {
         moveToken += 1; moving = false; drag = nil
         localToken += 1; standInsAsked = []; iconMisses = []; awaitingIcons = false; iconsLanded = false
         tilesAsked = false; localPending = []; localMisses = []; localImagesNoted = false
         region = next; self.types = types; self.places = places
         floorID = next.mainFloor.id
+        satellite = chosen
         content = nil
         contentRevision += 1; filterRevision += 1; dataRevision += 1
         hovered = nil; selected = nil; shown = nil; spread = nil
@@ -377,7 +382,7 @@ final class OEMSurface {
             dim.frame = (next.coveredBounds(next.mainFloor) ?? next.bounds).union(next.bounds)
         }
         labels = []; shownLabels = []
-        camera = OEMProjection.constrained(start ?? OEMProjection.initial(next), region: next)
+        camera = limited(start ?? OEMProjection.initial(next), in: next)
         appliedScale = 0
         applyCamera(animated: false)
         applyFloorLayers()
@@ -514,24 +519,51 @@ final class OEMSurface {
     /// Another floor: its images over the dimmed main floor, points on other
     /// floors grey. An open ring closes, unless the floor follows a click on
     /// one of its members (`keepsRing`, X9: the ring may hold several floors).
+    /// The camera keeps to the pan area of the images now shown (`keepInside`).
     func setFloor(_ id: String, keepsRing: Bool = false) {
         guard let region, region.floor(id) != nil, id != floorID else { return }
         floorID = id
         if !keepsRing { spread = nil }
         contentRevision += 1
         applyFloorLayers()
+        keepInside()
         painter.invalidate()
         refreshTiles()
     }
 
+    /// The satellite view chosen or not; the camera keeps to the pan area of
+    /// the images now shown (`keepInside`).
     func setSatellite(_ on: Bool) {
         guard on != satellite else { return }
         satellite = on
+        keepInside()
         refreshTiles()
     }
 
     /// The satellite view shows: chosen, on the main floor of a region that has it.
     var showsSatellite: Bool { satellite && region?.satellite != nil && floorID == region?.mainFloor.id }
+
+    /// The images the view stands on: the satellite view while it shows,
+    /// else the main floor (under another floor's images too).
+    private func baseLayer(of region: OEMRegion) -> OEMTileLayer {
+        if showsSatellite, let view = region.satellite { return view }
+        return region.mainFloor
+    }
+
+    /// `next` within the region's zoom range and the pan area of the images
+    /// shown: OEM's site limits panning by the images it shows.
+    private func limited(_ next: OEMCamera, in region: OEMRegion) -> OEMCamera {
+        OEMProjection.constrained(next, region: region, base: baseLayer(of: region))
+    }
+
+    /// Once the images shown change, a camera outside their pan area moves
+    /// inside it at once, with no glide (as OEM's site does): the map after
+    /// the satellite view brings a camera past the map's edge back inside.
+    /// A camera already inside stays where it is.
+    private func keepInside() {
+        guard let region, limited(camera, in: region) != camera else { return }
+        setCamera(camera, animated: false)
+    }
 
     private func applyFloorLayers() {
         let other = floorID != region?.mainFloor.id
@@ -662,7 +694,7 @@ final class OEMSurface {
     /// A gesture's step: the camera moves at once (the picture repaints at a lower scale meanwhile).
     private func move(to next: OEMCamera) {
         guard let region else { return }
-        let constrained = OEMProjection.constrained(next, region: region)
+        let constrained = limited(next, in: region)
         guard constrained != camera else { return }
         if constrained.zoom != camera.zoom { dropSpread() }
         camera = constrained
@@ -680,7 +712,7 @@ final class OEMSurface {
     /// which Follow's zoom carries on (`zoomAboutPlayer`).
     func setCamera(_ next: OEMCamera, animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration, follows: Bool = false) {
         guard let region else { return }
-        let constrained = OEMProjection.constrained(next, region: region)
+        let constrained = limited(next, in: region)
         settleMove()
         guard constrained != camera else { return }
         if constrained.zoom != camera.zoom { dropSpread() }
@@ -719,7 +751,7 @@ final class OEMSurface {
         if transform.a.isFinite, transform.a > 0 {
             let k = transform.a
             let center = CGPoint(x: (OEMProjection.centre.x - position.x) / k, y: (OEMProjection.centre.y - position.y) / k)
-            camera = OEMProjection.constrained(OEMCamera(center: center, zoom: OEMProjection.zoom(scale: k, region: region)), region: region)
+            camera = limited(OEMCamera(center: center, zoom: OEMProjection.zoom(scale: k, region: region)), in: region)
         }
         applyCamera(animated: false)
         return true
@@ -816,7 +848,7 @@ final class OEMSurface {
         guard let follow, let region else { return true }
         let elapsed = follow.begin > 0 ? world.convertTime(CACurrentMediaTime(), from: nil) - follow.begin : 0
         let eased = CGFloat(WorldMapLayerCoordinates.eased(elapsed / follow.duration))
-        let next = OEMProjection.constrained(OEMCamera(center: end, zoom: camera.zoom), region: region)
+        let next = limited(OEMCamera(center: end, zoom: camera.zoom), in: region)
         guard eased < 1, next != camera else { return true }
         // The path on that clock that passes the zoomed view now and ends there: where it stood as the clock began.
         let now = camera.center, start = CGPoint(x: (now.x - next.center.x * eased) / (1 - eased), y: (now.y - next.center.y * eased) / (1 - eased))
@@ -1504,9 +1536,9 @@ final class OEMSurface {
     /// floor) and another floor's over it.
     private var tileSets: [(layer: OEMTileLayer, base: Bool)] {
         guard let region else { return [] }
-        if floorID != region.mainFloor.id, let floor = region.floor(floorID) { return [(floor, false), (region.mainFloor, true)] }
-        if satellite, let view = region.satellite { return [(view, true)] }
-        return [(region.mainFloor, true)]
+        let base = (layer: baseLayer(of: region), base: true)
+        if floorID != region.mainFloor.id, let floor = region.floor(floorID) { return [(floor, false), base] }
+        return [base]
     }
 
     private static func key(_ tile: OEMTile, of layer: OEMTileLayer) -> TileKey {
