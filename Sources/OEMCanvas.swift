@@ -346,7 +346,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         self.progress = progress
         self.account = account
         self.openingDay = openingDay
-        surface = OEMSurface(env: context.env, loader: loader)
+        // The disc's size on screen sets which names show (OEM's rule is in its site's zoom)
+        surface = OEMSurface(env: context.env, loader: loader,
+                             screenScale: { context.projected(HUDCentreBackdrop.frame).width / HUDCentreBackdrop.frame.width })
         surface3D = OEMSurface3D(hooks: layerHooks ?? .live(loader.layers), contentsScale: context.env.renderScale)
         overview = OEMOverview3D(hooks: overviewHooks ?? .live(loader.layers), contentsScale: context.env.renderScale)
         phase = decodesWebP ? .loading : .unsupported

@@ -965,10 +965,16 @@ enum OEMRules {
     }
 
     /// Place names: at or below `subZoom` only the sub-area names show (when
-    /// the region has any), above it only the site names. OEM's sizes and
-    /// wrap widths (site names are upper case).
+    /// the region has any), above it only the site names. The zoom is OEM's
+    /// site's for the map at the size the disc shows it on screen
+    /// (`OEMSurface.siteZoom`). OEM's sizes and wrap widths (site names are
+    /// upper case).
     enum Labels {
         static let subZoom: Double = 0.25
+        /// OEM's swap between the two kinds (its useLabel and label styles):
+        /// the names shown fade out, then the other kind fades in, both ease-in-out.
+        static let swapOut: CFTimeInterval = 0.2
+        static let swapIn: CFTimeInterval = 0.3
         static let siteFontSize: CGFloat = 15
         static let siteWrapWidth: CGFloat = 140.8
         static let subFontSize: CGFloat = 18

@@ -1555,11 +1555,9 @@ enum OEMLabels {
     }
 
     /// OEM's zoom rule: at or below `OEMRules.Labels.subZoom`, the sub-area
-    /// names (when there are any); above it, the site names.
-    static func shown(_ labels: [OEMLabel], zoom: Double) -> [OEMLabel] {
-        let subs = labels.filter { $0.kind == .sub }
-        if zoom <= OEMRules.Labels.subZoom, !subs.isEmpty { return subs }
-        return labels.filter { $0.kind == .site }
+    /// names (when the region has any); above it, the site names.
+    static func kind(at zoom: Double, hasSubAreas: Bool) -> OEMLabel.Kind {
+        zoom <= OEMRules.Labels.subZoom && hasSubAreas ? .sub : .site
     }
 }
 

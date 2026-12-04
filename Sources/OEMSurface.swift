@@ -159,6 +159,8 @@ final class OEMSurface {
     private let env: HUDDesignEnvironment
     private let loader: OEMLoader
     private let ambient: () -> Bool
+    /// Screen points per box px where the disc shows (`siteZoom`).
+    private let screenScale: () -> CGFloat
     private(set) var contentsScale: CGFloat
 
     private let world = HUDLayer.plain("oem.world")
@@ -174,6 +176,9 @@ final class OEMSurface {
     private let overlay = HUDLayer.plain("oem.overlay")
     private let picture = HUDLayer.plain("oem.points")
     private let labelLayer = HUDLayer.plain("oem.labels")
+    /// One layer per kind of name under `labelLayer`, so OEM's swap fades one out and the other in.
+    private let siteLabels = HUDLayer.plain("oem.labels.site")
+    private let subLabels = HUDLayer.plain("oem.labels.sub")
     private let hoverMark = Focus(name: "oem.hover")
     private let selectedMark = Focus(name: "oem.selected")
     /// The point the shown picture left to the card's mark, once the card
@@ -292,6 +297,11 @@ final class OEMSurface {
     private var labels: [Label] = []
     private var places: OEMPlaces?
     private(set) var shownLabels: [Int] = []
+    /// The kind of names shown (nil until the region's first settle), and
+    /// every name not hidden: the shown ones and, after a swap, the other
+    /// kind's fading out with their layer.
+    private var labelKind: OEMLabel.Kind?
+    private var visibleLabels: Set<Int> = []
     private(set) var hovered: Int?
     private(set) var selected: Int?
     /// The open ring: it closes on a zoom, a region, floor or filter change, or `closeSpread`.
@@ -318,8 +328,11 @@ final class OEMSurface {
     /// Routes are built on the next run-loop turn, never inside the click or hover that asks for them.
     private var routeWork: DispatchWorkItem?
 
-    init(env: HUDDesignEnvironment, loader: OEMLoader, ambient: @escaping () -> Bool = { HUDRuntimeAppearance.ambientEnabled }) {
-        self.env = env; self.loader = loader; self.ambient = ambient
+    /// `screenScale`: the page's (its context's projection of the disc); a
+    /// surface with no page on screen (tests, benchmarks) draws a box px as a point.
+    init(env: HUDDesignEnvironment, loader: OEMLoader, ambient: @escaping () -> Bool = { HUDRuntimeAppearance.ambientEnabled },
+         screenScale: @escaping () -> CGFloat = { 1 }) {
+        self.env = env; self.loader = loader; self.ambient = ambient; self.screenScale = screenScale
         contentsScale = env.renderScale
         let side = OEMProjection.side
         HUDMotion.perform {
@@ -327,7 +340,8 @@ final class OEMSurface {
             // The dark floor under the images, in both themes (D17); missing tiles stay transparent over it.
             layer.backgroundColor = WorldMapCanvas.well
             for item in [world, overlay] { item.anchorPoint = .zero; item.position = .zero; item.bounds = .zero }
-            for item in [baseTiles, dim, floorTiles, borderHost, routeHost, labelLayer] { item.anchorPoint = .zero; item.bounds = .zero }
+            for item in [baseTiles, dim, floorTiles, borderHost, routeHost, labelLayer, siteLabels, subLabels] { item.anchorPoint = .zero; item.bounds = .zero }
+            [siteLabels, subLabels].forEach(labelLayer.addSublayer)
             dim.backgroundColor = HUDColor.black(1)
             dim.opacity = Float(1 - OEMRules.Marker.dimmedFloorBrightness)
             dim.isHidden = true
@@ -383,7 +397,7 @@ final class OEMSurface {
             labels.forEach { $0.mark?.removeFromSuperlayer() }
             dim.frame = (next.coveredBounds(next.mainFloor) ?? next.bounds).union(next.bounds)
         }
-        labels = []; shownLabels = []
+        labels = []; shownLabels = []; visibleLabels = []; labelKind = nil
         camera = limited(start ?? OEMProjection.initial(next), in: next)
         appliedScale = 0
         applyCamera(animated: false)
@@ -785,7 +799,7 @@ final class OEMSurface {
             applyBorderScale(k)
             routeDrawings.values.forEach { $0.applyScale(k) }
             let counter = Self.counterScale(k)
-            for index in shownLabels { labels[index].mark?.transform = counter }
+            for index in visibleLabels { labels[index].mark?.transform = counter }
             [hoverMark.mark, selectedMark.mark, leftMark.mark].forEach { $0.transform = counter }
             player?.transform = counter
         }
@@ -1835,7 +1849,7 @@ final class OEMSurface {
         labels = source.map { label in
             Label(source: label, text: label.text(places), plane: region.plane(pixelX: label.x, z: label.z))
         }
-        shownLabels = []
+        shownLabels = []; visibleLabels = []; labelKind = nil
     }
 
     /// A name's line box (box px), measured once.
@@ -1846,30 +1860,50 @@ final class OEMSurface {
         return size
     }
 
+    /// OEM's site's zoom for the map at the size the disc shows it on screen:
+    /// the site draws a plane unit at 2^(zoom − native) points, the disc at
+    /// that many box px of `screenScale()` points each.
+    var siteZoom: Double { camera.zoom + log2(Double(screenScale())) }
+
     /// The names of the settled view: OEM's zoom rule picks sub-area or site
-    /// names, and every one on the disc shows. A name never hides because it
-    /// overlaps another (D47, OEM's website): overlapping names read through
-    /// each other, and the disc's rim fade is the only fade.
+    /// names, and every one on the disc shows. When the kind changes, the
+    /// names shown fade out and the other kind fades in after them, as on
+    /// OEM's site. A name never hides because it overlaps another (D47, OEM's
+    /// website): overlapping names read through each other.
     func settleLabels() {
         guard isActive, !imagesReleased, showsNames else { return }
-        let kind: OEMLabel.Kind = camera.zoom <= OEMRules.Labels.subZoom && labels.contains { $0.source.kind == .sub } ? .sub : .site
+        let kind = OEMLabels.kind(at: siteZoom, hasSubAreas: labels.contains { $0.source.kind == .sub })
         let k = scale, radius = OEMProjection.side / 2
         let next = labels.indices.filter { index in
             guard labels[index].source.kind == kind else { return false }
             let point = OEMProjection.surface(labels[index].plane, camera: camera, scale: k)
             return hypot(point.x - OEMProjection.centre.x, point.y - OEMProjection.centre.y) <= radius
         }
+        let swaps = labelKind.map { $0 != kind } ?? false
+        // A swap leaves the names shown so far to fade out with their layer
+        let fading: Set<Int> = swaps ? Set(shownLabels) : []
         let showing = Set(next), counter = Self.counterScale(k)
         HUDMotion.perform {
-            for index in shownLabels where !showing.contains(index) { labels[index].mark?.isHidden = true }
+            for index in visibleLabels where !showing.contains(index) && !fading.contains(index) { labels[index].mark?.isHidden = true }
             for index in next {
                 let mark = labels[index].mark ?? makeLabel(index)
                 mark.isHidden = false
                 mark.transform = counter
             }
         }
+        if swaps, let shown = labelKind {
+            HUDMotion.animate(labelHost(shown), "opacity", to: Float(0), duration: OEMRules.Labels.swapOut, timing: HUDEasing.easeInOut, env: env)
+            HUDMotion.animate(labelHost(kind), "opacity", to: Float(1), duration: OEMRules.Labels.swapIn, timing: HUDEasing.easeInOut,
+                              delay: OEMRules.Labels.swapOut, env: env)
+        } else if labelKind == nil {
+            for each in [OEMLabel.Kind.site, .sub] { HUDMotion.animate(labelHost(each), "opacity", to: Float(each == kind ? 1 : 0), duration: 0, env: env) }
+        }
+        labelKind = kind
+        visibleLabels = showing.union(fading)
         shownLabels = next
     }
+
+    private func labelHost(_ kind: OEMLabel.Kind) -> CALayer { kind == .sub ? subLabels : siteLabels }
 
     private func makeLabel(_ index: Int) -> CALayer {
         let label = labels[index], size = labelSize(index), layout = OEMLabel.Kind.layout
@@ -1881,7 +1915,7 @@ final class OEMSurface {
         text.hardShadow = layout.hardShadow
         text.lineFrame = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
         mark.addSublayer(text)
-        labelLayer.addSublayer(mark)
+        labelHost(label.source.kind).addSublayer(mark)
         env.applyScale(to: mark)
         labels[index].mark = mark
         return mark
@@ -1897,9 +1931,9 @@ final class OEMSurface {
         showsNames = on
         HUDMotion.perform {
             labelLayer.isHidden = !on
-            if !on { shownLabels.forEach { labels[$0].mark?.isHidden = true } }
+            if !on { visibleLabels.forEach { labels[$0].mark?.isHidden = true } }
         }
-        if on { settleLabels() } else { shownLabels = [] }
+        if on { settleLabels() } else { shownLabels = []; visibleLabels = []; labelKind = nil }
     }
 
     /// Names with a drawn mark (tests: names off builds none).
