@@ -240,6 +240,8 @@ final class OEMSurface3D {
         var velocity = SIMD2<Float>.zero
         var time: TimeInterval
         let follows: Bool
+        /// The press stopped a glide, a damping or a reading's glide with the camera
+        let cutMotion: Bool
     }
     private var drag: Drag?
     /// A turn's damping after its drag (about the drag's pivot; `follows`:
@@ -721,11 +723,16 @@ final class OEMSurface3D {
     /// it stops goes on once its turn rests (a pan turns Follow off; a click,
     /// as on the 2D map, leaves it where it stopped).
     func beginDrag(at point: CGPoint, panning: Bool) {
-        let follows = !panning && followMoves
+        let follows = !panning && followMoves, cutMotion = motion != nil || playerGlide?.camera != nil
         stopMotion()
-        guard let camera, point.x.isFinite, point.y.isFinite else { drag = nil; return }
+        guard let camera, point.x.isFinite, point.y.isFinite else {
+            drag = nil
+            if cutMotion { settle() }
+            return
+        }
         let pivot = panning ? .zero : followPivot ?? self.pivot(at: point)
-        drag = Drag(start: point, last: point, panning: panning, pivot: pivot, from: camera, time: hooks.now(), follows: follows)
+        drag = Drag(start: point, last: point, panning: panning, pivot: pivot, from: camera, time: hooks.now(), follows: follows,
+                    cutMotion: cutMotion)
         updatePulse()
     }
 
@@ -762,11 +769,15 @@ final class OEMSurface3D {
     }
 
     /// The press ends: its start for a click, else nil; a turn damps out
-    /// (not under Reduce Motion), and the camera settles once it rests.
+    /// (not under Reduce Motion), and the camera settles once it rests. A
+    /// click that stopped a move settles the camera where it stopped
     @discardableResult func endDrag() -> CGPoint? {
         guard let current = drag else { return nil }
         drag = nil
-        guard current.moved else { updatePulse(); return current.start }
+        guard current.moved else {
+            if current.cutMotion { settle() } else { updatePulse() }
+            return current.start
+        }
         if current.panning || reducesMotion() || !startDamping(current) { turnRested(follows: current.follows) }
         return nil
     }
@@ -778,12 +789,13 @@ final class OEMSurface3D {
         if !(follows && following && glideToPlayer(zoomIn: false)) { settle() }
     }
 
-    /// Drops a press without settling (input stopped); returns whether the camera moved.
+    /// Drops a press without settling (input stopped); returns whether the
+    /// camera moved (or the press stopped a move) and needs `endGesture`
     @discardableResult func cancelDrag() -> Bool {
         guard let current = drag else { return false }
         drag = nil
         updatePulse()
-        return current.moved
+        return current.moved || current.cutMotion
     }
 
     /// The wheel or a pinch: zooms by `factor` about the point under
