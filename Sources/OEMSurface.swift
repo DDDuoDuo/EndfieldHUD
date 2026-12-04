@@ -1313,11 +1313,12 @@ final class OEMSurface {
         let k = scale, ratio = k / shown.scale
         let origin = OEMProjection.surface(shown.rect.origin, camera: camera, scale: k)
         let covered = CGRect(origin: origin, size: CGSize(width: shown.rect.width * k, height: shown.rect.height * k))
-        return painter.needsPaint(painted: (shown.pixelsPerPoint, abs(ratio - 1) < 0.001, ratio, covered), contentsScale: contentsScale) {
-            // A hair inside the disc: a picture of exactly the disc covers it through the plane round trip.
-            let tolerance = OEMRules.Points.coverageTolerance
-            return Self.pictureRect(pixels: self.contentsScale, padded: false).insetBy(dx: tolerance, dy: tolerance)
-        }
+        // A hair inside the disc: a picture of exactly the disc covers it through the plane round trip.
+        let tolerance = OEMRules.Points.coverageTolerance
+        let required = Self.pictureRect(pixels: contentsScale, padded: false).insetBy(dx: tolerance, dy: tolerance)
+        // Exact: painted at this zoom and still covering the disc, so a jump that keeps the zoom repaints.
+        let exact = abs(ratio - 1) < 0.001 && covered.contains(required)
+        return painter.needsPaint(painted: (shown.pixelsPerPoint, exact, ratio, covered), contentsScale: contentsScale) { required }
     }
 
     /// The picture's square on the surface (centred on the disc). It always
