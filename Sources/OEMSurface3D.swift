@@ -960,10 +960,16 @@ final class OEMSurface3D {
 
     /// A gesture, a glide or Follow's end takes the camera from a reading's
     /// glide: the arrow glides on, and a glide that only moved the camera
-    /// (Follow bringing a standing arrow back to the middle) ends
+    /// (Follow bringing a standing arrow back to the middle) ends, the ring
+    /// showing again over the arrow while nothing else moves
     private func takeGlideCamera() {
         guard let glide = playerGlide, glide.camera != nil else { return }
-        if glide.from == glide.to, glide.turnFrom == glide.turnTo { stopPlayerGlide() } else { playerGlide?.camera = nil }
+        if glide.from == glide.to, glide.turnFrom == glide.turnTo {
+            stopPlayerGlide()
+            updatePulse()
+        } else {
+            playerGlide?.camera = nil
+        }
     }
 
     /// The camera rests: the markers group again for a new turn, tilt or
