@@ -2290,11 +2290,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The 2D map takes the 3D Map's place as the 3D Map goes: the ground
-    /// the 3D view shows at its middle (`centreFloor`; where its middle
-    /// passes under no floor, its target) at the same width (within the pan
-    /// area of the images it shows), its floor where it has it. Satellite
-    /// keeps the main floor, the only one it shows on (OEM's site goes to
-    /// the main floor with Satellite)
+    /// the 3D view shows at its middle (`centreFloor`: the player while
+    /// Follow is on; where its middle passes under no floor, its target) at
+    /// the same width (within the pan area of the images it shows), its
+    /// floor where it has it. Satellite keeps the main floor, the only one it
+    /// shows on (OEM's site goes to the main floor with Satellite)
     private func syncFlatCamera() {
         guard let region, let scene = surface3D.scene, let camera = surface3D.camera, region.subregions.contains(where: { $0.id == scene.area }),
               let transform = OEMLayerResolver.transform(of: scene.level, in: region), let zoom = surface3D.zoom(of: camera, scene) else { return }

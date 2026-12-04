@@ -903,11 +903,13 @@ final class OEMSurface3D {
     }
 
     /// The floor point the view shows at the disc's centre (where the 2D
-    /// map opens after a switch): the first floor along the view there,
-    /// solid before faded as a turn's pivot; where the view meets none, where
-    /// it first passes under one through a gap the floors leave open (a
-    /// cliff's face, a building's footprint); nil where it passes under no floor
+    /// map opens after a switch): the player's while Follow keeps it there;
+    /// else the first floor along the view there, solid before faded as a
+    /// turn's pivot; where the view meets none, where it first passes under
+    /// one through a gap the floors leave open (a cliff's face, a building's
+    /// footprint); nil where it passes under no floor
     var centreFloor: SIMD3<Float>? {
+        if let followPivot { return followPivot }
         guard let scene, let camera else { return nil }
         let (start, forward, length) = Self.sight(camera, scene, at: OEMProjection.centre)
         let along = firstFloor(from: start, along: forward, within: length)?.distance ?? scene.grid.under(from: start, along: forward, within: length)
