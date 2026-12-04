@@ -1344,8 +1344,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// areas, 2D Map, and Satellite where the region has satellite images
     /// (none with one view only). Each press is saved for the region.
     /// Satellite shows on the main floor only, so pressing it on another
-    /// floor goes to the main floor (OEM's way); 2D Map pressed again turns a
-    /// saved Satellite off; 3D Map pressed again turns the view back to its start.
+    /// floor goes to the main floor (OEM's way); Satellite pressed again shows
+    /// 2D Map (OEM's way too); 2D Map pressed again turns a saved Satellite
+    /// off; 3D Map pressed again turns the view back to its start.
     private func makeMapViewSwitch() -> HUDSegmentedControl? {
         guard let region else { mapViewOptions = []; return nil }
         let views = mapViews(region)
@@ -1870,7 +1871,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The selected segment pressed again: 3D Map turns the view back to its
     /// start (every floor, OEM's default view); 2D Map, while a saved
-    /// Satellite waits on another floor, turns that choice off.
+    /// Satellite waits on another floor, turns that choice off; Satellite
+    /// does what a press on 2D Map does (shown, saved), as on OEM's site.
     private func mapViewReselected(_ index: Int) {
         guard !isTransitioning, !inputSuspended, phase == .ready, let region, mapViewOptions.indices.contains(index) else { return }
         switch mapViewOptions[index] {
@@ -1887,7 +1889,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             applyMapView(animated: false)
             if progressEditable, progress.edit({ $0.setMapView(.twoD, in: region.id) }) { sessionViews[region.id] = nil }
         case .satellite:
-            return
+            if let twoD = mapViewOptions.firstIndex(of: .twoD) { mapViewPressed(twoD) }
         }
     }
 
