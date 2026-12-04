@@ -967,13 +967,17 @@ final class OEMSurface3D {
     }
 
     /// The camera rests: the markers group again for a new turn, tilt or
-    /// zoom (a pan changes no distance on the disc).
+    /// zoom (`regroups`).
     private func settle() {
-        if let overlay, let camera, overlay.camera.yaw != camera.yaw || overlay.camera.elevation != camera.elevation || overlay.camera.scale != camera.scale {
-            requestLayout()
-        }
+        if let overlay, let camera, Self.regroups(overlay.camera, camera) { requestLayout() }
         updatePulse()
         onCameraSettled?()
+    }
+
+    /// Two views differ by a turn, a tilt or a zoom, which group the markers
+    /// anew (a pan changes no distance on the disc).
+    private static func regroups(_ one: OEMOrbitCamera, _ other: OEMOrbitCamera) -> Bool {
+        one.yaw != other.yaw || one.elevation != other.elevation || one.scale != other.scale
     }
 
     /// Picks a floor tier (nil: every floor) where the camera is.
@@ -1200,6 +1204,8 @@ final class OEMSurface3D {
             stopPlayerGlide()
             drawnPlayer = (goal, way)
             if follows { move(to: followed, frame: false) }
+            // Follow's zoom or turn taken on lands at once: the camera settles, as Follow's glide would have
+            if follows, Self.regroups(camera, lead) { settle() }
             if seen { requestFrame() }
             return
         }
@@ -1259,7 +1265,13 @@ final class OEMSurface3D {
         if let follow = glide.camera {
             move(to: done ? follow.to : OEMOrbitCamera.between(follow.from, follow.to, progress: eased), frame: false)
         }
-        if done { stopPlayerGlide() } else { playerGlide?.drawn = eased }
+        if done {
+            stopPlayerGlide()
+            // A glide that carried Follow's zoom or turn on lands as Follow's glide would: the camera settles
+            if let follow = glide.camera, Self.regroups(follow.from, follow.to) { settle() }
+        } else {
+            playerGlide?.drawn = eased
+        }
         requestFrame()
     }
 
