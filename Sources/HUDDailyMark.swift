@@ -10,9 +10,10 @@ final class HUDDailyMark {
     private let write: (String) -> Void
     private let now: () -> Date
 
-    /// Kept in `defaults` under `key`, on today's date.
-    convenience init(key: String, defaults: UserDefaults = .standard) {
-        self.init(read: { defaults.string(forKey: key) }, write: { defaults.set($0, forKey: key) }, now: Date.init)
+    /// Kept in `defaults` under `key`, on the days `now` gives (today's date
+    /// in the app; a test's own on its scratch defaults).
+    convenience init(key: String, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
+        self.init(read: { defaults.string(forKey: key) }, write: { defaults.set($0, forKey: key) }, now: now)
     }
 
     private init(read: @escaping () -> String?, write: @escaping (String) -> Void, now: @escaping () -> Date) {
