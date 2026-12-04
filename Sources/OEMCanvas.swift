@@ -802,11 +802,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The page's state is a load the loader stands for in the map's place:
-    /// OEM's data still loading past the quiet wait, or failed; the 3D Map's
-    /// or the Overview's area asked for, downloading, or put together past
-    /// the quiet wait (a download needs none, `open3D`), over a shown scene
-    /// too, or failed where OEM tries again; the 2D map's region failed. The
-    /// final answers keep their lines (`emptyLineMessage`).
+    /// OEM's data still loading past the quiet wait, or failed; OEM's 3D
+    /// index read for the 3D Map, or the 3D Map's or the Overview's area
+    /// downloading or put together, past the quiet wait (a download needs
+    /// none, `open3D`), over a shown scene too, or failed where OEM tries
+    /// again; the 2D map's region failed. No area asked for yet is no load
+    /// (a reading placed before the view opens its area). The final answers
+    /// keep their lines (`emptyLineMessage`).
     private var wantsLoader: Bool {
         switch phase {
         case .loading: return emptyWait == nil
@@ -818,7 +820,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if wants3D {
             if wantsOverview, overview.isShown { return false }
             switch wantsOverview ? overview.status : surface3D.status {
-            case .idle, .preparing: return emptyWait == nil
+            // The Overview draws with no index: only the 3D Map waits for it.
+            case .idle: return emptyWait == nil && !wantsOverview && readsIndex
+            case .preparing: return emptyWait == nil
             case .failed(.offline), .failed(.unavailable): return true
             case .ready, .failed: return false
             }
@@ -826,6 +830,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard surface.content == nil, let failure = regionFailures[region.id] else { return false }
         return failure != .updateNeeded
     }
+
+    /// OEM's 3D index was asked for and is not known yet (while the 3D Map
+    /// is idle, it is being read; a failed read shows in the status).
+    private var readsIndex: Bool { indexAsked && surface3D.index == nil }
 
     /// What builds for the view that shows (`OEMIntro`).
     private var introTargets: OEMIntro.Targets {
