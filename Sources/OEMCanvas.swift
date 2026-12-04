@@ -346,9 +346,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         self.progress = progress
         self.account = account
         self.openingDay = openingDay
-        // The disc's size on screen sets which names show (OEM's rule is in its site's zoom)
-        surface = OEMSurface(env: context.env, loader: loader,
-                             screenScale: { context.projected(HUDCentreBackdrop.frame).width / HUDCentreBackdrop.frame.width })
+        // The disc's size on screen sets which names show (OEM's rule is in its site's zoom), read along its middle
+        // row: the parallax tilt and turn barely change that row's length, but widen the box around the whole disc
+        surface = OEMSurface(env: context.env, loader: loader, screenScale: {
+            let frame = HUDCentreBackdrop.frame
+            let row = context.projected(CGRect(x: frame.minX, y: HUDCentreBackdrop.centre.y, width: frame.width, height: 0))
+            return hypot(row.width, row.height) / frame.width
+        })
         surface3D = OEMSurface3D(hooks: layerHooks ?? .live(loader.layers), contentsScale: context.env.renderScale)
         overview = OEMOverview3D(hooks: overviewHooks ?? .live(loader.layers), contentsScale: context.env.renderScale)
         phase = decodesWebP ? .loading : .unsupported

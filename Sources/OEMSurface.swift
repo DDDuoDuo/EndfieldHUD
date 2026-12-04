@@ -297,10 +297,10 @@ final class OEMSurface {
     private var labels: [Label] = []
     private var places: OEMPlaces?
     private(set) var shownLabels: [Int] = []
-    /// The kind of names shown (nil until the region's first settle), and
-    /// every name not hidden: the shown ones and, after a swap, the other
-    /// kind's fading out with their layer.
-    private var labelKind: OEMLabel.Kind?
+    /// The kind of names shown and the camera zoom it was picked at (nil
+    /// until the region's first settle), and every name not hidden: the
+    /// shown ones and, after a swap, the other kind's fading out with their layer.
+    private var labelPick: (kind: OEMLabel.Kind, zoom: Double)?
     private var visibleLabels: Set<Int> = []
     private(set) var hovered: Int?
     private(set) var selected: Int?
@@ -328,7 +328,7 @@ final class OEMSurface {
     /// Routes are built on the next run-loop turn, never inside the click or hover that asks for them.
     private var routeWork: DispatchWorkItem?
 
-    /// `screenScale`: the page's (its context's projection of the disc); a
+    /// `screenScale`: the page's (its context's projection of the disc's middle row); a
     /// surface with no page on screen (tests, benchmarks) draws a box px as a point.
     init(env: HUDDesignEnvironment, loader: OEMLoader, ambient: @escaping () -> Bool = { HUDRuntimeAppearance.ambientEnabled },
          screenScale: @escaping () -> CGFloat = { 1 }) {
@@ -397,7 +397,7 @@ final class OEMSurface {
             labels.forEach { $0.mark?.removeFromSuperlayer() }
             dim.frame = (next.coveredBounds(next.mainFloor) ?? next.bounds).union(next.bounds)
         }
-        labels = []; shownLabels = []; visibleLabels = []; labelKind = nil
+        labels = []; shownLabels = []; visibleLabels = []; labelPick = nil
         camera = limited(start ?? OEMProjection.initial(next), in: next)
         appliedScale = 0
         applyCamera(animated: false)
@@ -1849,7 +1849,7 @@ final class OEMSurface {
         labels = source.map { label in
             Label(source: label, text: label.text(places), plane: region.plane(pixelX: label.x, z: label.z))
         }
-        shownLabels = []; visibleLabels = []; labelKind = nil
+        shownLabels = []; visibleLabels = []; labelPick = nil
     }
 
     /// A name's line box (box px), measured once.
@@ -1866,20 +1866,23 @@ final class OEMSurface {
     var siteZoom: Double { camera.zoom + log2(Double(screenScale())) }
 
     /// The names of the settled view: OEM's zoom rule picks sub-area or site
-    /// names, and every one on the disc shows. When the kind changes, the
+    /// names, and every one on the disc shows. As on OEM's site, the kind is
+    /// picked again only once the zoom changed: a pan never swaps names (the
+    /// disc's size on screen moves with the parallax tilt). When the kind changes, the
     /// names shown fade out and the other kind fades in after them, as on
     /// OEM's site. A name never hides because it overlaps another (D47, OEM's
     /// website): overlapping names read through each other.
     func settleLabels() {
         guard isActive, !imagesReleased, showsNames else { return }
-        let kind = OEMLabels.kind(at: siteZoom, hasSubAreas: labels.contains { $0.source.kind == .sub })
+        let kind = labelPick.flatMap { $0.zoom == camera.zoom ? $0.kind : nil }
+            ?? OEMLabels.kind(at: siteZoom, hasSubAreas: labels.contains { $0.source.kind == .sub })
         let k = scale, radius = OEMProjection.side / 2
         let next = labels.indices.filter { index in
             guard labels[index].source.kind == kind else { return false }
             let point = OEMProjection.surface(labels[index].plane, camera: camera, scale: k)
             return hypot(point.x - OEMProjection.centre.x, point.y - OEMProjection.centre.y) <= radius
         }
-        let swaps = labelKind.map { $0 != kind } ?? false
+        let swaps = labelPick.map { $0.kind != kind } ?? false
         // A swap leaves the names shown so far to fade out with their layer
         let fading: Set<Int> = swaps ? Set(shownLabels) : []
         let showing = Set(next), counter = Self.counterScale(k)
@@ -1891,14 +1894,14 @@ final class OEMSurface {
                 mark.transform = counter
             }
         }
-        if swaps, let shown = labelKind {
+        if swaps, let shown = labelPick?.kind {
             HUDMotion.animate(labelHost(shown), "opacity", to: Float(0), duration: OEMRules.Labels.swapOut, timing: HUDEasing.easeInOut, env: env)
             HUDMotion.animate(labelHost(kind), "opacity", to: Float(1), duration: OEMRules.Labels.swapIn, timing: HUDEasing.easeInOut,
                               delay: OEMRules.Labels.swapOut, env: env)
-        } else if labelKind == nil {
+        } else if labelPick == nil {
             for each in [OEMLabel.Kind.site, .sub] { HUDMotion.animate(labelHost(each), "opacity", to: Float(each == kind ? 1 : 0), duration: 0, env: env) }
         }
-        labelKind = kind
+        labelPick = (kind, camera.zoom)
         visibleLabels = showing.union(fading)
         shownLabels = next
     }
@@ -1933,7 +1936,7 @@ final class OEMSurface {
             labelLayer.isHidden = !on
             if !on { visibleLabels.forEach { labels[$0].mark?.isHidden = true } }
         }
-        if on { settleLabels() } else { shownLabels = []; visibleLabels = []; labelKind = nil }
+        if on { settleLabels() } else { shownLabels = []; visibleLabels = []; labelPick = nil }
     }
 
     /// Names with a drawn mark (tests: names off builds none).
