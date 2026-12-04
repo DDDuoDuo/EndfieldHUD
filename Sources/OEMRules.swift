@@ -339,6 +339,9 @@ enum OEMRules {
 
         /// The triangle grid's cells on scene x and z.
         static let gridCell: Float = 8
+        /// The step (scene units) a view's line is walked in to find where it
+        /// passes under a floor through a gap the floors leave open
+        static let groundStep: Float = 0.5
         /// A point counts as on a triangle this far outside it (barycentric).
         static let surfaceTolerance: Float = 1e-6
         /// The floor rule (the plan's rule C): a top within this band under

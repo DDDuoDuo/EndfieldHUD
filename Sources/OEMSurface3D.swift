@@ -896,14 +896,40 @@ final class OEMSurface3D {
     /// target's height, inside the level's box.
     private func pivot(at point: CGPoint) -> SIMD3<Float> {
         guard let scene, let camera else { return .zero }
-        let forward = -camera.toCamera, depth = camera.depthRange(scene.reach)
-        let start = camera.unproject(point) + forward * depth.lowerBound, length = depth.upperBound - depth.lowerBound
-        let solid = tier.map { picked in Set(scene.slabs.filter { $0.tier == picked }.map(\.floor)) }
+        let (start, forward, length) = Self.sight(camera, scene, at: point), solid = solidFloors
         let hit = scene.grid.hit(from: start, along: forward, within: length, floors: solid)
             ?? solid.flatMap { _ in scene.grid.hit(from: start, along: forward, within: length) }
         if let hit { return start + forward * hit.distance }
         let along = forward.y < 0 ? (camera.target.y - start.y) / forward.y : 0
         return simd_clamp(start + forward * along, scene.reach.minimum, scene.reach.maximum)
+    }
+
+    /// The floor point the view shows at the disc's centre (where the 2D
+    /// map opens after a switch): the first floor along the view there,
+    /// solid before faded as a turn's pivot; where the view meets none, where
+    /// it first passes under one through a gap the floors leave open (a
+    /// cliff's face, a building's footprint); nil where it passes under no floor
+    var centreFloor: SIMD3<Float>? {
+        guard let scene, let camera else { return nil }
+        let (start, forward, length) = Self.sight(camera, scene, at: OEMProjection.centre), grid = scene.grid, solid = solidFloors
+        func along(_ floors: Set<Int>?) -> Float? {
+            grid.hit(from: start, along: forward, within: length, floors: floors)?.distance
+                ?? grid.under(from: start, along: forward, within: length, floors: floors)
+        }
+        return (along(solid) ?? solid.flatMap { _ in along(nil) }).map { start + forward * $0 }
+    }
+
+    /// The view's line through `point` (box px): its start before the
+    /// level's box, its direction and its length across the box
+    private static func sight(_ camera: OEMOrbitCamera, _ scene: OEMScene3D, at point: CGPoint) -> (start: SIMD3<Float>, forward: SIMD3<Float>, length: Float) {
+        let forward = -camera.toCamera, depth = camera.depthRange(scene.reach)
+        return (camera.unproject(point) + forward * depth.lowerBound, forward, depth.upperBound - depth.lowerBound)
+    }
+
+    /// The picked floor's floors, which show solid (nil while every floor shows)
+    private var solidFloors: Set<Int>? {
+        guard let scene else { return nil }
+        return tier.map { picked in Set(scene.slabs.filter { $0.tier == picked }.map(\.floor)) }
     }
 
     /// A turn's damping after its drag (OEM's, by time): the drag's last
@@ -1500,9 +1526,8 @@ final class OEMSurface3D {
     private func isHidden(_ marker: OEMSceneOverlay.Marker) -> Bool {
         guard !marker.over, let scene, let camera else { return false }
         let toward = camera.toCamera, depth = camera.depthRange(scene.reach)
-        let solid = tier.map { picked in Set(scene.slabs.filter { $0.tier == picked }.map(\.floor)) }
         return scene.grid.hit(from: marker.anchor + toward * OEMRules.Scene.iconPull, along: toward, within: depth.upperBound - depth.lowerBound,
-                              floors: solid) != nil
+                              floors: solidFloors) != nil
     }
 
     /// The portal whose name (or arrow) is under `point` (box px).
