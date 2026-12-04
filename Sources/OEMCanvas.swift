@@ -2278,13 +2278,16 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     }
 
     /// The 2D map takes the 3D Map's place as the 3D Map goes: the ground
-    /// under the 3D view's middle at the same width, its floor where it has it.
+    /// under the 3D view's middle at the same width, its floor where it has
+    /// it. Satellite keeps the main floor, the only one it shows on (OEM's
+    /// site goes to the main floor with Satellite).
     private func syncFlatCamera() {
         guard let region, let scene = surface3D.scene, let camera = surface3D.camera, region.subregions.contains(where: { $0.id == scene.area }),
               let transform = OEMLayerResolver.transform(of: scene.level, in: region), let zoom = surface3D.zoom(of: camera, scene) else { return }
         let game = scene.placement.game(camera.target), point = region.plane(transform.map(gameX: game.x, gameZ: game.z))
         guard point.x.isFinite, point.y.isFinite else { return }
         surface.setCamera(OEMProjection.constrained(OEMCamera(center: point, zoom: zoom), region: region), animated: false)
+        guard !surface.showsSatellite else { return }
         let id = surface3D.tier.map(OEMFloorID.from(tier:)).flatMap { region.floor($0)?.id } ?? region.mainFloor.id
         surface.setFloor(id)
     }
