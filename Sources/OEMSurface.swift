@@ -302,6 +302,10 @@ final class OEMSurface {
     /// shown ones and, after a swap, the other kind's fading out with their layer.
     private var labelPick: (kind: OEMLabel.Kind, zoom: Double)?
     private var visibleLabels: Set<Int> = []
+    /// When the names a swap left fading out are gone from view: a settle
+    /// before then leaves them to fade, as OEM's site leaves its old names
+    /// in place until its fade's end.
+    private var labelFadeEnds: CFTimeInterval = 0
     private(set) var hovered: Int?
     private(set) var selected: Int?
     /// The open ring: it closes on a zoom, a region, floor or filter change, or `closeSpread`.
@@ -1868,10 +1872,11 @@ final class OEMSurface {
     /// The names of the settled view: OEM's zoom rule picks sub-area or site
     /// names, and every one on the disc shows. As on OEM's site, the kind is
     /// picked again only once the zoom changed: a pan never swaps names (the
-    /// disc's size on screen moves with the parallax tilt). When the kind changes, the
-    /// names shown fade out and the other kind fades in after them, as on
-    /// OEM's site. A name never hides because it overlaps another (D47, OEM's
-    /// website): overlapping names read through each other.
+    /// disc's size on screen moves with the parallax tilt). When the kind
+    /// changes, the names shown fade out and the other kind fades in after
+    /// them, as on OEM's site; a settle during the fade leaves the fading
+    /// names to it. A name never hides because it overlaps another (D47,
+    /// OEM's website): overlapping names read through each other.
     func settleLabels() {
         guard isActive, !imagesReleased, showsNames else { return }
         let kind = labelPick.flatMap { $0.zoom == camera.zoom ? $0.kind : nil }
@@ -1883,8 +1888,10 @@ final class OEMSurface {
             return hypot(point.x - OEMProjection.centre.x, point.y - OEMProjection.centre.y) <= radius
         }
         let swaps = labelPick.map { $0.kind != kind } ?? false
-        // A swap leaves the names shown so far to fade out with their layer
-        let fading: Set<Int> = swaps ? Set(shownLabels) : []
+        let now = CACurrentMediaTime()
+        if swaps { labelFadeEnds = now + (env.reducesMotion ? 0 : OEMRules.Labels.swapOut) }
+        // Until the swap's fade ends, the other kind's names stay to fade out with their layer
+        let fading = now < labelFadeEnds ? visibleLabels.filter { labels[$0].source.kind != kind } : []
         let showing = Set(next), counter = Self.counterScale(k)
         HUDMotion.perform {
             for index in visibleLabels where !showing.contains(index) && !fading.contains(index) { labels[index].mark?.isHidden = true }
