@@ -68,9 +68,9 @@ enum HUDMotion {
 
     /// A layer glides so its frame's origin lands at `origin`, from where it
     /// shows, as the app's lists make room (`HUDDuration.listSlide`): Map &
-    /// Operation's operation rows and Earth's clock rows. `animated` false (a
+    /// Operation's operation rows. `animated` false (a
     /// staggered entrance) or Reduce Motion moves it at once; a layer that
-    /// already rests there is left alone.
+    /// already rests there is left alone
     static func glide(_ layer: CALayer, to origin: CGPoint, animated: Bool = true, env: HUDDesignEnvironment, key: String? = nil) {
         let rest = CGPoint(x: origin.x + layer.bounds.width * layer.anchorPoint.x, y: origin.y + layer.bounds.height * layer.anchorPoint.y)
         guard layer.position != rest else { return }
@@ -261,29 +261,6 @@ enum HUDMotion {
         layer.removeAllAnimations()
         if let mask = layer.mask { removeAnimations(in: mask) }
         layer.sublayers?.forEach { removeAnimations(in: $0) }
-    }
-
-    /// The other side of a `wipe` from `origin` (not `.centerX`) over the
-    /// same bounds, `duration` and `timing`: `layer` keeps only the part the
-    /// wipe has not reached yet (its mask shrinks toward the far side), so a
-    /// layer under the wiped one never shows through it. The mask stays at
-    /// nothing when it ends: the caller hides the layer, and `removeWipe` or
-    /// the layer's next `wipe` takes it off.
-    static func wipeAway(_ layer: CALayer, from origin: WipeOrigin, duration: CFTimeInterval,
-                         timing: CAMediaTimingFunction = HUDEasing.standard, env: HUDDesignEnvironment, key: String = "hud.wipe") {
-        guard !env.reducesMotion else { return }
-        let anchor: CGPoint
-        switch origin {
-        case .left: anchor = CGPoint(x: 1, y: 0.5)
-        case .top: anchor = CGPoint(x: 0.5, y: 1)
-        case .bottom: anchor = CGPoint(x: 0.5, y: 0)
-        case .centerX: preconditionFailure("A wipe from the centre leaves two sides")
-        }
-        let mask = wipeMask(over: layer, anchor: anchor), axis = wipeAxis(origin)
-        perform { mask.setValue(0, forKeyPath: axis); layer.mask = mask }
-        let shrink = CABasicAnimation(keyPath: axis)
-        shrink.fromValue = 1; shrink.toValue = 0; shrink.duration = duration; shrink.timingFunction = timing
-        mask.add(shrink, forKey: key)
     }
 
     /// A wipe's mask: the layer's size, anchored at `anchor` (unit point).

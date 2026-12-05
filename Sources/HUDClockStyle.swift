@@ -21,7 +21,7 @@ enum HUDClockStyle: String, Codable, CaseIterable {
 
 /// A HUD clock reading (`HUDClock`'s "HH:mm:ss" or "hh:mm:ss a") in its
 /// parts: the time without the meridiem, its numbers and the meridiem, which
-/// every clock style and the Earth clocks set apart.
+/// every clock style sets apart
 struct HUDClockReadingParts {
     let time: String
     let fields: [String]
@@ -37,8 +37,6 @@ struct HUDClockReadingParts {
     /// `14:05` of `14:05:32`.
     var hoursMinutes: String { fields.prefix(2).joined(separator: ":") }
     var seconds: String? { fields.count > 2 ? fields[2] : nil }
-    /// `text` with the meridiem after it, as the reading writes it (`02:05 PM`).
-    func withMeridiem(_ text: String) -> String { meridiem.isEmpty ? text : text + " " + meridiem }
 }
 
 /// Only the inner page moves. Its clipping ancestor, authored frame, selection

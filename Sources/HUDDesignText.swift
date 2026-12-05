@@ -174,14 +174,6 @@ final class HUDTextLayer: CALayer {
         self.alignment = alignment
     }
 
-    /// Every text layer under `root` (itself included) that follows the UI
-    /// language and was drawn in another one is drawn again in the new
-    /// language's fonts, for a page part a language change keeps.
-    static func redrawForLanguage(in root: CALayer) {
-        if let text = root as? HUDTextLayer, text.language == nil, text.renderedLanguage != text.resolvedLanguage { text.setNeedsDisplay() }
-        root.sublayers?.forEach { redrawForLanguage(in: $0) }
-    }
-
     /// Single-line natural width at full size.
     var preferredWidth: CGFloat { HUDText.width(runs, language: resolvedLanguage) }
     private var resolvedLanguage: String { language ?? HUDTextLanguage.tag() }

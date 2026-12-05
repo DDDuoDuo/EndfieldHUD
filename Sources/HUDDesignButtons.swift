@@ -31,8 +31,8 @@ final class HUDButton: HUDControl {
 
     private(set) var kind: Kind
     let size: Size
-    /// On content that stays dark in either Theme (the Earth meeting window's
-    /// NOW, D69): a secondary button keeps the dark Theme's plate, text and bar.
+    /// On content that stays dark in either Theme (OEM's map: FILTERS, Follow,
+    /// the credit): a secondary button keeps the dark Theme's plate, text and bar
     let staysOnDark: Bool
     var title: String { didSet { if title != oldValue { label = title; layoutContents() } } }
     /// The small second label at the bottom right (`detailSize`, `detailInset` from the corner).

@@ -34,9 +34,6 @@ final class HUDRowPlate: HUDControl {
     /// rows); nil keeps the standard notch.
     var notchTone: CGColor? { didSet { if notchTone != oldValue { hoverChanged() } } }
     private var restingNotch: CGColor { notchTone ?? HUDColor.notch }
-    /// The pointer came onto the row or left it (its cluster's controls count
-    /// as the row): the Earth clock rows show their × meanwhile.
-    var onHoverChange: ((Bool) -> Void)?
 
     /// - height: overrides the variant's height (App Shortcuts rows are 56).
     init(id: String, title text: String, sublabel detail: String? = nil, variant: Variant = .standard,
@@ -56,10 +53,7 @@ final class HUDRowPlate: HUDControl {
             tag.frame = CGRect(origin: CGPoint(x: 18, y: 4), size: HUDArtwork.microTagSize)
             tag.showArtwork(HUDArtwork.microTag(scale: env.renderScale), scale: env.renderScale)
             tag.isHidden = dense
-            if dense {
-                title.textStyle = HUDType.denseRowLabel; sublabel.textStyle = HUDType.denseRowSublabel
-                sublabel.minimumScale = HUDMetric.denseRowSublabelMinimumScale
-            }
+            if dense { title.textStyle = HUDType.denseRowLabel }
             if case .nav(let mark) = variant { chevron.text = mark } else { chevron.isHidden = true }
         }
         self.title.text = text
@@ -144,19 +138,14 @@ final class HUDRowPlate: HUDControl {
         env.applyScale(to: title); env.applyScale(to: sublabel); env.applyScale(to: chevron)
     }
 
-    /// The dense row: the label (with its sublabel under it, `denseRowLineGap`
-    /// apart, when it has one) centred on the full height, `denseRowInset`
-    /// in from the left (plus `titleInset`), the cluster as far in from the right.
+    /// The dense row: the label centred on the full height, `denseRowInset`
+    /// in from the left (plus `titleInset`), the cluster as far in from the right
     private func layoutDense() {
         let bounds = layer.bounds, inset = HUDMetric.denseRowInset
         HUDMotion.perform {
             let labelHeight = HUDType.denseRowLabel.size * HUDType.denseRowLabel.lineHeight
-            let subHeight = sublabel.isHidden ? 0 : HUDMetric.denseRowLineGap + HUDType.denseRowSublabel.size * HUDType.denseRowSublabel.lineHeight
             let left = inset + titleInset, right = clusterLeft(in: bounds, trailing: inset) - inset
-            let top = (bounds.height - labelHeight - subHeight) / 2
-            title.lineFrame = CGRect(x: left, y: top, width: max(10, right - left), height: labelHeight)
-            sublabel.lineFrame = CGRect(x: left, y: top + labelHeight + HUDMetric.denseRowLineGap, width: max(10, right - left),
-                                        height: HUDType.denseRowSublabel.size * HUDType.denseRowSublabel.lineHeight)
+            title.lineFrame = CGRect(x: left, y: (bounds.height - labelHeight) / 2, width: max(10, right - left), height: labelHeight)
             var x = bounds.width - inset
             for item in clusterItems.reversed() {
                 let size = item.bounds.size
@@ -190,7 +179,6 @@ final class HUDRowPlate: HUDControl {
         let grown = variant == .dense ? (height - inset) / max(1, height - 2 * inset) : (height - 10) / max(1, height - 18)
         HUDMotion.animate(notch, "transform.scale.y", to: on ? grown : 1, duration: HUDDuration.hover, env: env)
         sheen.play(on, env: env)
-        onHoverChange?(isHovered)
     }
 
     /// A static row VoiceOver reads as text with this value (Event Log rows).
@@ -328,9 +316,9 @@ final class HUDSegmentedControl: HUDControl {
     static let labelInset: CGFloat = 6
     private(set) var selectedIndex: Int
     let yellow: Bool
-    /// On content that stays dark in either Theme (the Map module's header,
-    /// D23): the dark Theme's colours, so the selected segment still reads
-    /// as the lit one.
+    /// On content that stays dark in either Theme (OEM's map views, floors
+    /// and areas): the dark Theme's colours, so the selected segment still
+    /// reads as the lit one
     let staysOnDark: Bool
     var onChange: ((Int) -> Void)?
     /// A press on the already selected segment (Work Mode's Custom reopens its editor).
