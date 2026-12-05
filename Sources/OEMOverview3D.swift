@@ -285,7 +285,7 @@ final class OEMOverview3D {
     static func limits(_ scene: OEMOverviewScene, window: CGRect) -> OEMOrbitCamera.Limits {
         let rules = OEMRules.Overview.self, fit = home(scene, window: window).scale, closest = Float(OEMProjection.side / 2) / rules.closestHalfHeight
         return OEMOrbitCamera.Limits(elevation: -rules.pitchRange...rules.pitchRange, scale: fit...max(fit, closest), minimum: scene.model.reach.minimum,
-                                     maximum: scene.model.reach.maximum, yaw: -rules.yawRange...rules.yawRange)
+                                     maximum: scene.model.reach.maximum, slides: false, yaw: -rules.yawRange...rules.yawRange)
     }
 
     private func programsSettled(_ programs: OEMOverviewPrograms?) {

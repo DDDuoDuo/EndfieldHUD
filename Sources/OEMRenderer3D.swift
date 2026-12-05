@@ -62,14 +62,18 @@ struct OEMOrbitCamera: Equatable {
     func depthRange(_ box: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)) -> ClosedRange<Float> {
         let forward = -toCamera
         var near = Float.infinity, far = -Float.infinity
-        for corner in 0..<8 {
-            let p = SIMD3(corner & 1 == 0 ? box.minimum.x : box.maximum.x, corner & 2 == 0 ? box.minimum.y : box.maximum.y,
-                          corner & 4 == 0 ? box.minimum.z : box.maximum.z)
-            let depth = simd_dot(p - target, forward)
+        for index in 0..<8 {
+            let depth = simd_dot(Self.corner(index, of: box) - target, forward)
             near = min(near, depth); far = max(far, depth)
         }
         let margin = OEMRules.Scene.depthMargin
         return near.isFinite && far.isFinite ? (near - margin)...(far + margin) : -margin...margin
+    }
+
+    /// A box's corner `index`: bits 1, 2 and 4 take the maximum's x, y and z
+    static func corner(_ index: Int, of box: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)) -> SIMD3<Float> {
+        SIMD3(index & 1 == 0 ? box.minimum.x : box.maximum.x, index & 2 == 0 ? box.minimum.y : box.maximum.y,
+              index & 4 == 0 ? box.minimum.z : box.maximum.z)
     }
 
     /// Scene to clip space, the depth range mapped onto 0 to 1.
@@ -105,6 +109,10 @@ struct OEMOrbitCamera: Equatable {
         var scale: ClosedRange<Float>
         var minimum: SIMD3<Float>
         var maximum: SIMD3<Float>
+        /// The target is kept in the box by sliding it along the view (the
+        /// 3D Map's, `kept(_:in:)`); false clamps it on each axis (the
+        /// Overview's, which turns about its target)
+        var slides: Bool
         /// The turn allowed (nil: free, the 3D Map's; the Overview's is OEM's).
         var yaw: ClosedRange<Float>?
 
@@ -116,21 +124,76 @@ struct OEMOrbitCamera: Equatable {
             scale = fit...max(fit, closest ?? .greatestFiniteMagnitude)
             minimum = scene.reach.minimum
             maximum = scene.reach.maximum
+            slides = true
         }
 
-        init(elevation: ClosedRange<Float>, scale: ClosedRange<Float>, minimum: SIMD3<Float>, maximum: SIMD3<Float>, yaw: ClosedRange<Float>? = nil) {
-            self.elevation = elevation; self.scale = scale; self.minimum = minimum; self.maximum = maximum; self.yaw = yaw
+        init(elevation: ClosedRange<Float>, scale: ClosedRange<Float>, minimum: SIMD3<Float>, maximum: SIMD3<Float>, slides: Bool,
+             yaw: ClosedRange<Float>? = nil) {
+            self.elevation = elevation; self.scale = scale; self.minimum = minimum; self.maximum = maximum; self.slides = slides; self.yaw = yaw
         }
     }
 
-    /// Inside `limits`: the turn, the tilt and the zoom clamped, the target kept in the level's box.
+    /// Inside `limits`: the turn, the tilt and the zoom clamped, the target
+    /// kept in the level's box for the view they leave (`kept(_:in:)`)
     func clamped(_ limits: Limits) -> OEMOrbitCamera {
         var next = self
         if let turn = limits.yaw { next.yaw = min(turn.upperBound, max(turn.lowerBound, yaw)) }
         next.elevation = min(limits.elevation.upperBound, max(limits.elevation.lowerBound, elevation))
         next.scale = min(limits.scale.upperBound, max(limits.scale.lowerBound, scale))
-        next.target = simd_clamp(target, limits.minimum, limits.maximum)
+        next.target = next.kept(target, in: limits)
         return next
+    }
+
+    /// `wanted` as this view's target, kept in the level's box. With
+    /// `limits.slides` it moves along the view, which changes nothing on
+    /// the disc, to the nearest point of its line inside the box (a target
+    /// inside stays as it is); where that line misses the box it becomes
+    /// the box's point drawn nearest the disc's centre, so the view stops at
+    /// the level's edge as drawn. Else it is clamped on each axis
+    private func kept(_ wanted: SIMD3<Float>, in limits: Limits) -> SIMD3<Float> {
+        guard limits.slides else { return simd_clamp(wanted, limits.minimum, limits.maximum) }
+        let view = self.view
+        guard let along = Self.slide(wanted, along: view.forward, into: limits) else {
+            return simd_clamp(Self.outlinePoint(nearest: wanted, view, limits), limits.minimum, limits.maximum)
+        }
+        return simd_clamp(wanted + view.forward * along, limits.minimum, limits.maximum)
+    }
+
+    /// How far along `forward` from `point` the nearest point of its line
+    /// inside the box lies (0 for a point inside), or nil where the line
+    /// misses the box: the stretch inside each pair of faces, overlapped
+    private static func slide(_ point: SIMD3<Float>, along forward: SIMD3<Float>, into limits: Limits) -> Float? {
+        var low = -Float.infinity, high = Float.infinity
+        for axis in 0..<3 {
+            let toMinimum = limits.minimum[axis] - point[axis], toMaximum = limits.maximum[axis] - point[axis]
+            guard forward[axis] != 0 else {
+                // The line runs square to this axis, so the point must already lie between these two faces
+                guard toMinimum <= 0, toMaximum >= 0 else { return nil }
+                continue
+            }
+            let a = toMinimum / forward[axis], b = toMaximum / forward[axis]
+            low = max(low, min(a, b)); high = min(high, max(a, b))
+        }
+        return low <= high ? min(high, max(low, 0)) : nil
+    }
+
+    /// The box's point drawn nearest the disc's centre for `view` with its
+    /// target at `target`: the nearest of its 12 edges as drawn holds it
+    /// (the box's outline on the disc runs along them)
+    private static func outlinePoint(nearest target: SIMD3<Float>, _ view: HUDMetalView, _ limits: Limits) -> SIMD3<Float> {
+        let box = (minimum: limits.minimum, maximum: limits.maximum)
+        func drawn(_ point: SIMD3<Float>) -> SIMD2<Float> { SIMD2(simd_dot(point - target, view.right), simd_dot(point - target, view.up)) }
+        var nearest = box.minimum, gap = Float.infinity
+        for index in 0..<8 {
+            for axis in [1, 2, 4] where index & axis == 0 {
+                let from = corner(index, of: box), to = corner(index | axis, of: box)
+                let start = drawn(from), run = drawn(to) - start, length = simd_length_squared(run)
+                let share = length > 0 ? min(1, max(0, -simd_dot(start, run) / length)) : 0
+                let distance = simd_length_squared(start + run * share)
+                if distance < gap { gap = distance; nearest = from + (to - from) * share }
+            }
+        }
+        return nearest
     }
 
     /// Turned by `yaw` and tilted by `elevation` (radians, the tilt clamped)
@@ -148,16 +211,18 @@ struct OEMOrbitCamera: Equatable {
     }
 
     /// Moved across the view so the scene moves `delta` box px on the disc
-    /// (every point under the pointer stays under it); the target stays in the box.
+    /// (every point under the pointer stays under it) as far as the target
+    /// can be kept in the level's box (`kept(_:in:)`)
     func panned(by delta: CGPoint, limits: Limits) -> OEMOrbitCamera {
         let view = self.view, across: SIMD3<Float> = view.right * (Float(delta.x) / scale), down: SIMD3<Float> = view.up * (Float(delta.y) / scale)
         var next = self
-        next.target = simd_clamp(target - across + down, limits.minimum, limits.maximum)
+        next.target = kept(target - across + down, in: limits)
         return next
     }
 
     /// Zoomed by `factor` (within the limits) keeping the scene point under
-    /// `point` (disc box px) where it is.
+    /// `point` (disc box px) where it is, as far as the target can be kept
+    /// in the level's box (`kept(_:in:)`)
     func zoomed(at point: CGPoint, factor: Double, limits: Limits) -> OEMOrbitCamera {
         guard factor.isFinite, factor > 0 else { return self }
         let view = self.view, centre = OEMProjection.centre
@@ -165,7 +230,7 @@ struct OEMOrbitCamera: Equatable {
         next.scale = min(limits.scale.upperBound, max(limits.scale.lowerBound, scale * Float(factor)))
         let shift: Float = 1 / scale - 1 / next.scale
         let across: SIMD3<Float> = view.right * (Float(point.x - centre.x) * shift), down: SIMD3<Float> = view.up * (Float(point.y - centre.y) * shift)
-        next.target = simd_clamp(target + across - down, limits.minimum, limits.maximum)
+        next.target = next.kept(target + across - down, in: limits)
         return next
     }
 
