@@ -169,7 +169,7 @@ final class OEMFilterPanel {
         for (index, toggle) in [stacksSwitch, bordersSwitch, namesSwitch].enumerated() {
             let left = rules.inset + CGFloat(index) * (column + gap)
             let label = HUDTextLayer(toggle.label, style: rowStyle)
-            label.minimumScale = HUDMetric.denseRowSublabelMinimumScale
+            label.minimumScale = HUDMetric.lineFitMinimumScale
             label.lineFrame = CGRect(x: left, y: switchLabelTop, width: column, height: rowStyle.size)
             toggle.layer.frame.origin = CGPoint(x: left, y: switchTop)
             rowLayers[0] += [label, toggle.layer]

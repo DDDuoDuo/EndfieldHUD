@@ -2826,10 +2826,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let requested = OEMLocale.requested(), locale = release.manifest.locale(for: requested)
         let textX = inset + layout.cardIcon + inset, textWidth = size.width - textX - inset
         let name = release.typeName(point.type, locale: requested), title = HUDTextLayer(name, style: titleStyle)
-        let titleLines = HUDText.width(name, titleStyle) * HUDMetric.denseRowSublabelMinimumScale <= textWidth ? 1
+        let titleLines = HUDText.width(name, titleStyle) * HUDMetric.lineFitMinimumScale <= textWidth ? 1
             : max(1, HUDText.lines(HUDText.attributed([HUDText.Run(name, titleStyle)], language: HUDTextLanguage.tag()), width: textWidth,
                                    maximumLines: layout.cardTitleLines, truncate: true).count)
-        if titleLines == 1 { title.minimumScale = HUDMetric.denseRowSublabelMinimumScale } else { title.maximumLines = titleLines }
+        if titleLines == 1 { title.minimumScale = HUDMetric.lineFitMinimumScale } else { title.maximumLines = titleLines }
         // The floor the shown map puts it on (on the 3D Map, its 3D tier).
         let floorID = surface3D.isShown ? surface3D.tier(of: index).map(OEMFloorID.from(tier:)) ?? point.floorID : point.floorID
         let floor = L10n.text("Floor \(floorID)", "楼层 \(floorID)")
@@ -2838,7 +2838,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let area = region.subregions.first { $0.id == point.subregion }?.name(locale: locale).map { HUDTextLayer($0, style: detailStyle) }
         // The counts shrink a little before they are cut (a long word, a four-digit total).
         let status = HUDTextLayer("", style: detailStyle), regionCount = HUDTextLayer("", style: detailStyle), areaCount = HUDTextLayer("", style: detailStyle)
-        [regionCount, areaCount].forEach { $0.minimumScale = HUDMetric.denseRowSublabelMinimumScale }
+        [regionCount, areaCount].forEach { $0.minimumScale = HUDMetric.lineFitMinimumScale }
         let tick = OEMPointTick(id: "oem.card.collected", label: L10n.text("Collected", "已收集"), icon: type.flatMap { surface.icon($0.icon) }, env: env)
         tick.onActivate = { [weak self] in self?.toggleCollected(index) }
         let open = HUDButton(id: "oem.card.open", title: L10n.text("Open in OEM", "在 OEM 中打开"), icon: .ext, kind: .secondary, size: .small, env: env)

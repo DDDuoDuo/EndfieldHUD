@@ -36,8 +36,10 @@ final class HUDRowPlate: HUDControl {
     private var restingNotch: CGColor { notchTone ?? HUDColor.notch }
 
     /// - height: overrides the variant's height (App Shortcuts rows are 56).
+    /// - sublabel: none on a dense row, which has one line
     init(id: String, title text: String, sublabel detail: String? = nil, variant: Variant = .standard,
          width: CGFloat = HUDMetric.box.width, height customHeight: CGFloat? = nil, env: HUDDesignEnvironment) {
+        precondition(detail == nil || variant != .dense, "A dense row has no sublabel")
         self.variant = variant
         super.init(id: id, label: text, env: env)
         let height = customHeight ?? variant.height
@@ -89,7 +91,11 @@ final class HUDRowPlate: HUDControl {
     func setTitle(_ text: String) { label = text; title.text = text; layoutContents() }
     /// Room left of the label for a leading handle or glyph (Display > Modules).
     var titleInset: CGFloat = 0 { didSet { if titleInset != oldValue { layoutContents() } } }
-    func setSublabel(_ text: String?) { sublabel.text = text ?? ""; sublabel.isHidden = text == nil; layoutContents() }
+    /// None on a dense row, which has one line
+    func setSublabel(_ text: String?) {
+        precondition(text == nil || variant != .dense, "A dense row has no sublabel")
+        sublabel.text = text ?? ""; sublabel.isHidden = text == nil; layoutContents()
+    }
     /// The label's line box in row coordinates (for redaction or tests).
     var titleFrame: CGRect { title.lineFrame }
 

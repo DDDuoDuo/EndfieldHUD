@@ -345,7 +345,7 @@ enum HUDMetric {
     static let denseRowNotch = CGSize(width: 2, height: 6)
     /// A long line shrinks to fit, down to this scale, before it is cut
     /// (OEM's point card and its filter panel's switch labels)
-    static let denseRowSublabelMinimumScale: CGFloat = 0.8
+    static let lineFitMinimumScale: CGFloat = 0.8
     static let rowGap: CGFloat = 6
     static let rowChamfer: CGFloat = 11
     static let buttonChamfer: CGFloat = 9
