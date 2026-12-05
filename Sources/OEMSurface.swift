@@ -41,6 +41,65 @@ enum OEMProjection {
         plane(CGRect(x: 0, y: 0, width: side, height: side), camera: camera, scale: k)
     }
 
+    /// The disc's middle square in plane units, `OEMRules.Tile.pictureArea`
+    /// of its side across: where the map looks for OEM's picture
+    static func middle(_ camera: OEMCamera, scale k: CGFloat) -> CGRect {
+        let half = side * OEMRules.Tile.pictureArea / 2 / k
+        return CGRect(x: camera.center.x - half, y: camera.center.y - half, width: 2 * half, height: 2 * half)
+    }
+
+    /// The share of the disc's middle square (`middle`) where OEM's images
+    /// show no picture: of `OEMRules.Tile.pictureSamples` × `pictureSamples`
+    /// spots across it, those where the images drawn there, together over
+    /// black, go over `litLevel` in no colour channel (none there,
+    /// transparent, or dark); with `satellite`, whose images draw no rim,
+    /// those where they stay under `clearAlpha` (none there, or transparent).
+    /// They are layered as the screen layers them and drawn each once,
+    /// nearest pixel and with no antialiased edge, as the screen draws its
+    /// tiles (neighbours meet with no seam: a spot takes an image only where
+    /// its centre lies in the image's rect), into one small sRGB bitmap of
+    /// the spots: the base layer's images (`base`: the main floor's, or the
+    /// satellite view's), then, where another floor shows (`floor`), the veil
+    /// that dims the main floor (`OEMRules.Marker.dimmedFloorBrightness`) and
+    /// that floor's images; each list in layer order (coarser under finer),
+    /// each image over its plane rect. Nil when that bitmap cannot be made
+    static func emptyShare(base: [(image: CGImage, rect: CGRect)], floor: [(image: CGImage, rect: CGRect)]?, satellite: Bool,
+                           camera: OEMCamera, scale k: CGFloat) -> Double? {
+        let rules = OEMRules.Tile.self, samples = rules.pictureSamples, area = middle(camera, scale: k)
+        guard area.width > 0, area.width.isFinite,
+              let context = CGContext(data: nil, width: samples, height: samples, bitsPerComponent: 8, bytesPerRow: 0, space: TerraOutlinePainter.colorSpace,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let data = context.data else { return nil }
+        let square = CGRect(x: 0, y: 0, width: samples, height: samples), unit = CGFloat(samples) / area.width
+        context.clear(square)
+        context.interpolationQuality = .none
+        context.setShouldAntialias(false)
+        func draw(_ images: [(image: CGImage, rect: CGRect)]) {
+            for item in images where item.rect.intersects(area) {
+                // The bitmap's y runs up: the square's top (its least plane y) is its top row
+                context.draw(item.image, in: CGRect(x: (item.rect.minX - area.minX) * unit, y: (area.maxY - item.rect.maxY) * unit,
+                                                    width: item.rect.width * unit, height: item.rect.height * unit))
+            }
+        }
+        draw(base)
+        if let floor {
+            // The dimming veil spans the region and the main floor's images: over the square it darkens all drawn so far
+            context.setFillColor(HUDColor.black(1 - OEMRules.Marker.dimmedFloorBrightness))
+            context.fill(square)
+            draw(floor)
+        }
+        // Each spot's colour is the first three of its four bytes, premultiplied (its images as drawn over black), its alpha the last
+        let bytes = data.assumingMemoryBound(to: UInt8.self), row = context.bytesPerRow
+        var empty = 0
+        for y in 0..<samples {
+            for x in 0..<samples {
+                let spot = y * row + x * 4
+                let shows = satellite ? bytes[spot + 3] >= rules.clearAlpha : max(bytes[spot], bytes[spot + 1], bytes[spot + 2]) > rules.litLevel
+                if !shows { empty += 1 }
+            }
+        }
+        return Double(empty) / Double(samples * samples)
+    }
+
     /// The area the centre may stand in: the images of `base`, the base
     /// layer shown (the pan limit: OEM's site limits panning by the images
     /// it shows), widened by `OEMRules.Camera.panMargin` at the scale `k`.
@@ -292,6 +351,10 @@ final class OEMSurface {
     private var moving = false
     /// The move running is Follow's (`setCamera(follows:)`), which Follow's zoom carries on.
     private var followsMove = false
+    /// The 2D map that took the 3D Map's place zooms out to OEM's picture
+    /// (`zoomOutToPicture`), and its look at the middle waiting for the next run-loop turn
+    private var seeksPicture = false
+    private var pictureLook: DispatchWorkItem?
     private struct Label {
         let source: OEMLabel
         let text: String
@@ -373,7 +436,7 @@ final class OEMSurface {
 
     deinit {
         painter.deactivate()
-        installWork?.cancel(); tileRefresh?.cancel(); labelsWork?.cancel(); bordersWork?.cancel(); routeWork?.cancel()
+        installWork?.cancel(); tileRefresh?.cancel(); labelsWork?.cancel(); bordersWork?.cancel(); routeWork?.cancel(); pictureLook?.cancel()
     }
 
     // MARK: Data
@@ -382,9 +445,11 @@ final class OEMSurface {
     /// where the region has it (else its main floor), with the satellite
     /// view chosen when `satellite` (as `setSatellite` chooses it), and no
     /// points until `setContent`. The camera keeps to the pan area of the
-    /// images shown on that floor. Its tiles start loading.
+    /// images shown on that floor. Its tiles start loading; a zoom out to
+    /// OEM's picture ends (`stopPictureZoom`)
     func show(region next: OEMRegion, types: OEMTypes, places: OEMPlaces?, camera start: OEMCamera? = nil, floor: String? = nil,
               satellite chosen: Bool = false) {
+        stopPictureZoom()
         moveToken += 1; moving = false; drag = nil
         localToken += 1; standInsAsked = []; iconMisses = []; awaitingIcons = false; iconsLanded = false
         tilesAsked = false; localPending = []; localMisses = []; localImagesNoted = false
@@ -544,9 +609,11 @@ final class OEMSurface {
     /// Another floor: its images over the dimmed main floor, points on other
     /// floors grey. An open ring closes, unless the floor follows a click on
     /// one of its members (`keepsRing`, X9: the ring may hold several floors).
-    /// The camera keeps to the pan area of the images now shown (`keepInside`).
+    /// The camera keeps to the pan area of the images now shown (`keepInside`);
+    /// a zoom out to OEM's picture ends
     func setFloor(_ id: String, keepsRing: Bool = false) {
         guard let region, region.floor(id) != nil, id != floorID else { return }
+        stopPictureZoom()
         floorID = id
         if !keepsRing { spread = nil }
         contentRevision += 1
@@ -557,9 +624,10 @@ final class OEMSurface {
     }
 
     /// The satellite view chosen or not; the camera keeps to the pan area of
-    /// the images now shown (`keepInside`).
+    /// the images now shown (`keepInside`); a zoom out to OEM's picture ends
     func setSatellite(_ on: Bool) {
         guard on != satellite else { return }
+        stopPictureZoom()
         satellite = on
         keepInside()
         refreshTiles()
@@ -633,10 +701,12 @@ final class OEMSurface {
     }
 
     /// Stops painting, tile work and moves: nothing installs into the page
-    /// while it leaves; an animated move lands where it was going. Borders
-    /// fading out go at once; routes stay, drawn whole, with no band.
+    /// while it leaves; an animated move lands where it was going, and a zoom
+    /// out to OEM's picture ends. Borders fading out go at once; routes stay,
+    /// drawn whole, with no band
     func deactivate() {
         isActive = false
+        stopPictureZoom()
         removeFlash()
         if bordersWork != nil { removeBorders() }
         routeWork?.cancel(); routeWork = nil
@@ -680,12 +750,13 @@ final class OEMSurface {
 
     /// While the 3D Map stands over the inactive 2D map, the region's icons
     /// still load and land (the 3D Map's markers draw with them,
-    /// `onIconsLanded`); no tile, picture or name work runs, and the loader
-    /// is asked for icons only. `activate` ends it.
+    /// `onIconsLanded`); no tile, picture or name work runs, the loader is
+    /// asked for icons only, and a zoom out to OEM's picture ends. `activate` ends it
     private(set) var loadsIconsOnly = false
 
     func loadIconsOnly() {
         guard !isActive, !loadsIconsOnly else { return }
+        stopPictureZoom()
         loadsIconsOnly = true
         loader.onImage = { [weak self] request, result in self?.imageLanded(request, result) }
         if imagesReleased { restoreImages() }
@@ -734,9 +805,17 @@ final class OEMSurface {
     /// An animated move (Follow, a group's zoom, an area jump), over
     /// `duration` (`WorldMapLayerCoordinates`' own move unless Follow glides
     /// with the player marker); Reduce Motion lands at once. It settles as a
-    /// gesture's end when it lands. `follows`: Follow's move to the player,
-    /// which Follow's zoom carries on (`zoomAboutPlayer`).
+    /// gesture's end when it lands, and ends a zoom out to OEM's picture,
+    /// unless it is Follow's move at the zoom shown. `follows`: Follow's move
+    /// to the player, which Follow's zoom carries on (`zoomAboutPlayer`)
     func setCamera(_ next: OEMCamera, animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration, follows: Bool = false) {
+        // Follow's move at the zoom shown keeps the player in the middle, and the zoom out goes on about it
+        if !follows || next.zoom != camera.zoom { stopPictureZoom() }
+        flyTo(next, animated: animated, duration: duration, follows: follows)
+    }
+
+    /// `setCamera`'s move, which a step of the zoom out to OEM's picture takes too
+    private func flyTo(_ next: OEMCamera, animated: Bool, duration: TimeInterval = WorldMapLayerCoordinates.moveDuration, follows: Bool = false) {
         guard let region else { return }
         let constrained = limited(next, in: region)
         settleMove()
@@ -821,8 +900,10 @@ final class OEMSurface {
     var isDragging: Bool { drag != nil }
     var isMoving: Bool { moving }
 
-    /// A press on the map: an animated move lands where it is first.
+    /// A press on the map: an animated move lands where it is first, and a
+    /// zoom out to OEM's picture ends
     func beginDrag(at point: CGPoint) {
+        stopPictureZoom()
         let cutMove = settleMove()
         drag = (point, camera.center, false, cutMove)
     }
@@ -892,8 +973,10 @@ final class OEMSurface {
         case plane(CGPoint)
     }
 
+    /// A zoom step (the wheel, a pinch, the keys, Follow's zoom) ends a zoom out to OEM's picture
     private func zoom(_ factor: Double, about pivot: ZoomPivot) {
         guard let region, factor.isFinite, factor > 0 else { return }
+        stopPictureZoom()
         settleMove()
         // The pivot on screen and on the plane, once a move in flight has landed.
         let point: CGPoint, anchor: CGPoint
@@ -907,8 +990,9 @@ final class OEMSurface {
                                            y: anchor.y - (point.y - OEMProjection.centre.y) / next), zoom: zoom))
     }
 
-    /// Arrow keys: the map moves by `delta` surface px.
+    /// Arrow keys: the map moves by `delta` surface px, and a zoom out to OEM's picture ends
     func pan(by delta: CGPoint) {
+        stopPictureZoom()
         settleMove()
         let k = scale
         move(to: OEMCamera(center: CGPoint(x: camera.center.x - delta.x / k, y: camera.center.y - delta.y / k), zoom: camera.zoom))
@@ -1641,6 +1725,7 @@ final class OEMSurface {
         // Images in hand install from the next frame on, never inside the event that asked for them
         scheduleInstalls()
         noteLocalImages()
+        lookForPicture()
     }
 
     /// The view's images found on this Mac are on screen: its tiles were
@@ -1715,6 +1800,7 @@ final class OEMSurface {
             self.loadStandIns(coarser)
             self.scheduleInstalls()
             self.noteLocalImages()
+            self.lookForPicture()
         }
     }
 
@@ -1768,6 +1854,7 @@ final class OEMSurface {
             // A built-in tile that could not be read is not waited for again in this region.
             if local, case .failure(let error) = result, error != .cancelled { localMisses.insert(request.key) }
             noteLocalImages()
+            lookForPicture()
             return
         }
         if !isQueued(found.key) { installQueue.append((found.key, image)) }
@@ -1793,6 +1880,7 @@ final class OEMSurface {
         if installed > 0 { HUDMotion.perform { pruneTiles() } }
         scheduleInstalls()
         noteLocalImages()
+        lookForPicture()
     }
 
     /// One tile's image in hand into its layer (made on first use); false
@@ -1856,6 +1944,78 @@ final class OEMSurface {
         for key in Array(tiles.keys) { removeTile(key) }
         installQueue = []; installWork?.cancel(); installWork = nil
         wanted = [:]; wantedOrder = []; requestTiles = [:]
+    }
+
+    // MARK: OEM's picture in the middle
+
+    /// The 2D map takes the 3D Map's place: while OEM's picture leaves the
+    /// disc's middle empty (`OEMRules.Tile.emptyShare`: too few spots show
+    /// it, its images there transparent or none, or on the 2D Map dark), it
+    /// zooms out about its centre on its floor, by the + and − keys' step
+    /// (`HUDMapGestures.keyZoomStep`) with the map's own move, one step each
+    /// time the tiles under the middle have settled (drawn, or failed or
+    /// missing), until the picture shows or the region's widest zoom.
+    /// With Follow on, its readings' moves keep the player at that centre and
+    /// the steps go on about it. Any input, another floor, view or region,
+    /// Follow's press and a leave end it (`stopPictureZoom`)
+    func zoomOutToPicture() {
+        seeksPicture = true
+        lookForPicture()
+    }
+
+    /// Ends the zoom out to OEM's picture: no step comes after it
+    func stopPictureZoom() {
+        seeksPicture = false
+        pictureLook?.cancel(); pictureLook = nil
+    }
+
+    /// While the zoom out runs, the middle is looked at on the next run-loop
+    /// turn: never inside the event, the landing or the install that changed
+    /// the tiles, and once for several of them
+    private func lookForPicture() {
+        guard seeksPicture, isActive, pictureLook == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.pictureLook = nil
+            self?.stepToPicture()
+        }
+        pictureLook = work
+        DispatchQueue.main.async(execute: work)
+    }
+
+    /// Once the middle's tiles have settled and no move or press runs: a step
+    /// out while the middle is empty (its drawn images, as the screen layers
+    /// them, show picture in too few spots), else the zoom out ends (the
+    /// picture shows, or the region's widest zoom is reached)
+    private func stepToPicture() {
+        guard seeksPicture, isActive, !imagesReleased, !moving, drag == nil, let region, middleSettled else { return }
+        typealias Drawn = (image: CGImage, rect: CGRect, order: CGFloat)
+        var base: [Drawn] = [], floor: [Drawn] = []
+        for entry in tiles.values where entry.loaded {
+            guard let contents = entry.layer.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { continue }
+            let item = (image: contents as! CGImage, rect: entry.rect, order: entry.layer.zPosition)
+            if entry.base { base.append(item) } else { floor.append(item) }
+        }
+        // Each container's tiles in their layer order: coarser under finer
+        func layered(_ items: [Drawn]) -> [(image: CGImage, rect: CGRect)] { items.sorted { $0.order < $1.order }.map { ($0.image, $0.rect) } }
+        // Another floor's images show, over the main floor's dimming veil, only while their container does
+        guard camera.zoom > region.minZoom,
+              let empty = OEMProjection.emptyShare(base: layered(base), floor: floorTiles.isHidden ? nil : layered(floor), satellite: showsSatellite,
+                                                   camera: camera, scale: scale),
+              empty > OEMRules.Tile.emptyShare else {
+            seeksPicture = false
+            return
+        }
+        flyTo(OEMCamera(center: camera.center, zoom: max(region.minZoom, camera.zoom - log2(HUDMapGestures.keyZoomStep))), animated: true)
+    }
+
+    /// The tiles under the disc's middle square have settled: the view's
+    /// tiles were worked out, nothing read or in hand waits to install, and
+    /// each wanted tile there is drawn or no longer on its way (it failed, or
+    /// OEM has none)
+    private var middleSettled: Bool {
+        guard tilesAsked, standInsAsked.isEmpty, installQueue.isEmpty else { return false }
+        let middle = OEMProjection.middle(camera, scale: scale)
+        return wanted.allSatisfy { key, item in !item.rect.intersects(middle) || tiles[key]?.loaded == true || !loader.isLoading(item.request) }
     }
 
     // MARK: Names

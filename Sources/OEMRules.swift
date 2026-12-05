@@ -789,6 +789,26 @@ enum OEMRules {
         /// A satellite image's layer order over the main floor's image of the
         /// same zoom standing under it (orders are the tiles' zooms, coarser under finer).
         static let satelliteRaise: CGFloat = 0.5
+        /// The 2D map that takes the 3D Map's place zooms out while OEM's
+        /// picture leaves the disc's middle empty (`OEMSurface.zoomOutToPicture`):
+        /// the middle is the square `pictureArea` of the disc's side across,
+        /// looked at in `pictureSamples` × `pictureSamples` spots, and it is
+        /// empty where more than `emptyShare` of them show no picture. On the
+        /// 2D Map a spot shows none where the images drawn there together,
+        /// over black, go over `litLevel` (of 255) in no colour channel: none
+        /// drawn, transparent, or as dark as the flat colours OEM draws round
+        /// its floors (Valley IV's rim round a hole, its channels mostly 16 to
+        /// 40; Dijiang's grey surround, its largest channel mostly 56 to 63).
+        /// Satellite images draw no such rim, and their dark ground is picture:
+        /// there a spot shows none where the images drawn there together stay
+        /// under `clearAlpha` (of 255) in alpha: none drawn, or transparent.
+        /// The zoom out stops once at least the rest (1 − `emptyShare`) shows
+        /// picture
+        static let pictureArea: CGFloat = 0.5
+        static let pictureSamples = 21
+        static let emptyShare = 0.9
+        static let litLevel: UInt8 = 64
+        static let clearAlpha: UInt8 = 16
     }
 
     /// The 2D Map's camera: flat and top-down (D7; the 3D Map turns and tilts

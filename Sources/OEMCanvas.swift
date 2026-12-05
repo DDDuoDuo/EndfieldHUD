@@ -2329,17 +2329,20 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     /// The 2D map takes the 3D Map's place as the 3D Map goes: the ground
     /// the 3D view shows at its middle (`centreFloor`: the player while
-    /// Follow is on; where its middle passes under no floor, its target) at
-    /// the same width (within the pan area of the images it shows), on the
-    /// picked floor, else on the floor of that ground (the player's with
-    /// Follow; M where there is none), where the region has it. Follow
-    /// showing the 2D Map by itself (`flatForPlayer`) keeps the player where
-    /// 2D's Follow put it, on the main floor: the 3D arrow still stands for
-    /// the last reading, and no floor is known where OEM has no 3D data.
-    /// Satellite keeps the main floor, the only one it shows on (OEM's site
-    /// goes to the main floor with Satellite). A floor chosen on the 2D map
-    /// before is let go: 3D Map shows the 2D floor only once one is chosen
-    /// since (`chosenFlatTier`)
+    /// Follow is on; where its middle meets no floor and passes under none,
+    /// the floor drawn nearest it; where no floor draws on the disc, its
+    /// target, the only point the view has) at the same width (within the
+    /// pan area of the images it shows), on the picked floor, else on the
+    /// floor of that ground (the player's with Follow; M where there is
+    /// none), where the region has it. Shown in the 3D Map's place, it then
+    /// zooms out to OEM's picture where its middle shows too little of it
+    /// (`OEMSurface.zoomOutToPicture`). Follow showing the 2D Map by itself
+    /// (`flatForPlayer`) keeps the player where 2D's Follow put it, on the
+    /// main floor, and takes no zoom out: the 3D arrow still stands for the
+    /// last reading, and no floor is known where OEM has no 3D data. Satellite
+    /// keeps the main floor, the only one it shows on (OEM's site goes to the
+    /// main floor with Satellite). A floor chosen on the 2D map before is let
+    /// go: 3D Map shows the 2D floor only once one is chosen since (`chosenFlatTier`)
     private func syncFlatCamera() {
         flatFloorChosen = false
         guard let region, let scene = surface3D.scene, let camera = surface3D.camera, region.subregions.contains(where: { $0.id == scene.area }),
@@ -2356,6 +2359,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard point.x.isFinite, point.y.isFinite else { return }
         surface.setCamera(OEMCamera(center: point, zoom: zoom), animated: false)
         if !surface.showsSatellite { surface.setFloor(flatFloor(surface3D.tier ?? centre?.tier, in: region)) }
+        if !flatForPlayer, showsFlat { surface.zoomOutToPicture() }
     }
 
     // MARK: Filter panel
@@ -3077,6 +3081,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func followPressed() {
         guard !isTransitioning else { return }
         guard isSharing else { shareChanged(true); return }
+        // Follow's press ends the 2D map's zoom out to OEM's picture, on or off
+        surface.stopPictureZoom()
         followDecided = true
         if !following { leaveOverview(opening: nil) }
         setFollowing(!following)

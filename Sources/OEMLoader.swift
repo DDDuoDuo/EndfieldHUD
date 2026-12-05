@@ -569,6 +569,12 @@ final class OEMLoader {
         memory.object(forKey: request.key as NSString)?.image
     }
 
+    /// A wanted image still on its way: waiting for a slot, or reading,
+    /// downloading or decoding. One that landed, failed or is not wanted is not
+    func isLoading(_ request: OEMImageRequest) -> Bool {
+        inFlight[request.key] != nil || pending.contains { $0.key == request.key }
+    }
+
     /// Every image of `requests` found without the network, in one batch: on
     /// `io`, each from memory, else built in, else from the disk, decoded at
     /// its size. Lands on main once, with the found images by request key

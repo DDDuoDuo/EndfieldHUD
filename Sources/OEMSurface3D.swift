@@ -928,14 +928,27 @@ final class OEMSurface3D {
     /// (M where none is near); else the first floor along the view there,
     /// solid before faded as a turn's pivot; where the view meets none, where
     /// it first passes under one through a gap the floors leave open (a
-    /// cliff's face, a building's footprint), that one; nil where it passes under no floor
+    /// cliff's face, a building's footprint), that one; where it passes under
+    /// none either, the floor point drawn nearest the centre (`nearestFloor`);
+    /// nil where no floor draws on the disc
     var centreFloor: (point: SIMD3<Float>, tier: Int)? {
         guard let scene else { return nil }
         if let followPivot { return (followPivot, reading.flatMap { scene.floor(atGame: $0.game) }.map { scene.tier(ofFloor: $0.floor) } ?? 0) }
         guard let camera else { return nil }
         let (start, forward, length) = Self.sight(camera, scene, at: OEMProjection.centre)
         if let hit = firstFloor(from: start, along: forward, within: length) { return (start + forward * hit.distance, scene.tier(ofFloor: hit.floor)) }
-        return scene.grid.under(from: start, along: forward, within: length).map { (start + forward * $0.distance, scene.tier(ofFloor: $0.floor)) }
+        if let under = scene.grid.under(from: start, along: forward, within: length) { return (start + forward * under.distance, scene.tier(ofFloor: under.floor)) }
+        return nearestFloor(camera, scene, through: start, along: forward).map { ($0.point, scene.tier(ofFloor: $0.floor)) }
+    }
+
+    /// The floor point drawn nearest the disc's centre (a view's line through
+    /// it, from `start` along `forward`), within the disc: the picked floor's
+    /// (solid) before the faded ones, as `firstFloor`; any while every floor shows
+    private func nearestFloor(_ camera: OEMOrbitCamera, _ scene: OEMScene3D, through start: SIMD3<Float>,
+                              along forward: SIMD3<Float>) -> (point: SIMD3<Float>, floor: Int)? {
+        let view = camera.view, radius = Float(OEMProjection.side / 2) / camera.scale, solid = solidFloors
+        return scene.grid.nearest(to: start, along: forward, right: view.right, up: view.up, within: radius, floors: solid)
+            ?? solid.flatMap { _ in scene.grid.nearest(to: start, along: forward, right: view.right, up: view.up, within: radius) }
     }
 
     /// The first floor a view's line meets: the picked floor's (solid)

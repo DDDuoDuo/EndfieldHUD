@@ -923,8 +923,10 @@ enum OEMSceneBuilder {
 /// looks at a few hundred triangles, not the level's tens of thousands. It
 /// works in placed scene space, where an orthographic ray is straight (in a
 /// squeezed level's game heights it bends): the orbit's pivot, the icons'
-/// and picking's rays, portal anchors and the player's floor. Read-only once
-/// made, so any thread may ask.
+/// and picking's rays, portal anchors, the player's floor and the floor the
+/// 2D map opens on after the 3D Map (`nearest` alone looks at every
+/// triangle, at most twice per switch: for the picked floor's, then for
+/// every floor). Read-only once made, so any thread may ask
 struct OEMSceneGrid {
     struct Hit: Equatable {
         /// Along the ray, in units of its direction's length.
@@ -1058,6 +1060,47 @@ struct OEMSceneGrid {
         return nil
     }
 
+    /// The triangle point (a top or a skirt; `floors` keeps only those
+    /// floors' triangles, nil every floor) drawn nearest a line seen end on
+    /// in an orthographic view: the line through `start` along the view,
+    /// whose screen axes are `right` and `up` (unit vectors across it). Of
+    /// the points within `radius` of the line across the view, the nearest
+    /// to it, the one in front on a tie, and its floor; nil where none lies
+    /// that near. Every triangle is looked at once, each corner placed on the
+    /// view once
+    func nearest(to start: SIMD3<Float>, along direction: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>, within radius: Float,
+                 floors kept: Set<Int>? = nil) -> (point: SIMD3<Float>, floor: Int)? {
+        guard Self.isUsable(start), Self.isUsable(direction), direction != .zero, radius.isFinite, radius >= 0 else { return nil }
+        let drawn = positions.map { SIMD2(simd_dot($0 - start, right), simd_dot($0 - start, up)) }
+        var best: (gap: Float, depth: Float, point: SIMD3<Float>, floor: Int)?
+        for (k, t) in triangles.enumerated() {
+            if let kept, !kept.contains(Int(floors[k])) { continue }
+            let ia = Int(t.x), ib = Int(t.y), ic = Int(t.z), a = drawn[ia], b = drawn[ib], c = drawn[ic]
+            // The triangle's box on the view already lies farther than the nearest point found
+            let low = simd_min(simd_min(a, b), c), high = simd_max(simd_max(a, b), c)
+            let boxGap = simd_length(simd_max(simd_max(low, -high), .zero))
+            guard boxGap <= min(radius, best?.gap ?? .infinity) else { continue }
+            var found: (gap: Float, point: SIMD3<Float>)?
+            // The line passes through the triangle as drawn: its point there
+            if let along = intersect(k, start, direction) { found = (0, start + direction * along) }
+            // Else the nearest point of its edges as drawn, on the edge in the scene (an orthographic view keeps the share along it)
+            func edge(_ i: Int, _ j: Int) {
+                let p = drawn[i], share = Self.share(of: .zero, from: p, to: drawn[j])
+                let gap = simd_length(p + (drawn[j] - p) * share)
+                if gap < found?.gap ?? .infinity { found = (gap, positions[i] + (positions[j] - positions[i]) * share) }
+            }
+            if found == nil {
+                edge(ia, ib); edge(ib, ic); edge(ic, ia)
+            }
+            guard let found, found.gap <= radius else { continue }
+            let depth = simd_dot(found.point - start, direction)
+            if best.map({ (found.gap, depth) < ($0.gap, $0.depth) }) ?? true {
+                best = (found.gap, depth, found.point, Int(floors[k]))
+            }
+        }
+        return best.map { ($0.point, $0.floor) }
+    }
+
     /// Möller–Trumbore, both faces: the distance along `direction`, or nil.
     private func intersect(_ k: Int, _ start: SIMD3<Float>, _ direction: SIMD3<Float>) -> Float? {
         let t = triangles[k]
@@ -1069,6 +1112,12 @@ struct OEMSceneGrid {
         let q = simd_cross(s, e1), v = simd_dot(direction, q) / det
         guard v >= 0, u + v <= 1 else { return nil }
         return simd_dot(e2, q) / det
+    }
+
+    /// Of the segment from `a` to `b`, the share along it (0 at `a`, 1 at `b`) of its point nearest `point`
+    private static func share(of point: SIMD2<Float>, from a: SIMD2<Float>, to b: SIMD2<Float>) -> Float {
+        let run = b - a, length = simd_length_squared(run)
+        return length > 0 ? min(1, max(0, simd_dot(point - a, run) / length)) : 0
     }
 
     /// The floors' tops over the scene point (`x`, `z`): each one's height there and floor.
@@ -1110,8 +1159,7 @@ struct OEMSceneGrid {
                     let t = triangles[Int(index)]
                     let corners = [positions[Int(t.x)], positions[Int(t.y)], positions[Int(t.z)]]
                     for (a, b) in [(corners[0], corners[1]), (corners[1], corners[2]), (corners[2], corners[0])] {
-                        let d = SIMD2(b.x - a.x, b.z - a.z), length = simd_length_squared(d)
-                        let along = length == 0 ? 0 : min(1, max(0, simd_dot(SIMD2(point.x - a.x, point.z - a.z), d) / length))
+                        let d = SIMD2(b.x - a.x, b.z - a.z), along = Self.share(of: SIMD2(point.x, point.z), from: SIMD2(a.x, a.z), to: SIMD2(b.x, b.z))
                         let distance = simd_length_squared(SIMD2(point.x - a.x - d.x * along, point.z - a.z - d.y * along))
                         guard distance <= reach * reach else { continue }
                         let height = a.y + (b.y - a.y) * along, gap = abs(point.y - height)
