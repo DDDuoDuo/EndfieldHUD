@@ -363,9 +363,12 @@ enum HUDShellPosition {
         case .account: return CGPoint(x: 1360, y: 1150)
         case .power: return CGPoint(x: 960, y: 805)
         case .addApp: return CGPoint(x: 1320, y: 1250)
-        // OEM: its own point, right of Add App's, so a switch to it from
-        // any module travels (its tile is beside Map's, not at this point)
-        case .oem: return CGPoint(x: 1430, y: 1250)
+        // OEM: its own point beside its button, which follows Operation's in
+        // the right-hand list: on Operation's row, halfway to Event Log's, so
+        // a switch to it from any module travels
+        case .oem:
+            let operation = position(.map), eventLog = position(.eventLog)
+            return CGPoint(x: (operation.x + eventLog.x) / 2, y: operation.y)
         case .storage: return CGPoint(x: 837, y: 906)
         case .activityMonitor: return CGPoint(x: 1100, y: 900)
         }
