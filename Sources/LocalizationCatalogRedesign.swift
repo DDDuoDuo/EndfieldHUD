@@ -584,7 +584,8 @@ extension LocalizationCatalog {
           "다른 곳에서 지도가 변경되었습니다. EndfieldHUD를 다시 연 후 편집하세요"),
         R("The map could not be saved or opened: ", "无法保存或打开地图：", "無法儲存或開啟地圖：", "マップを保存または開くことができません：",
           "지도를 저장하거나 열 수 없습니다: "),
-        // Map & Operation
+        // Map & Operation, first the module's name (HUDModule.title and its header's title)
+        R("Operation", "作战", "作戰", "作戦", "작전"),
         R("A bundled map resource is unavailable", "内置地图资源不可用", "內建地圖資源無法使用", "同梱のマップリソースを利用できません",
           "내장된 지도 리소스를 사용할 수 없습니다"),
         R("A bundled map resource could not be read", "无法读取内置地图资源", "無法讀取內建地圖資源", "同梱のマップリソースを読み込めませんでした",

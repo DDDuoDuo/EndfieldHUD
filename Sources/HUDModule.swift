@@ -25,7 +25,7 @@ enum HUDModule: String, CaseIterable {
         case .oem: return L10n.text("OEM", "OEM")
         case .workMode: return L10n.text("Work Mode", "工作模式")
         case .eventLog: return L10n.text("Event Log", "事件日志")
-        case .map: return L10n.text("Map", "地图")
+        case .map: return L10n.text("Operation", "作战")
         case .addApp: return L10n.text("+ Add App", "+ 添加应用")
         case .system: return L10n.text("System", "系统")
         case .display: return L10n.text("Display", "显示")
@@ -55,7 +55,7 @@ enum HUDModule: String, CaseIterable {
         case .oem: return "OEM"
         case .workMode: return "Work Mode"
         case .eventLog: return "Event Log"
-        case .map: return "Map"
+        case .map: return "Operation"
         case .addApp: return "+ Add App"
         case .system: return "System"
         case .display: return "Display"

@@ -479,7 +479,7 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
             newButton = button
             actions.append(button)
         }
-        header.configure(crumbs: terraCrumbs, code: "MOD-13", title: HUDModuleTitle("Map", "地图"),
+        header.configure(crumbs: terraCrumbs, code: "MOD-13", title: HUDModuleTitle("Operation", "作战"),
                          counter: counterText, showsBack: terraGoesUp, actions: actions)
         if terraGoesUp { wireBack(page) { [weak self] in self?.goUp() } }
         let well = HUDLayer.plain("map.well")
@@ -538,9 +538,9 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
     }
 
-    /// The levels below the map in the header: MAP / TERRA / YAN, then the assignment's code.
+    /// The header's path: OPERATION / TERRA / YAN, then the assignment's code
     private var terraCrumbs: [String] {
-        var crumbs = ["MAP", L10n.text("TERRA", "泰拉")]
+        var crumbs = ["OPERATION", L10n.text("TERRA", "泰拉")]
         if let progress = operations.progress, let country = openCountry, progress.map.sectors.indices.contains(country) {
             // Every sector of the bundled data is named (TerraNames).
             crumbs.append(TerraNames.sector(progress.map.sectors[country].id)!)
