@@ -374,11 +374,11 @@ final class OEMOverview3D {
         drag = Drag(start: point, last: point, panning: panning)
     }
 
-    /// The press moved: past `WorldMapSurface.dragThreshold` it turns and tilts (OEM's rates) or pans.
+    /// The press moved: past `HUDMapGestures.dragThreshold` it turns and tilts (OEM's rates) or pans.
     @discardableResult func drag(to point: CGPoint) -> OEMSurface3D.DragMove {
         guard var current = drag, let camera, let limits, point.x.isFinite, point.y.isFinite else { return .none }
         if !current.moved {
-            guard abs(point.x - current.start.x) + abs(point.y - current.start.y) > WorldMapSurface.dragThreshold else { return .none }
+            guard abs(point.x - current.start.x) + abs(point.y - current.start.y) > HUDMapGestures.dragThreshold else { return .none }
             current.moved = true
             hideNames()
         }

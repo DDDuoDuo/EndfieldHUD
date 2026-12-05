@@ -25,7 +25,7 @@ import QuartzCore
 /// once it settles (a fly-to's landing too); only those on the disc are drawn
 /// at their on-screen size. The surface's layer sets its own text scales
 /// (`HUDSelfScaledLayer`), so a page's scale walk never resets them. Idle,
-/// nothing animates except up to `WorldMapSurface.pulsingPinLimit` pulse
+/// nothing animates except up to `WorldMapPinMarker.pulsingPinLimit` pulse
 /// loops (the player's two ground rings and the hovered sector's dots), under
 /// the Earth map's gate: active, no Reduce Motion, ambient motion on.
 /// Coordinates are surface px (the backdrop's square, y down) unless they say world.
@@ -309,7 +309,12 @@ final class TerraSurface {
         var token: Int
     }
 
-    /// The cached data, confined to `WorldMapSurface.loaderQueue`: the Terra
+    /// The one off-main loader of the maps' bundled data (Earth's terrain,
+    /// countries and clock cities, the Terra map and its relief) and of
+    /// Earth's clock plates; `WorldMapSurface.releaseSharedData` empties its caches.
+    static let loaderQueue = DispatchQueue(label: "EndfieldHUD.world-map", qos: .utility)
+
+    /// The cached data, confined to `loaderQueue`: the Terra
     /// data (sector geometry, fog noise and emblem masks), the full relief,
     /// and the quarter-size relief shown until the full one is decoded (then
     /// dropped).
@@ -319,9 +324,9 @@ final class TerraSurface {
 
     /// Drops the decoded reliefs and the Terra data (sector geometry, fog
     /// noise and emblem masks). Only on
-    /// `WorldMapSurface.loaderQueue` (`WorldMapSurface.releaseSharedData`).
+    /// `loaderQueue` (`WorldMapSurface.releaseSharedData`).
     static func releaseCachedData() {
-        dispatchPrecondition(condition: .onQueue(WorldMapSurface.loaderQueue))
+        dispatchPrecondition(condition: .onQueue(loaderQueue))
         cachedData = nil; cachedRelief = nil; cachedPreview = nil
     }
 
@@ -428,7 +433,7 @@ final class TerraSurface {
         HUDMotion.perform { layer.backgroundColor = model.country == nil ? value : MapOperationPalette.countryWell }
     }
 
-    /// The header veil (`WorldMapSurface.headerScrim`'s image, at Terra's
+    /// The header veil (`WorldMapCanvas.headerScrim`'s image, at Terra's
     /// strength), over the ground and under the ground's names, the labels
     /// and the pins, as Earth's veil lies under its pins: it darkens only the
     /// relief, the clouds and the outlines, and no name or emblem fades under
@@ -557,7 +562,7 @@ final class TerraSurface {
         guard data == nil, !dataRequested, loadsData else { return }
         dataRequested = true
         let modelHeld = modelSeen ? model.held : nil, saved = modelSeen ? nil : heldSectors(), cache = fog.cache
-        WorldMapSurface.loaderQueue.async { [weak self] in
+        Self.loaderQueue.async { [weak self] in
             if Self.cachedData == nil { Self.cachedData = Result { try TerraSurfaceData.load() } }
             let full = Self.cachedRelief
             let loaded = Self.cachedData!.flatMap { data -> Result<(TerraSurfaceData, CGImage), Error> in
@@ -579,7 +584,7 @@ final class TerraSurface {
 
     /// The full relief follows the quarter-size one, decoded on the loader queue.
     private func requestFullRelief(_ data: TerraSurfaceData) {
-        WorldMapSurface.loaderQueue.async { [weak self] in
+        Self.loaderQueue.async { [weak self] in
             let loaded = Self.cachedRelief.map { Result<CGImage, Error>.success($0) }
                 ?? Result { try TerraRelief.loadFull(worldSize: data.map.worldSize) }
             if case .success(let image) = loaded { Self.cachedRelief = image; Self.cachedPreview = nil }
@@ -756,7 +761,7 @@ final class TerraSurface {
     func drag(to point: CGPoint) {
         guard point.x.isFinite, point.y.isFinite else { return }
         if var held = markDrag {
-            guard held.moved || abs(point.x - held.start.x) + abs(point.y - held.start.y) > WorldMapSurface.dragThreshold,
+            guard held.moved || abs(point.x - held.start.x) + abs(point.y - held.start.y) > HUDMapGestures.dragThreshold,
                   let data, let world = TerraProjection.world(at: point, camera: camera) else { return }
             held.moved = true
             let sector = data.map.sectors[held.sector], reduced = TerraProjection.reduced(world, in: sector)
@@ -770,7 +775,7 @@ final class TerraSurface {
             return
         }
         guard var current = drag else { return }
-        guard current.moved || abs(point.x - current.start.x) + abs(point.y - current.start.y) > WorldMapSurface.dragThreshold else { return }
+        guard current.moved || abs(point.x - current.start.x) + abs(point.y - current.start.y) > HUDMapGestures.dragThreshold else { return }
         current.moved = true; drag = current
         guard let moved = TerraProjection.camera(keeping: current.world, at: point, zoom: current.camera.zoom, flat: current.camera.isFlat) else { return }
         move(to: moved)
@@ -1072,7 +1077,7 @@ final class TerraSurface {
         return world(at: point).flatMap { data.hover.sector(at: $0) }
     }
 
-    /// The shown dot under a surface point: within `WorldMapSurface.pinHitRadius`
+    /// The shown dot under a surface point: within `WorldMapPinMarker.pinHitRadius`
     /// at the dots' pin scale and their anchor's depth scale, so the hit circle
     /// matches the drawn pin, or on its label plate (part of the pin, as in
     /// the demo). Only the hovered sector's few dots are shown, or the open
@@ -1102,7 +1107,7 @@ final class TerraSurface {
     /// A dot's pin on the surface: its centre, its hit radius and its anchor's depth scale.
     private func pinCircle(_ dot: Dot) -> (centre: CGPoint, radius: CGFloat, depthScale: CGFloat) {
         let projected = TerraProjection.surface(fromGround: TerraProjection.ground(shownPoint(of: dot), camera: camera), flat: camera.isFlat)
-        return (projected.point, WorldMapSurface.pinHitRadius(dot.cleared ? .green : .yellow) * Metric.pinScale * projected.depthScale,
+        return (projected.point, WorldMapPinMarker.pinHitRadius(dot.cleared ? .green : .yellow) * Metric.pinScale * projected.depthScale,
                 projected.depthScale)
     }
 
@@ -2340,7 +2345,7 @@ final class TerraSurface {
 
     /// The idle loops: the player's rings first, then the hovered pin (with
     /// the selected pin's brighter ring), then the newest shown dots,
-    /// `WorldMapSurface.pulsingPinLimit` in all, under the Earth map's gate
+    /// `WorldMapPinMarker.pulsingPinLimit` in all, under the Earth map's gate
     /// and never under the briefing.
     private func updatePulses() {
         let running = isActive && !pulsesHeld && !env.reducesMotion && ambient()
@@ -2351,7 +2356,7 @@ final class TerraSurface {
            current.selected == key.selected { return }
         let wasSelected = pulseKey?.selected
         pulseKey = key
-        var budget = WorldMapSurface.pulsingPinLimit
+        var budget = WorldMapPinMarker.pulsingPinLimit
         if let player {
             for (index, ring) in player.rings.enumerated() {
                 let pulsing = running && budget > 0
@@ -2366,7 +2371,7 @@ final class TerraSurface {
             if let dot = dots[id] { WorldMapPinMarker.setPulse(dot.marker, pulsing: pulsing.contains(id), selected: id == selected) }
         }
         pulsingDots = pulsing
-        pulsingMarks = WorldMapSurface.pulsingPinLimit - budget + pulsing.count
+        pulsingMarks = WorldMapPinMarker.pulsingPinLimit - budget + pulsing.count
     }
 
     private func setGroundPulse(_ ring: CAShapeLayer, on: Bool, offset: TimeInterval) {

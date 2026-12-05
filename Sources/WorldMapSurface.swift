@@ -6,7 +6,7 @@ import QuartzCore
 /// the disc Personal ID's art fills) and fades out with its ramp (the
 /// canvas's disc mask over both maps, `WorldMapCanvas`); the camera
 /// centre is the disc's centre. The v1.2.0 viewport (WorldMapGeometry, 440
-/// units, a 216-unit circle) keeps its scale `unitScale`: its circle, at the
+/// units, a 216-unit circle) keeps its scale `WorldMapCanvas.unitScale`: its circle, at the
 /// shell's inner rim, is where presses, the wheel and pins count, and the pins
 /// (yellow, green and the player arrow) keep their v1.2.0 sizes, colours and
 /// pulses. It holds the retained raster of WorldMapRasterController (its
@@ -22,27 +22,16 @@ import QuartzCore
 /// veil and the pins, mapped to the camera at each settle and moved by one
 /// transform per camera event in between, and the sun's mark.
 final class WorldMapSurface {
-    /// Content-box px per v1.2.0 map unit: its 440-unit viewport was scaled
-    /// 1.14 on the source shell's plane, where one box px is
-    /// HUDDesignGeometry.baseUnit design units.
-    static let unitScale: CGFloat = 1.14 * 1920 * 1.15 / 1470
     /// The backdrop disc's square.
     static let size = HUDCentreBackdrop.frame.size
-    static let center = CGPoint(x: size.width / 2, y: size.height / 2)
-    /// The input circle (v1.2.0's round map), concentric with the disc.
-    static let radius = WorldMapGeometry.radius * unitScale
+    /// The camera centre: the input circle's, the disc's.
+    static let center = WorldMapCanvas.circleCenter
     /// Pins are drawn out to here; beyond it the disc has faded out.
     static let visibleRadius = HUDCentreBackdrop.radius
     /// Map px per raster point (the v1.2.0 scale).
-    static let rasterScale = unitScale
+    static let rasterScale = WorldMapCanvas.unitScale
     /// The demo's 1× (whole world) up to the archive's 128× street level.
     static let zoomRange = WorldMapViewport.minZoom...WorldMapViewport.maxZoom
-    /// v1.2.0 hit radius: the player arrow is larger than the round pins.
-    static func pinHitRadius(_ style: MapPinStyle) -> CGFloat { (style == .player ? 13 : 9) * unitScale }
-    /// Manhattan distance a press must travel before it pans (spec: > 3 px).
-    static let dragThreshold: CGFloat = 3
-    /// Pins that pulse at once (v1.2.0): the selected one first, then the newest.
-    static let pulsingPinLimit = 12
 
     let layer = HUDDecorativeContentLayer()
     var onCamera: ((_ animated: Bool) -> Void)?
@@ -101,10 +90,6 @@ final class WorldMapSurface {
     private var contentsScale: CGFloat = 2
     private var drag: (start: CGPoint, camera: WorldMapViewport, moved: Bool)?
     private var relievedPaintCount = 0
-    /// The one off-main loader of the maps' bundled data (Earth's terrain,
-    /// countries and clock cities, the Terra map and its relief) and of
-    /// Earth's clock plates; `releaseSharedData` empties its caches.
-    static let loaderQueue = DispatchQueue(label: "EndfieldHUD.world-map", qos: .utility)
     private static var cachedTerrain: Result<WorldMapTerrain, Error>?
     private static var cachedCountries: Result<WorldMapCountries, Error>?
     private static var cachedCities: Result<EarthCities, Error>?
@@ -153,7 +138,7 @@ final class WorldMapSurface {
     static func constrained(_ value: WorldMapViewport) -> WorldMapViewport {
         var next = (try? value.normalized()) ?? WorldMapViewport()
         next.zoom = min(zoomRange.upperBound, max(zoomRange.lowerBound, next.zoom))
-        let half = Double(WorldMapGeometry.center.y * unitScale) / Double(unit(next.zoom).height)
+        let half = Double(WorldMapGeometry.center.y * WorldMapCanvas.unitScale) / Double(unit(next.zoom).height)
         next.centerY = half >= 0.5 ? 0.5 : min(1 - half, max(half, next.centerY))
         return next
     }
@@ -190,9 +175,6 @@ final class WorldMapSurface {
         return constrained(next)
     }
 
-    /// Inside the input circle (map px): only there do presses, wheel and pins count.
-    static func contains(_ point: CGPoint) -> Bool { contains(point, within: radius) }
-
     private static func contains(_ point: CGPoint, within limit: CGFloat) -> Bool {
         point.x.isFinite && point.y.isFinite && hypot(point.x - center.x, point.y - center.y) <= limit
     }
@@ -223,29 +205,10 @@ final class WorldMapSurface {
 
     /// A subtle dark veil over the top of the circle, behind the module
     /// header drawn there, down to `bottom` (map px) and fading out over
-    /// `headerScrim`'s feather below it. One cached column image, stretched across.
+    /// `WorldMapCanvas.headerScrim`'s feather below it. One cached column image, stretched across.
     func setHeaderScrim(bottom: CGFloat) {
-        guard let scrimImage = Self.headerScrim(bottom: bottom) else { return }
+        guard let scrimImage = WorldMapCanvas.headerScrim(bottom: bottom) else { return }
         withoutActions { scrim.frame = scrimImage.frame; scrim.contents = scrimImage.image; scrim.isHidden = false }
-    }
-
-    /// The header veil's column image and its frame in map px (the Terra map
-    /// shows the same, denser): `alpha` down to `bottom`, or with a
-    /// `shoulder` from `alpha` at the top to the shoulder's alpha `rise` px
-    /// above `bottom`; then a fade to clear over `feather` below `bottom`.
-    static func headerScrim(bottom: CGFloat, feather: CGFloat = 32, alpha: CGFloat = 0.5,
-                            shoulder: (rise: CGFloat, alpha: CGFloat)? = nil) -> (image: CGImage?, frame: CGRect)? {
-        let frame = CGRect(x: 0, y: 0, width: size.width, height: bottom + feather)
-        let rows = Int(ceil(frame.height))
-        let knee = shoulder.map { (y: bottom - $0.rise, alpha: $0.alpha) } ?? (y: bottom, alpha: alpha)
-        guard rows > 0, knee.y >= 0, let context = CGContext(data: nil, width: 1, height: rows, bitsPerComponent: 8, bytesPerRow: 0,
-                                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let ramp = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
-                                    colors: [CGColor(gray: 0.04, alpha: alpha), CGColor(gray: 0.04, alpha: knee.alpha), CGColor(gray: 0.04, alpha: 0)] as CFArray,
-                                    locations: [0, knee.y / frame.height, 1]) else { return nil }
-        // Bitmap rows run bottom-up: the opaque end is the layer's top.
-        context.drawLinearGradient(ramp, start: CGPoint(x: 0, y: CGFloat(rows)), end: .zero, options: [])
-        return (context.makeImage(), frame)
     }
 
     /// Starts the bounded painter (and the one-time data load) before input is enabled.
@@ -288,13 +251,13 @@ final class WorldMapSurface {
     /// 35 MB), are dropped and decoded again, off the main thread, when a map
     /// is next shown. Call off the main thread; it waits for a load.
     static func releaseSharedData() {
-        loaderQueue.sync { cachedTerrain = nil; cachedCountries = nil; cachedCities = nil; TerraSurface.releaseCachedData() }
+        TerraSurface.loaderQueue.sync { cachedTerrain = nil; cachedCountries = nil; cachedCities = nil; TerraSurface.releaseCachedData() }
     }
 
     private func requestData() {
         guard terrain == nil || countries == nil || cities == nil, !terrainRequested, loadsTerrain else { return }
         terrainRequested = true
-        Self.loaderQueue.async { [weak self] in
+        TerraSurface.loaderQueue.async { [weak self] in
             if Self.cachedTerrain == nil { Self.cachedTerrain = Result { try WorldMapTerrain.load() } }
             if Self.cachedCountries == nil { Self.cachedCountries = Result { try WorldMapCountries.load() } }
             if Self.cachedCities == nil { Self.cachedCities = Result { try EarthCities.load() } }
@@ -328,7 +291,7 @@ final class WorldMapSurface {
     func drag(to point: CGPoint) {
         guard var current = drag, point.x.isFinite, point.y.isFinite else { return }
         let delta = CGPoint(x: point.x - current.start.x, y: point.y - current.start.y)
-        guard current.moved || abs(delta.x) + abs(delta.y) > Self.dragThreshold else { return }
+        guard current.moved || abs(delta.x) + abs(delta.y) > HUDMapGestures.dragThreshold else { return }
         current.moved = true; drag = current
         let next = Self.panned(current.camera, by: delta)
         guard next != camera else { return }
@@ -407,9 +370,9 @@ final class WorldMapSurface {
         var best: (pin: MapPin, distance: CGFloat)?
         for pin in pins {
             let world = pinPoint(pin), p = Self.screen(x: world.x, y: world.y, camera: camera)
-            guard Self.contains(p) else { continue }
+            guard WorldMapCanvas.circleContains(p) else { continue }
             let distance = hypot(p.x - point.x, p.y - point.y)
-            if distance < Self.pinHitRadius(pin.style), distance < best?.distance ?? .infinity { best = (pin, distance) }
+            if distance < WorldMapPinMarker.pinHitRadius(pin.style), distance < best?.distance ?? .infinity { best = (pin, distance) }
         }
         return best?.pin
     }
@@ -469,7 +432,7 @@ final class WorldMapSurface {
 
     // MARK: Earth clocks: plates and day and night
 
-    /// Each clock's plate picture (painted on `loaderQueue`), beside its
+    /// Each clock's plate picture (painted on `TerraSurface.loaderQueue`), beside its
     /// marker; a pin left out loses its plate. Installed without actions.
     func setPlates(_ pictures: [UUID: TerraMarkPicture]) {
         withoutActions {
@@ -666,7 +629,7 @@ final class WorldMapSurface {
         let pulses = active && !reduceMotion() && ambient()
         if let key = pulseKey, key.visible == ids, key.selected == selectedPinID, key.running == pulses { return }
         if pulseKey.map({ $0.visible != ids || $0.selected != selectedPinID }) ?? true {
-            pulsingIDs = WorldMapPinMarker.pulsing(visible.map { ($0.id, $0.id == selectedPinID, $0.createdAt) }, limit: Self.pulsingPinLimit)
+            pulsingIDs = WorldMapPinMarker.pulsing(visible.map { ($0.id, $0.id == selectedPinID, $0.createdAt) }, limit: WorldMapPinMarker.pulsingPinLimit)
         }
         pulseKey = (ids, selectedPinID, pulses)
         for pin in visible {

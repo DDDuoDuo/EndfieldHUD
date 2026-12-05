@@ -373,7 +373,7 @@ extension MapOperationMetric {
     static let pickBannerTextSize: CGFloat = 10
     static let pickBannerTracking: CGFloat = 0.16
     /// The veil over Terra behind the module header (the demo's `#horizon`):
-    /// `WorldMapSurface.headerScrim` from `headerVeilAlpha` at the top to
+    /// `WorldMapCanvas.headerScrim` from `headerVeilAlpha` at the top to
     /// `headerVeilShoulderAlpha` `headerVeilShoulderRise` demo px above the
     /// header's bottom, then fading out `headerVeilFeather` demo px below it.
     /// The demo's horizon is 88 % at 83 px and ends at 260 px; its header

@@ -52,7 +52,7 @@ enum MapInteractionHUDVerification {
                       "Map is the redesigned centre module in the 590 x 510 content box")
                 func layers(_ layer: CALayer) -> [CALayer] { [layer] + (layer.sublayers ?? []).flatMap(layers) }
                 check(map.discFadeForVerification.contents != nil && map.hitBounds.contains(CGPoint(x: centre.x, y: WorldMapCanvas.circleFrame.maxY - 1))
-                      && abs(WorldMapSurface.radius - 216 * 1.14 / HUDDesignGeometry.baseUnit) < 1e-6,
+                      && abs(WorldMapCanvas.circleRadius - 216 * 1.14 / HUDDesignGeometry.baseUnit) < 1e-6,
                       "The round map has v1.2.0's shipped size, fades at its edge through an image mask and takes input down to its bottom")
                 check(WorldMapCanvas.onMap(CGPoint(x: 295, y: 40)) && layers(map.surface.layer).contains { $0.name == "map.scrim" && !$0.isHidden && $0.contents != nil },
                       "The header lies over the map's top with a cached dark veil behind it")

@@ -397,7 +397,7 @@ final class EarthClockColumn {
 /// the city's name and its state chip, the time without seconds (it
 /// changes once a minute, D50), then the offset and the local date, on the
 /// near-black pin plate with its hard shadow, painted on the maps' loader
-/// queue (`WorldMapSurface.loaderQueue`). Every theme-dependent colour (the
+/// queue (`TerraSurface.loaderQueue`). Every theme-dependent colour (the
 /// work chip is the theme colour) is resolved on the main thread into the look first.
 enum EarthClockPlate {
     struct Look: Equatable {
@@ -961,7 +961,7 @@ final class EarthClockController {
         let generation = plateGeneration
         platesPainting = true
         plateJobs += 1
-        WorldMapSurface.loaderQueue.async { [weak self] in
+        TerraSurface.loaderQueue.async { [weak self] in
             var pictures: [UUID: TerraMarkPicture] = [:]
             for (pin, look) in looks { pictures[pin] = EarthClockPlate.picture(look) }
             DispatchQueue.main.async { [weak self] in

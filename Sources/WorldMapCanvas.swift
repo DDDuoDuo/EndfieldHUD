@@ -200,19 +200,27 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
     static let mapCenter = HUDCentreBackdrop.centre
     /// The map square, the backdrop disc's; it overflows the box on every side.
     static let mapFrame = HUDCentreBackdrop.frame
+    /// Content-box px per v1.2.0 map unit: its 440-unit viewport was scaled
+    /// 1.14 on the source shell's plane, where one box px is
+    /// HUDDesignGeometry.baseUnit design units.
+    static let unitScale: CGFloat = 1.14 * 1920 * 1.15 / 1470
+    /// The input circle (v1.2.0's round map) in map px (content-box px from
+    /// the map square's corner), concentric with the disc.
+    static let circleCenter = CGPoint(x: mapFrame.width / 2, y: mapFrame.height / 2)
+    static let circleRadius = WorldMapGeometry.radius * unitScale
     /// The input circle's bounding square: the module takes input there.
-    static let circleFrame = CGRect(x: mapCenter.x - WorldMapSurface.radius, y: mapCenter.y - WorldMapSurface.radius,
-                                    width: 2 * WorldMapSurface.radius, height: 2 * WorldMapSurface.radius)
+    static let circleFrame = CGRect(x: mapCenter.x - circleRadius, y: mapCenter.y - circleRadius,
+                                    width: 2 * circleRadius, height: 2 * circleRadius)
     /// v1.2.0's map viewport (its 440 units) in content-box px: the source
     /// shell drew its centre 23 design units above the disc centre (box 295,
     /// 305). The controls keep v1.2.0's places in it.
-    private static let v1Frame = CGRect(x: 295 - WorldMapGeometry.center.x * WorldMapSurface.unitScale,
-                                        y: 305 - 23 / HUDDesignGeometry.baseUnit - WorldMapGeometry.center.y * WorldMapSurface.unitScale,
-                                        width: WorldMapGeometry.size.width * WorldMapSurface.unitScale,
-                                        height: WorldMapGeometry.size.height * WorldMapSurface.unitScale)
+    private static let v1Frame = CGRect(x: 295 - WorldMapGeometry.center.x * unitScale,
+                                        y: 305 - 23 / HUDDesignGeometry.baseUnit - WorldMapGeometry.center.y * unitScale,
+                                        width: WorldMapGeometry.size.width * unitScale,
+                                        height: WorldMapGeometry.size.height * unitScale)
     /// A point of v1.2.0's map viewport (its 440 units) in content-box px.
     static func v1(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-        CGPoint(x: v1Frame.minX + x * WorldMapSurface.unitScale, y: v1Frame.minY + y * WorldMapSurface.unitScale)
+        CGPoint(x: v1Frame.minX + x * unitScale, y: v1Frame.minY + y * unitScale)
     }
     /// v1.2.0's dark well under both maps (the Terra map stays dark too).
     static let well = HUDColor.rgb(0x1F1F1F, 0.89)
@@ -319,7 +327,31 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Inside the input circle (content-box px): only there do presses, the
     /// wheel, pinch and Terra's hover count, on either map.
     static func onMap(_ point: CGPoint) -> Bool {
-        WorldMapSurface.contains(CGPoint(x: point.x - mapFrame.minX, y: point.y - mapFrame.minY))
+        circleContains(CGPoint(x: point.x - mapFrame.minX, y: point.y - mapFrame.minY))
+    }
+
+    /// Inside the input circle (map px): only there do presses, the wheel and pins count.
+    static func circleContains(_ point: CGPoint) -> Bool {
+        point.x.isFinite && point.y.isFinite && hypot(point.x - circleCenter.x, point.y - circleCenter.y) <= circleRadius
+    }
+
+    /// The header veil's column image and its frame in map px (Terra and
+    /// OEM): `alpha` down to `bottom`, or with a `shoulder` from `alpha` at
+    /// the top to the shoulder's alpha `rise` px above `bottom`; then a fade
+    /// to clear over `feather` below `bottom`. One column, stretched across.
+    static func headerScrim(bottom: CGFloat, feather: CGFloat = 32, alpha: CGFloat = 0.5,
+                            shoulder: (rise: CGFloat, alpha: CGFloat)? = nil) -> (image: CGImage?, frame: CGRect)? {
+        let frame = CGRect(x: 0, y: 0, width: mapFrame.width, height: bottom + feather)
+        let rows = Int(ceil(frame.height))
+        let knee = shoulder.map { (y: bottom - $0.rise, alpha: $0.alpha) } ?? (y: bottom, alpha: alpha)
+        guard rows > 0, knee.y >= 0, let context = CGContext(data: nil, width: 1, height: rows, bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let ramp = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
+                                    colors: [CGColor(gray: 0.04, alpha: alpha), CGColor(gray: 0.04, alpha: knee.alpha), CGColor(gray: 0.04, alpha: 0)] as CFArray,
+                                    locations: [0, knee.y / frame.height, 1]) else { return nil }
+        // Bitmap rows run bottom-up: the opaque end is the layer's top.
+        context.drawLinearGradient(ramp, start: CGPoint(x: 0, y: CGFloat(rows)), end: .zero, options: [])
+        return (context.makeImage(), frame)
     }
 
     /// On the input circle and not on a control or plate drawn over it
@@ -634,9 +666,9 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
         applyFocusChrome(animated: false, on: page)
         // Terra's relief is bright: its veil follows the demo's horizon, longer and denser than Earth's.
         let metric = MapOperationMetric.self
-        if let scrim = WorldMapSurface.headerScrim(bottom: HUDMetric.headerHeight - Self.mapFrame.minY,
-                                                   feather: metric.headerVeilFeather * metric.demoScale, alpha: metric.headerVeilAlpha,
-                                                   shoulder: (metric.headerVeilShoulderRise * metric.demoScale, metric.headerVeilShoulderAlpha)) {
+        if let scrim = Self.headerScrim(bottom: HUDMetric.headerHeight - Self.mapFrame.minY,
+                                        feather: metric.headerVeilFeather * metric.demoScale, alpha: metric.headerVeilAlpha,
+                                        shoulder: (metric.headerVeilShoulderRise * metric.demoScale, metric.headerVeilShoulderAlpha)) {
             terra.setHeaderScrim(scrim.image, frame: scrim.frame)
         }
         builtTerraPage = terraPageState
@@ -2442,12 +2474,12 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
         if shownMode == .terra {
             // A label stands on its bottom centre.
             for label in terra.sectorLabels
-            where terra.model.acts(label.sector) && WorldMapSurface.contains(CGPoint(x: label.rect.midX, y: label.rect.maxY)) {
+            where terra.model.acts(label.sector) && Self.circleContains(CGPoint(x: label.rect.midX, y: label.rect.maxY)) {
                 items.append(HUDAccessibilityItem(id: "terra.sector:\(label.sector)", label: label.name, role: .button,
                                                   rect: label.rect.offsetBy(dx: origin.x, dy: origin.y)))
             }
             // In the country view each pin opens its assignment (a redacted title is named so).
-            for pin in terra.pinTargets where WorldMapSurface.contains(CGPoint(x: pin.rect.midX, y: pin.rect.midY)) {
+            for pin in terra.pinTargets where Self.circleContains(CGPoint(x: pin.rect.midX, y: pin.rect.midY)) {
                 items.append(HUDAccessibilityItem(id: "terra.pin:" + pin.id.uuidString, label: pin.title.isEmpty ? L10n.text("Redacted", "已隐藏") : pin.title,
                                                   role: .button, rect: pin.rect.offsetBy(dx: origin.x, dy: origin.y)))
             }
@@ -2473,11 +2505,11 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         for (index, pin) in surface.pins.enumerated() {
             let point = surface.screen(surface.pinPoint(pin))
-            guard WorldMapSurface.contains(point) else { continue }
+            guard Self.circleContains(point) else { continue }
             items.append(HUDAccessibilityItem(id: "map.pin:" + pin.id.uuidString,
                 label: WorldMapPinArtwork.title(for: pin.style) + " " + HUDFormat.pad2(index + 1) + (earth.spoken(pin).map { ", " + $0 } ?? ""),
                 role: .button, rect: CGRect(origin: CGPoint(x: origin.x + point.x, y: origin.y + point.y), size: .zero)
-                    .insetBy(dx: -WorldMapSurface.pinHitRadius(pin.style), dy: -WorldMapSurface.pinHitRadius(pin.style))))
+                    .insetBy(dx: -WorldMapPinMarker.pinHitRadius(pin.style), dy: -WorldMapPinMarker.pinHitRadius(pin.style))))
         }
         return items + earth.accessibilityItems(in: root)
     }

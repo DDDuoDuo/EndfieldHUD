@@ -13,6 +13,8 @@ enum HUDMapGestures {
     static let wheelZoomStep: Double = 1.12
     static let buttonZoomStep: Double = 1.5
     static let keyPanStep: CGFloat = 40
+    /// Manhattan distance a press must travel before it pans (spec: > 3 px).
+    static let dragThreshold: CGFloat = 3
     /// Wheel, pinch and key steps send no end event: a gesture ends once
     /// input pauses this long (the camera is then committed; on Map, a
     /// wheel gesture that began over the card window stops scrolling it).

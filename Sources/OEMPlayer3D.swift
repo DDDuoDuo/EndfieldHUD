@@ -108,7 +108,7 @@ enum OEMScenePlayer {
                      online: Bool) -> Draw {
         let player = WorldMapPinMarker.Player.self, rules = OEMRules.Scene.self
         // Box px of the pin's units at the player's scale, as ground at the view's zoom.
-        let k = Float(WorldMapSurface.unitScale * OEMRules.Position.markerScale) / max(camera.scale, .ulpOfOne)
+        let k = Float(WorldMapCanvas.unitScale * OEMRules.Position.markerScale) / max(camera.scale, .ulpOfOne)
         let grow = min(rules.arrowGrowCap, max(1, 1 / max(sinf(camera.elevation), .ulpOfOne).squareRoot()))
         let group: Float = online ? 1 : OEMRules.Position.offlineOpacity
         func flat(_ toward: SIMD2<Float>) -> (ahead: SIMD3<Float>, right: SIMD3<Float>) {

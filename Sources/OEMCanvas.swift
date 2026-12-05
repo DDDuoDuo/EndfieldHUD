@@ -1296,9 +1296,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         // points are bright: Terra's denser veil keeps them legible. The
         // names and the player stand over it (D47).
         let metric = MapOperationMetric.self
-        if let scrim = WorldMapSurface.headerScrim(bottom: HUDMetric.headerHeight + tabs.layer.bounds.height - WorldMapCanvas.mapFrame.minY,
-                                                   feather: metric.headerVeilFeather * metric.demoScale, alpha: metric.headerVeilAlpha,
-                                                   shoulder: (metric.headerVeilShoulderRise * metric.demoScale, metric.headerVeilShoulderAlpha)) {
+        if let scrim = WorldMapCanvas.headerScrim(bottom: HUDMetric.headerHeight + tabs.layer.bounds.height - WorldMapCanvas.mapFrame.minY,
+                                                  feather: metric.headerVeilFeather * metric.demoScale, alpha: metric.headerVeilAlpha,
+                                                  shoulder: (metric.headerVeilShoulderRise * metric.demoScale, metric.headerVeilShoulderAlpha)) {
             surface.setHeaderScrim(scrim.image, frame: scrim.frame)
             surface3D.setHeaderScrim(scrim.image, frame: scrim.frame)
         }

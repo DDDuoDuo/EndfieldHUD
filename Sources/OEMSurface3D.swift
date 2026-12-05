@@ -333,7 +333,7 @@ final class OEMSurface3D {
     /// The paint queue's own: the atlas and the painter's pictures.
     private let atlas = OEMSpriteAtlas()
     private let pictures = OEMPointsPainter.Cache()
-    /// The header's veil (`WorldMapSurface.headerScrim`) and its texture.
+    /// The header's veil (`WorldMapCanvas.headerScrim`) and its texture.
     private var veil: (image: CGImage, frame: CGRect)?
     private var veilTexture: MTLTexture?
     /// A layout landed (the page checks the card).
@@ -745,12 +745,12 @@ final class OEMSurface3D {
         }
     }
 
-    /// The press moved: once past `WorldMapSurface.dragThreshold` it turns
+    /// The press moved: once past `HUDMapGestures.dragThreshold` it turns
     /// (a disc's height of drag is a full turn) or pans.
     @discardableResult func drag(to point: CGPoint) -> DragMove {
         guard var current = drag, let camera, let limits, point.x.isFinite, point.y.isFinite else { return .none }
         if !current.moved {
-            guard abs(point.x - current.start.x) + abs(point.y - current.start.y) > WorldMapSurface.dragThreshold else { return .none }
+            guard abs(point.x - current.start.x) + abs(point.y - current.start.y) > HUDMapGestures.dragThreshold else { return .none }
             current.moved = true
         }
         let now = hooks.now()
