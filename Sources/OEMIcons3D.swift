@@ -27,22 +27,20 @@ extension OEMScene3D {
     /// never show.
     func place(_ points: [OEMPoint], region: OEMRegion) -> [OEMScenePoint] {
         guard let transform = OEMLayerResolver.transform(of: level, in: region) else { return [] }
-        var tiers: [Int: Int] = [0: 0]
-        for floor in source.floors { tiers[floor.id] = floor.tier }
         let alone = !source.portals.contains { $0.subregion == area }
         var placed: [OEMScenePoint] = []
         for (index, point) in points.enumerated() where point.subregion == area {
             let listed = source.points[point.id]
             guard listed != nil || alone else { continue }
             let ground = transform.game(point.position)
-            let tier = listed.map { tiers[$0.floor] ?? 0 } ?? point.tier
+            let tier = listed.map { self.tier(ofFloor: $0.floor) } ?? point.tier
             let anchor: SIMD3<Float>
             if let height = point.height ?? listed?.position.y {
                 anchor = placement.scene(SIMD3(ground.x, height, ground.z))
             } else {
                 let flat = placement.scene(SIMD3(ground.x, placement.centre.y, ground.z))
                 let tops = grid.surfaces(x: flat.x, z: flat.z)
-                let top = tops.filter { tiers[$0.floor] == tier }.max { $0.height < $1.height } ?? tops.max { $0.height < $1.height }
+                let top = tops.filter { self.tier(ofFloor: $0.floor) == tier }.max { $0.height < $1.height } ?? tops.max { $0.height < $1.height }
                 anchor = SIMD3(flat.x, top?.height ?? flat.y, flat.z)
             }
             guard anchor.x.isFinite, anchor.y.isFinite, anchor.z.isFinite else { continue }
@@ -57,8 +55,6 @@ extension OEMScene3D {
     /// portal's where it stands, named for its own text or else its target
     /// area (`areaNames`, as the area strip shows them), with its bearing.
     func names(locale: String, places: OEMPlaces?, areaNames: [String: String]) -> [OEMSceneName] {
-        var tiers: [Int: Int] = [0: 0]
-        for floor in source.floors { tiers[floor.id] = floor.tier }
         var names: [OEMSceneName] = []
         for floor in source.floors {
             guard let box = floorBoxes[floor.id], let text = OEMSceneName.text(floor.names, locale: locale) else { continue }
@@ -67,7 +63,7 @@ extension OEMScene3D {
         for (label, anchor) in zip(source.labels, labelAnchors) {
             let own = label.site.flatMap { places?.text($0) }.flatMap { $0.isEmpty ? nil : $0 }
             guard let text = own ?? OEMSceneName.text(label.names, locale: locale) else { continue }
-            names.append(OEMSceneName(kind: .site, text: text, anchor: anchor, tier: tiers[label.floor] ?? 0))
+            names.append(OEMSceneName(kind: .site, text: text, anchor: anchor, tier: tier(ofFloor: label.floor)))
         }
         let lift = SIMD3(0, OEMRules.Scene.siteNameLift, 0)
         for (index, portal) in source.portals.enumerated() {
@@ -75,7 +71,7 @@ extension OEMScene3D {
             // OEM's `p0` lays the arrow's length along (bz, bx) on the scene's x and z.
             let bearing = SIMD2(Float(portal.bearing.y), Float(portal.bearing.x))
             names.append(OEMSceneName(kind: .portal(index, bearing: bearing), text: text, anchor: placement.scene(portal.position + lift),
-                                      tier: tiers[portal.floor] ?? 0))
+                                      tier: tier(ofFloor: portal.floor)))
         }
         return names
     }

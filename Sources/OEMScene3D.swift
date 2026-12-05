@@ -234,6 +234,8 @@ final class OEMScene3D {
     let hull: OEMSceneHull
     /// Each floor id's box (its top surface), for its name and a tier's fit.
     let floorBoxes: [Int: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)]
+    /// Each floor id's tier, the file's "number" (`floorTiers(of:)`)
+    let floorTiers: [Int: Int]
     /// The level's labels and portals placed, in their JSON order (site
     /// names stand `siteNameLift` above their point).
     let labelAnchors: [SIMD3<Float>]
@@ -243,14 +245,14 @@ final class OEMScene3D {
          reach: (minimum: SIMD3<Float>, maximum: SIMD3<Float>), clipHeight: Float,
          opaque: Mesh, slabs: [Slab], bodies: [Body], landmarks: Landmarks?, withLandmarks: Bool, wheels: Mesh?, wheelDraws: [WheelDraw],
          bridges: Mesh?, bridgeDraws: [BridgeDraw], linePoints: MTLBuffer?, lines: [LineGroup], marks: MTLBuffer?, markGroups: [MarkGroup],
-         grid: OEMSceneGrid, hull: OEMSceneHull, floorBoxes: [Int: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)],
+         grid: OEMSceneGrid, hull: OEMSceneHull, floorBoxes: [Int: (minimum: SIMD3<Float>, maximum: SIMD3<Float>)], floorTiers: [Int: Int],
          labelAnchors: [SIMD3<Float>], portalAnchors: [SIMD3<Float>]) {
         level = source.level; self.area = area; self.source = source; self.placement = placement
         self.minimum = minimum; self.maximum = maximum; self.reach = reach; self.clipHeight = clipHeight
         self.opaque = opaque; self.slabs = slabs; self.bodies = bodies; self.landmarks = landmarks; self.withLandmarks = withLandmarks
         self.wheels = wheels; self.wheelDraws = wheelDraws; self.bridges = bridges; self.bridgeDraws = bridgeDraws
         self.linePoints = linePoints; self.lines = lines; self.marks = marks; self.markGroups = markGroups
-        self.grid = grid; self.hull = hull; self.floorBoxes = floorBoxes
+        self.grid = grid; self.hull = hull; self.floorBoxes = floorBoxes; self.floorTiers = floorTiers
         self.labelAnchors = labelAnchors; self.portalAnchors = portalAnchors
     }
 
@@ -260,6 +262,16 @@ final class OEMScene3D {
         total += (linePoints?.allocatedSize ?? 0) + (marks?.allocatedSize ?? 0)
         return total
     }
+
+    /// Each floor id's tier in `level` (0 is M): the ground batch (id 0) is M
+    static func floorTiers(of level: OEMLayerLevel) -> [Int: Int] {
+        var tiers: [Int: Int] = [0: 0]
+        for floor in level.floors { tiers[floor.id] = floor.tier }
+        return tiers
+    }
+
+    /// A floor's tier: M for an id the level does not list, as its slab is drawn
+    func tier(ofFloor floor: Int) -> Int { floorTiers[floor] ?? 0 }
 
     /// The floor under a game point by the floor rule (`OEMSceneGrid.floor`):
     /// the band runs `floorBandBelow` under to `floorBandAbove` over it, both
@@ -307,8 +319,7 @@ enum OEMSceneBuilder {
         let modelBytes = area.landmarks.map { $0.vertexCount * MemoryLayout<OEMScene3D.ModelVertex>.stride + $0.indexCount * 4 } ?? 0
         guard slabBytes + modelBytes <= rules.gpuBudget else { throw OEMSceneBuildError.tooLarge }
         let placement = OEMScenePlacement(level: level.level, minimum: floors.minimum, maximum: floors.maximum)
-        var tiers: [Int: Int] = [0: 0]
-        for floor in level.floors { tiers[floor.id] = floor.tier }
+        let tiers = OEMScene3D.floorTiers(of: level)
         func tierSet(_ ids: [Int]) -> Set<Int> { Set(ids.map { tiers[$0] ?? 0 }) }
 
         var opaque = Geometry()
@@ -370,7 +381,7 @@ enum OEMSceneBuilder {
                           opaque: opaqueMesh, slabs: slabs, bodies: bodies, landmarks: landmarks,
                           withLandmarks: area.landmarks != nil || level.landmark == nil, wheels: wheels, wheelDraws: wheelDraws,
                           bridges: bridges, bridgeDraws: bridgeDraws, linePoints: linePoints, lines: links.lines + paths, marks: markBuffer,
-                          markGroups: links.marks, grid: grid, hull: hull, floorBoxes: boxes, labelAnchors: labels, portalAnchors: portals)
+                          markGroups: links.marks, grid: grid, hull: hull, floorBoxes: boxes, floorTiers: tiers, labelAnchors: labels, portalAnchors: portals)
     }
 
     // MARK: Geometry
@@ -1034,14 +1045,15 @@ struct OEMSceneGrid {
 
     /// The first point of a ray under a floor's top (its x–z inside the top,
     /// the top at or over it), looked for in `OEMRules.Scene.groundStep`
-    /// steps along it: where a ray that meets no triangle passes under a
-    /// floor through a gap the floors leave open (a cliff's face, a
+    /// steps along it, and the floor it passes under there (of the tops at
+    /// or over it, the lowest): where a ray that meets no triangle passes
+    /// under a floor through a gap the floors leave open (a cliff's face, a
     /// building's footprint). In direction lengths, as `hit`
-    func under(from start: SIMD3<Float>, along direction: SIMD3<Float>, within limit: Float) -> Float? {
+    func under(from start: SIMD3<Float>, along direction: SIMD3<Float>, within limit: Float) -> (distance: Float, floor: Int)? {
         guard Self.isUsable(start), Self.isUsable(direction), direction != .zero, limit.isFinite, limit >= 0 else { return nil }
         for along in stride(from: Float(0), through: limit, by: OEMRules.Scene.groundStep / simd_length(direction)) {
             let p = start + direction * along
-            if surfaces(x: p.x, z: p.z).contains(where: { $0.height >= p.y }) { return along }
+            if let over = surfaces(x: p.x, z: p.z).filter({ $0.height >= p.y }).min(by: { $0.height < $1.height }) { return (along, over.floor) }
         }
         return nil
     }

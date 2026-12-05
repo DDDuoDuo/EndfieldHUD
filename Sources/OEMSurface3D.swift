@@ -415,7 +415,9 @@ final class OEMSurface3D {
     /// failed, or whose load a leave cut short, is asked for again (the
     /// loader decides whether it may retry). `arrival` (a portal's, game
     /// metres in the level's frame) is moved into the map's window when the
-    /// level shows; `tier` (the 2D map's floor) shows when the level has it.
+    /// level shows; `tier` (a floor the 2D map changed to) shows when the
+    /// level has it, every floor for 0 (M) or a floor the level lacks; with
+    /// no `tier` the level shows its own floor
     func open(_ place: OEMLayerPlace, region: String, arrival: SIMD3<Double>? = nil, tier: Int? = nil) {
         self.arrival = arrival.map { (place.level, $0) }
         wantedTier = tier.map { (place.level, $0) }
@@ -427,13 +429,13 @@ final class OEMSurface3D {
     }
     /// Where a portal lands, kept until its level shows.
     private var arrival: (level: String, point: SIMD3<Double>)?
-    /// The floor asked for with the level (the 2D map's), shown when the level shows if it has it.
+    /// The floor asked for with the level (the 2D map's), shown when the level shows
     private var wantedTier: (level: String, tier: Int)?
 
     private func showWantedTier() {
         guard let wanted = wantedTier, let scene, scene.level == wanted.level else { return }
         wantedTier = nil
-        if scene.slabs.contains(where: { $0.tier == wanted.tier }) { setTier(wanted.tier) }
+        setTier(wanted.tier != 0 && scene.slabs.contains { $0.tier == wanted.tier } ? wanted.tier : nil)
     }
 
     /// Another region opens: the shown scene leaves the disc (its view kept
@@ -902,18 +904,20 @@ final class OEMSurface3D {
         return simd_clamp(start + forward * along, scene.reach.minimum, scene.reach.maximum)
     }
 
-    /// The floor point the view shows at the disc's centre (where the 2D
-    /// map opens after a switch): the player's while Follow keeps it there;
-    /// else the first floor along the view there, solid before faded as a
-    /// turn's pivot; where the view meets none, where it first passes under
-    /// one through a gap the floors leave open (a cliff's face, a building's
-    /// footprint); nil where it passes under no floor
-    var centreFloor: SIMD3<Float>? {
-        if let followPivot { return followPivot }
-        guard let scene, let camera else { return nil }
+    /// The floor point the view shows at the disc's centre and its floor's
+    /// tier (where the 2D map opens after a switch, and on which floor): the
+    /// player's while Follow keeps it there, on the floor the arrow stands on
+    /// (M where none is near); else the first floor along the view there,
+    /// solid before faded as a turn's pivot; where the view meets none, where
+    /// it first passes under one through a gap the floors leave open (a
+    /// cliff's face, a building's footprint), that one; nil where it passes under no floor
+    var centreFloor: (point: SIMD3<Float>, tier: Int)? {
+        guard let scene else { return nil }
+        if let followPivot { return (followPivot, reading.flatMap { scene.floor(atGame: $0.game) }.map { scene.tier(ofFloor: $0.floor) } ?? 0) }
+        guard let camera else { return nil }
         let (start, forward, length) = Self.sight(camera, scene, at: OEMProjection.centre)
-        let along = firstFloor(from: start, along: forward, within: length)?.distance ?? scene.grid.under(from: start, along: forward, within: length)
-        return along.map { start + forward * $0 }
+        if let hit = firstFloor(from: start, along: forward, within: length) { return (start + forward * hit.distance, scene.tier(ofFloor: hit.floor)) }
+        return scene.grid.under(from: start, along: forward, within: length).map { (start + forward * $0.distance, scene.tier(ofFloor: $0.floor)) }
     }
 
     /// The first floor a view's line meets: the picked floor's (solid)
