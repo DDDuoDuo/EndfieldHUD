@@ -373,6 +373,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         surface3D.ambient = { HUDRuntimeAppearance.ambientEnabled }
         surface3D.onOverlay = { [weak self] in self?.pictureLanded() }
         surface3D.onCameraSettled = { [weak self] in self?.cameraSettled3D() }
+        // A floor chosen on the 2D map shows in the 3D Map: Follow ends, as when it is picked on the strip (owner decision 9)
+        surface3D.onWantedTierShown = { [weak self] in if self?.following == true { self?.manualMove() } }
         overview.onStatusChange = { [weak self] in self?.layerStatusChanged() }
         overview.applyScale = { [env = context.env] in env.applyScale(to: $0) }
         progress.onChange = { [weak self] in self?.progressChanged() }
@@ -1886,8 +1888,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         gesture.release(commit: true)
         // 3D Map pressed while Follow stands where OEM has no 3D data: the press wins, Follow ends.
         if view == .threeD, flatForPlayer { flatForPlayer = false; manualMove() }
-        // A floor other than M chosen on the 2D map shows in 3D: Follow ends, as when it is picked on the 3D Map's strip
-        if view == .threeD, following, let tier = changedFlatTier(region), tier != 0 { manualMove() }
         // Satellite on another floor goes to the main floor first (OEM).
         if view == .satellite, surface.floorID != region.mainFloor.id { surface.setFloor(region.mainFloor.id) }
         sessionViews[region.id] = view
@@ -1979,7 +1979,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
                 requestLayerIndex()
             } else if fromFlat || !holds3D(region) {
                 // From the 2D map a floor changed there shows in 3D, M as every floor (checked when the level lands)
-                let tier = fromFlat && !following ? changedFlatTier(region) : nil
+                let tier = fromFlat ? changedFlatTier(region) : nil
                 open3D(place3D(in: region, fromFlat: fromFlat), region: region, tier: tier)
             } else {
                 // A first download a leave cut short goes on.

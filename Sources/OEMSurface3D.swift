@@ -415,9 +415,10 @@ final class OEMSurface3D {
     /// failed, or whose load a leave cut short, is asked for again (the
     /// loader decides whether it may retry). `arrival` (a portal's, game
     /// metres in the level's frame) is moved into the map's window when the
-    /// level shows; `tier` (a floor the 2D map changed to) shows when the
-    /// level has it, every floor for 0 (M) or a floor the level lacks; with
-    /// no `tier` the level shows its own floor
+    /// level shows; `tier` (a floor chosen on the 2D map) shows when the
+    /// level has it, as a pick on the strip without its glide (after
+    /// `onWantedTierShown`), every floor for 0 (M) or a floor the level
+    /// lacks; with no `tier` the level shows its own floor
     func open(_ place: OEMLayerPlace, region: String, arrival: SIMD3<Double>? = nil, tier: Int? = nil) {
         self.arrival = arrival.map { (place.level, $0) }
         wantedTier = tier.map { (place.level, $0) }
@@ -432,10 +433,19 @@ final class OEMSurface3D {
     /// The floor asked for with the level (the 2D map's), shown when the level shows
     private var wantedTier: (level: String, tier: Int)?
 
+    /// The floor asked for with the level is about to show: the page ends
+    /// Follow first, as for a floor picked on the strip (every floor shows
+    /// while it is on)
+    var onWantedTierShown: (() -> Void)?
+
     private func showWantedTier() {
         guard let wanted = wantedTier, let scene, scene.level == wanted.level else { return }
         wantedTier = nil
-        setTier(wanted.tier != 0 && scene.slabs.contains { $0.tier == wanted.tier } ? wanted.tier : nil)
+        let next = wanted.tier != 0 && scene.slabs.contains { $0.tier == wanted.tier } ? wanted.tier : nil
+        if next != nil { onWantedTierShown?() }
+        // As `pickTier` keeps it: the view before a first floor is kept for M, and every floor lets it go
+        if next == nil { overview = nil } else if tier == nil { overview = camera }
+        setTier(next)
     }
 
     /// The level that failed is asked for again (the page's retry), with the
