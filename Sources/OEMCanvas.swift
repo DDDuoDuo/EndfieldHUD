@@ -223,9 +223,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// 3D Map was pressed on the 2D map before OEM's 3D index was read: the
     /// index's landing opens it as from the 2D map (its area and floor)
     private var opensFromFlat = false
-    /// The 2D map's floor as the 3D Map last handed over to it, in its
-    /// region: 3D Map shows the 2D floor only once it changed since (`changedFlatTier`)
-    private var handedFloor: OEMPageMemory.Floor?
+    /// A floor was chosen on the 2D map (its strip, a point on another
+    /// floor) since the 3D Map last handed over to it: 3D Map then shows the
+    /// 2D floor (`chosenFlatTier`). A region change drops it with the 2D floor
+    private var flatFloorChosen = false
     /// The wait before a failed 3D index or area is asked for again.
     private var layerRetry: WorkModeTimer?
     /// The floor strip's level while the 3D Map shows (it lists that level's floors), and whether the Overview showed (it has none).
@@ -403,7 +404,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         regionID = memory.regionID
         cameras = memory.cameras
         keptFloor = memory.floor
-        handedFloor = memory.handedFloor
+        flatFloorChosen = memory.flatFloorChosen
         surface3D.restore(memory.scenes)
         overview.restore(memory.overviews)
         markedArea = memory.markedArea
@@ -429,7 +430,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         }
         progress.pageMemory = OEMPageMemory(
             regionID: regionID, cameras: cameras,
-            floor: surface.region.map { OEMPageMemory.Floor(region: $0.id, id: surface.floorID) } ?? keptFloor, handedFloor: handedFloor,
+            floor: surface.region.map { OEMPageMemory.Floor(region: $0.id, id: surface.floorID) } ?? keptFloor, flatFloorChosen: flatFloorChosen,
             scenes: surface3D.memory, overviews: overview.memory, markedArea: markedArea,
             panelOffset: keptPanelOffset ?? (isFilterPanelOpen ? panel?.offset ?? 0 : nil), card: card,
             openSections: openSections, sessionViews: sessionViews, sessionOverviews: sessionOverviews,
@@ -1242,6 +1243,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         collectedCounts = [:]
         markedArea = nil
         opensFromFlat = false
+        // The 2D map opens the next region on its main floor (`OEMSurface.show`): no floor is chosen there
+        flatFloorChosen = false
         showRegionIfNeeded()
         // The region's chrome is built once, at the end: the view's own strip, line and switch syncs wait for it.
         buildsRegionChrome = true
@@ -1816,12 +1819,14 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     // MARK: Floors and the map view
 
-    /// Another floor on the 2D map: its images over the dimmed main floor;
-    /// points on other floors turn grey. The satellite view shows on the main
-    /// floor only: the switch shows 2D Map elsewhere, the saved choice kept.
+    /// Another floor chosen on the 2D map (its strip, a point's floor): its
+    /// images over the dimmed main floor; points on other floors turn grey;
+    /// 3D Map shows it next (`chosenFlatTier`). The satellite view shows on
+    /// the main floor only: the switch shows 2D Map elsewhere, the saved choice kept
     private func setFloor(_ id: String, keepsRing: Bool = false) {
         guard !isTransitioning, phase == .ready else { return }
         surface.setFloor(id, keepsRing: keepsRing)
+        flatFloorChosen = true
         syncMapViewSwitch()
     }
 
@@ -1842,12 +1847,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         tier.map(OEMFloorID.from(tier:)).flatMap { region.floor($0)?.id } ?? region.mainFloor.id
     }
 
-    /// The 2D map's floor as a 3D floor tier (0 is M) when it changed since
-    /// the 3D Map last handed over to it in `region` (or never did); nil when
-    /// it is the floor handed over, so 3D Map comes back with its own floor
-    private func changedFlatTier(_ region: OEMRegion) -> Int? {
-        handedFloor == OEMPageMemory.Floor(region: region.id, id: surface.floorID) ? nil : OEMFloorID.tier(of: surface.floorID)
-    }
+    /// The 2D map's floor as a 3D floor tier (0 is M) when it was chosen
+    /// there since the 3D Map last handed over to it; nil when none was, so
+    /// 3D Map comes back with its own floor
+    private var chosenFlatTier: Int? { flatFloorChosen ? OEMFloorID.tier(of: surface.floorID) : nil }
 
     /// The region's saved view (this session's while the progress takes no edits).
     private func savedView(_ region: OEMRegion) -> OEMMapView { sessionViews[region.id] ?? progress.state.mapView(in: region.id) }
@@ -1957,9 +1960,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// The disc shows the region's view (`chosenView`): the 2D map's
     /// satellite choice follows the saved one, and for the 3D Map its level
     /// opens (the player's while following; from the 2D map, the area under
-    /// its centre, on the 2D floor once it changed since the 3D Map handed
-    /// over; else the region's last). The 3D Map then shows once its scene
-    /// is there (`refresh3D`)
+    /// its centre; else the region's last), from the 2D map on a floor
+    /// chosen there since the 3D Map handed over. The 3D Map then shows once
+    /// its scene is there (`refresh3D`)
     private func applyMapView(animated: Bool, fromFlat: Bool = false) {
         guard phase == .ready, progress.isLoaded, let region, surface.region?.id == region.id else { return }
         if savedView(region) == .threeD { sync3DRegion(region) }
@@ -1978,8 +1981,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
                 if fromFlat { opensFromFlat = true }
                 requestLayerIndex()
             } else if fromFlat || !holds3D(region) {
-                // From the 2D map a floor changed there shows in 3D, M as every floor (checked when the level lands)
-                let tier = fromFlat ? changedFlatTier(region) : nil
+                // From the 2D map a floor chosen there shows in 3D, M as every floor (checked when the level lands)
+                let tier = fromFlat ? chosenFlatTier : nil
                 open3D(place3D(in: region, fromFlat: fromFlat), region: region, tier: tier)
             } else {
                 // A first download a leave cut short goes on.
@@ -2331,9 +2334,10 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// picked floor, else on the floor of that ground (the player's with
     /// Follow; M where there is none), where the region has it. Satellite
     /// keeps the main floor, the only one it shows on (OEM's site goes to the
-    /// main floor with Satellite). The floor handed over is kept: 3D Map
-    /// shows the 2D floor only once it changed since (`changedFlatTier`)
+    /// main floor with Satellite). A floor chosen on the 2D map before is let
+    /// go: 3D Map shows the 2D floor only once one is chosen since (`chosenFlatTier`)
     private func syncFlatCamera() {
+        flatFloorChosen = false
         guard let region, let scene = surface3D.scene, let camera = surface3D.camera, region.subregions.contains(where: { $0.id == scene.area }),
               let transform = OEMLayerResolver.transform(of: scene.level, in: region), let zoom = surface3D.zoom(of: camera, scene) else { return }
         let centre = surface3D.centreFloor
@@ -2341,7 +2345,6 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         guard point.x.isFinite, point.y.isFinite else { return }
         surface.setCamera(OEMCamera(center: point, zoom: zoom), animated: false)
         if !surface.showsSatellite { surface.setFloor(flatFloor(surface3D.tier ?? centre?.tier, in: region)) }
-        handedFloor = OEMPageMemory.Floor(region: region.id, id: surface.floorID)
     }
 
     // MARK: Filter panel
@@ -3796,15 +3799,15 @@ final class OEMPointTick: HUDControl {
 
 /// What OEM's page showed when it last left (the HUD's close, a module
 /// leave), so the next HUD's page opens exactly as it was left: the region,
-/// each region's 2D camera and the 2D floor (and the floor the 3D Map last
-/// handed over to it), the 3D Map's levels, views and floors, the
+/// each region's 2D camera and the 2D floor (and whether it was chosen there
+/// since the 3D Map last handed over), the 3D Map's levels, views and floors, the
 /// Overviews' views, the area mark, the open card, the open filter panel
 /// with its scroll and its open cards, views chosen while the progress
 /// takes no edits, and Follow. In memory only, with the progress
 /// (`OEMProgressController.pageMemory`); quitting the app drops it
 struct OEMPageMemory {
     /// The 2D map's floor in its region.
-    struct Floor: Equatable {
+    struct Floor {
         let region: String
         let id: String
     }
@@ -3816,7 +3819,7 @@ struct OEMPageMemory {
     let regionID: String?
     let cameras: [String: OEMCamera]
     let floor: Floor?
-    let handedFloor: Floor?
+    let flatFloorChosen: Bool
     let scenes: OEMSurface3D.Memory
     let overviews: [String: OEMOrbitCamera]
     let markedArea: String?
