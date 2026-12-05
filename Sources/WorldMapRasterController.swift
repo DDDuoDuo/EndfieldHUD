@@ -1,20 +1,20 @@
 import AppKit
 import QuartzCore
 
-/// The maps' single paint queue: Earth's detail image, the Terra outlines and
-/// raised blocks all paint on it, so a map never runs two paints at once.
+/// The maps' single paint queue: the Terra outlines and raised blocks all
+/// paint on it, so a map never runs two paints at once
 enum WorldMapPaintWorker {
     static let queue = DispatchQueue(label: "EndfieldHUD.map-paint", qos: .userInitiated)
 }
 
-/// The single paint worker both map rasters share (Earth's detail image and
-/// the Terra map's held-sector outlines): one serial queue, one cancellation
+/// The single paint worker the map rasters share (the Terra map's held-sector
+/// outlines and OEM's points picture): one serial queue, one cancellation
 /// token per data revision, one re-armed delayed start instead of a queue of
 /// requests, the cooldown that keeps painting under a seventeenth of a core
 /// during sustained movement, and the wait for an animated camera. Its owner
 /// supplies the geometry test (`needsPaint`, usually through
 /// `needsPaint(painted:contentsScale:required:)`) and the paint itself.
-/// Confined to the main thread except `queue`.
+/// Confined to the main thread except `queue`
 final class WorldMapPaintScheduler<Output> {
 
     final class Cancellation {
@@ -68,9 +68,9 @@ final class WorldMapPaintScheduler<Output> {
     }
     deinit { scheduled?.cancel(); token.cancel() }
 
-    /// The geometry test both rasters share: no current image, a sharper one
+    /// The geometry test the rasters share: no current image, a sharper one
     /// due once input stops, the exact camera asked for at settle, or an image
-    /// whose scale left `scaleBand` or whose coverage no longer holds `required`.
+    /// whose scale left `scaleBand` or whose coverage no longer holds `required`
     func needsPaint(painted: (pixelsPerPoint: CGFloat, isExact: Bool, scale: CGFloat, covered: CGRect)?,
                     contentsScale: CGFloat, required: () -> CGRect) -> Bool {
         guard let painted else { return true }
@@ -153,161 +153,5 @@ final class WorldMapPaintScheduler<Output> {
         }
         // Only inspect the latest camera, never replay old wheel samples.
         requestPaint(immediate: exactRequested)
-    }
-}
-
-/// A single worker and one retained detail image. Camera events only transform
-/// four image layers; superseded requests never form a rendering queue.
-final class WorldMapRasterController {
-    let layer = CALayer()
-    private let detail = CALayer()
-    private let backgrounds = (-1...1).map { _ in CALayer() }
-    private let scheduler = WorldMapPaintScheduler<(WorldMapRasterFrame, CGImage?)>()
-    private let worker = Worker()
-    private var terrain: WorldMapTerrain?
-    private var countries: WorldMapCountries?
-    private var frameRevision = -1
-    private var backdropRevision = -1
-    private var dark = true
-    private var accent = NSColor.yellow.cgColor
-    private var contentsScale: CGFloat = 2
-    private var viewport = WorldMapViewport()
-    private(set) var frame: WorldMapRasterFrame?
-    var completedPaintCount: Int { scheduler.completedPaintCount }
-    var isPainting: Bool { scheduler.isPainting }
-    var isSettled: Bool {
-        frame?.viewport == viewport && frameRevision == scheduler.revision && !isPainting && !scheduler.isScheduled && !needsPaint
-    }
-
-    /// Mutable geometry caches are confined to the scheduler's queue, including their teardown.
-    private final class Worker {
-        var painter: WorldMapRasterPainter?
-        var revision = -1
-    }
-    init() {
-        layer.name = "map.raster"; layer.frame = CGRect(origin: .zero, size: WorldMapGeometry.size)
-        for image in backgrounds + [detail] {
-            image.anchorPoint = .zero; image.contentsGravity = .resize
-            image.minificationFilter = .linear; image.magnificationFilter = .linear
-            image.name = image === detail ? "map.raster.detail" : "map.raster.backdrop"
-            layer.addSublayer(image)
-        }
-        scheduler.hasData = { [unowned self] in terrain != nil || countries != nil }
-        scheduler.needsPaint = { [unowned self] in needsPaint }
-        scheduler.prepare = { [unowned self] job in prepare(job) }
-        scheduler.install = { [unowned self] output, job in install(output, job: job) }
-    }
-
-    func setData(terrain: WorldMapTerrain?, countries: WorldMapCountries?) {
-        self.terrain = terrain; self.countries = countries
-        scheduler.invalidate()
-    }
-    func configure(dark: Bool, accent: CGColor, contentsScale: CGFloat) {
-        let scale = min(2.2, max(1, contentsScale))
-        guard self.dark != dark || self.accent != accent || self.contentsScale != scale else { return }
-        self.dark = dark; self.accent = accent; self.contentsScale = scale
-        scheduler.invalidate()
-    }
-    func activate() { scheduler.activate() }
-    func deactivate() {
-        scheduler.deactivate()
-        (backgrounds + [detail]).forEach { $0.removeAllAnimations() }
-        // Keep the small last image for the shell's closing/reopening animation,
-        // but release geographic working caches once the in-flight paint ends.
-        scheduler.queue.async { [worker] in worker.painter = nil; worker.revision = -1 }
-    }
-    func update(viewport: WorldMapViewport, animated: Bool = false) {
-        if self.viewport != viewport {
-            scheduler.exactRequested = false
-            if scheduler.active { scheduler.interacting = !animated }
-        }
-        self.viewport = viewport
-        scheduler.cameraAnimationEnds = animated ? CACurrentMediaTime() + 0.18 : 0
-        applyCamera(animated: animated)
-        scheduler.requestPaint()
-    }
-    func finishGesture() {
-        scheduler.finishGesture(exact: frame?.viewport != viewport || frameRevision != scheduler.revision)
-    }
-
-    /// Screen-space placement also handles crossing the antimeridian. Pins use
-    /// the same nearest-copy projection, keeping markers attached while painting.
-    static func placement(of frame: WorldMapRasterFrame, in viewport: WorldMapViewport) -> (position: CGPoint, scale: CGFloat) {
-        let ratio = CGFloat(viewport.zoom / frame.viewport.zoom)
-        var dx = frame.viewport.centerX - viewport.centerX; dx -= dx.rounded()
-        return (CGPoint(x: 220 + (frame.screenRect.minX - 220) * ratio + dx * 440 * viewport.zoom,
-                        y: 220 + (frame.screenRect.minY - 220) * ratio + (frame.viewport.centerY - viewport.centerY) * 220 * viewport.zoom), ratio)
-    }
-    private func applyCamera(animated: Bool = false) {
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        if let frame {
-            let p = Self.placement(of: frame, in: viewport)
-            let start = animated ? WorldMapLayerCoordinates.capture(detail) : nil
-            WorldMapLayerCoordinates.apply(detail, position: p.position,
-                transform: CGAffineTransform(scaleX: p.scale, y: p.scale), from: start)
-        }
-        let factor = CGFloat(440 * viewport.zoom) / 1024
-        for (index, image) in backgrounds.enumerated() {
-            let start = animated && image.contents != nil ? WorldMapLayerCoordinates.capture(image) : nil
-            image.bounds = CGRect(origin: .zero, size: WorldMapTerrain.worldSize)
-            WorldMapLayerCoordinates.apply(image,
-                position: CGPoint(x: 220 + (Double(index - 1) - viewport.centerX) * 440 * viewport.zoom,
-                                  y: 220 - viewport.centerY * 220 * viewport.zoom),
-                transform: CGAffineTransform(scaleX: factor, y: factor), from: start)
-        }
-        CATransaction.commit()
-    }
-    private var needsPaint: Bool {
-        let painted = frame.flatMap { frame -> (CGFloat, Bool, CGFloat, CGRect)? in
-            guard frameRevision == scheduler.revision else { return nil }
-            let p = Self.placement(of: frame, in: viewport)
-            return (frame.pixelsPerPoint, frame.viewport == viewport, p.scale,
-                    CGRect(origin: p.position, size: CGSize(width: frame.screenRect.width * p.scale, height: frame.screenRect.height * p.scale)))
-        }
-        return scheduler.needsPaint(painted: painted, contentsScale: contentsScale) {
-            CGRect(origin: .zero, size: WorldMapGeometry.size).insetBy(dx: -36, dy: -36)
-        }
-    }
-    private func prepare(_ job: WorldMapPaintScheduler<(WorldMapRasterFrame, CGImage?)>.Job) -> () -> (WorldMapRasterFrame, CGImage?)? {
-        // Motion uses a smaller texture; once input stops, one sharp image
-        // replaces it. Labels and markers are native layers at full resolution.
-        let request = WorldMapRasterRequest(viewport: viewport, dark: dark, accent: accent,
-                                            contentsScale: job.interacting
-                                                ? min(WorldMapPaintScheduler<(WorldMapRasterFrame, CGImage?)>.interactionScale, contentsScale)
-                                                : contentsScale)
-        let needsBackdrop = backdropRevision != job.revision
-        let terrain = terrain, countries = countries, worker = worker
-        return {
-            if worker.revision != job.revision || worker.painter == nil {
-                worker.painter = WorldMapRasterPainter(terrain: terrain, countries: countries); worker.revision = job.revision
-            }
-            let isCancelled = { job.cancellation.isCancelled }
-            let backdrop = needsBackdrop ? worker.painter?.renderBackdrop(dark: request.dark, isCancelled: isCancelled) : nil
-            guard let frame = worker.painter?.render(request, isCancelled: isCancelled) else { return nil }
-            return (frame, backdrop)
-        }
-    }
-    private func install(_ output: (WorldMapRasterFrame, CGImage?), job: WorldMapPaintScheduler<(WorldMapRasterFrame, CGImage?)>.Job) -> Bool {
-        let frame = output.0
-        // A gesture can return to an already-current texture while
-        // an older camera is still being painted. Keep the correct
-        // image rather than replacing it and painting it again.
-        if let current = self.frame, frameRevision == job.revision,
-           current.viewport == viewport, current.pixelsPerPoint + 0.002 >= contentsScale,
-           frame.viewport != viewport {
-            scheduler.exactRequested = false; scheduler.requestPaint(); return false
-        }
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        self.frame = frame; frameRevision = job.revision
-        detail.removeAllAnimations()
-        detail.bounds = CGRect(origin: .zero, size: frame.screenRect.size)
-        detail.contents = frame.image
-        if let backdrop = output.1 {
-            backdropRevision = job.revision
-            backgrounds.forEach { $0.contents = backdrop }
-        }
-        applyCamera(); CATransaction.commit()
-        if frame.viewport == viewport { scheduler.exactRequested = false }
-        return true
     }
 }

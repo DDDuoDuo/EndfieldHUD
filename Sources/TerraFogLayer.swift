@@ -54,7 +54,7 @@ final class TerraFogLayer {
     private var patches: [CALayer] = []
     private var endingBase: CGImage?
     private var dissolveToken = 0
-    /// Behind the other map the layer lets go of its picture (the field is kept).
+    /// Released (`releaseContents`), the layer lets go of its picture (the field is kept)
     private var isReleased = false
     private static let dissolveKey = "terra.fog.dissolve"
 
@@ -263,8 +263,8 @@ final class TerraFogLayer {
         patches = []; endingBase = nil
     }
 
-    /// Behind the other map: the layer lets go of its picture, the field and
-    /// the picture are kept, so the map shown again never shows land uncovered.
+    /// While the map is hidden the layer lets go of its picture; the field and
+    /// the picture are kept, so the map shown again never shows land uncovered
     func releaseContents() {
         endDissolve()
         isReleased = true

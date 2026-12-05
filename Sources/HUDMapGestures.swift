@@ -1,19 +1,19 @@
 import AppKit
 
 /// The map modules' camera input, shared by every map canvas (Map's Terra
-/// and Earth): the zoom of a wheel or pinch event, the camera step of a key,
+/// and OEM): the zoom of a wheel or pinch event, the camera step of a key,
 /// and `Hold`, which ends a wheel, pinch or key gesture once input pauses.
 /// A canvas keeps its own checks (where the pointer is, a briefing or intro
 /// that takes the input) and moves its own camera with these steps. The
 /// base canvas already drops the wheel, pinch and module keys during a
 /// sub-page swap; a canvas releases its `Hold` at `suspendInput` and when it
-/// is deactivated.
+/// is deactivated
 enum HUDMapGestures {
     /// Zoom per wheel notch, per zoom button or key step, and the arrow keys' pan (box px).
     static let wheelZoomStep: Double = 1.12
     static let buttonZoomStep: Double = 1.5
     static let keyPanStep: CGFloat = 40
-    /// Manhattan distance a press must travel before it pans (spec: > 3 px).
+    /// Manhattan distance a press must travel before it pans (spec: > 3 px)
     static let dragThreshold: CGFloat = 3
     /// Wheel, pinch and key steps send no end event: a gesture ends once
     /// input pauses this long (the camera is then committed; on Map, a

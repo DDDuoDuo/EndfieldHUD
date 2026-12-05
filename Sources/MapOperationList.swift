@@ -166,22 +166,21 @@ final class MapOperationListColumn {
     }
     private static var contentTop: CGFloat { MapOperationMetric.List.windowTop * ds }
 
-    /// The header's title (ASSIGNMENTS, Earth's CLOCKS) and its count. The
-    /// count and the corner marks sit on the always-dark map in either Theme (D23): the bright accent.
-    static var titleStyle: HUDTextStyle {
+    /// The header's title (ASSIGNMENTS) and its count. The count and the
+    /// corner marks sit on the always-dark map in either Theme (D23): the bright accent
+    private static var titleStyle: HUDTextStyle {
         typealias L = MapOperationMetric.List
         return HUDTextStyle(size: L.titleSize * ds, weight: .bold, color: HUDColor.microTagText, tracking: L.titleTracking, uppercase: true)
     }
-    static var countStyle: HUDTextStyle {
+    private static var countStyle: HUDTextStyle {
         HUDTextStyle(size: MapOperationMetric.List.countSize * ds, weight: .bold, color: HUDColor.yellow, tabular: true)
     }
 
-    /// Lays the header's title and its count out on the header row,
-    /// `leading` in from its left (the fold button's room on Terra, none in
-    /// Earth's clock column). Called inside the caller's `HUDMotion.perform`.
-    static func placeHeader(title: HUDTextLayer, count: HUDTextLayer, leading: CGFloat) {
+    /// Lays the header's title and its count out on the header row, after
+    /// the fold button's room. Called inside the caller's `HUDMotion.perform`
+    private static func placeHeader(title: HUDTextLayer, count: HUDTextLayer) {
         typealias L = MapOperationMetric.List
-        let row = L.headerHeight * ds, titleWidth = ceil(title.preferredWidth)
+        let row = L.headerHeight * ds, titleWidth = ceil(title.preferredWidth), leading = row + L.titleGap * ds
         title.lineFrame = CGRect(x: leading, y: (row - L.titleSize * ds) / 2, width: titleWidth + 1, height: L.titleSize * ds)
         count.lineFrame = CGRect(x: leading + titleWidth + L.titleGap * ds, y: (row - L.countSize * ds) / 2,
                                  width: columnFrame.width - leading - titleWidth, height: L.countSize * ds)
@@ -222,7 +221,7 @@ final class MapOperationListColumn {
             layer.frame = CGRect(origin: .zero, size: HUDMetric.box)
             header.frame = CGRect(x: column.x, y: top, width: column.width, height: row)
             fold.layer.frame.origin = .zero
-            Self.placeHeader(title: title, count: countText, leading: row + L.titleGap * ds)
+            Self.placeHeader(title: title, count: countText)
             [fold.layer, title, countText].forEach(header.addSublayer)
             tabs.layer.frame.origin = CGPoint(x: column.x, y: tabsTop)
             tabs.layer.opacity = folded ? 0 : 1
@@ -822,17 +821,15 @@ final class MapOperationLocation {
     private var chips: [HUDChip] = []
     private(set) var look: Look?
     private let right: CGFloat, top: CGFloat
-    /// The name has an emblem beside it (Terra; Earth's `EARTH` has none).
-    private let showsEmblem: Bool
     private weak var page: HUDDesignPage?
     /// Hidden behind an open panel: QUICK SWITCH takes no input.
     private(set) var isConcealed = false
     var onSwitch: (() -> Void)?
 
     /// In a country view (`countryView`) the text turns dark on the light well and the emblem inverts.
-    init(page: HUDDesignPage, env: HUDDesignEnvironment, countryView: Bool, showsSwitch: Bool, showsEmblem: Bool = true) {
+    init(page: HUDDesignPage, env: HUDDesignEnvironment, countryView: Bool, showsSwitch: Bool) {
         typealias L = MapOperationMetric.Location
-        self.env = env; self.countryView = countryView; self.page = page; self.showsEmblem = showsEmblem
+        self.env = env; self.countryView = countryView; self.page = page
         let ds = MapOperationMetric.demoScale, disc = HUDCentreBackdrop.frame
         right = disc.minX + (MapOperationMetric.demoDisc - L.rightInset) * ds
         top = disc.minY + L.top * ds
@@ -892,10 +889,10 @@ final class MapOperationLocation {
         guard next != look else { return setEmblem(emblem) }
         let renamed = next.name != look?.name
         let ds = MapOperationMetric.demoScale
-        let nameTop = top + (L.keySize + L.lineGap) * ds, side = showsEmblem ? L.emblemSide * ds : 0, size = L.nameSize * ds
+        let nameTop = top + (L.keySize + L.lineGap) * ds, side = L.emblemSide * ds, size = L.nameSize * ds
         HUDMotion.perform {
             name.text = next.name
-            let nameWidth = ceil(name.preferredWidth), gap = showsEmblem ? L.emblemGap * ds : 0
+            let nameWidth = ceil(name.preferredWidth), gap = L.emblemGap * ds
             let groupWidth = side + gap + nameWidth
             nameGroup.frame = CGRect(x: right - groupWidth, y: nameTop, width: groupWidth, height: size)
             emblemLayer.frame = CGRect(x: 0, y: (size - side) / 2, width: side, height: side)

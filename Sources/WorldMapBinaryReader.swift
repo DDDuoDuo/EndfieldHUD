@@ -1,9 +1,10 @@
 import Compression
 import Foundation
 
-/// Little-endian reads of the prepared map resources (Terrain.bin, Countries.bin,
-/// Terra.bin). Every read is bounds-checked and throws the loader's own error,
-/// so a short or damaged file never reads past its end.
+/// Little-endian reads of the prepared map resources (Terra.bin and its fog,
+/// emblem and operation-code files) and of OEM's files. Every read is
+/// bounds-checked and throws the loader's own error, so a short or damaged
+/// file never reads past its end
 struct WorldMapBinaryReader {
     let data: Data
     var offset: Int
@@ -53,8 +54,8 @@ struct WorldMapBinaryReader {
     }
 }
 
-/// The failures of the prepared map resources (Terrain.bin, Countries.bin,
-/// Terra.bin, the Terra relief and OperationCodes.bin), all read from the app bundle.
+/// The failures of the prepared map resources (Terra.bin, its fog and
+/// emblems, the Terra relief and OperationCodes.bin), all read from the app bundle
 enum WorldMapResourceError: Error, LocalizedError {
     case missingResource
     case invalidData

@@ -95,10 +95,6 @@ struct MapOperationProgress {
         state.progress.home = id
     }
 
-    mutating func setMode(_ mode: MapOperationMode) {
-        state.mode = mode
-    }
-
     /// Held sector cells, and wild ground whose region or local rule is fully
     /// held (`TerraMap.isCleared`, which the clouds use too).
     func isCleared(cell index: Int) -> Bool { map.isCleared(cell: index, held: heldMask) }

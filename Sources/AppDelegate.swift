@@ -92,11 +92,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             BatchTwoHUDVerification.run(overlay: overlay)
             return
         }
-        if args.contains("--ui-test") && args.contains("--map-interaction-smoke-test") {
-            configureSystemOverlay()
-            MapInteractionHUDVerification.run(overlay: overlay)
-            return
-        }
         if args.contains("--smoke-test") { runSmokeTest(); return }
         if args.contains("--system-smoke-test") { runSystemSmokeTest(); return }
         if args.contains("--navigation-smoke-test") { runNavigationSmokeTest(); return }

@@ -1,9 +1,9 @@
 import Foundation
 
-/// `WorldMap/operations.json`: Map & Operation's progress and assignments, beside
-/// `map.json` and through `WorldMapStore`'s shared steps (open, version check,
+/// `WorldMap/operations.json`: Map & Operation's progress and assignments,
+/// through `WorldMapStore`'s shared steps (open, version check,
 /// changed-on-disk refusal, atomic writes, a size cap). Synchronous: create and
-/// use it on one serial queue only (`MapOperationController`'s worker).
+/// use it on one serial queue only (`MapOperationController`'s worker)
 final class MapOperationStore {
     static let fileName = "operations.json"
     private(set) var state = MapOperationState()
@@ -87,8 +87,6 @@ final class MapOperationController {
     var error: String? { failure?.localizedDescription }
     private var revision: UInt64 = 0, savedRevision: UInt64 = 0
     private var placing = false
-    /// TERRA / EARTH chosen while the file was still being read.
-    private var pendingMode: MapOperationMode?
     /// The revision the write in flight saves; nil while nothing is written.
     private var writingRevision: UInt64?
     private var writing: Bool { writingRevision != nil }
@@ -169,12 +167,9 @@ final class MapOperationController {
                 switch result {
                 case .success(let loaded):
                     if let map { progress = MapOperationProgress(map: map, state: loaded) } else { baseState = loaded }
-                    // The user's choice wins over the file's, and is saved.
-                    if let mode = pendingMode, mode != loaded.mode { applyMode(mode); scheduleSave() }
                 case .failure(let failure):
                     enterReadOnly(failure, retryable: false)
                 }
-                pendingMode = nil
                 onChange?()
                 placeIfNeeded()
                 finishDrainsIfIdle()
@@ -210,20 +205,6 @@ final class MapOperationController {
         let result = body(&progress!)
         if progress!.state != before { changed() }
         return result
-    }
-
-    /// TERRA / EARTH; Earth mode never loads the Terra map. Like every edit, it
-    /// waits while Archive saves a cycle. A choice made before the file is
-    /// read is kept and applied once it is.
-    func setMode(_ mode: MapOperationMode) {
-        guard isLoaded else { pendingMode = mode; return }
-        guard !isReadOnly, !isArchiving, state.mode != mode else { return }
-        applyMode(mode)
-        changed()
-    }
-
-    private func applyMode(_ mode: MapOperationMode) {
-        if progress != nil { progress!.setMode(mode) } else { baseState.mode = mode }
     }
 
     private func changed() {

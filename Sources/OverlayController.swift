@@ -155,7 +155,6 @@ final class OverlayController: NSObject {
         scheduleClosedHeapCleanup()
         return closedHeapCleanupGeneration
     }
-    private lazy var mapStore: Result<WorldMapStore, Error> = Result { try WorldMapStore(directory: WorldMapStore.applicationDirectory()) }
     private lazy var notesStore: Result<NotesStore, Error> = Result { try NotesStore(directory: NotesStore.applicationDirectory()) }
     private lazy var shelfStore: Result<FileShelfStore, Error> = Result { try FileShelfStore(directory: FileShelfStore.applicationDirectory()) }
     private var pendingShelfDropPresentation: Set<UUID>?
@@ -909,9 +908,6 @@ final class OverlayController: NSObject {
             // A changed login picture or name shows without a relaunch.
             (try? profileStore.get())?.refreshSystemAccount(ifOlderThan: 60)
             logSystemPhase()
-            if case .failure = mapStore {
-                mapStore = Result { try WorldMapStore(directory: WorldMapStore.applicationDirectory()) }
-            }
             if case .failure = notesStore {
                 notesStore = Result { try NotesStore(directory: NotesStore.applicationDirectory()) }
             }
@@ -936,7 +932,7 @@ final class OverlayController: NSObject {
                                      notesStore: notesStore, shelfStore: shelfStore, clipboard: clipboard,
                                      audio: audio, perAppAudio: perAppAudio, workMode: workMode, eventLog: eventLog, nowPlaying: nowPlaying,
                                      storage: storage, activity: activity, appActivity: appActivity, appShortcuts: appShortcutStore,
-                                     settings: settingsController, profile: profileStore, mapStore: mapStore,
+                                     settings: settingsController, profile: profileStore,
                                      archive: archiveController, reader: readerController,
                                      mediaAssembly: mediaAssemblyController, calendar: calendarController, mapOperation: mapOperationController,
                                      oemLoader: oemLoader, oemProgress: oemProgress, oemOpeningDay: oemOpeningDay,
@@ -1287,13 +1283,13 @@ final class OverlayController: NSObject {
             // Frame construction leaves reusable malloc pages after the views
             // are released. Return only free pages once, off the main thread;
             // live shader/document/image caches remain ready for the next open.
-            // The map's decoded geography is dropped first (it decodes again,
-            // off the main thread, while the next map deploys).
+            // The map's decoded Terra data is dropped first (it decodes again,
+            // off the main thread, while the next map deploys)
             DispatchQueue.global(qos: .utility).async { [weak self, ticket] in
                 let elapsed: Double?
                 if ticket.begin() {
                     let began = CACurrentMediaTime()
-                    WorldMapSurface.releaseSharedData()
+                    TerraSurface.releaseSharedData()
                     _ = malloc_zone_pressure_relief(nil, 0)
                     elapsed = (CACurrentMediaTime() - began) * 1000
                 } else { elapsed = nil }

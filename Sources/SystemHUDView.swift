@@ -134,9 +134,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     var readerCanvasForVerification: ReaderCanvas {
         precondition(CommandLine.arguments.contains("--ui-test")); return readerCanvas
     }
-    var worldMapForVerification: WorldMapCanvas {
-        precondition(CommandLine.arguments.contains("--ui-test")); return mapCanvas
-    }
     var workFocusStatusMessage: String? { didSet { updateFocusStatus() } }
     var workFocusNeedsAccessibilityPermission = false { didSet { updateFocusStatus() } }
     var onRequestFocusAccess: (() -> Void)?
@@ -384,7 +381,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
          appShortcuts: Result<AppShortcutStore, Error> = Result { try AppShortcutStore(directory: AppShortcutStore.applicationDirectory()) },
          settings: HUDSettingsController? = nil,
          profile: Result<UserProfileStore, Error> = Result { try UserProfileStore(directory: UserProfileStore.applicationDirectory()) },
-         mapStore: Result<WorldMapStore, Error> = Result { try WorldMapStore(directory: WorldMapStore.applicationDirectory()) },
          archive: ArchiveController = ArchiveController(store: ArchiveStore(directory: ArchiveStore.applicationDirectory())),
          reader: ReaderController = ReaderController(loadStore: { try ReaderStore(directory: ReaderStore.applicationDirectory()) }),
          mediaAssembly: MediaAssemblyController = MediaAssemblyController(), calendar: HUDCalendarController = .fixture(),
@@ -408,13 +404,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         context.refreshPalette()
         // An operation's focus session is Work Mode's countdown; NEW CYCLE saves through Archive's controller.
         let archiver = MapOperationArchiver(archive: archive)
-        switch mapStore {
-        case .success(let store):
-            mapCanvas = WorldMapCanvas(context: context, store: store, operations: mapOperation, workMode: workMode, archiver: archiver)
-        case .failure(let error):
-            mapCanvas = WorldMapCanvas(context: context, store: nil, error: error.localizedDescription, operations: mapOperation,
-                                       workMode: workMode, archiver: archiver)
-        }
+        mapCanvas = WorldMapCanvas(context: context, operations: mapOperation, workMode: workMode, archiver: archiver)
         self.profileStore = try? profile.get()
         profileStore?.hidesSystemAccount = configuration.recordingMode
         self.accountController = account ?? HypergryphAccountController(profile: try? profile.get())
@@ -3902,10 +3892,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                 self?.eventLog.record(kind: .mediaAssemblyAction, metadata: ["action": action])
             }
         }
-        mapCanvas.onPinStyleChanged = { [weak self] style in
-            self?.eventLog.record(kind: .mapPinStyleChanged, metadata: ["style": style.rawValue])
-        }
-        mapCanvas.onRecenter = { [weak self] in self?.eventLog.record(kind: .mapRecentered) }
         storageCanvas.onOpenSystemStorage = { [weak self] in self?.onOpenSystemStorage?() }
         batteryCanvas.onOpenBatteryAlert = { [weak self] in self?.openBatterySettings() }
         workCanvas.onRequestFocusAccess = { [weak self] in self?.onRequestFocusAccess?() }

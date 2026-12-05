@@ -7,13 +7,6 @@ enum WorldMapPinArtwork {
     static let yellow = NSColor(srgbRed: 1, green: 0.9898965359, blue: 0.3056603670, alpha: 1)
     static let green = NSColor(srgbRed: 0.66, green: 0.95, blue: 0.20, alpha: 1)
     static func color(for style: MapPinStyle) -> NSColor { style == .green ? green : yellow }
-    static func title(for style: MapPinStyle) -> String {
-        switch style {
-        case .yellow: return L10n.text("Yellow pin", "黄色标记")
-        case .green: return L10n.text("Green pin", "绿色标记")
-        case .player: return L10n.text("Player marker", "玩家标记")
-        }
-    }
     static let playerGlyph = load("sprites/icon_char---2308601083109874541.png")
     static let playerHalo = load("sprites/deco_readio_mask--2444265073359569955.png")
     /// Where the player arrow's axis lies across its image (0 left, 1 right):

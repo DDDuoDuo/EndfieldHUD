@@ -516,9 +516,9 @@ struct TerraHoverGrid {
 }
 
 /// The Terra map's bundled data as the surface uses it, built once off the
-/// main thread and shared until the HUD closes (`TerraSurface.releaseCachedData`).
+/// main thread and shared until the HUD closes (`TerraSurface.releaseSharedData`).
 /// The relief images are held by the surface's cache, not here, so the
-/// quarter-size one goes once the full one is decoded.
+/// quarter-size one goes once the full one is decoded
 final class TerraSurfaceData {
     let map: TerraMap
     let sectors: [TerraSectorGeometry]

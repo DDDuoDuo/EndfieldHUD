@@ -1,6 +1,6 @@
 import Foundation
 
-/// A point on the Terra map, normalised to 0...1 of `TerraMap.worldSize` (like `MapPin`).
+/// A point on the Terra map, normalised to 0...1 of `TerraMap.worldSize`
 struct MapOperationPoint: Codable, Equatable {
     var x: Double
     var y: Double
@@ -9,11 +9,6 @@ struct MapOperationPoint: Codable, Equatable {
 
     /// Kept within 0...1 (finite values only).
     var clamped: MapOperationPoint { MapOperationPoint(x: min(1, max(0, x)), y: min(1, max(0, y))) }
-}
-
-/// Which map the module shows. Kept apart from progress, so it survives a new cycle.
-enum MapOperationMode: String, Codable {
-    case terra, earth
 }
 
 struct MapOperationChecklistItem: Codable, Equatable {
@@ -105,10 +100,10 @@ struct MapProgress: Codable, Equatable {
     }
 }
 
-/// The whole of `WorldMap/operations.json`.
+/// The whole of `WorldMap/operations.json`. A file saved with the `mode`
+/// key of the TERRA / EARTH switch reads as before: the decoder ignores it
 struct MapOperationState: Codable, Equatable {
     var version = MapOperationRules.fileVersion
-    var mode = MapOperationMode.terra
     var progress = MapProgress()
     var assignments: [MapAssignment] = []
 

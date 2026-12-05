@@ -57,8 +57,8 @@ enum TerraPinPlate {
 
     /// A new context at `scale` holding `plate` filled near-black with its
     /// hard shadow down-left, and the context's rect (the plate and its
-    /// shadow): the pins' plates and the Earth clocks' (`EarthClockPlate`).
-    /// Nil when out of memory.
+    /// shadow): the pins' plates.
+    /// Nil when out of memory
     static func backing(_ plate: CGRect, scale: CGFloat) -> (ctx: CGContext, rect: CGRect)? {
         typealias P = MapOperationMetric.PinPlate
         let ds = MapOperationMetric.demoScale

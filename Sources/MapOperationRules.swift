@@ -338,10 +338,10 @@ extension MapOperationMetric {
     }
 
     /// The outline raster: the visible map plus this share on every side, at
-    /// most the Earth raster's `WorldMapRasterPainter.maximumPixelDimension`
-    /// on its longer side (a raised block too).
+    /// most `WorldMapRasterPainter.maximumPixelDimension` on its longer side
+    /// (a raised block too)
     static let rasterPadding: CGFloat = 0.25
-    /// Assignment dots are the Earth pin at this scale; the player marker at `playerScale`.
+    /// Assignment dots are v1.2.0's map pin (`WorldMapPinMarker`) at this scale; the player marker at `playerScale`
     static let pinScale: CGFloat = 2
     static let playerScale: CGFloat = 1.2
     /// The player stands this many cell radii below its home spot.
@@ -355,8 +355,6 @@ extension MapOperationMetric {
     static let groundRingScale: ClosedRange<CGFloat> = 0.3...1.7
     static let groundRingPeak: Float = 0.95
     static let groundRingPeakShare: Double = 0.12
-    /// The TERRA / EARTH switch in the header (box px).
-    static let modeSwitchWidth: CGFloat = 150
     /// The pick banner under the header (box px): its size, the hatched lead,
     /// and its text, which starts `pickBannerInset` after the lead and leaves
     /// `pickBannerCancelSpace` for CANCEL.
@@ -379,7 +377,7 @@ extension MapOperationMetric {
     /// The demo's horizon is 88 % at 83 px and ends at 260 px; its header
     /// ends at 118 px. It darkens the relief only: the names, emblems, tags
     /// and pins stand over it and never fade (D47; the demo's horizon covered
-    /// its marks). Earth keeps its lighter veil.
+    /// its marks)
     static let headerVeilAlpha: CGFloat = 1
     static let headerVeilShoulderAlpha: CGFloat = 0.88
     static let headerVeilShoulderRise: CGFloat = 35
@@ -502,7 +500,7 @@ extension MapOperationMetric {
         static let dragHalvings = 10
         /// A hovered pin grows to `pinHoverScale`, its plate moves
         /// `pinLabelNudge` demo px right, and it draws over the other pins
-        /// (`pinHoverDepth`, as the Earth map's selected pin).
+        /// (`pinHoverDepth`)
         static let pinHoverScale: CGFloat = 1.28
         static let pinLabelNudge: CGFloat = 5
         static let pinHoverDepth: CGFloat = 1
@@ -1272,138 +1270,5 @@ enum MapOperationPalette {
         static let plateDots = HUDColor.black(0.08)
         static let plateShadow = HUDColor.black(0.45)
         static let overdueBadgeTint: CGFloat = 0.18
-    }
-}
-
-// MARK: Earth (DESIGN §2 "Pins are time zones", §7)
-
-extension MapOperationRules {
-    /// The Earth map's clocks, their meeting window and its day and night
-    /// (the demo's `cityState`, `renderStrip`, `sunPos` and `drawNight`).
-    enum Earth {
-        /// The clock list's cap (D48): the most that fit above the meeting window with ADD CLOCK under them.
-        static let maximumClocks = 7
-        /// A clock's state by its local hour: in work hours, awake, else asleep.
-        static let workHours = 9..<18
-        static let awakeHours = 7..<23
-        /// The meeting window's cells (this computer's hours), a label every
-        /// `hourLabelStep` hours, each cell read `meetingSample` into its hour;
-        /// a drag previews in `previewStep`s from now.
-        static let meetingHours = 24
-        static let hourLabelStep = 3
-        static let meetingSample: TimeInterval = 30 * 60
-        static let previewStep: TimeInterval = 15 * 60
-        /// The night bands: the terminator, then the civil, nautical and
-        /// astronomical twilight lines (degrees below the horizon); the
-        /// terminator is sampled every `terminatorStep` degrees of longitude
-        /// at most, and at least `terminatorSamples` times across the disc.
-        static let nightBandDegrees: [Double] = [0, 6, 12, 18]
-        static let terminatorStep: Double = 3
-        static let terminatorSamples: Double = 120
-        /// Beyond the disc the night is mapped for a gesture until the next
-        /// settle (a drag, a zoom-out): one disc width each side, sampled
-        /// `nightMarginCoarsening` times coarser than the disc (at most
-        /// `terminatorStep`), then as far as the widest zoom shows around a
-        /// point of the disc every `nightReachStep` degrees.
-        static let nightMarginCoarsening: Double = 3
-        static let nightReachStep: Double = 6
-        /// The sun (the demo's `sunPos`): its declination swings by the axial
-        /// tilt over the year, lowest `solsticeLeadDays` before the year
-        /// starts; it stands over longitude 0 at 12:00 UTC and moves 15
-        /// degrees an hour. A tilt below `minimumTilt` (an equinox) counts as it.
-        static let axialTilt: Double = 23.44
-        static let daysPerYear: Double = 365
-        static let solsticeLeadDays: Double = 10
-        static let noonHour: Double = 12
-        static let degreesPerHour: Double = 15
-        static let minimumTilt: Double = 1e-4
-        static let secondsPerHour: TimeInterval = 3600
-        static let secondsPerDay: TimeInterval = 86_400
-        /// The world's degree spans (`EarthPlace`'s projection): longitude
-        /// runs a full turn, a half turn either side of 0, and latitude to
-        /// the poles, a half turn from one to the other.
-        static let fullTurn: Double = 360
-        static let halfTurn: Double = 180
-        static let poleLatitude: Double = 90
-        /// A zone with neither a city nor a `zone.tab` place stands at its
-        /// offset's longitude: one degree per this many seconds of offset.
-        static let secondsPerDegree: Double = 240
-        /// The days of each month the city data's offset check samples (the generator and the test).
-        static let checkDays = [1, 15]
-    }
-}
-
-extension MapOperationMetric {
-    /// The Earth page (demo px unless noted; the demo's `#clocks`, `#tzs`,
-    /// `.city .cl` and `drawNight`): the clock column's rows `rowHeight` tall
-    /// and `rowGap` apart with ADD CLOCK `addGap` below them, its city menu
-    /// `menuGap` right of the column; the meeting window at `meetingFrame`
-    /// (its height follows the rows), its parts; a pin's clock plate at
-    /// `plateOffset` from the pin, flipped to the pin's left past
-    /// `plateFlipX` of the demo's disc (`plateFlipShare` of its width); the sun's mark, and the
-    /// terminator's width and dash in screen px.
-    enum Earth {
-        static let rowHeight: CGFloat = 38
-        static let rowGap: CGFloat = 4
-        static let addGap: CGFloat = 6
-        static let menuGap: CGFloat = 10
-        static let timeSize: CGFloat = 19
-        static let secondsSize: CGFloat = 8
-        static let secondsGap: CGFloat = 1
-        static let meetingFrame = CGRect(x: 198, y: 560, width: 454, height: 0)
-        static let meetingPadding = CGSize(width: 9, height: 7)
-        static let meetingHeaderSize: CGFloat = 8
-        static let meetingHeaderTracking: CGFloat = 0.16
-        static let meetingHeaderGap: CGFloat = 5
-        static let meetingChipGap: CGFloat = 6
-        static let meetingNameColumn: CGFloat = 62
-        static let meetingNameSize: CGFloat = 7
-        static let meetingNameTracking: CGFloat = 0.06
-        static let meetingRowHeight: CGFloat = 12
-        static let meetingHourRow: CGFloat = 10
-        static let meetingHourSize: CGFloat = 6.5
-        static let meetingCellGap: CGFloat = 1
-        static let meetingOverlapLine: CGFloat = 2
-        static let cursorWidth: CGFloat = 1.5
-        /// The meeting plate's border, the overlap boxes' and the plates' state chip rings.
-        static let ringWidth: CGFloat = 1
-        static let plateOffset = CGPoint(x: 16, y: -20)
-        static let platePadding: CGFloat = 4
-        static let plateLineGap: CGFloat = 1
-        static let plateChipGap: CGFloat = 4
-        static let plateNameSize: CGFloat = 9.5
-        static let plateNameTracking: CGFloat = 0.06
-        static let plateTimeSize: CGFloat = 17
-        static let plateSmallSize: CGFloat = 6.5
-        static let plateSmallTracking: CGFloat = 0.08
-        static let plateChipHeight: CGFloat = 16
-        static let plateChipSize: CGFloat = 8.5
-        static let plateChipPadding: CGFloat = 6
-        static let plateFlipX: CGFloat = 640
-        static var plateFlipShare: CGFloat { plateFlipX / MapOperationMetric.demoDisc }
-        static let sunRadius: CGFloat = 4
-        static let sunDot: CGFloat = 2
-        static let sunLine: CGFloat = 0.7
-        static let terminatorWidth: CGFloat = 0.6
-        static let terminatorDash: [NSNumber] = [3, 2]
-        static let bandAlphas: [CGFloat] = [0.22, 0.17, 0.15, 0.16]
-        static let terminatorAlpha: CGFloat = 0.7
-        /// The zoom column on the right of the input circle (D51), in v1.2.0's map units (`WorldMapCanvas.v1`).
-        static let zoomColumn = CGPoint(x: 403, y: 223)
-    }
-}
-
-extension MapOperationPalette {
-    /// The Earth page's fixed colours (the map stays dark, D23): the night
-    /// (the demo's `--map-night`), the meeting window's plate and ring, and
-    /// the overlap box's alphas over the theme colour.
-    enum Earth {
-        static let night = HUDColor.rgb(0x020306)
-        /// Opaque, not the demo's 90%: the bright clock plates passing under
-        /// the window would show through it as ghost text in the grid.
-        static let meetingPlate = HUDColor.nearBlack
-        static let meetingRing = HUDTheme.dark.separator
-        static let overlapFill: CGFloat = 0.08
-        static let overlapRing: CGFloat = 0.4
     }
 }

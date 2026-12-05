@@ -13,7 +13,7 @@ import QuartzCore
 /// every label, each shown dot and the player; nothing is painted on the
 /// main thread. Nothing drawn over the map fades a name: only the disc's
 /// edge does (the centre backdrop's mask, which the canvas sets once on the
-/// disc that holds both maps, `WorldMapCanvas`). The outlines are one retained
+/// disc that holds the map, `WorldMapCanvas`). The outlines are one retained
 /// raster painted on the maps' paint worker (`WorldMapPaintScheduler`) when
 /// the camera settles, and at a lower scale during a gesture; a raised block
 /// is painted there on demand and kept only for the hovered and home sectors.
@@ -26,9 +26,9 @@ import QuartzCore
 /// at their on-screen size. The surface's layer sets its own text scales
 /// (`HUDSelfScaledLayer`), so a page's scale walk never resets them. Idle,
 /// nothing animates except up to `WorldMapPinMarker.pulsingPinLimit` pulse
-/// loops (the player's two ground rings and the hovered sector's dots), under
-/// the Earth map's gate: active, no Reduce Motion, ambient motion on.
-/// Coordinates are surface px (the backdrop's square, y down) unless they say world.
+/// loops (the player's two ground rings and the hovered sector's dots), while
+/// active, without Reduce Motion and with ambient motion on.
+/// Coordinates are surface px (the backdrop's square, y down) unless they say world
 final class TerraSurface {
     typealias Metric = MapOperationMetric
     enum Pick: Equatable { case start, unlock }
@@ -281,7 +281,7 @@ final class TerraSurface {
     private var labelFlightWaits = false
     private var dataRequested = false
     /// The relief shown (the quarter-size one until the full one is decoded),
-    /// kept while the layers let go of their images behind the other map.
+    /// kept while the layers let go of their images (`releaseImages`)
     private(set) var reliefImage: CGImage?
     private var imagesReleased = false
     /// The intro's cover while it plays (`MapIntro`), and whether its build
@@ -309,25 +309,24 @@ final class TerraSurface {
         var token: Int
     }
 
-    /// The one off-main loader of the maps' bundled data (Earth's terrain,
-    /// countries and clock cities, the Terra map and its relief) and of
-    /// Earth's clock plates; `WorldMapSurface.releaseSharedData` empties its caches.
+    /// The one off-main loader of the map's bundled data (the Terra map and
+    /// its relief); `releaseSharedData` empties its caches
     static let loaderQueue = DispatchQueue(label: "EndfieldHUD.world-map", qos: .utility)
 
     /// The cached data, confined to `loaderQueue`: the Terra
     /// data (sector geometry, fog noise and emblem masks), the full relief,
     /// and the quarter-size relief shown until the full one is decoded (then
-    /// dropped).
+    /// dropped)
     private static var cachedData: Result<TerraSurfaceData, Error>?
     private static var cachedRelief: CGImage?
     private static var cachedPreview: Result<CGImage, Error>?
 
-    /// Drops the decoded reliefs and the Terra data (sector geometry, fog
-    /// noise and emblem masks). Only on
-    /// `loaderQueue` (`WorldMapSurface.releaseSharedData`).
-    static func releaseCachedData() {
-        dispatchPrecondition(condition: .onQueue(loaderQueue))
-        cachedData = nil; cachedRelief = nil; cachedPreview = nil
+    /// The closed HUD keeps no map: the decoded reliefs and the Terra data
+    /// (sector geometry, fog noise and emblem masks, about 35 MB) are dropped
+    /// and decoded again, off the main thread, when the map is next shown.
+    /// Call off the main thread; it waits for a load
+    static func releaseSharedData() {
+        loaderQueue.sync { cachedData = nil; cachedRelief = nil; cachedPreview = nil }
     }
 
     /// `fogCache`: where the built clouds are kept between opens (the app's
@@ -435,9 +434,9 @@ final class TerraSurface {
 
     /// The header veil (`WorldMapCanvas.headerScrim`'s image, at Terra's
     /// strength), over the ground and under the ground's names, the labels
-    /// and the pins, as Earth's veil lies under its pins: it darkens only the
+    /// and the pins: it darkens only the
     /// relief, the clouds and the outlines, and no name or emblem fades under
-    /// it (D47; the demo's horizon covered its marks).
+    /// it (D47; the demo's horizon covered its marks)
     func setHeaderScrim(_ image: CGImage?, frame: CGRect) {
         HUDMotion.perform { scrim.frame = frame; scrim.contents = image; scrim.isHidden = image == nil }
     }
@@ -472,10 +471,9 @@ final class TerraSurface {
     }
 
     /// Stops first, so ending a drag or a hover leaves no paint behind. The
-    /// map is still drawn while it leaves (a module switch, the TERRA / EARTH
-    /// wipe): an intro still playing holds its frame, the whole surface
-    /// paused, so the built map never shows through the leave; the hide
-    /// (`releaseImages`) or the next showing ends it.
+    /// map is still drawn while it leaves (a module switch): an intro still
+    /// playing holds its frame, the whole surface paused, so the built map
+    /// never shows through the leave; `releaseImages` or the next showing ends it
     func deactivate() {
         painter.deactivate()
         isActive = false; pulseKey = nil; pulsingMarks = 0
@@ -518,14 +516,14 @@ final class TerraSurface {
         stopAnimations()
     }
 
-    /// The map is hidden behind the other one (the TERRA / EARTH wipe ended):
-    /// the layers let go of the relief, the map edge, the clouds, the outline raster, the
-    /// raised blocks, the text's glyph buffers, the pins' plates, the labels'
-    /// emblem pictures and the country view's art. The relief, the edge and the clouds
+    /// While the map is hidden and inactive the layers let go of the relief,
+    /// the map edge, the clouds, the outline raster, the raised blocks, the
+    /// text's glyph buffers, the pins' plates, the labels' emblem pictures
+    /// and the country view's art. The relief, the edge and the clouds
     /// come back from the images the surface keeps (the loader's cache holds
     /// the relief until the HUD closes), the text is drawn again when the map
     /// is shown, and the rest is painted again on the paint worker when it is
-    /// shown and active.
+    /// shown and active
     func releaseImages() {
         endHeldIntro()
         guard !isActive, !imagesReleased else { return }
@@ -606,7 +604,7 @@ final class TerraSurface {
     /// country's ahead, so opening it still paints nothing.
     func installFullRelief(_ image: CGImage) {
         reliefImage = image
-        // Behind the other map the layer waits for the next show.
+        // Released, the layer waits for the next show
         if !imagesReleased { HUDMotion.perform { relief.contents = image } }
         if let country = model.country {
             showCountryArt(country)
@@ -629,7 +627,7 @@ final class TerraSurface {
             world.bounds = CGRect(origin: .zero, size: data.map.worldSize)
             relief.frame = world.bounds
             mist.frame = data.fog.worldRect
-            // Behind the other map the layers wait for the next show.
+            // Released, the layers wait for the next show
             if imagesReleased { fog.releaseContents() }
             relief.contents = imagesReleased ? nil : image
             fog.install(field, noise: data.fog)
@@ -646,7 +644,7 @@ final class TerraSurface {
 
     /// The map edge's picture, painted once on the paint worker; it lands on
     /// a run-loop turn of its own (a commit prepares a new image on the main
-    /// thread). Behind the other map it waits for the next show.
+    /// thread). Released, it waits for the next show
     private func requestEdge(_ edgeData: TerraEdge) {
         guard !edgeRequested else { return }
         edgeRequested = true
@@ -1084,7 +1082,7 @@ final class TerraSurface {
     /// country's. On the wider map a dot neither grows nor opens its
     /// assignment: hover keeps the dot's sector raised and a press on it
     /// enters that sector's country view, as a press on the sector does (the
-    /// owner's choice, 2026-11-16).
+    /// owner's choice, 2026-11-16)
     func shownDot(at point: CGPoint) -> Dot? {
         guard !shownDots.isEmpty, point.x.isFinite, point.y.isFinite else { return nil }
         var best: (dot: Dot, distance: CGFloat)?
@@ -1671,11 +1669,11 @@ final class TerraSurface {
         coordinate = (wanted, title, mark)
     }
 
-    /// Lets go of the country art (the surface hidden behind Earth, or a
-    /// module switch's working-set release): the cache, the job and the
+    /// Lets go of the country art (`releaseImages`, or a module switch's
+    /// working-set release): the cache, the job and the
     /// layers' images; the home country is prepared again when shown. With
     /// `keepingShown`, an open country's layers stay: they are the picture
-    /// of a module that is leaving, let go when its level closes.
+    /// of a module that is leaving, let go when its level closes
     func releaseCountryArt(keepingShown: Bool) {
         countryJob?.cancellation.cancel(); countryJob = nil
         countryCache.removeAll()
@@ -2345,8 +2343,8 @@ final class TerraSurface {
 
     /// The idle loops: the player's rings first, then the hovered pin (with
     /// the selected pin's brighter ring), then the newest shown dots,
-    /// `WorldMapPinMarker.pulsingPinLimit` in all, under the Earth map's gate
-    /// and never under the briefing.
+    /// `WorldMapPinMarker.pulsingPinLimit` in all, while active, without
+    /// Reduce Motion and with ambient motion on, and never under the briefing
     private func updatePulses() {
         let running = isActive && !pulsesHeld && !env.reducesMotion && ambient()
         var selected: UUID?

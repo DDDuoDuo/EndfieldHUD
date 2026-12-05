@@ -1,12 +1,12 @@
 import AppKit
 import QuartzCore
 
-/// v1.2.0's map pin, shared by the Earth map (`WorldMapSurface`) and the Terra
-/// map's assignment dots and player marker (`TerraSurface`): a dark contrast
+/// v1.2.0's map pin, shared by the Terra map's assignment dots and player
+/// marker (`TerraSurface`) and OEM's player (`OEMSurface`): a dark contrast
 /// disc, the pulse ring, the ring and the dot, in v1.2.0's units ×
 /// `WorldMapCanvas.unitScale` × `scale`; the player arrow's halo, beam and
 /// glyph (`WorldMapPinArtwork`) are added the first time a marker becomes the
-/// player. Pin colours are `WorldMapPinArtwork`'s fixed colours.
+/// player. Pin colours are `WorldMapPinArtwork`'s fixed colours
 enum WorldMapPinMarker {
     static let pulseKey = "map.pulse"
     static let pulseName = "map.pin.pulse"
@@ -16,15 +16,15 @@ enum WorldMapPinMarker {
     /// The pulse ring's resting opacity: the selected pin's is brighter.
     static let restingPulseOpacity: Float = 0.25
     static let selectedPulseOpacity: Float = 0.65
-    /// v1.2.0 hit radius: the player arrow is larger than the round pins.
+    /// v1.2.0 hit radius: the player arrow is larger than the round pins
     static func pinHitRadius(_ style: MapPinStyle) -> CGFloat { (style == .player ? 13 : 9) * WorldMapCanvas.unitScale }
-    /// Pins that pulse at once (v1.2.0): the selected one first, then the newest.
+    /// Pins that pulse at once (v1.2.0): the selected one first, then the newest
     static let pulsingPinLimit = 12
 
     /// The player arrow's parts in v1.2.0's units (centred on the marker, y
     /// down, × `WorldMapCanvas.unitScale` × the marker's scale), shared by
     /// the 2D maps and OEM's 3D Map: the halo, the narrow vertical beam
-    /// (screen-blended over the map) and the glyph's square.
+    /// (screen-blended over the map) and the glyph's square
     enum Player {
         static let halo = CGRect(x: -24, y: -26, width: 48, height: 52)
         static let haloOpacity: Float = 0.149
@@ -122,7 +122,7 @@ enum WorldMapPinMarker {
     }
 
     /// Which pins pulse: at most `limit`, the selected first, then the newest
-    /// (v1.2.0's order, `pulsingPinLimit`).
+    /// (v1.2.0's order, `pulsingPinLimit`)
     static func pulsing<ID: Hashable>(_ pins: [(id: ID, selected: Bool, created: Date)], limit: Int) -> Set<ID> {
         Set(pins.sorted { ($0.selected ? 1 : 0, $0.created) > ($1.selected ? 1 : 0, $1.created) }.prefix(max(0, limit)).map(\.id))
     }
@@ -130,14 +130,5 @@ enum WorldMapPinMarker {
     /// Pulse loops running under `layer`.
     static func pulseCount(in layer: CALayer) -> Int {
         (layer.animation(forKey: pulseKey) != nil ? 1 : 0) + (layer.sublayers ?? []).reduce(0) { $0 + pulseCount(in: $1) }
-    }
-
-    /// The v1.2.0 style change: a short turn-in (callers skip it under Reduce Motion).
-    static func playStyleChange(_ marker: CALayer) {
-        let turn = CABasicAnimation(keyPath: "transform.rotation.z"); turn.fromValue = -0.12; turn.toValue = 0
-        let opacity = CABasicAnimation(keyPath: "opacity"); opacity.fromValue = 0.45; opacity.toValue = 1
-        let change = CAAnimationGroup(); change.animations = [turn, opacity]; change.duration = 0.16
-        change.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        marker.add(change, forKey: "map.style")
     }
 }

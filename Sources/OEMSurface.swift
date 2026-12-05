@@ -604,7 +604,7 @@ final class OEMSurface {
         routeDrawings.values.forEach { $0.recolour(routeColour) }
     }
 
-    /// The header veil (`WorldMapCanvas.headerScrim`) over the images and the points picture, under every name (D47).
+    /// The header veil (`WorldMapCanvas.headerScrim`) over the images and the points picture, under every name (D47)
     func setHeaderScrim(_ image: CGImage?, frame: CGRect) {
         HUDMotion.perform { scrim.frame = frame; scrim.contents = image; scrim.isHidden = image == nil }
     }
@@ -822,7 +822,7 @@ final class OEMSurface {
     }
 
     /// Pans once the press moved past `HUDMapGestures.dragThreshold`; returns
-    /// whether the press is a pan.
+    /// whether the press is a pan
     @discardableResult func drag(to point: CGPoint) -> Bool {
         guard var current = drag, point.x.isFinite, point.y.isFinite else { return false }
         if !current.moved {
