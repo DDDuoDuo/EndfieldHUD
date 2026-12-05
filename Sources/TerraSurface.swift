@@ -180,7 +180,6 @@ final class TerraSurface {
     /// whose border is the plain floor beyond it, out to the widest view.
     private let edge = HUDLayer.plain("terra.edge")
     private let edgePicture = HUDLayer.plain("terra.edge.picture")
-    private var edgeImage: TerraWorldImage?
     private var edgeRequested = false
     /// The open country's limits for the camera.
     private var countryLimit: TerraProjection.CountryLimit?
@@ -281,9 +280,8 @@ final class TerraSurface {
     private var labelFlightWaits = false
     private var dataRequested = false
     /// The relief shown (the quarter-size one until the full one is decoded),
-    /// kept while the layers let go of their images (`releaseImages`)
+    /// which the country art and the briefing paint from
     private(set) var reliefImage: CGImage?
-    private var imagesReleased = false
     /// The intro's cover while it plays (`MapIntro`), and whether its build
     /// (which needs the data) was played.
     private var intro: MapIntro.Showing?
@@ -441,17 +439,9 @@ final class TerraSurface {
         HUDMotion.perform { scrim.frame = frame; scrim.contents = image; scrim.isHidden = image == nil }
     }
 
-    /// Starts the one-time data load before input is enabled. Shown again
-    /// after `releaseImages`, the relief comes back and the text is drawn for the camera.
+    /// Starts the one-time data load before input is enabled
     func prepareForPresentation() {
         endHeldIntro()
-        if imagesReleased {
-            imagesReleased = false
-            HUDMotion.perform {
-                relief.contents = reliefImage; edgePicture.contents = edgeImage?.image; fog.restoreContents()
-                forEachText { $0.setNeedsDisplay() }; renderLabels()
-            }
-        }
         requestData()
     }
 
@@ -467,13 +457,13 @@ final class TerraSurface {
         HUDMotion.perform { updatePulses(); renderLabels() }
         refreshBlocks()
         requestMarkPictures()
-        if let country = model.country, !imagesReleased { showCountryArt(country) }
+        if let country = model.country { showCountryArt(country) }
     }
 
     /// Stops first, so ending a drag or a hover leaves no paint behind. The
     /// map is still drawn while it leaves (a module switch): an intro still
     /// playing holds its frame, the whole surface paused, so the built map
-    /// never shows through the leave; `releaseImages` or the next showing ends it
+    /// never shows through the leave; the next showing ends it
     func deactivate() {
         painter.deactivate()
         isActive = false; pulseKey = nil; pulsingMarks = 0
@@ -514,40 +504,6 @@ final class TerraSurface {
         HUDMotion.perform { layer.speed = 1; layer.timeOffset = 0 }
         skipIntro()
         stopAnimations()
-    }
-
-    /// While the map is hidden and inactive the layers let go of the relief,
-    /// the map edge, the clouds, the outline raster, the raised blocks, the
-    /// text's glyph buffers, the pins' plates, the labels' emblem pictures
-    /// and the country view's art. The relief, the edge and the clouds
-    /// come back from the images the surface keeps (the loader's cache holds
-    /// the relief until the HUD closes), the text is drawn again when the map
-    /// is shown, and the rest is painted again on the paint worker when it is
-    /// shown and active
-    func releaseImages() {
-        endHeldIntro()
-        guard !isActive, !imagesReleased else { return }
-        imagesReleased = true
-        blockJob?.cancellation.cancel(); blockRequests = [:]
-        fog.releaseContents()
-        releaseCountryArt(keepingShown: false)
-        HUDMotion.perform {
-            relief.contents = nil; edgePicture.contents = nil; outlines.contents = nil; pickOutlines.contents = nil
-            blocks.values.forEach { $0.layer.removeFromSuperlayer() }
-            forEachText { $0.contents = nil }
-        }
-        // The pins' plates are painted again when shown.
-        for dot in dots.values where dot.painted != nil {
-            HUDMotion.perform { dot.plate.contents = nil }
-            dot.painted = nil; dot.plateRect = .zero
-        }
-        // Drawn again at the camera's scale when shown (`renderLabels`), the emblems painted again.
-        HUDMotion.perform { labels.forEach { $0.emblem.contents = nil } }
-        for label in labels { label.magnification = 0; label.paintedEmblem = nil }
-        smallEmblems = [:]
-        for index in geographyLabels.indices { geographyLabels[index].magnification = 0 }
-        blocks = [:]
-        outlineFrame = nil; outlineRevision = -1
     }
 
     /// The data, the relief and the first clouds, on the loader queue: the
@@ -604,8 +560,7 @@ final class TerraSurface {
     /// country's ahead, so opening it still paints nothing.
     func installFullRelief(_ image: CGImage) {
         reliefImage = image
-        // Released, the layer waits for the next show
-        if !imagesReleased { HUDMotion.perform { relief.contents = image } }
+        HUDMotion.perform { relief.contents = image }
         if let country = model.country {
             showCountryArt(country)
         } else if homeCountryPrepared {
@@ -627,9 +582,7 @@ final class TerraSurface {
             world.bounds = CGRect(origin: .zero, size: data.map.worldSize)
             relief.frame = world.bounds
             mist.frame = data.fog.worldRect
-            // Released, the layers wait for the next show
-            if imagesReleased { fog.releaseContents() }
-            relief.contents = imagesReleased ? nil : image
+            relief.contents = image
             fog.install(field, noise: data.fog)
             places.bounds = world.bounds
             buildNames(data)
@@ -644,7 +597,7 @@ final class TerraSurface {
 
     /// The map edge's picture, painted once on the paint worker; it lands on
     /// a run-loop turn of its own (a commit prepares a new image on the main
-    /// thread). Released, it waits for the next show
+    /// thread)
     private func requestEdge(_ edgeData: TerraEdge) {
         guard !edgeRequested else { return }
         edgeRequested = true
@@ -652,7 +605,6 @@ final class TerraSurface {
             let painted = autoreleasepool { edgeData.paint() }
             DispatchQueue.main.async { [weak self] in
                 guard let self, let painted else { return }
-                self.edgeImage = painted
                 // The border reaches from just inside the picture's plain floor out to the widest view.
                 let q = MapOperationMetric.Edge.square
                 let beyond = max(0, TerraProjection.widestReach - CGFloat(MapOperationMetric.Edge.pictureSquares) * q)
@@ -660,7 +612,7 @@ final class TerraSurface {
                     self.edge.frame = painted.rect.insetBy(dx: -beyond, dy: -beyond)
                     self.edge.borderWidth = beyond + MapOperationMetric.Edge.borderOverlap * q
                     self.edgePicture.frame = CGRect(origin: CGPoint(x: beyond, y: beyond), size: painted.rect.size)
-                    self.edgePicture.contents = self.imagesReleased ? nil : painted.image
+                    self.edgePicture.contents = painted.image
                     self.edge.isHidden = false
                 }
             }
@@ -1578,7 +1530,7 @@ final class TerraSurface {
         countryJob = nil
         guard !cancellation.isCancelled, let art else { return }
         countryCache.insert(art)
-        guard isActive, !imagesReleased, let open = model.country else { return }
+        guard isActive, let open = model.country else { return }
         if open == key.sector { installCountryArt(art, fades: true) }
         // The country's wanted art changed meanwhile (the full relief, the backing scale).
         showCountryArt(open)
@@ -1602,12 +1554,8 @@ final class TerraSurface {
             if previous != art.key.sector { decoration.contents = nil; slab.contents = nil }
         }
         let key = art.key
-        /// Whether a step still installs the art asked for (a newer install, a clear or a release ends it).
-        func stillWanted(_ surface: TerraSurface) -> Bool {
-            guard surface.countryArtInstalling == key else { return false }
-            guard !surface.imagesReleased else { surface.countryArtInstalling = nil; return false }
-            return true
-        }
+        /// Whether a step still installs the art asked for (a newer install or a clear ends it)
+        func stillWanted(_ surface: TerraSurface) -> Bool { surface.countryArtInstalling == key }
         DispatchQueue.main.async { [weak self] in
             guard let self, stillWanted(self) else { return }
             HUDMotion.perform { self.decoration.frame = art.decoration.rect; self.decoration.contents = art.decoration.image }
@@ -1669,8 +1617,8 @@ final class TerraSurface {
         coordinate = (wanted, title, mark)
     }
 
-    /// Lets go of the country art (`releaseImages`, or a module switch's
-    /// working-set release): the cache, the job and the
+    /// Lets go of the country art (a module switch's working-set release, or
+    /// the close of a level a leave kept): the cache, the job and the
     /// layers' images; the home country is prepared again when shown. With
     /// `keepingShown`, an open country's layers stay: they are the picture
     /// of a module that is leaving, let go when its level closes

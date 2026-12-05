@@ -54,8 +54,6 @@ final class TerraFogLayer {
     private var patches: [CALayer] = []
     private var endingBase: CGImage?
     private var dissolveToken = 0
-    /// Released (`releaseContents`), the layer lets go of its picture (the field is kept)
-    private var isReleased = false
     private static let dissolveKey = "terra.fog.dissolve"
 
     init(cache: TerraFogCache?) {
@@ -183,8 +181,8 @@ final class TerraFogLayer {
         endDissolve()
         let hadPicture = image != nil
         held = prepared.held; density = prepared.density; image = prepared.image
-        guard animated, hadPicture, let noise, !prepared.dissolve.isEmpty, !isReleased else {
-            HUDMotion.perform { layer.contents = isReleased ? nil : image }
+        guard animated, hadPicture, let noise, !prepared.dissolve.isEmpty else {
+            HUDMotion.perform { layer.contents = image }
             return
         }
         dissolveToken += 1
@@ -252,29 +250,15 @@ final class TerraFogLayer {
     }
 
     /// A dissolve still playing jumps to its end: the patches go and the base
-    /// holds the new picture (hidden, a change landing, the layer released).
+    /// holds the new picture (hidden, a change landing)
     func endDissolve() {
         guard !patches.isEmpty || endingBase != nil else { return }
         dissolveToken += 1
         HUDMotion.perform {
             patches.forEach { $0.removeFromSuperlayer() }
-            if endingBase != nil { layer.contents = isReleased ? nil : image }
+            if endingBase != nil { layer.contents = image }
         }
         patches = []; endingBase = nil
-    }
-
-    /// While the map is hidden the layer lets go of its picture; the field and
-    /// the picture are kept, so the map shown again never shows land uncovered
-    func releaseContents() {
-        endDissolve()
-        isReleased = true
-        HUDMotion.perform { layer.contents = nil }
-    }
-
-    func restoreContents() {
-        guard isReleased else { return }
-        isReleased = false
-        HUDMotion.perform { layer.contents = image }
     }
 
     /// Bytes of the distinct pictures on the layers, read back from them:
