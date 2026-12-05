@@ -85,15 +85,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     func designBoxViewPointForVerification(_ point: CGPoint) -> CGPoint {
         projectDesignBoxRect(CGRect(origin: point, size: .zero)).origin
     }
-    /// This view's point → content-box px through the live plane.
-    func designBoxPointForVerification(_ point: CGPoint) -> CGPoint? { designBoxPoint(point) }
-    /// Whether the map occlusion hides the centre at this view point; nil without it.
-    func mapOcclusionHidesForVerification(_ point: CGPoint) -> Bool? {
-        guard let mask = moduleContent.layer.mask as? CAShapeLayer, let path = mask.path,
-              let core = coreDesignPoint(designPoint(point)) else { return nil }
-        let host = moduleContent.layer.frame.origin
-        return !path.contains(CGPoint(x: core.x - host.x, y: core.y - host.y), using: .evenOdd)
-    }
     func centerPointForVerification(_ point: CGPoint) -> CGPoint? {
         sourceCenterProjection.map { HUDMotionMath.project(point, through: $0) }
     }
@@ -1208,7 +1199,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     func installNoteForVerification(_ note: CanvasNote) throws {
         precondition(CommandLine.arguments.contains("--ui-test")); try notesCanvas.installNoteForVerification(note)
     }
-    func noteScrollOffsetForVerification(_ id: UUID) -> CGFloat { notesCanvas.scrollOffset(for: id) }
     func revealShelfSelectionForVerification() {
         guard let action = shelfCanvas.accessibleActions.first(where: { $0.id.hasSuffix(":select") }) else { return }
         shelfCanvas.perform(actionID: action.id.replacingOccurrences(of: ":select", with: ":reveal"))
