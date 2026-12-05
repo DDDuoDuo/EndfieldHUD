@@ -164,8 +164,10 @@ struct OEMBundle {
 /// - Disk reads, checks and decodes run on one utility queue; results land on
 ///   the main run loop (`HUDMainRunLoop`). After `close`, nothing more lands.
 ///   A listener on a page that may be leaving checks `isTransitioning` (or has
-///   stopped at `suspendInput`) before it draws what lands; images stay in
-///   memory, so a later `image(for:)` still finds them.
+///   stopped at `suspendInput`) before it draws what lands. Memory keeps an
+///   image only while its cache does (after a memory note from macOS it can
+///   keep nothing at all), so a listener keeps the image it is handed until
+///   it draws it, never counting on `image(for:)` to find it later
 final class OEMLoader {
     /// ImageIO reads WebP from macOS 11; every OEM image is WebP, so on older
     /// systems the module shows that it needs macOS 11 or later (D3).
@@ -570,9 +572,9 @@ final class OEMLoader {
     /// Every image of `requests` found without the network, in one batch: on
     /// `io`, each from memory, else built in, else from the disk, decoded at
     /// its size. Lands on main once, with the found images by request key
-    /// (now also held in memory) and the requests found nowhere. Uses no
-    /// download slot, is not capped by the wanted list and does not report
-    /// through `onImage`. Nothing lands after `close`.
+    /// (also put in memory, which may not keep them) and the requests found
+    /// nowhere. Uses no download slot, is not capped by the wanted list and
+    /// does not report through `onImage`. Nothing lands after `close`
     func loadLocal(_ requests: [OEMImageRequest], completion: @escaping (_ found: [String: CGImage], _ misses: [OEMImageRequest]) -> Void) {
         precondition(Thread.isMainThread)
         let generation = self.generation

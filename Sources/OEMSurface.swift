@@ -273,7 +273,12 @@ final class OEMSurface {
     private var wantedOrder: [TileKey] = []
     /// Requests the loader may land: wanted tiles and the coarser ones under them.
     private var requestTiles: [String: (key: TileKey, wanted: Wanted)] = [:]
-    private var installQueue: [TileKey] = []
+    /// Tiles whose image is in hand (landed, read with the stand-ins, or
+    /// found in the loader's memory), in install order. Each keeps its image
+    /// until it installs or is let go, never read back from the loader's
+    /// memory, which may have dropped it (after a memory note from macOS it
+    /// can keep nothing at all)
+    private var installQueue: [(key: TileKey, image: CGImage)] = []
     private var installWork: DispatchWorkItem?
     private var tileRefresh: DispatchWorkItem?
     private var lastTileRefresh: CFTimeInterval = 0
@@ -646,10 +651,11 @@ final class OEMSurface {
     }
 
     /// The page left: the points picture, the names' glyph buffers, the
-    /// marker pictures and the icons are let go; a later `activate` builds
-    /// them again. The tiles stay installed: their images are the ones the
-    /// loader holds in memory until the HUD closes (no byte more is kept),
-    /// so the map shows at once when the page enters again.
+    /// marker pictures, the icons and the tile images waiting to install are
+    /// let go; a later `activate` builds them again. The tiles stay
+    /// installed, their layers holding their images (at most
+    /// `OEMRules.Tile.heldBytes`), so the map shows at once when the page
+    /// enters again
     func releaseImages() {
         guard !isActive, !imagesReleased else { return }
         imagesReleased = true
@@ -1576,61 +1582,63 @@ final class OEMSurface {
         DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
     }
 
-    /// The view's tiles: the loader is asked for them (with the icons), the
-    /// ones in memory are installed (a few per frame), a coarser tile held in
-    /// memory stands under each missing one (else the built-in coarser one,
-    /// read in one batch; under a satellite image, the main floor's built-in
-    /// one), and every other tile is let go.
+    /// The view's tiles: the ones its memory holds are installed (a few per
+    /// frame) with the image read there once, the loader is asked for the
+    /// rest (with the icons; never for a tile drawn or waiting to install), a
+    /// coarser tile in hand or held in memory stands under each missing one
+    /// (else the built-in coarser one, read in one batch; under a satellite
+    /// image, the main floor's built-in one), and every other tile, with
+    /// every image in hand for one, is let go
     func refreshTiles() {
         tileRefresh?.cancel(); tileRefresh = nil
         guard isActive, !imagesReleased, let region else { return }
         lastTileRefresh = CACurrentMediaTime()
         var next: [TileKey: Wanted] = [:], order: [TileKey] = [], requests: [String: (key: TileKey, wanted: Wanted)] = [:]
-        var standIns: [StandIn] = []
+        var standIns: [StandIn] = [], inMemory: [(key: TileKey, image: CGImage)] = [], pending: Set<String> = []
         for set in tileSets {
             for tile in OEMProjection.tiles(region, layer: set.layer, camera: camera) {
                 let pixels = OEMProjection.tilePixels(region, layer: set.layer, z: tile.z, contentsScale: contentsScale)
                 guard let request = OEMImageRequest.tile(tile, of: set.layer, maximumPixelSize: pixels) else { continue }
                 let key = Self.key(tile, of: set.layer), item = Wanted(request: request, base: set.base, rect: region.tileRect(tile))
                 next[key] = item; order.append(key); requests[request.key] = (key, item)
-                if tiles[key]?.loaded != true, loader.image(for: request) == nil {
-                    // A coarser tile in memory stands under the missing one.
-                    var covered = false
-                    for levels in 1...OEMRules.Tile.fallbackLevels where tile.z - levels >= 0 {
-                        let parent = OEMTile(z: tile.z - levels, x: tile.x >> levels, y: tile.y >> levels)
-                        let parentKey = Self.key(parent, of: set.layer)
-                        if tiles[parentKey]?.loaded == true { covered = true; break }
-                        let parentPixels = OEMProjection.tilePixels(region, layer: set.layer, z: parent.z, contentsScale: contentsScale)
-                        guard let held = OEMImageRequest.tile(parent, of: set.layer, maximumPixelSize: parentPixels),
-                              loader.image(for: held) != nil else { continue }
-                        requests[held.key] = (parentKey, Wanted(request: held, base: set.base, rect: region.tileRect(parent)))
-                        if !installQueue.contains(parentKey) { installQueue.append(parentKey) }
-                        covered = true
-                        break
+                guard tiles[key]?.loaded != true, !isQueued(key) else { continue }
+                if let image = loader.image(for: request) { inMemory.append((key, image)); continue }
+                if request.local != nil, !localMisses.contains(request.key) { pending.insert(request.key) }
+                // A coarser tile in hand or in memory stands under the missing one
+                var covered = false
+                for levels in 1...OEMRules.Tile.fallbackLevels where tile.z - levels >= 0 {
+                    let parent = OEMTile(z: tile.z - levels, x: tile.x >> levels, y: tile.y >> levels)
+                    let parentKey = Self.key(parent, of: set.layer)
+                    if tiles[parentKey]?.loaded == true { covered = true; break }
+                    let parentPixels = OEMProjection.tilePixels(region, layer: set.layer, z: parent.z, contentsScale: contentsScale)
+                    guard let held = OEMImageRequest.tile(parent, of: set.layer, maximumPixelSize: parentPixels) else { continue }
+                    if !isQueued(parentKey) {
+                        guard let image = loader.image(for: held) else { continue }
+                        installQueue.append((parentKey, image))
                     }
-                    // Else the built-in coarser one, read from disk.
-                    if !covered, let standIn = builtInStandIn(for: tile, of: set, region: region, coarsest: false),
-                       requests[standIn.request.key] == nil {
-                        requests[standIn.request.key] = (standIn.key, standIn.wanted)
-                        standIns.append(standIn)
-                    }
+                    requests[held.key] = (parentKey, Wanted(request: held, base: set.base, rect: region.tileRect(parent)))
+                    covered = true
+                    break
+                }
+                // Else the built-in coarser one, read from disk unless it is in hand
+                if !covered, let standIn = builtInStandIn(for: tile, of: set, region: region, coarsest: false),
+                   requests[standIn.request.key] == nil {
+                    requests[standIn.request.key] = (standIn.key, standIn.wanted)
+                    if !isQueued(standIn.key) { standIns.append(standIn) }
                 }
             }
         }
         wanted = next; wantedOrder = order; requestTiles = requests
-        localPending = Set(order.compactMap { key in
-            guard tiles[key]?.loaded != true, let request = next[key]?.request, request.local != nil, loader.image(for: request) == nil,
-                  !localMisses.contains(request.key) else { return nil }
-            return request.key
-        })
+        localPending = pending
         tilesAsked = true
+        // Images in hand for tiles the view no longer asks for go; the ones found in memory join the rest
+        let asked = Set(requests.values.map(\.key))
+        installQueue.removeAll { !asked.contains($0.key) }
+        installQueue += inMemory
         loadStandIns(standIns)
-        for key in order where tiles[key]?.loaded != true && !installQueue.contains(key) {
-            if let item = next[key], loader.image(for: item.request) != nil { installQueue.append(key) }
-        }
         pruneTiles()
         pushWanted()
-        // Images in memory install from the next frame on, never inside the event that asked for them.
+        // Images in hand install from the next frame on, never inside the event that asked for them
         scheduleInstalls()
         noteLocalImages()
     }
@@ -1691,9 +1699,9 @@ final class OEMSurface {
             guard let self else { return }
             batch.forEach { self.standInsAsked.remove($0.request.key) }
             guard self.localToken == token, self.isActive, !self.imagesReleased, let region = self.region, region.id == regionID else { return }
-            for item in batch where found[item.request.key] != nil {
-                guard let entry = self.requestTiles[item.request.key], !self.installQueue.contains(entry.key) else { continue }
-                self.installQueue.append(entry.key)
+            for item in batch {
+                guard let image = found[item.request.key], let entry = self.requestTiles[item.request.key], !self.isQueued(entry.key) else { continue }
+                self.installQueue.append((entry.key, image))
             }
             let missed = Set(misses.map(\.key))
             var coarser: [StandIn] = []
@@ -1717,15 +1725,16 @@ final class OEMSurface {
         DispatchQueue.main.asyncAfter(deadline: .now() + OEMRules.Budget.installFrame, execute: work)
     }
 
-    /// The loader's wanted list: the other floor's tiles, the missing icons
-    /// of the types in view, the base tiles, then the missing icons of the
-    /// other shown types and of the rest (for the panel). Built-in and kept
-    /// icons never enter it (`loadIcons` found them).
+    /// The loader's wanted list: the other floor's missing tiles, the missing
+    /// icons of the types in view, the base's missing tiles, then the missing
+    /// icons of the other shown types and of the rest (for the panel). A tile
+    /// drawn or with its image in hand never enters it, nor do built-in and
+    /// kept icons (`loadIcons` found them)
     private func pushWanted() {
         guard isActive || loadsIconsOnly, !imagesReleased else { return }
         // Icons only while the 3D Map stands over the map.
-        let floor = isActive ? wantedOrder.compactMap { key in wanted[key].flatMap { $0.base ? nil : $0.request } } : []
-        let base = isActive ? wantedOrder.compactMap { key in wanted[key].flatMap { $0.base ? $0.request : nil } } : []
+        let missing = isActive ? wantedOrder.compactMap { key in tiles[key]?.loaded == true || isQueued(key) ? nil : wanted[key] } : []
+        let floor = missing.filter { !$0.base }.map(\.request), base = missing.filter(\.base).map(\.request)
         let inView = shown?.typesInView ?? []
         var near: [OEMImageRequest] = [], far: [OEMImageRequest] = [], rest: [OEMImageRequest] = [], paths: [String: String] = [:]
         for miss in iconMisses where icons[miss.path] == nil {
@@ -1755,41 +1764,41 @@ final class OEMSurface {
         }
         guard isActive, let found = requestTiles[request.key] else { return }
         let local = localPending.remove(request.key) != nil
-        guard case .success = result else {
+        guard case .success(let image) = result else {
             // A built-in tile that could not be read is not waited for again in this region.
             if local, case .failure(let error) = result, error != .cancelled { localMisses.insert(request.key) }
             noteLocalImages()
             return
         }
-        if !installQueue.contains(found.key) { installQueue.append(found.key) }
+        if !isQueued(found.key) { installQueue.append((found.key, image)) }
         if installWork == nil { drainInstalls() }
     }
 
+    /// The tile's image is in hand, waiting to install
+    private func isQueued(_ key: TileKey) -> Bool { installQueue.contains { $0.key == key } }
+
     /// Installs at most `OEMRules.Budget.imageInstallsPerFrame` tiles now and
     /// the rest in later frames; coarser tiles go once their area is covered.
+    /// An image that does not install is let go
     private func drainInstalls() {
         installWork?.cancel(); installWork = nil
         guard isActive, !imagesReleased else { return }
-        var installed = 0, evicted = false
+        var installed = 0
         HUDMotion.perform {
             while installed < OEMRules.Budget.imageInstallsPerFrame, !installQueue.isEmpty {
-                let key = installQueue.removeFirst()
-                if install(key) { installed += 1 }
-                else if let item = wanted[key], tiles[key]?.loaded != true, loader.image(for: item.request) == nil { evicted = true }
+                let next = installQueue.removeFirst()
+                if install(next.key, next.image) { installed += 1 }
             }
         }
         if installed > 0 { HUDMotion.perform { pruneTiles() } }
-        // A wanted image the loader's memory let go of before it was installed is asked for again.
-        if evicted { pushWanted() }
         scheduleInstalls()
         noteLocalImages()
     }
 
-    /// One tile's image into its layer (made on first use); false when it is
-    /// no longer wanted, not in memory, or over the held-bytes budget.
-    private func install(_ key: TileKey) -> Bool {
-        guard let item = wanted[key] ?? requestTiles.values.first(where: { $0.key == key })?.wanted,
-              let image = loader.image(for: item.request) else { return false }
+    /// One tile's image in hand into its layer (made on first use); false
+    /// when it is no longer wanted, drawn already, or over the held-bytes budget
+    private func install(_ key: TileKey, _ image: CGImage) -> Bool {
+        guard let item = wanted[key] ?? requestTiles.values.first(where: { $0.key == key })?.wanted else { return false }
         let bytes = image.bytesPerRow * image.height
         let entry = tiles[key] ?? makeTile(key, item)
         guard !entry.loaded else { return false }
@@ -2016,12 +2025,12 @@ final class OEMSurface {
         return count(layer)
     }
 
-    /// Bytes of the images the map holds on the main thread: tiles, the
-    /// points picture, the marks' pictures and the icons (the paint queue's
-    /// marker pictures are not counted).
+    /// Bytes of the images the map holds on the main thread: tiles (drawn
+    /// and in hand), the points picture, the marks' pictures and the icons
+    /// (the paint queue's marker pictures are not counted)
     var retainedImageBytes: Int {
-        heldTileBytes + TerraWorldImage.bytes(of: picture.contents) + hoverMark.bytes + selectedMark.bytes + leftMark.bytes
-            + icons.values.reduce(0) { $0 + $1.bytesPerRow * $1.height }
+        heldTileBytes + installQueue.reduce(0) { $0 + TerraWorldImage.bytes(of: $1.image) } + TerraWorldImage.bytes(of: picture.contents)
+            + hoverMark.bytes + selectedMark.bytes + leftMark.bytes + icons.values.reduce(0) { $0 + $1.bytesPerRow * $1.height }
     }
 
     /// Bytes of the paint queue's marker and badge pictures (`OEMPointsPainter.Cache`;
