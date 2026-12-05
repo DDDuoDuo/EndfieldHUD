@@ -171,10 +171,10 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// v1.2.0's dark well under the map (the map stays dark in either Theme)
     static let well = HUDColor.rgb(0x1F1F1F, 0.89)
 
-    init(context: HUDDesignContext, loadsTerrain: Bool = true, operations: MapOperationController,
+    init(context: HUDDesignContext, loadsData: Bool = true, operations: MapOperationController,
          workMode: WorkModeController, archiver: MapOperationArchiving,
          terraData: TerraSurfaceData? = nil, terraRelief: CGImage? = nil) {
-        terra = TerraSurface(env: context.env, accent: HUDColor.yellow, data: terraData, relief: terraRelief, loadsData: loadsTerrain,
+        terra = TerraSurface(env: context.env, accent: HUDColor.yellow, data: terraData, relief: terraRelief, loadsData: loadsData,
                              fogCache: operations.directory.map(TerraFogCache.init(folder:)), ambient: { HUDRuntimeAppearance.ambientEnabled })
         self.operations = operations
         focus = MapOperationFocus(controller: workMode)

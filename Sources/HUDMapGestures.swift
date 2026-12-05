@@ -9,9 +9,9 @@ import AppKit
 /// sub-page swap; a canvas releases its `Hold` at `suspendInput` and when it
 /// is deactivated
 enum HUDMapGestures {
-    /// Zoom per wheel notch, per zoom button or key step, and the arrow keys' pan (box px).
+    /// Zoom per wheel notch and per + / − key step, and the arrow keys' pan (box px)
     static let wheelZoomStep: Double = 1.12
-    static let buttonZoomStep: Double = 1.5
+    static let keyZoomStep: Double = 1.5
     static let keyPanStep: CGFloat = 40
     /// Manhattan distance a press must travel before it pans (spec: > 3 px)
     static let dragThreshold: CGFloat = 3
@@ -61,15 +61,15 @@ enum HUDMapGestures {
     }
 
     /// The arrows pan by `keyPanStep`; + and − (main row and keypad) zoom
-    /// by `buttonZoomStep`. Any other key is the canvas's own.
+    /// by `keyZoomStep`. Any other key is the canvas's own
     static func keyStep(_ keyCode: UInt16) -> KeyStep? {
         switch keyCode {
         case 123: return .pan(CGPoint(x: keyPanStep, y: 0))
         case 124: return .pan(CGPoint(x: -keyPanStep, y: 0))
         case 125: return .pan(CGPoint(x: 0, y: -keyPanStep))
         case 126: return .pan(CGPoint(x: 0, y: keyPanStep))
-        case 24, 69: return .zoom(buttonZoomStep)
-        case 27, 78: return .zoom(1 / buttonZoomStep)
+        case 24, 69: return .zoom(keyZoomStep)
+        case 27, 78: return .zoom(1 / keyZoomStep)
         default: return nil
         }
     }
