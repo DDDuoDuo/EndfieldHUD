@@ -2332,16 +2332,27 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// Follow is on; where its middle passes under no floor, its target) at
     /// the same width (within the pan area of the images it shows), on the
     /// picked floor, else on the floor of that ground (the player's with
-    /// Follow; M where there is none), where the region has it. Satellite
-    /// keeps the main floor, the only one it shows on (OEM's site goes to the
-    /// main floor with Satellite). A floor chosen on the 2D map before is let
-    /// go: 3D Map shows the 2D floor only once one is chosen since (`chosenFlatTier`)
+    /// Follow; M where there is none), where the region has it. Follow
+    /// showing the 2D Map by itself (`flatForPlayer`) keeps the player where
+    /// 2D's Follow put it, on the main floor: the 3D arrow still stands for
+    /// the last reading, and no floor is known where OEM has no 3D data.
+    /// Satellite keeps the main floor, the only one it shows on (OEM's site
+    /// goes to the main floor with Satellite). A floor chosen on the 2D map
+    /// before is let go: 3D Map shows the 2D floor only once one is chosen
+    /// since (`chosenFlatTier`)
     private func syncFlatCamera() {
         flatFloorChosen = false
         guard let region, let scene = surface3D.scene, let camera = surface3D.camera, region.subregions.contains(where: { $0.id == scene.area }),
               let transform = OEMLayerResolver.transform(of: scene.level, in: region), let zoom = surface3D.zoom(of: camera, scene) else { return }
-        let centre = surface3D.centreFloor
-        let game = scene.placement.game(centre?.point ?? camera.target), point = region.plane(transform.map(gameX: game.x, gameZ: game.z))
+        // Follow showing the 2D Map by itself takes nothing from the 3D middle: every floor shows while following, so its floor is the main one
+        let centre = flatForPlayer ? nil : surface3D.centreFloor
+        let point: CGPoint
+        if flatForPlayer {
+            point = surface.camera.center
+        } else {
+            let game = scene.placement.game(centre?.point ?? camera.target)
+            point = region.plane(transform.map(gameX: game.x, gameZ: game.z))
+        }
         guard point.x.isFinite, point.y.isFinite else { return }
         surface.setCamera(OEMCamera(center: point, zoom: zoom), animated: false)
         if !surface.showsSatellite { surface.setFloor(flatFloor(surface3D.tier ?? centre?.tier, in: region)) }
