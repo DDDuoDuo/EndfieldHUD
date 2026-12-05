@@ -1079,8 +1079,7 @@ final class OEMSurface3D {
         for floor in Set(scene.slabs.filter({ $0.tier == picked }).map(\.floor)) {
             guard let box = scene.floorBoxes[floor] else { continue }
             for corner in 0..<8 {
-                let p = SIMD3(corner & 1 == 0 ? box.minimum.x : box.maximum.x, corner & 2 == 0 ? box.minimum.y : box.maximum.y,
-                              corner & 4 == 0 ? box.minimum.z : box.maximum.z)
+                let p = OEMOrbitCamera.corner(corner, of: box)
                 let along = SIMD3(simd_dot(p, view.right), simd_dot(p, view.up), simd_dot(p, view.forward))
                 low = simd_min(low, along); high = simd_max(high, along)
             }
