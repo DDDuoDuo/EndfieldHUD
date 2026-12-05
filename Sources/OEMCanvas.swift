@@ -220,6 +220,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     /// the 3D Map's status once both are done (`open3D`).
     private var holdsLayerStatus = false
     private var indexAsked = false
+    /// 3D Map was pressed on the 2D map before OEM's 3D index was read: the
+    /// index's landing opens it as from the 2D map (its area and floor)
+    private var opensFromFlat = false
     /// The 2D map's floor as the 3D Map last handed over to it, in its
     /// region: 3D Map shows the 2D floor only once it changed since (`changedFlatTier`)
     private var handedFloor: OEMPageMemory.Floor?
@@ -584,6 +587,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         endEmptyWait()
         appeared = false
         stopLayerRetry()
+        opensFromFlat = false
         cameraUnsettled = false
         progress.flush()
         holdIntro()
@@ -1235,6 +1239,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         keptPanelOffset = nil
         collectedCounts = [:]
         markedArea = nil
+        opensFromFlat = false
         showRegionIfNeeded()
         // The region's chrome is built once, at the end: the view's own strip, line and switch syncs wait for it.
         buildsRegionChrome = true
@@ -1970,6 +1975,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
                 if surface3D.index == nil { requestLayerIndex() }
                 openOverview(region)
             } else if surface3D.index == nil {
+                if fromFlat { opensFromFlat = true }
                 requestLayerIndex()
             } else if fromFlat || !holds3D(region) {
                 // From the 2D map a floor changed there shows in 3D, M as every floor (checked when the level lands)
@@ -2083,7 +2089,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             self.endEmptyWait()
             // The reading first: with Follow on the player's level opens, never another first.
             self.applyPosition(animated: false)
-            self.applyMapView(animated: false)
+            let fromFlat = self.opensFromFlat
+            self.opensFromFlat = false
+            self.applyMapView(animated: false, fromFlat: fromFlat)
             self.syncMaps()
             self.buildFloorStrip()
             self.refreshEmptyLine()
@@ -2125,7 +2133,9 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             indexAsked = false
             requestLayerIndex()
         } else {
-            open3D(place3D(in: region, fromFlat: false), region: region)
+            // The level that failed, with the floor it was asked with
+            surface3D.retry()
+            waitForLevel()
             refresh3D(animated: false)
             syncMaps()
         }
@@ -2180,7 +2190,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             return
         }
         surface3D.open(place, region: region.id, arrival: arrival, tier: tier)
-        guard case .preparing = surface3D.status else { return }
+        waitForLevel()
+    }
+
+    /// The level asked for prepares: the page waits quietly while it may be
+    /// kept on disk, and shows the loader at once when it must download
+    private func waitForLevel() {
+        guard case .preparing = surface3D.status, let place = surface3D.place else { return }
         startEmptyWait()
         surface3D.isKept(place) { [weak self] kept in
             // A download is needed: the loader shows at once.

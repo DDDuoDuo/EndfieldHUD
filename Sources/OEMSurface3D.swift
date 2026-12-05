@@ -438,6 +438,14 @@ final class OEMSurface3D {
         setTier(wanted.tier != 0 && scene.slabs.contains { $0.tier == wanted.tier } ? wanted.tier : nil)
     }
 
+    /// The level that failed is asked for again (the page's retry), with the
+    /// landing and the floor it was asked with
+    func retry() {
+        guard place != nil, failure != nil else { return }
+        failure = nil
+        load()
+    }
+
     /// Another region opens: the shown scene leaves the disc (its view kept
     /// for a return, its scene in the cache) and nothing is drawn until the
     /// next scene lands.
@@ -548,7 +556,7 @@ final class OEMSurface3D {
 
     /// A scene lands. Another level than the one shown keeps the shown one's
     /// view for a return, and shows its own remembered view (camera and
-    /// floor) or OEM's default fit on every floor.
+    /// floor; every floor while following) or OEM's default fit on every floor
     private func install(_ scene: OEMScene3D) {
         loading = false
         if self.scene?.level != scene.level {
@@ -564,7 +572,7 @@ final class OEMSurface3D {
             fitted = kept == nil
             self.limits = limits
             camera = (kept?.camera ?? OEMOrbitCamera(fitting: scene, window: window)).clamped(limits)
-            tier = kept?.tier.flatMap { tier in scene.slabs.contains { $0.tier == tier } ? tier : nil }
+            tier = following ? nil : kept?.tier.flatMap { tier in scene.slabs.contains { $0.tier == tier } ? tier : nil }
             if let arrival, arrival.level == scene.level, let shown = camera {
                 camera = Self.framing(scene.placement.scene(arrival.point), in: shown, limits: limits, window: window)
             }
@@ -1155,6 +1163,7 @@ final class OEMSurface3D {
         following = on
         guard on else { takeGlideCamera(); pressWaits = false; return }
         overview = nil
+        wantedTier = nil
         setTier(nil)
     }
 
