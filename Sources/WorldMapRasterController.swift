@@ -1,14 +1,17 @@
 import AppKit
 import QuartzCore
 
-/// The maps' single paint queue: the Terra outlines and raised blocks all
-/// paint on it, so a map never runs two paints at once
+/// Map's paint queue: the Terra map's outlines, raised blocks, edge, country
+/// art, mark pictures and clouds and the briefing's build all run on it, so
+/// Map never runs two paints at once (OEM paints on its own,
+/// `OEMSurface.paintQueue`)
 enum WorldMapPaintWorker {
     static let queue = DispatchQueue(label: "EndfieldHUD.map-paint", qos: .userInitiated)
 }
 
-/// The single paint worker the map rasters share (the Terra map's held-sector
-/// outlines and OEM's points picture): one serial queue, one cancellation
+/// The paint scheduler of the map rasters (the Terra map's held-sector
+/// outlines on `WorldMapPaintWorker.queue`, OEM's points picture on
+/// `OEMSurface.paintQueue`): one serial queue each, one cancellation
 /// token per data revision, one re-armed delayed start instead of a queue of
 /// requests, the cooldown that keeps painting under a seventeenth of a core
 /// during sustained movement, and the wait for an animated camera. Its owner

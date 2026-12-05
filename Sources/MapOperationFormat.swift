@@ -3,9 +3,8 @@ import QuartzCore
 /// The texts and colours the assignment list, the LOCATION block, the side
 /// panel, its forms and the result popups share, each written once.
 enum MapOperationFormat {
-    /// Between a key and its value, and between a line's parts (the
-    /// archived cycle's lines, the meeting window's chip, a clock plate's
-    /// offset and date).
+    /// Between a key and its value, and between a line's parts, in the
+    /// archived cycle's lines
     static let gap = "  "
 
     /// Whole days from `day` to `later` (negative when `later` comes first),
