@@ -121,6 +121,9 @@ void session() {
     check(late&&!late->deviceID,"A late SKPORT session (no device ID) still finishes");
     h::LoginSession refused(h::Region::global,nonce);refused.consent(0);
     check(!refused.credentialMessage(good,true,"https://www.skport.com","https://www.skport.com/",5)&&refused.nextDeadline()==35,"A rejected session arms the grace too (SKPORT never sends a device ID)");
+    // From GitHub #38 (flogychan): only SKPORT may leave the device ID out
+    h::LoginSession mainlandOnly(h::Region::mainland,nonce);mainlandOnly.consent(0);
+    check(!mainlandOnly.credentialMessage(globalSession,true,"https://www.skland.com","https://www.skland.com/",5),"A mainland session without its device ID is rejected");
     h::LoginSession expiring(h::Region::global,nonce);expiring.consent(0);
     check(expiring.deadline(899.9)==std::nullopt&&expiring.deadline(900)==h::LoginFailure::expired,"Session expires after 900 s");
     expiring.finish(h::LoginSession::Outcome::expired);check(expiring.diagnostics().back()=="expired","Expiry records the expired tag");
