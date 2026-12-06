@@ -798,14 +798,16 @@ final class MapOperationLocation {
     }
 
     /// What the block shows for a sector: a held one's survey, its
-    /// assignments and the overdue ones; a locked one's cost.
-    static func look(sector: Int, progress: MapOperationProgress, today: HUDCalendarDay) -> Look {
+    /// assignments and the overdue ones; a locked one's cost. Only a held
+    /// sector asks for the day, which builds a calendar
+    static func look(sector: Int, progress: MapOperationProgress, today: @autoclosure () -> HUDCalendarDay) -> Look {
         let target = progress.map.sectors[sector]
         // Every sector of the bundled data is named (TerraNames).
         let name = TerraNames.sector(target.id)!
         guard progress.isHeld(index: sector) else { return Look(sector: target.id, name: name, chips: [.locked, .cost(target.cost)]) }
+        let day = today()
         let assignments = progress.state.assignments.filter { $0.sector == target.id }
-        let overdue = assignments.filter { MapOperationAssignments.status($0, today: today) == .overdue }.count
+        let overdue = assignments.filter { MapOperationAssignments.status($0, today: day) == .overdue }.count
         var chips: [Chip] = [.surveyed(HUDFormat.percentValue(progress.surveyed(target.id))), .operations(assignments.count)]
         if overdue > 0 { chips.append(.overdue(overdue)) }
         return Look(sector: target.id, name: name, chips: chips)
@@ -823,6 +825,12 @@ final class MapOperationLocation {
     private let chipRow = HUDLayer.plain("map.location.chips")
     private var chips: [HUDChip] = []
     private(set) var look: Look?
+    /// The names' widths measured so far and the font region they were
+    /// measured in (`HUDTextLanguage.tag`, which the name layer follows):
+    /// a hover back to a sector lays its name out without measuring it again
+    /// in CoreText. It holds one width per name shown, and another region
+    /// starts it again
+    private var nameWidths: (language: String?, widths: [String: CGFloat]) = (nil, [:])
     private let right: CGFloat, top: CGFloat
     private weak var page: HUDDesignPage?
     /// Hidden behind an open panel: QUICK SWITCH takes no input.
@@ -890,17 +898,22 @@ final class MapOperationLocation {
     func update(_ next: Look, emblem: CGImage?, animated: Bool) {
         typealias L = MapOperationMetric.Location
         guard next != look else { return setEmblem(emblem) }
+        // One commit (see HUDModuleContent's swap): a hover's refresh runs in a run-loop turn of its own with no
+        // transaction open, where each change below would reach the render server by itself, and a chip whose
+        // colours and title both change would be drawn twice
+        CATransaction.begin()
+        defer { CATransaction.commit() }
         let renamed = next.name != look?.name
         let ds = MapOperationMetric.demoScale
         let nameTop = top + (L.keySize + L.lineGap) * ds, side = L.emblemSide * ds, size = L.nameSize * ds
         HUDMotion.perform {
             name.text = next.name
-            let nameWidth = ceil(name.preferredWidth), gap = L.emblemGap * ds
+            let nameWidth = ceil(nameTextWidth()), gap = L.emblemGap * ds
             let groupWidth = side + gap + nameWidth
             nameGroup.frame = CGRect(x: right - groupWidth, y: nameTop, width: groupWidth, height: size)
             emblemLayer.frame = CGRect(x: 0, y: (size - side) / 2, width: side, height: side)
             emblemLayer.contents = emblem
-            name.lineFrame = CGRect(x: side + gap, y: 0, width: nameWidth + 1, height: size)
+            name.lineFrame = CGRect(x: side + gap, y: 0, width: Self.nameBox(nameWidth), height: size)
         }
         // Each slot's chip changes its colours and title in place; only a
         // longer row builds a chip (scaled as it is built), a shorter one drops its last.
@@ -937,6 +950,21 @@ final class MapOperationLocation {
         }
     }
 
+    /// The width of the name the name layer shows: measured once per name
+    /// while the font region stays the same (`nameWidths`)
+    private func nameTextWidth() -> CGFloat {
+        let language = HUDTextLanguage.tag(), text = name.text
+        if nameWidths.language != language { nameWidths = (language, [:]) }
+        if let known = nameWidths.widths[text] { return known }
+        let measured = name.preferredWidth
+        nameWidths.widths[text] = measured
+        return measured
+    }
+
+    /// The name's line box for its text's width: rounded up, plus one, as
+    /// the HUD's other line boxes
+    private static func nameBox(_ textWidth: CGFloat) -> CGFloat { ceil(textWidth) + 1 }
+
     /// The emblem landing after the block was built.
     func setEmblem(_ image: CGImage?) {
         guard emblemLayer.contents as AnyObject? !== image as AnyObject? else { return }
@@ -959,6 +987,8 @@ final class MapOperationLocation {
     func covers(_ point: CGPoint) -> Bool { !isConcealed && (quickSwitch.map { $0.layer.frame.contains(point) } ?? false) }
 
     var nameText: String { name.text }
+    /// The name's box width and the box its text gets when measured now (tests)
+    var nameWidthsForVerification: (box: CGFloat, text: CGFloat) { (name.lineFrame.width, Self.nameBox(name.preferredWidth)) }
     var chipTitles: [String] { look?.chips.map(\.title) ?? [] }
     var shownEmblem: CGImage? { emblemLayer.contents.map { $0 as! CGImage } }
 }

@@ -1454,12 +1454,13 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private func heldSectors(_ progress: MapOperationProgress) -> [Int] { progress.map.sectors.indices.filter(progress.isHeld(index:)) }
 
     /// The LOCATION block shows the open country, else the hovered sector,
-    /// else the held one nearest the camera.
-    private func refreshLocation(animated: Bool, today: HUDCalendarDay = HUDCalendarDay(Date())) {
+    /// else the held one nearest the camera. The day is worked out only for
+    /// a held sector (`MapOperationLocation.look`)
+    private func refreshLocation(animated: Bool, today: @autoclosure () -> HUDCalendarDay = HUDCalendarDay(Date())) {
         guard let location, !location.isConcealed, let progress = operations.progress,
               let sector = MapOperationLocation.sector(open: openCountry, hovered: terra.hovered, camera: terra.camera,
                                                        held: heldSectors(progress), map: progress.map) else { return }
-        let look = MapOperationLocation.look(sector: sector, progress: progress, today: today)
+        let look = MapOperationLocation.look(sector: sector, progress: progress, today: today())
         location.update(look, emblem: terra.smallEmblem(look.sector, dark: openCountry != nil), animated: animated)
     }
 
