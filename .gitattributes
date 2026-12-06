@@ -7,3 +7,7 @@ Resources/Fonts/** -text
 # The frozen Mac-exported shell inputs are pinned byte for byte
 # (windows/inputs/shell/inputs.json); never convert line endings.
 windows/inputs/** -text
+# The shortcut catalog is verified by its exact SHA-256 at runtime.
+windows/resources/app-shortcut/artwork.json text eol=lf
+# Media Assembly validates the upstream provenance bytes at runtime.
+Resources/MediaAssembly/provenance.json text eol=lf
