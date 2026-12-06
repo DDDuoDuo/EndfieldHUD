@@ -520,6 +520,9 @@ final class MapOperationListColumn {
             if returns { HUDMotion.enter(self.emptyText, from: offset, delay: HUDMotion.staggerDelay(0), env: self.env) }
         }
         for layer in layers { HUDMotion.leave(layer, toward: offset, env: env, key: Self.tabLeaveKey) }
+        // The cards end transparent in the model while their leave holds them on screen: the shared hover pass skips
+        // them, so a card cleared under a still pointer (`leave`) does not light again while it fades out
+        HUDMotion.perform { cards.forEach { $0.opacity = 0 } }
         CATransaction.commit()
     }
 

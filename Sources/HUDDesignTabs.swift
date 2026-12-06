@@ -51,7 +51,7 @@ final class HUDTabs {
                                                            size: bounds.size, cut: 0, scale: env.renderScale) : nil, scale: env.renderScale)
                 fill.isHidden = !active
                 let style = text.textStyle
-                text.textStyle = style.weighted(active ? .bold : .medium).colored(active ? HUDColor.nearBlack : theme.tabText)
+                text.textStyle = style.weighted(active ? .bold : .medium)
                 let textWidth = text.preferredWidth, iconWidth: CGFloat = glyph == nil ? 0 : iconSize + HUDTabs.iconGap
                 let start = (width - textWidth - iconWidth) / 2
                 glyph?.frame = CGRect(x: start, y: (height - iconSize) / 2, width: iconSize, height: iconSize)
@@ -63,15 +63,32 @@ final class HUDTabs {
             }
             setTarget(bounds)
             env.applyScale(to: text)
+            renderHover(active: active, animated: false)
         }
 
-        override func hoverChanged() {
-            guard let bar, bar.selectedIndex != index else { return }
-            let on = isHovered && isEnabled
-            HUDMotion.animate(hoverFill, "opacity", to: Float(on ? 1 : 0), duration: HUDDuration.hover, timing: HUDEasing.ease, env: env)
-            HUDMotion.animate(layer, "transform.translation.y", to: on ? -1 : 0, duration: HUDDuration.hover, env: env)
-            HUDMotion.perform { text.color = on ? HUDColor.foreground(1, light: theme.isLight) : theme.tabText }
+        /// The hover look drawn from the tab's state: the faint fill, the 1 pt
+        /// lift and the title in the full foreground colour show only on a
+        /// hovered, enabled tab that is not selected; the selected tab keeps
+        /// its near-black title on the yellow fill. Layout sets it at once, so
+        /// building or selecting a bar adds no hover motion; a pointer
+        /// entering or leaving animates it. A value already in place is left
+        /// alone, as `HUDMotion.glide` leaves a layer at rest: the selected
+        /// tab adds no motion that changes nothing, and a neighbour's fade
+        /// still playing at a selection change plays to its end
+        private func renderHover(active: Bool, animated: Bool) {
+            let on = isHovered && isEnabled && !active, duration = animated ? HUDDuration.hover : 0
+            let fillOpacity: Float = on ? 1 : 0, lift: CGFloat = on ? -1 : 0
+            // An animation in flight ends at the model value, so a model value already there needs nothing
+            if hoverFill.opacity != fillOpacity {
+                HUDMotion.animate(hoverFill, "opacity", to: fillOpacity, duration: duration, timing: HUDEasing.ease, env: env)
+            }
+            if layer.value(forKeyPath: "transform.translation.y") as? CGFloat != lift {
+                HUDMotion.animate(layer, "transform.translation.y", to: lift, duration: duration, env: env)
+            }
+            HUDMotion.perform { text.color = active ? HUDColor.nearBlack : on ? HUDColor.foreground(1, light: theme.isLight) : theme.tabText }
         }
+
+        override func hoverChanged() { renderHover(active: bar?.selectedIndex == index, animated: true) }
         override func activate() { guard isEnabled else { return }; bar?.select(index, notify: true) }
         override var accessibilityRole: HUDAccessibilityItem.Role? { .tab(selected: bar?.selectedIndex == index) }
     }

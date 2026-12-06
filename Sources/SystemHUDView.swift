@@ -1619,7 +1619,10 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         HUDControlHighlightLayer.update(in: designContext.overlay.layer,
             point: overlayOpen ? designBoxPoint(location) : nil, pressed: pressed)
         if let content = moduleContent.activeContentLayer {
+            // A canvas's page swap takes no hover: the leaving page and header keep their model opacity while they
+            // fade, and their controls were cleared at the swap's start (`suspendInput`); the swap's end refreshes this pass
             let covered = notesCoverPointer || overlayOpen || activeDesignCanvas?.coversPage == true
+                || activeDesignCanvas?.isTransitioning == true
             HUDControlHighlightLayer.update(in: content, point: covered ? nil : designBoxPoint(location), pressed: pressed)
         }
     }

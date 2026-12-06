@@ -114,6 +114,11 @@ final class HUDControlHighlightLayer: CALayer {
         CATransaction.commit()
     }
 
+    /// A target's hover and press forgotten without reporting a change: its
+    /// component cleared its own look (HUDControl.clearInteractionState),
+    /// and the next pass reports what it finds again
+    func forgetState() { highlighted = false; pressed = false }
+
     /// Point is in `root` coordinates. Clipped/hidden controls cannot light up;
     /// a nested small action takes priority over its encompassing object card.
     static func update(in root: CALayer, point: CGPoint?, pressed: Bool = false) {

@@ -80,8 +80,10 @@ class HUDControl {
         if pressChanged { self.pressChanged() }
     }
 
-    /// Resets hover/press when the control leaves the screen.
-    func clearInteractionState() { receive(hovered: false, pressed: false) }
+    /// Resets hover/press when the control leaves the screen. Its target
+    /// forgets them too, so a control that comes back under a still pointer
+    /// lights on the next pointer pass
+    func clearInteractionState() { target?.forgetState(); receive(hovered: false, pressed: false) }
 
     func hoverChanged() {}
     func pressChanged() {}
