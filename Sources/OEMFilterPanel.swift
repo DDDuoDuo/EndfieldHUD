@@ -363,6 +363,10 @@ final class OEMFilterPanel {
                                           eyeSide: eye.layer.bounds.width, env: env)
             // The header in the group's coordinates.
             let top = CGPoint(x: card.header.minX - card.frame.minX, y: card.header.minY - card.frame.minY)
+            // The eye takes its state before it joins the panel, so a card built again shows its look at once
+            // (`HUDIconButton.applyStyle`): an eye that is on does not fade in from dark at each rebuild
+            eyes[section.sub] = eye
+            syncEye(section, animated: false)
             HUDMotion.perform {
                 group.frame = card.frame
                 // The plate grows and shrinks from its top as the card opens and closes.
@@ -380,9 +384,8 @@ final class OEMFilterPanel {
                 guard let self, let eye else { return }
                 self.onSetSection?(section.sub, !eye.isOn)
             }
-            headers.append(header); eyes[section.sub] = eye
+            headers.append(header)
             groups[section.sub] = group; plates[section.sub] = plate
-            syncEye(section, animated: false)
             if section.sub == OEMRules.Panel.intelHubSection {
                 // OEM's Intel Hub beside the Archives title; it never opens or closes the card.
                 let hub = HUDButton(id: "oem.filter.intel", title: L10n.text("OEM Intel Hub", "收集专题"), icon: .ext, kind: .secondary, size: .small, env: env)

@@ -226,7 +226,8 @@ final class HUDIconButton: HUDControl {
         case (.light, _): (fill, ring, icon) = (HUDColor.lightButton[0], HUDColor.rgb(0xB9BAB5), HUDColor.counterBackground)
         default: (fill, ring, icon) = (HUDColor.iconButton, hovered ? HUDColor.tone(0x888888) : HUDColor.ringIcon, HUDColor.textOnDark)
         }
-        let duration = style == .back ? 0.12 : HUDDuration.hover
+        // A button not yet in a layer tree (just built, as on a page's rebuild) takes its look at once: nothing shows to fade from
+        let duration = layer.superlayer == nil ? 0 : style == .back ? 0.12 : HUDDuration.hover
         HUDMotion.animate(plate, "backgroundColor", to: fill, duration: duration, timing: HUDEasing.ease, env: env)
         HUDMotion.animate(plate, "borderColor", to: style == .on || isOn ? HUDColor.clear : ring, duration: duration, timing: HUDEasing.ease, env: env)
         HUDMotion.perform { glyph.color = icon; layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity }
