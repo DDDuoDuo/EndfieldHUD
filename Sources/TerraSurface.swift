@@ -6,7 +6,8 @@ import QuartzCore
 /// geography labels, held sectors' outlines, the raised block of the hovered
 /// and the home sector, the cost and survey chips, the start and unlock pick,
 /// the player marker and the assignment dots, and the clouds over land not
-/// held (`TerraFogLayer`), which break apart when a sector is held.
+/// held (`TerraFogLayer`), which break apart when a sector is held and hide
+/// while the header's reveal switch is on.
 ///
 /// Performance (MAC-PLAN Phase 2): a camera event moves two transforms (the
 /// world layer, the ground's names and the marks' plane) and, on a zoom, a shared scale set on
@@ -166,6 +167,13 @@ final class TerraSurface {
     /// The installed field was built before the model was known: the first
     /// change from it lands without a dissolve.
     private var fogPlaceholder = false
+    /// The header's reveal switch hides the clouds (`setFogRevealed`). Kept
+    /// as long as the surface, so through page rebuilds, levels and module
+    /// switches; the canvas and its surface are built again at each HUD open,
+    /// so it starts off then. Never saved
+    private(set) var isFogRevealed = false
+    /// The clouds' fade out or back in under the reveal switch
+    static let fogRevealKey = "terra.fog.reveal"
     /// The ground's names, over the header veil: it takes the world layer's camera (`worldLayers`).
     private let places = HUDLayer.plain("terra.geography")
     private let scan = HUDLayer.gradient("terra.scan")
@@ -384,7 +392,8 @@ final class TerraSurface {
         painter.needsPaint = { [unowned self] in self.outlineNeedsPaint }
         painter.prepare = { [unowned self] job in self.prepareOutlines(job) }
         painter.install = { [unowned self] frame, job in self.install(frame, job: job) }
-        fog.canAnimate = { [unowned self] in self.isActive && !self.env.reducesMotion }
+        // Hidden by the reveal switch, a change lands at once: no dissolve plays unseen
+        fog.canAnimate = { [unowned self] in self.isActive && !self.env.reducesMotion && !self.isFogRevealed }
         // Injected data lands before any model: the all-cloud field, not cached.
         if let data { install(data, relief: image, fog: TerraFogLayer.prepare(held: nil, data: data, cache: fogCache)) }
         applyCamera(animated: false, interacting: false)
@@ -661,10 +670,41 @@ final class TerraSurface {
     /// The clouds follow the held sectors: a change breaks them apart (or
     /// grows them back) over the changed area while the surface is active and
     /// motion is allowed; the first change from the all-cloud field, a change
-    /// while hidden or inactive, and every change under Reduce Motion land at once.
+    /// while hidden or inactive, while the reveal switch hides the clouds, and
+    /// every change under Reduce Motion land at once
     private func updateFog(_ data: TerraSurfaceData) {
         fog.setHeld(model.held, data: data, animated: !fogPlaceholder && fog.canAnimate())
         fogPlaceholder = false
+    }
+
+    /// The header's reveal switch: every cloud (locked sectors, wild ground,
+    /// the Unknown Area) fades out over `countryFade`, at once while inactive
+    /// or under Reduce Motion, then hides, so it costs nothing to draw; a
+    /// dissolve still playing under it ends there. Turned off, the clouds
+    /// show and fade back in. Meanwhile a held-set change lands without its
+    /// dissolve (`canAnimate`) and the hovered sector is raised, held or not
+    /// (`refreshBlocks`); what a click acts on stays as it is
+    func setFogRevealed(_ revealed: Bool) {
+        guard revealed != isFogRevealed else { return }
+        isFogRevealed = revealed
+        let clouds = fog.layer, duration = isActive ? MapOperationDuration.countryFade : 0
+        if !revealed { HUDMotion.perform { clouds.isHidden = false } }
+        CATransaction.begin()
+        // Once faded out the clouds hide, unless the switch went off meanwhile or a newer fade still plays
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.isFogRevealed, clouds.animation(forKey: Self.fogRevealKey) == nil else { return }
+            self.hideRevealedFog()
+        }
+        HUDMotion.animate(clouds, "opacity", to: Float(revealed ? 0 : 1), duration: duration, env: env, key: Self.fogRevealKey)
+        CATransaction.commit()
+        if revealed && (duration == 0 || env.reducesMotion) { hideRevealedFog() }
+        refreshBlocks()
+    }
+
+    /// The faded-out clouds hide; a dissolve still playing under them jumps to its end
+    private func hideRevealedFog() {
+        fog.endDissolve()
+        HUDMotion.perform { fog.layer.isHidden = true }
     }
 
     // MARK: Camera
@@ -1299,8 +1339,9 @@ final class TerraSurface {
 
     // MARK: Raised blocks
 
-    /// The home sector (when held) and the hovered one (when held, or
-    /// pickable during a pick) show a block; others are dropped. The country
+    /// The home sector (when held) and the hovered one (when held, or any
+    /// while the reveal switch hides the clouds, or pickable during a pick)
+    /// show a block; others are dropped. The country
     /// view shows its slab instead: the open country's block stays, hidden
     /// (fading out with the outlines), painted for the fly-out's landing, so
     /// leaving swaps the slab for it at once, as the demo's one highlight
@@ -1314,7 +1355,9 @@ final class TerraSurface {
             wanted[country] = .raised
             density = Self.outlineDensity(camera: leaveCamera(country, data: data), contentsScale: env.renderScale)
         } else if model.pick == nil {
-            for sector in [model.home, hovered].compactMap({ $0 }) where model.isHeld(sector) { wanted[sector] = .raised }
+            for sector in [model.home, hovered].compactMap({ $0 }) where model.isHeld(sector) || (isFogRevealed && sector == hovered) {
+                wanted[sector] = .raised
+            }
         } else if let hovered, model.isPickable(hovered) {
             wanted[hovered] = .pick(accent: accent)
         }

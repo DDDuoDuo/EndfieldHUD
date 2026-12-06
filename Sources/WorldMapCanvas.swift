@@ -57,8 +57,9 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var levelAtFirstClick: (country: Int?, assignment: UUID?)?
     /// Terra's assignment list and LOCATION block (page content, DESIGN §2
     /// item 1), while a sector is held and no pick is open. The tab and the
-    /// fold live here, so they survive a page's rebuild and the HUD's close
-    /// (they are not saved).
+    /// fold live here, so they survive a page's rebuild, a level change and a
+    /// module switch; the canvas is built again at each HUD open, so they do
+    /// not outlive a close (they are not saved)
     private var column: MapOperationListColumn?
     private var location: MapOperationLocation?
     private var listTab = MapOperationListColumn.Tab.active
@@ -97,6 +98,13 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private var panelGeneration = 0
     private var panelDeferred = false
     private var newButton: HUDButton?
+    /// The reveal-fog switch at the header's corner; the surface keeps its state (`TerraSurface.isFogRevealed`)
+    private var fogButton: HUDIconButton?
+    /// The switch's VoiceOver names, resolved with the page as the header's other texts are (a page built for another
+    /// language is built again when shown), so a press resolves no text: following the system's language, a text
+    /// resolved a second or more after the last reading of the preferred languages reads them again (`SystemLanguages`),
+    /// about 0.2 ms on the main thread after a rest
+    private var fogLabels = (reveal: "", show: "")
     /// The deadline's day picker while it may be open (`setPopoverControls` checks it still is).
     private weak var dayPicker: HUDPopover?
     /// An operation's focus session (Work Mode's countdown, DESIGN §4) and
@@ -459,8 +467,9 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
         buildTerra(page)
     }
 
-    /// Terra: the map, the pick banner while a sector is picked, and the
-    /// points button in the header once a sector is held.
+    /// Terra: the map, the pick banner while a sector is picked, the points
+    /// button and NEW in the header once a sector is held, and the reveal-fog
+    /// switch at the header's corner
     private func buildTerra(_ page: HUDDesignPage) {
         buildingTerra = true
         defer { buildingTerra = false }
@@ -479,6 +488,13 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
             newButton = button
             actions.append(button)
         }
+        // The reveal-fog switch stands at the corner in every state, the start pick included
+        let reveal = HUDIconButton(id: "map.fog", label: "", icon: .eye, side: HUDButton.Size.small.height, env: env)
+        reveal.onActivate = { [weak self] in self?.toggleFog() }
+        fogButton = reveal
+        fogLabels = (L10n.text("Reveal map", "显示全图"), L10n.text("Show fog", "显示迷雾"))
+        syncFogButton()
+        actions.append(reveal)
         header.configure(crumbs: terraCrumbs, code: "MOD-13", title: HUDModuleTitle("Operation", "作战"),
                          counter: counterText, showsBack: terraGoesUp, actions: actions)
         if terraGoesUp { wireBack(page) { [weak self] in self?.goUp() } }
@@ -952,6 +968,34 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
         unlockPicking = false
         refreshTerraModel()
         rerender()
+    }
+
+    /// The reveal-fog switch: the surface hides or shows its clouds, and the
+    /// switch turns yellow while they are hidden. Clicks and NEW still act on
+    /// held sectors only, and the unlock pick on the sectors it offers. A
+    /// press ends a Terra intro still playing first, as a click or a key does,
+    /// VoiceOver's press too: the intro's own fade on the clouds, set from
+    /// their look at its start, would hide the change until it ends. Not
+    /// during a page swap
+    private func toggleFog() {
+        guard !isTransitioning else { return }
+        // One commit (see HUDModuleContent's swap): a press that finds no transaction open, as VoiceOver's does, would
+        // send the clouds' unhide, their fade and the switch's first colour change to the render server one by one (a
+        // click's press look, eased back on release before mouseUp, has opened one already)
+        CATransaction.begin()
+        skipIntro()
+        terra.setFogRevealed(!terra.isFogRevealed)
+        syncFogButton()
+        CATransaction.commit()
+    }
+
+    /// The switch shows the surface's state: yellow while the clouds are
+    /// hidden, and VoiceOver names what a press does
+    private func syncFogButton() {
+        guard let button = fogButton else { return }
+        let revealed = terra.isFogRevealed
+        button.isOn = revealed
+        button.label = revealed ? fogLabels.show : fogLabels.reveal
     }
 
     /// Back, Esc, the panel's × and a double-click on the map go up one

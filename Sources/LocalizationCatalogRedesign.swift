@@ -634,6 +634,9 @@ extension LocalizationCatalog {
         R("LOCATION", "LOCATION", "LOCATION", "LOCATION", "LOCATION"),
         R("OPERATIONS", "作战", "作戰", "作戦", "작전"),
         R("QUICK SWITCH", "快速切换", "快速切換", "クイック切替", "빠른 전환"),
+        // The header's reveal-fog switch (VoiceOver names what a press does)
+        R("Reveal map", "显示全图", "顯示全圖", "マップ全体を表示", "전체 지도 보기"),
+        R("Show fog", "显示迷雾", "顯示迷霧", "霧を表示", "안개 표시"),
         // The side panel, its forms and the results (the demo keeps the sector code line in English)
         R("NEW", "新建", "新建", "新規", "새로 만들기"),
         R("ASSIGNMENT", "作战委托", "作戰委託", "作戦委託", "작전 의뢰"),
