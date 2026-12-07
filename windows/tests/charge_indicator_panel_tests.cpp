@@ -479,6 +479,84 @@ void firstFrame(const std::filesystem::path& shader) {
     panel.shutdown();
     reference.shutdown();
 }
+
+void sliderDragMeasurement(const std::filesystem::path& shader) {
+    gpu::LayerRasterizer raster;
+    gpu::ChargeIndicatorPanel panel(raster, {shader, true});
+    const std::vector<m::ChargeWorkArea> screens{{11, {0, 0, 1440, 900}, 1}};
+    panel.setScreens(screens, 0);
+    panel.setAppearance({});
+    auto& state = panel.state();
+    m::BatteryReading reading;
+    reading.present = reading.pluggedIn = reading.charging = true;
+    reading.percentage = 65;
+    state.update(reading, false, 0);
+    // Start with an existing non-editing alert window so editor open resizes it once.
+    state.show(true, 0, true, 1);
+    for (double t = 1; t < 2.6; t += 1.0 / 60) panel.advance(t);
+    state.hide(false, 3);
+    panel.advance(3);
+    const auto beforeEdit = panel.residency();
+    check(panel.beginPositionEditing(m::chargeDemoReading(), 4), "Editor opens for slider measurement");
+    for (double t = 4; t < 4.8; t += 1.0 / 60) panel.advance(t);
+    const auto afterOpen = panel.residency();
+
+    auto sweepSlider = [&](std::size_t index, double startTime, double stepSeconds, bool subRefresh, const char* label) {
+        const auto& slider = panel.editor()->sliders()[index]->layer();
+        const auto frame = slider.frame();
+        const auto atFrac = [&](double f) {
+            return *panel.stripToScreen({frame.x + 1.0 + f * std::max(1.0, frame.width - 2.0), frame.y + frame.height / 2});
+        };
+        double t = startTime;
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::down, atFrac(0.1), t);
+        t += 0.05; // start a fresh display refresh before the 20 moves
+        const auto before = panel.residency();
+        for (int n = 0; n < 20; ++n) {
+            const double frac = 0.1 + 0.8 * (static_cast<double>(n + 1) / 20.0);
+            panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, atFrac(frac), t);
+            t += stepSeconds;
+        }
+        const auto afterMoves = panel.residency();
+        if (subRefresh) {
+            check(panel.nextWakeTime().has_value(), std::string(label) + ": throttled slider move schedules next-refresh wake");
+            check(afterMoves.renders - before.renders == 1, std::string(label) + ": 20 sub-refresh slider moves render at most once per refresh");
+        } else {
+            check(afterMoves.renders - before.renders == 20, std::string(label) + ": 20 slider moves across refreshes render once per refresh");
+        }
+        check(afterMoves.resizes - before.resizes == 0, std::string(label) + ": slider moves never resize the swap chain");
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::up, atFrac(0.9), t + 0.001);
+        const auto afterUp = panel.residency();
+        check(afterUp.resizes - afterMoves.resizes == 0, std::string(label) + ": pointer up does not resize the swap chain");
+        if (index == 0) check(state.barSettings().scale > 1.4, std::string(label) + ": final Size draft is applied on release");
+        else check(state.barSettings().length && *state.barSettings().length > 0.8, std::string(label) + ": final Length draft is applied on release");
+        std::cout << label << ": moves(resizes=" << (afterMoves.resizes - before.resizes)
+                  << ", renders=" << (afterMoves.renders - before.renders)
+                  << ", positionMoves=" << (afterMoves.positionMoves - before.positionMoves)
+                  << ") up(resizes=" << (afterUp.resizes - afterMoves.resizes)
+                  << ", renders=" << (afterUp.renders - afterMoves.renders) << ")\n";
+        return t + 0.1;
+    };
+
+    check(afterOpen.resizes - beforeEdit.resizes == 1, "Opening the editor resizes the swap chain once to the largest slider size");
+    double t = 5.0;
+    t = sweepSlider(0, t, 0.0005, true, "Size 20 moves in 1 refresh");
+    t = sweepSlider(0, t, 0.020, false, "Size 20 moves across refreshes");
+    t = sweepSlider(1, t, 0.0005, true, "Length 20 moves in 1 refresh");
+    t = sweepSlider(1, t, 0.020, false, "Length 20 moves across refreshes");
+    // The bar renders at its draft size inside the fixed editor swap chain.
+    {
+        const auto ed = panel.windowRect();
+        const auto img = panel.readbackForTests();
+        check(pixel(img, 720 - ed.x, 48 - ed.y)[3] > 200, "Stretched draft bar paints at its draft position inside the editor swap chain");
+    }
+    const auto beforeClose = panel.residency();
+    check(panel.key(VK_ESCAPE, t) && !state.editingPosition(), "Editor closes after slider measurement");
+    const auto afterClose = panel.residency();
+    check(afterClose.resizes - beforeClose.resizes == 1, "Closing the editor resizes the swap chain back once");
+    std::cout << "Editor lifecycle: openResizes=" << (afterOpen.resizes - beforeEdit.resizes)
+              << " closeResizes=" << (afterClose.resizes - beforeClose.resizes) << "\n";
+    panel.shutdown();
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -488,6 +566,7 @@ int wmain(int argc, wchar_t** argv) {
         run(argv[1]);
         residency(argv[1]);
         firstFrame(argv[1]);
+        sliderDragMeasurement(argv[1]);
         CoUninitialize();
         std::cout << "Charge alert panel: " << checks << " checks passed\n";
         return 0;
