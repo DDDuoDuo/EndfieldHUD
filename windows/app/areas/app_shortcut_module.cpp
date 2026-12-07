@@ -583,9 +583,9 @@ private:
         chooser_.reset();
         if (result.cancelled) canvas_->chooserFinished(std::nullopt);
         else if (result.failed) {canvas_->chooserFinished(std::nullopt);canvas_->showError(text(language_, "File picker is unavailable", "文件选择器不可用"));}
-        // An empty choice is an item the dialog could not name as an
-        // application (AppsFolder entries that are not packaged apps).
-        else if (result.paths.empty()) {canvas_->chooserFinished(std::nullopt);canvas_->showError(invalidApplicationText(language_));}
+        // An invalid or empty choice is an item the dialog could not resolve to
+        // a Windows application (for example a non-application AppsFolder entry).
+        else if (result.invalidSelection || result.paths.empty()) {canvas_->chooserFinished(std::nullopt);canvas_->showError(invalidApplicationText(language_));}
         else canvas_->chooserFinished(std::move(result.paths));
         pump();host_.requestFrame();
     }
@@ -938,9 +938,9 @@ struct AppShortcutArea::Driver {
     }
     static std::string utf8(const fs::path& path) { const auto value = path.u8string();return std::string(value.begin(), value.end()); }
     // The chooser answered with `paths` (the host dialog's result).
-    void answer(std::vector<std::string> paths, bool cancelled = false) {
+    void answer(std::vector<std::string> paths, bool cancelled = false, bool failed = false, bool invalidSelection = false) {
         step.check(a.chooser_.has_value() && canvas().chooserOpen() && canvas().presentingPanel() && a.pointerLocked(), "The chooser is open and the canvas waits behind it");
-        a.chosen(*a.chooser_, {cancelled, false, std::move(paths)});
+        a.chosen(*a.chooser_, {cancelled, failed, std::move(paths), invalidSelection});
         settle();frame();
     }
     // Add App -> the chooser -> one application.
@@ -1237,13 +1237,17 @@ void AppShortcutArea::coverage(app::ModuleCoverage& step) {
         const auto trimmed = images_->acquire(navigationKey(packagedID), found->second.revision);
         step.check(trimmed && trimmed->width() <= g::appShortcutIconPixels && trimmed->height() <= g::appShortcutIconPixels && found->second.color, "The side list gets the logo trimmed to its pixels, the tile its average colour");
     }
-    // 7. A document, or a choice the dialog cannot name, asks for a Windows application.
+    // 7. A document, or a choice the dialog cannot resolve to an application,
+    //    asks for a Windows application; a picker failure says it is unavailable.
     {
         d.add(Driver::utf8(applications / "Readme.txt"));
         step.check(file_.items.size() == 3 && d.toast() && d.toast()->caption == invalidApplicationText(language_), "A chosen document asks for a Windows application");
         d.clearToast();
-        d.click("apps:add");d.answer({});
-        step.check(d.toast() && d.toast()->caption == invalidApplicationText(language_), "A choice that names no application asks for a Windows application");
+        d.click("apps:add");d.answer({}, false, false, true);
+        step.check(d.toast() && d.toast()->caption == invalidApplicationText(language_), "A rejected non-application choice asks for a Windows application instead of saying the picker is unavailable");
+        d.clearToast();
+        d.click("apps:add");d.answer({}, false, true, false);
+        step.check(d.toast() && d.toast()->caption == text(language_, "File picker is unavailable", "文件选择器不可用"), "A picker failure reports that the file picker is unavailable");
         d.clearToast();
         const auto request = chooserRequest(core::Language::english);
         step.check(request.applications && request.singleFile && request.filterSpec == "*.exe;*.lnk" && request.filterName == "Applications" && request.title == "Choose an application",

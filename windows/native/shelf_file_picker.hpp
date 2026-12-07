@@ -12,15 +12,19 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+struct IShellItem;
 #endif
 
 namespace endfield::native {
 // singleFile: exactly one existing file through the caller's filter (Mac
 // NSOpenPanel with allowedContentTypes and no multiple selection).
 // applications: one application (Mac: any installed .app) - an existing
-// .exe/.lnk through the caller's filter, or a packaged application chosen
-// in AppsFolder (where the dialog starts), returned as
-// "shell:AppsFolder\<AppUserModelID>"; links are not dereferenced.
+// .exe/.lnk through the caller's filter, a packaged application chosen in
+// AppsFolder returned as "shell:AppsFolder\<AppUserModelID>", or a
+// non-packaged Start menu (AppsFolder) entry resolved to its .lnk shortcut
+// (preserving arguments) or target .exe; links are not dereferenced. A choice
+// that is not a Windows application completes with S_FALSE (invalidSelection)
+// and empty paths rather than a generic dialog failure.
 // media: several existing files, no folders and no extra action (the Mac
 // NSOpenPanel of Archive, Projection and Notes media); an empty title or
 // accept label keeps the dialog's own ("Open"), as a panel the Mac leaves
@@ -47,7 +51,7 @@ bool validReaderPickerSelection(std::span<const std::string>)noexcept;
 // no path separators or ':'), at most 512 bytes of UTF-8.
 inline constexpr std::string_view shelfPickerAppsFolderPrefix="shell:AppsFolder\\";
 bool validAppsFolderSelection(std::string_view)noexcept;
-// Exactly one entry: an ordinary absolute Windows path or an AppsFolder id.
+// Exactly one entry: an ordinary absolute .exe/.lnk path or an AppsFolder id.
 bool validApplicationPickerSelection(std::span<const std::string>)noexcept;
 
 #ifdef _WIN32
@@ -56,6 +60,7 @@ enum class ShelfPickerNotice:LPARAM {showRequested=1,completed=2};
 struct ShelfPickerCompletion {
     HRESULT result{E_FAIL};std::vector<std::string>paths;
     bool canceled()const noexcept{return result==HRESULT_FROM_WIN32(ERROR_CANCELLED);}
+    bool invalidSelection()const noexcept{return result==S_FALSE;}
 };
 // Injectable dialog boundary for hidden synthetic tests. Production uses ONE
 // native IFileOpenDialog and its documented custom selection action. The host
@@ -96,6 +101,12 @@ private:
 };
 // Creates the native IFileOpenDialog wrapper without showing a window.
 std::shared_ptr<ShelfPickerDialog>nativeShelfPickerDialog();
+// Resolves one item from the applications picker: a file-system .exe/.lnk, a
+// packaged AppsFolder item ("shell:AppsFolder\<AUMID>"), or a non-packaged
+// Start menu (AppsFolder) item resolved to its .lnk shortcut (else its
+// PKEY_Link_TargetParsingPath .exe). Returns S_OK with the path, S_FALSE when
+// the item is not a Windows application, or a failing HRESULT on an OS error.
+HRESULT resolveApplicationPickerItem(::IShellItem*,std::string&path)noexcept;
 
 using ShelfRevealResolver=std::function<ehud::data::ShelfFileAccess(const ehud::data::ShelfRecord&)>;
 using ShelfRevealOperation=std::function<HRESULT(const ehud::data::ShelfFileAccess&)>;

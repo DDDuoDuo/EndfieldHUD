@@ -705,8 +705,9 @@ std::optional<std::intptr_t> Application::Impl::onAppMessage(const NativeMessage
                     if(request&&request->generation==logoImportGeneration&&!result->canceled()&&SUCCEEDED(result->result)&&result->paths.size()==1)importCenterLogoFile(result->paths.front(),std::move(*request));
                     else if(request&&!result->canceled()&&FAILED(result->result)&&settingsUI)isolate(settingsModuleOwner,"center logo",[&]{settingsUI->showImportError(modules::centerLogoErrorText(modules::CenterLogoError::invalidImage,settingsLanguage(configuration)),hostTime(time));});
                 }else if(owner==PickerOwner::area){
-                    ApplicationFileResult area;area.cancelled=result->canceled();area.failed=!area.cancelled&&FAILED(result->result);
-                    if(!area.cancelled&&!area.failed)area.paths=result->paths;
+                    ApplicationFileResult area;area.cancelled=result->canceled();area.invalidSelection=!area.cancelled&&result->invalidSelection();
+                    area.failed=!area.cancelled&&!area.invalidSelection&&FAILED(result->result);
+                    if(!area.cancelled&&!area.invalidSelection&&!area.failed)area.paths=result->paths;
                     finishAreaPicker(std::move(area));
                 }else if(owner==PickerOwner::projection&&projectionAction&&projectionShown()&&projection->preview()->importRequestCurrent(projectionAction->generation)){
                     (void)projectionCall("file dialog",[&]{auto*view=projection->preview();if(result->canceled())view->receiveImportError(projectionAction->generation,{},hostTime(time));

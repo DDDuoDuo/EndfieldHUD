@@ -39,18 +39,20 @@ enum class ApplicationAreaMode {
 // multiple selection), listed through the filter "filterName (filterSpec)",
 // e.g. "Images" / "*.png;*.jpg" (empty spec: every file).
 // applications asks for one application (Mac: any installed .app): an
-// existing .exe/.lnk through the filter, or a packaged application from
-// AppsFolder returned as "shell:AppsFolder\\<AppUserModelID>".
+// existing .exe/.lnk through the filter, a packaged application from
+// AppsFolder returned as "shell:AppsFolder\\<AppUserModelID>", or a
+// non-packaged Start menu (AppsFolder) entry resolved to its .lnk or .exe.
 struct ApplicationFileRequest {
     std::string title, acceptLabel, selectionLabel;
     bool singleFile{};
     std::string filterName, filterSpec;
-    bool applications{}; // one application: an existing .exe/.lnk through the filter, or a packaged application from AppsFolder
+    bool applications{}; // one application: an existing .exe/.lnk, a packaged AppsFolder app, or a desktop Start menu entry resolved to its .lnk/.exe
 };
 struct ApplicationFileResult {
     bool cancelled{};               // the user, a module switch or the HUD closing cancelled it
     bool failed{};                  // the dialog could not run (the area shows its own error)
     std::vector<std::string> paths; // UTF-8 absolute Windows paths (validated)
+    bool invalidSelection{};        // the chosen item is not a valid selection for the requested mode
 };
 
 // SystemHUDView.presentQuitConfirmation: `if accountGauge.isPopoverOpen {

@@ -5,6 +5,21 @@
 #include <utility>
 
 namespace endfield::native {
+namespace {
+bool hasExtension(std::string_view path,std::string_view extension)noexcept{
+    if(path.size()<=extension.size())return false;
+    const auto tail=path.substr(path.size()-extension.size());
+    for(std::size_t n=0;n<extension.size();++n){
+        const char c=tail[n];
+        const char lower=c>='A'&&c<='Z'?char(c+32):c;
+        if(lower!=extension[n])return false;
+    }
+    return true;
+}
+bool validApplicationFilePath(std::string_view path)noexcept{
+    return ehud::data::validWindowsFilePath(path)&&(hasExtension(path,".exe")||hasExtension(path,".lnk"));
+}
+}
 bool validShelfPickerSelection(std::span<const std::string>paths)noexcept{
     if(paths.empty()||paths.size()>shelfPickerMaximumItems)return false;
     std::size_t bytes{};for(const auto&path:paths){
@@ -28,12 +43,15 @@ bool validAppsFolderSelection(std::string_view value)noexcept{
     return true;
 }
 bool validApplicationPickerSelection(std::span<const std::string>paths)noexcept{
-    if(paths.size()!=1)return false;return validAppsFolderSelection(paths.front())||validShelfPickerSelection(paths);
+    if(paths.size()!=1)return false;
+    return validAppsFolderSelection(paths.front())||(validShelfPickerSelection(paths)&&validApplicationFilePath(paths.front()));
 }
 }
 #ifdef _WIN32
 #include "native/file_shelf_files.hpp"
 #include <atomic>
+#include <cstring>
+#include <propidl.h>
 #include <shobjidl.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -79,24 +97,69 @@ HRESULT collect(IShellItemArray*array,std::vector<std::string>&out)noexcept{retu
 });}
 // System.AppUserModel.ID (propkey.h PKEY_AppUserModel_ID).
 const PROPERTYKEY appUserModelIDKey{{0x9F4C2855,0x9F79,0x4B39,{0xA8,0xD0,0xE1,0xD4,0x2D,0xE1,0xD5,0xF3}},5};
-// Applications mode: a file-system item is its path; any other item must be
-// a packaged application in AppsFolder (its AppUserModelID); others fail.
-HRESULT collectApplication(IShellItem*item,std::vector<std::string>&out)noexcept{return protect([&]{
-    need(item!=nullptr,"Picker returned no application");
-    SFGAOF attributes{};checked(item->GetAttributes(SFGAO_FILESYSTEM,&attributes));
-    std::vector<std::string>next;
-    if(attributes&SFGAO_FILESYSTEM){TaskString path;checked(item->GetDisplayName(SIGDN_FILESYSPATH,&path.value));next.push_back(pathText(path.value));}
-    else{
-        ComPtr<IShellItem2>store;checked(item->QueryInterface(IID_PPV_ARGS(&store)));TaskString id;checked(store->GetString(appUserModelIDKey,&id.value));
-        need(id.value!=nullptr,"The chosen item is not an application");std::size_t units{};while(units<=512&&id.value[units])++units;need(units>0&&units<=512,"Application id exceeds its bound");
-        const auto size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,id.value,static_cast<int>(units),nullptr,0,nullptr,nullptr);
-        if(size<=0)throw Failure{HRESULT_FROM_WIN32(GetLastError())};std::string text(static_cast<std::size_t>(size),'\0');
-        if(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,id.value,static_cast<int>(units),text.data(),size,nullptr,nullptr)!=size)throw Failure{HRESULT_FROM_WIN32(GetLastError())};
-        next.push_back(std::string(shelfPickerAppsFolderPrefix)+text);
+// System.AppUserModel.BestShortcut (serialized absolute ITEMIDLIST of the
+// Start menu shortcut behind a non-packaged AppsFolder desktop entry).
+const PROPERTYKEY appUserModelBestShortcutKey{{0x9F4C2855,0x9F79,0x4B39,{0xA8,0xD0,0xE1,0xD4,0x2D,0xE1,0xD5,0xF3}},10};
+// System.AppUserModel.HostEnvironment (0: Win32 desktop; 1/2: packaged app).
+const PROPERTYKEY appUserModelHostEnvironmentKey{{0x9F4C2855,0x9F79,0x4B39,{0xA8,0xD0,0xE1,0xD4,0x2D,0xE1,0xD5,0xF3}},14};
+// System.Link.TargetParsingPath (propkey.h PKEY_Link_TargetParsingPath).
+const PROPERTYKEY linkTargetParsingPathKey{{0xB9B4B3FC,0x2B51,0x4A42,{0xB5,0xD8,0x32,0x41,0x46,0xAF,0xCF,0x25}},2};
+std::optional<std::string>wideTextOptional(PCWSTR value,std::size_t maxUnits){
+    if(!value)return std::nullopt;
+    std::size_t units{};while(units<=maxUnits&&value[units])++units;
+    if(!units||units>maxUnits)return std::nullopt;
+    const auto size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value,static_cast<int>(units),nullptr,0,nullptr,nullptr);
+    if(size<=0)return std::nullopt;
+    std::string out(static_cast<std::size_t>(size),'\0');
+    if(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value,static_cast<int>(units),out.data(),size,nullptr,nullptr)!=size)return std::nullopt;
+    return out;
+}
+struct PropertyValue {
+    PROPVARIANT value{};
+    PropertyValue(){PropVariantInit(&value);}
+    ~PropertyValue(){PropVariantClear(&value);}
+    PropertyValue(const PropertyValue&)=delete;
+    PropertyValue&operator=(const PropertyValue&)=delete;
+};
+bool validItemIDList(std::span<const std::uint8_t>bytes)noexcept{
+    std::size_t offset{};bool hasItem{};
+    while(bytes.size()-offset>=sizeof(USHORT)){
+        USHORT cb{};std::memcpy(&cb,bytes.data()+offset,sizeof(cb));
+        if(cb==0)return hasItem;
+        if(cb<sizeof(USHORT)||cb>bytes.size()-offset)return false;
+        offset+=cb;hasItem=true;
     }
-    need(validApplicationPickerSelection(next),"The chosen item is not an application");
+    return false;
+}
+std::optional<std::string>bestShortcutPath(IShellItem2*store){
+    PropertyValue property;
+    if(FAILED(store->GetProperty(appUserModelBestShortcutKey,&property.value)))return std::nullopt;
+    if(property.value.vt==VT_LPWSTR)return wideTextOptional(property.value.pwszVal,32768);
+    std::span<const std::uint8_t>bytes;
+    if(property.value.vt==(VT_VECTOR|VT_UI1)&&property.value.caub.pElems)
+        bytes={property.value.caub.pElems,property.value.caub.cElems};
+    else if(property.value.vt==VT_BLOB&&property.value.blob.pBlobData)
+        bytes={property.value.blob.pBlobData,property.value.blob.cbSize};
+    else return std::nullopt;
+    if(bytes.size()>131072||!validItemIDList(bytes))return std::nullopt;
+    std::vector<wchar_t>buffer(32768,L'\0');
+    if(!SHGetPathFromIDListEx(reinterpret_cast<PCIDLIST_ABSOLUTE>(bytes.data()),
+            buffer.data(),static_cast<DWORD>(buffer.size()),GPFIDL_DEFAULT))return std::nullopt;
+    buffer.back()=L'\0';
+    return wideTextOptional(buffer.data(),buffer.size()-1);
+}
+// Applications mode: a file-system .exe/.lnk is its path; a packaged AppsFolder
+// entry keeps "shell:AppsFolder\<AUMID>"; a non-packaged Start menu entry
+// resolves to its .lnk shortcut (preserving arguments) or target .exe;
+// anything else returns S_FALSE (not a Windows application).
+HRESULT collectApplication(IShellItem*item,std::vector<std::string>&out)noexcept{
+    std::string selected;
+    const auto hr=resolveApplicationPickerItem(item,selected);
+    if(hr!=S_OK){out.clear();return hr;}
+    std::vector<std::string>next{std::move(selected)};
+    if(!validApplicationPickerSelection(next)){out.clear();return S_FALSE;}
     out.swap(next);return S_OK;
-});}
+}
 constexpr DWORD addSelectionControl=0x4568;
 struct NativeDialogState {ComPtr<IFileOpenDialog>dialog;std::vector<std::string>picked;bool custom{},canceled{},applications{};};
 class DialogEvents final:public IFileDialogEvents,public IFileDialogControlEvents {
@@ -172,6 +235,47 @@ HRESULT shellOpen(const ehud::data::ShelfFileAccess&lease)noexcept{return protec
 });}
 }
 std::shared_ptr<ShelfPickerDialog>nativeShelfPickerDialog(){return std::make_shared<NativeDialog>();}
+HRESULT resolveApplicationPickerItem(IShellItem*item,std::string&out)noexcept{return protect([&]{
+    out.clear();
+    if(!item)return E_INVALIDARG;
+    SFGAOF attributes{};
+    checked(item->GetAttributes(SFGAO_FILESYSTEM|SFGAO_FOLDER|SFGAO_LINK,&attributes));
+    if(attributes&SFGAO_FILESYSTEM){
+        if((attributes&SFGAO_FOLDER)&&!(attributes&SFGAO_LINK))return S_FALSE;
+        TaskString path;
+        const auto hr=item->GetDisplayName(SIGDN_FILESYSPATH,&path.value);
+        if(FAILED(hr))return hr==E_OUTOFMEMORY?hr:S_FALSE;
+        const auto text=wideTextOptional(path.value,32768);
+        if(!text||!validApplicationFilePath(*text))return S_FALSE;
+        out=*text;
+        return S_OK;
+    }
+    ComPtr<IShellItem2>store;
+    if(FAILED(item->QueryInterface(IID_PPV_ARGS(&store)))||!store)return S_FALSE;
+    ULONG hostEnvironment{};
+    const bool desktopHost=SUCCEEDED(store->GetUInt32(appUserModelHostEnvironmentKey,&hostEnvironment))&&hostEnvironment==0;
+    if(!desktopHost){
+        TaskString id;
+        if(SUCCEEDED(store->GetString(appUserModelIDKey,&id.value))){
+            if(const auto text=wideTextOptional(id.value,512)){
+                const auto packaged=std::string(shelfPickerAppsFolderPrefix)+*text;
+                if(validAppsFolderSelection(packaged)){out=packaged;return S_OK;}
+            }
+        }
+    }
+    if(const auto shortcut=bestShortcutPath(store.Get());shortcut&&validApplicationFilePath(*shortcut)){
+        out=*shortcut;
+        return S_OK;
+    }
+    TaskString target;
+    if(SUCCEEDED(store->GetString(linkTargetParsingPathKey,&target.value))){
+        if(const auto text=wideTextOptional(target.value,32768);text&&validApplicationFilePath(*text)){
+            out=*text;
+            return S_OK;
+        }
+    }
+    return S_FALSE;
+});}
 struct NativeShelfFilePicker::State {
     const DWORD thread{GetCurrentThreadId()};ShelfPickerRoute route;ShelfPickerLabels labels;Factory factory;
     std::shared_ptr<ShelfPickerDialog>dialog;std::optional<ShelfPickerCompletion>completion;
@@ -195,9 +299,11 @@ bool NativeShelfFilePicker::handleMessage(UINT_PTR generation,LPARAM notice){aut
     result.result=protect([&]{auto dialog=state->factory();if(!state->current(token))return E_ABORT;need(bool(dialog),"Shelf picker factory returned no dialog");state->dialog=dialog;
         const auto labels=state->labels;auto hr=dialog->configure(labels);if(!state->current(token))return E_ABORT;if(FAILED(hr))return hr;
         ++state->counts.shows;hr=dialog->show(state->route.owner);if(!state->current(token))return E_ABORT;if(FAILED(hr))return hr;
-        hr=dialog->selection(result.paths);if(!state->current(token))return E_ABORT;if(FAILED(hr))return hr;need(labels.mode==ShelfPickerMode::singleReaderFile?validReaderPickerSelection(result.paths):labels.mode==ShelfPickerMode::singleFile?result.paths.size()==1&&validShelfPickerSelection(result.paths):labels.mode==ShelfPickerMode::applications?validApplicationPickerSelection(result.paths):validShelfPickerSelection(result.paths),"Native picker returned an invalid complete path selection");return S_OK;});
+        hr=dialog->selection(result.paths);if(!state->current(token))return E_ABORT;if(FAILED(hr))return hr;
+        if(labels.mode==ShelfPickerMode::applications&&hr==S_FALSE){result.paths.clear();return S_FALSE;}
+        need(labels.mode==ShelfPickerMode::singleReaderFile?validReaderPickerSelection(result.paths):labels.mode==ShelfPickerMode::singleFile?result.paths.size()==1&&validShelfPickerSelection(result.paths):labels.mode==ShelfPickerMode::applications?validApplicationPickerSelection(result.paths):validShelfPickerSelection(result.paths),"Native picker returned an invalid complete path selection");return S_OK;});
     if(!state->current(token))return true;
-    if(FAILED(result.result))result.paths.clear();state->presenting=false;auto dialog=std::exchange(state->dialog,{});dialog.reset();
+    if(FAILED(result.result)||result.result==S_FALSE)result.paths.clear();state->presenting=false;auto dialog=std::exchange(state->dialog,{});dialog.reset();
     if(!state->alive||state->token!=token)return true;state->completion=std::move(result);state->post(ShelfPickerNotice::completed);return true;
 }
 std::optional<ShelfPickerCompletion>NativeShelfFilePicker::drain(UINT_PTR generation){auto state=state_;state->onThread();if(!state->alive||generation!=state->route.generation)return {};return std::exchange(state->completion,{});}
