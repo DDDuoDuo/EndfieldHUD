@@ -117,6 +117,49 @@ void synthetic(){
     const auto tilted=nativeProjectiveTextTransform({Point{40,30},Point{1060,42},Point{1015,680},Point{25,640}},{1000,640});const double h=1e-5;
     const auto p0=project(tilted,{500,320}),px=project(tilted,{500+h,320}),py=project(tilted,{500,320+h});
     close(planeScale(tilted,{500,320}),std::sqrt(std::abs((px.x-p0.x)*(py.y-p0.y)-(px.y-p0.y)*(py.x-p0.x)))/h,"Plane scale of a projective plane matches its local area scale",1e-6);
+    // DesktopChromeProjectionPlan::clipCenter(..., levelHUD) reuses SourceCamera::restingCenter
+    // and applies Level HUD's matrix while keeping the unlevelled neutral calibration.
+    {
+        const auto v3=[](double x,double y,double z){return Json::Object{{"x",x},{"y",y},{"z",z}};};
+        const auto tf=[&](const char*id,const char*go,const char*kind,double z){
+            Json r=Json::Object{{"cab","test"},{"path_id",id},{"type",kind}};
+            r["data"]=Json::Object{{"m_GameObject",Json::Object{{"m_PathID",go}}},{"m_Father",Json::Object{{"m_PathID","0"},{"m_FileID",0}}},
+                {"m_LocalPosition",v3(0,0,z)},{"m_LocalScale",v3(1,1,1)},{"m_LocalRotation",Json::Object{{"x",0},{"y",0},{"z",0},{"w",1}}}};return r;};
+        Json::Array keys;for(int t:{-1,1})keys.push_back(Json::Object{{"time",t},{"value",t},{"inSlope",1},{"outSlope",1},{"weightedMode",0}});
+        Json axis=Json::Object{{"valueCurve",Json::Object{{"m_Curve",keys}}},{"maxAngle",5}};
+        SourceCamera cam(Json::Array{tf("root","hud","RectTransform",10),tf("ct","camera","Transform",0),
+            Json::Object{{"cab","test"},{"type","MonoBehaviour"},{"script",Json::Object{{"m_ClassName","UIGyroscopeEffect"}}},{"data",Json::Object{{"m_GameObject",Json::Object{{"m_PathID","hud"}}},{"ease",6},{"enableDetect",true},{"time",.3},{"x",axis},{"y",axis}}}},
+            Json::Object{{"cab","test"},{"type","MonoBehaviour"},{"script",Json::Object{{"m_ClassName","UICanvasScaleHelper"}}},{"data",Json::Object{{"m_GameObject",Json::Object{{"m_PathID","hud"}}}}}},
+            Json::Object{{"cab","test"},{"type","Camera"},{"data",Json::Object{{"m_GameObject",Json::Object{{"m_PathID","camera"}}},{"m_NormalizedViewPortRect",Json::Object{{"x",0},{"y",0},{"width",1},{"height",1}}},
+                {"m_LensShift",Json::Object{{"x",0},{"y",0}}},{"field of view",60},{"near clip plane",.1},{"far clip plane",1000}}}}});
+        Node root;root.id="root";root.name="Root";root.path="Root";root.children={"content"};root.rect=RectTransform{};
+        Node content;content.id="content";content.name="Content";content.path="Root/Content";content.parent="root";content.children={"center","status"};
+        content.rotation=SourceCamera::eulerQuaternion({16,-20,4});content.rect=RectTransform{};
+        Node cnode;cnode.id="center";cnode.name="MiddleDecoNode";cnode.path="Root/Content/MiddleDecoNode";cnode.parent="content";cnode.position={20,-10,5};cnode.rect=RectTransform{{.5,.5},{.5,.5},{},{200,200},{.5,.5}};
+        Node snode;snode.id="status";snode.name="BannerNode";snode.path="Root/Content/RightBottomNode/BannerNode";snode.parent="content";snode.rect=RectTransform{{.5,.5},{.5,.5},{},{500,120},{.5,.5}};
+        SceneDefinition scene("root",{root,content,cnode,snode});
+        auto makeClip=[](std::string binding,std::string id,double len){Clip c;c.binding=std::move(binding);c.id=std::move(id);c.lastKeyTime=len;c.sampleRate=60;c.wrapMode=2;
+            Key k0,k1;k0.time=0;k0.value=Value::scalar(1);k0.inSlope=k0.outSlope=Value::scalar(0);k0.inWeight=k0.outWeight=Value::scalar(1./3);
+            k1=k0;k1.time=len;c.curves.emplace_back("m_FloatCurves","","m_Alpha",std::vector<std::string>{"root"},std::vector<Key>{k0,k1});return c;};
+        Library lib(std::vector<Clip>{makeClip("_animationIn","in",.5),makeClip("_animationLoop","loop",1),makeClip("_animationOut","out",.3)});
+        WatchAnimation anim(scene,lib);
+        DesktopChromeProjectionPlan plan(scene,cam,anim,{"center","status"});
+        const Rect vp{0,0,1280,800};
+        const auto ppu=plan.restingPointsPerUnit(vp);
+        const auto rc=cam.restingCenter(scene,anim,"center",{vp.width,vp.height});
+        check(ppu.has_value()&&rc.has_value()&&rc->pixelsPerUnit.has_value(),"restingPointsPerUnit delegates to SourceCamera::restingCenter");
+        close(*ppu,*rc->pixelsPerUnit,"restingPointsPerUnit matches SourceCamera::restingCenter");
+        const auto unlevelled=plan.clipCenter(vp,{},1,1,false,.5,false);
+        const auto levelled=plan.clipCenter(vp,{},1,1,false,.5,true);
+        check(unlevelled.has_value()&&levelled.has_value()&&*unlevelled!=*levelled,"clipCenter(..., levelHUD=true) applies Level HUD's face-on matrix");
+        // Compare clipCenter(..., levelHUD=true) against full plan.update() with the levelled desktopFrame.
+        const auto levelMat=SourceCamera::levelMatrix(rc->level,rc->pivot());
+        const auto frame=cam.desktopFrame({vp.width,vp.height},cam.rootRotation(),{},1,levelMat);
+        const auto pose=anim.pose(.5,{},{},frame.layout.canvasSize);
+        const auto resolved=SourceLayout(scene).resolve({},pose.transforms);
+        check(plan.update(resolved,frame,vp,1)&&plan.projection().center.has_value(),"DesktopChromeProjectionPlan updates on the levelled frame");
+        for(unsigned i=0;i<16;++i)close(levelled->values[i],plan.projection().center->values[i],"clipCenter(levelHUD=true) matches update() on the levelled frame",1e-9);
+    }
 }
 void oracle(const Json&data,const Json&packet){
     // The clock styles of this (v1.2.0) export are superseded by the 1.3.0

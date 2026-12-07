@@ -3018,10 +3018,16 @@ int Application::Impl::runHiddenVerification(){
                         const auto preview=arrangeDrag?std::optional(arrangeDrag->preview):std::nullopt;
                         hostCheck(preview&&preview->order!=saved.order&&std::find(preview->order.begin(),preview->order.end(),a.module)-preview->order.begin()==std::find(saved.order.begin(),saved.order.end(),b.module)-saved.order.begin(),
                             "Over another module the dragged module takes its place in the preview");
-                        {const auto wheelRevision=settingsUI->controller().revision();const auto scrolledFrom=session->scrollPosition();const auto slotBefore=session->rowActionAt(b.centre,true);
+                        // Once a sits in b's resting slot, followArrangeScroll moves a into each new slot under b.centre,
+                        // so rowActionAt(b.centre, true) reads a.action both before and after the wheel; check its moved slot index.
+                        {const auto wheelRevision=settingsUI->controller().revision();const auto scrolledFrom=session->scrollPosition();
                             const auto previewBefore=arrangeDrag?std::optional(arrangeDrag->preview.order):std::nullopt;
+                            const auto indexOf=[](const std::vector<std::string>&items,std::string_view target)->std::optional<std::size_t>{
+                                const auto it=std::find(items.begin(),items.end(),target);return it==items.end()?std::nullopt:std::optional<std::size_t>(static_cast<std::size_t>(it-items.begin()));};
+                            const auto slotBefore=previewBefore?indexOf(*previewBefore,a.module):std::nullopt;
                             const bool wheeled=onWheel({b.centre.x,b.centre.y,-1,false,0,6});for(unsigned frame=0;frame<30;++frame)present(time+.3+double(frame)/60,true);
-                            hostCheck(wheeled&&session->scrollPosition()!=scrolledFrom&&session->rowActionAt(b.centre,true)!=slotBefore&&arrangeDrag&&arrangeDrag->lifted&&arrangeDrag->preview.order!=previewBefore&&
+                            const auto slotAfter=arrangeDrag?indexOf(arrangeDrag->preview.order,a.module):std::nullopt;
+                            hostCheck(wheeled&&session->scrollPosition()<scrolledFrom&&arrangeDrag&&arrangeDrag->lifted&&arrangeDrag->preview.order!=previewBefore&&slotBefore&&slotAfter&&*slotAfter>*slotBefore&&
                                 !arrangeDrag->preview.arranging(arrangeDrag->module,rightRowTarget(b.centre))&&settingsUI->controller().revision()==wheelRevision,
                                 "A wheel turned during the drag scrolls the list under the tile, and the preview follows the new slot under the pointer, unsaved");}
                         time+=1;const auto shown=arrangeDrag?std::optional(arrangeDrag->preview):std::nullopt;

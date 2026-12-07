@@ -42,14 +42,22 @@ bool redDot(std::string_view name){if(name.size()<6)return false;name.remove_pre
 }
 struct SourceWatchSession::Impl {
     const SceneDefinition& scene;const MountedLayoutDocument& document;const SourceCamera& cameraModel;const SourceWatchFrameResources& resources;
-    WatchAnimation animation;VisibilityClock playback;DesktopAmbientMotion ambient;GyroMotion gyro;ButtonAnimation buttons;SelectableColor selectable;DesktopHoverFeedback hoverFeedback;
+    WatchAnimation animation;VisibilityClock playback;DesktopAmbientMotion ambient;GyroMotion gyro,levelMotion;ButtonAnimation buttons;SelectableColor selectable;DesktopHoverFeedback hoverFeedback;
     SourceWatchFrameBuilder builder;SourceDesktopFrameSettings baseSettings,appliedSettings;WatchSessionSettings settings;WatchSessionEnvironment environment;
     WatchSessionNavigation navigationInput;std::unique_ptr<DesktopNavigationLayout> navigation;bool hasNavigation{};
     std::map<std::string,std::uint64_t,std::less<>> actions;
     struct Click {bool interactable{};double cooldown{};std::optional<double> accepted;};
     std::map<std::string_view,Click,std::less<>> clicks;
     std::vector<std::pair<std::string_view,std::string_view>> animatorButtons;
-    std::vector<std::string_view> availableButtons,hiddenDecorations,scrollIndicators;
+    std::vector<std::string_view> availableButtons,hiddenDecorations,scrollIndicators,counterRolledIDs;
+    std::vector<std::string> levelKeptIDs;
+    std::optional<std::string> centerNodeID;
+    struct RestingCenterCache {Vec2 viewport{};std::optional<SourceCamera::RestingCenter> value;};
+    std::optional<RestingCenterCache> restingCenterCache;
+    std::optional<Vec2> levelSwingViewport;
+    std::optional<Quaternion> levelSwingTurn;
+    std::optional<SourceCamera::LevelSwing> levelSwing;
+    bool snapLevelOnNextSample{};
     // HUDSourceWatchView.desktopScrollIndicatorIDs: [0] up (-1), [1] down (1),
     // and desktopScrollIndicatorState (both dimmed before the first frame).
     std::array<std::string_view,2> indicatorIDs{};std::array<bool,2> indicatorEnabled{};
@@ -120,6 +128,20 @@ struct SourceWatchSession::Impl {
         for(const auto& b:document.buttons){const auto*n=scene.node(b.nodeID);need(n,"Missing source main-button node");main.insert(n->id);availableButtons.push_back(n->id);
             if(b.path.find("/RightBottomNode/")!=std::string::npos)rightButtons.insert(n->id);}
         for(const auto& n:scene.nodes()){
+            if(!centerNodeID&&n.name=="MiddleDecoNode")centerNodeID=n.id;
+            if(std::string_view(n.path).ends_with("/RightBottomNode/DecoLine/BottonLineNode"))counterRolledIDs.push_back(n.id);
+            if(std::string_view(n.path).find("/WatchNode/Watch_Dot/")!=std::string_view::npos){
+                if(const auto comps=document.components.find(n.id);comps!=document.components.end()){
+                    for(const auto& comp:comps->second){
+                        if(comp.kind()=="UIImage"&&comp.enabled()){
+                            const auto sp=document.spriteByComponent.find(comp.id);
+                            if(sp!=document.spriteByComponent.end()&&sp->second["name"].isString()&&sp->second["name"].string()=="ui_plus_fx"){
+                                levelKeptIDs.push_back(n.id);break;
+                            }
+                        }
+                    }
+                }
+            }
             if(const auto* component=document.component("UIButton",n.id)){const auto&raw=(*component)["_clickCd"];const double cooldown=raw.isNumber()?raw.number():0;
                 clicks.emplace(n.id,Click{flag((*component)["m_Interactable"],true),cooldown,{}});}
             // HUDSourceWatchView.desktopScrollIndicatorIDs (the up/down deco lines).
@@ -247,11 +269,71 @@ struct SourceWatchSession::Impl {
         scrollMotion.reset(std::clamp(sampled,range->first,range->second),time);scrollPosition=scrollMotion.position();
     }
     void applyAvailability(Pose&pose)const{for(const auto&id:availableButtons)pose.transforms[std::string(id)].active=true;for(const auto&id:hiddenDecorations)pose.transforms[std::string(id)].active=false;}
+    // HUDSourceWatchView.desktopLevel (Mac 229da501 / 39838c38): the centre plane
+    // turned face-on about MiddleDecoNode's resting origin, eased by the source
+    // gyro's tween and landing at once under Reduce Motion, outside visible, or
+    // on showStable() from concealed; null while off and back at rest (no resting
+    // lookup). Cached by (viewport, turn) so settled frames allocate nothing.
+    const SourceCamera::LevelSwing* desktopLevel(double time,bool reduce){
+        constexpr Quaternion identityQuat{0,0,0,1};
+        const bool snap=std::exchange(snapLevelOnNextSample,false);
+        const bool on=settings.levelHUD;
+        auto clearSwing=[&]()->const SourceCamera::LevelSwing*{levelSwing.reset();levelSwingTurn.reset();levelSwingViewport.reset();return nullptr;};
+        if(!on&&!levelMotion.isAnimating()&&levelMotion.rotation(time)==identityQuat)return clearSwing();
+        if(!centerNodeID)return clearSwing();
+        if(!restingCenterCache||restingCenterCache->viewport!=environment.viewport){
+            restingCenterCache=RestingCenterCache{environment.viewport,cameraModel.restingCenter(scene,animation,*centerNodeID,environment.viewport,levelKeptIDs)};
+        }
+        if(!restingCenterCache->value)return clearSwing();
+        const auto&center=*restingCenterCache->value;
+        (void)levelMotion.retargetRotation(on?center.level:identityQuat,time,cameraModel.gyro().duration,reduce||playback.phase()!=VisibilityPhase::visible||snap);
+        levelMotion.finishIfNeeded(time);
+        const auto turn=levelMotion.rotation(time);
+        if(turn==identityQuat)return clearSwing();
+        if(levelSwing&&levelSwingViewport==environment.viewport&&levelSwingTurn==turn)return &*levelSwing;
+        levelSwing=center.swing(turn);
+        levelSwingViewport=environment.viewport;
+        levelSwingTurn=turn;
+        return levelSwing?&*levelSwing:nullptr;
+    }
+    // HUDSourceWatchDocument.applyLevelHUD (Mac 229da501 / 39838c38): ease the
+    // lower scroll line's authored counter-roll out by swing.share and undo the
+    // HUD's turn on each floating + mark about its own origin.
+    void applyLevelHUD(Pose&pose,const SourceCamera::LevelSwing&swing)const{
+        constexpr Quaternion identityQuat{0,0,0,1};
+        for(const auto id:counterRolledIDs){
+            const auto*node=scene.node(id);
+            const auto it=pose.transforms.find(id);
+            std::optional<Quaternion> own;
+            if(it!=pose.transforms.end()&&it->second.localRotation)own=*it->second.localRotation;
+            else if(node)own=node->rotation;
+            if(!own)continue;
+            auto&value=pose.transforms[std::string(id)];
+            if(swing.share<1.){
+                const auto interp=slerpQuaternion(*own,identityQuat,swing.share);
+                need(interp.has_value(),"Invalid Level HUD counter-roll interpolation");
+                value.localRotation=*interp;
+            }else value.localRotation=identityQuat;
+        }
+        for(const auto&[id,kept]:swing.keptTurns){
+            const auto*node=scene.node(id);
+            const auto it=pose.transforms.find(id);
+            std::optional<Quaternion> own;
+            if(it!=pose.transforms.end()&&it->second.localRotation)own=*it->second.localRotation;
+            else if(node)own=node->rotation;
+            if(!own)continue;
+            const auto combined=normalizedQuaternion(multiplyQuaternion(kept,*own));
+            need(combined.has_value(),"Invalid Level HUD kept-node rotation");
+            pose.transforms[id].localRotation=*combined;
+        }
+    }
     bool makePose(const VisibilitySample&sample,Vec2 canvas,double time,bool reduce,bool settled){
         if(settled&&finalPose&&poseCanvas==canvas&&poseGeneration==playback.generation()&&buttonGeneration==buttons.stateGeneration()){
             ++stats.retainedPoses;if(sample.ambientTime){ambient.apply(*sample.ambientTime,*finalPose);++stats.ambientPatches;}return true;
         }
-        finalPose=animation.pose(sample,canvas,{},&ambient);buttons.apply(*finalPose,time,reduce);applyAvailability(*finalPose);++stats.fullPoses;
+        finalPose=animation.pose(sample,canvas,{},&ambient);buttons.apply(*finalPose,time,reduce);applyAvailability(*finalPose);
+        if(levelSwing)applyLevelHUD(*finalPose,*levelSwing);
+        ++stats.fullPoses;
         if(settled){poseCanvas=canvas;poseGeneration=playback.generation();buttonGeneration=buttons.stateGeneration();}else poseCanvas.reset();return false;
     }
 };
@@ -281,13 +363,13 @@ void SourceWatchSession::setNavigation(WatchSessionNavigation value,double time,
 }
 void SourceWatchSession::setHitFilter(HitFilter filter,double time){auto&p=*impl_;const auto at=p.advance(time);if(!at)return;p.filter=std::move(filter);p.hovered.reset();p.pressed.reset();p.updateStates(*at);}
 std::uint64_t SourceWatchSession::open(double time,std::uint64_t seed,bool held){auto&p=*impl_;const auto at=p.advance(time);if(!at)return p.lifecycleToken;
-    p.cancelDrag(*at);++p.lifecycleToken;p.completion.reset();p.hidden=false;p.heldTime=held?at:std::nullopt;p.logoStart.reset();p.ambient=DesktopAmbientMotion(p.animation,seed);p.selectable.reset(*at);p.hovered.reset();p.pressed.reset();p.invalidatePose();
+    p.cancelDrag(*at);++p.lifecycleToken;p.completion.reset();p.hidden=false;p.heldTime=held?at:std::nullopt;p.snapLevelOnNextSample=false;p.logoStart.reset();p.ambient=DesktopAmbientMotion(p.animation,seed);p.selectable.reset(*at);p.hovered.reset();p.pressed.reset();p.invalidatePose();
     if(!held){p.buttons.reset(*at,p.settings.reduceMotion);p.playback.open(*at,p.settings.reduceMotion);p.updateStates(*at);if(p.settings.reduceMotion)p.completion=p.lifecycleToken;}else p.playback.open(*at,false);return p.lifecycleToken;
 }
 bool SourceWatchSession::releaseOpening(std::uint64_t token,double time){auto&p=*impl_;if(token!=p.lifecycleToken||!p.heldTime||p.hidden||p.playback.phase()!=VisibilityPhase::opening||!std::isfinite(time))return false;const auto at=*p.advance(time);p.heldTime.reset();p.buttons.reset(at,p.settings.reduceMotion);p.playback.open(at,p.settings.reduceMotion);p.updateStates(at);if(p.settings.reduceMotion)p.completion=p.lifecycleToken;return true;}
-void SourceWatchSession::showStable(double time,std::uint64_t seed){auto&p=*impl_;const auto at=p.advance(time);if(!at)return;++p.lifecycleToken;p.completion.reset();if(p.playback.phase()==VisibilityPhase::concealed){p.ambient=DesktopAmbientMotion(p.animation,seed);p.selectable.reset(*at);}p.hidden=false;p.heldTime.reset();p.playback.showStable(*at);p.invalidatePose();}
+void SourceWatchSession::showStable(double time,std::uint64_t seed){auto&p=*impl_;const auto at=p.advance(time);if(!at)return;++p.lifecycleToken;p.completion.reset();if(p.playback.phase()==VisibilityPhase::concealed){p.ambient=DesktopAmbientMotion(p.animation,seed);p.selectable.reset(*at);p.snapLevelOnNextSample=true;}p.hidden=false;p.heldTime.reset();p.playback.showStable(*at);p.invalidatePose();}
 void SourceWatchSession::close(double time){auto&p=*impl_;const auto at=p.advance(time);if(!at)return;++p.lifecycleToken;p.logoStart.reset();p.completion.reset();p.heldTime.reset();p.scrollMotion.reset(p.scrollPosition,*at);p.scrollPosition=p.scrollMotion.position();setInputEnabled(false,*at);p.playback.close(*at,p.settings.reduceMotion);p.invalidatePose();if(p.playback.phase()==VisibilityPhase::concealed){p.hidden=true;p.hasFrame=false;p.completion=p.lifecycleToken;}}
-void SourceWatchSession::conceal(double time){auto&p=*impl_;const auto at=p.advance(time);if(!at)return;++p.lifecycleToken;p.logoStart.reset();p.completion.reset();p.heldTime.reset();p.scrollMotion.reset(p.scrollPosition,*at);p.playback.conceal();p.navigationDrag.reset();p.input=false;p.hovered.reset();p.pressed.reset();p.hidden=true;p.gyro.stop(*at);p.hasFrame=false;p.finalPose.reset();p.invalidatePose();}
+void SourceWatchSession::conceal(double time){auto&p=*impl_;const auto at=p.advance(time);if(!at)return;++p.lifecycleToken;p.logoStart.reset();p.completion.reset();p.heldTime.reset();p.scrollMotion.reset(p.scrollPosition,*at);p.playback.conceal();p.navigationDrag.reset();p.input=false;p.hovered.reset();p.pressed.reset();p.hidden=true;p.gyro=GyroMotion(p.cameraModel.rootRotation());p.levelMotion=GyroMotion{};p.levelSwing.reset();p.levelSwingTurn.reset();p.levelSwingViewport.reset();p.snapLevelOnNextSample=false;p.hasFrame=false;p.finalPose.reset();p.invalidatePose();}
 void SourceWatchSession::pointerMove(std::optional<Point> point,double time){
     need(!point||finite(*point),"Invalid Watch pointer");auto&p=*impl_;const auto at=p.advance(time);if(!at)return;p.environment.pointer=point;
     if(point&&p.navigationDrag){auto&drag=*p.navigationDrag;
@@ -394,11 +476,19 @@ const WatchSessionFrame* SourceWatchSession::sample(double value){auto&p=*impl_;
     const double time=p.heldTime.value_or(*at);const bool reduce=!p.heldTime&&p.settings.reduceMotion;
     if(p.playback.phase()==VisibilityPhase::visible){p.scrollPosition=p.scrollMotion.advance(time);p.keepLiftedBound(time);}
     if(p.environment.pointerLocked)p.gyro.stop(time);
-    if(!reduce&&(p.environment.onScreen||p.environment.canAdvanceTransition)&&!p.environment.pointerLocked&&p.environment.pointer){const auto point=*p.environment.pointer;
-        p.gyro.retarget(p.cameraModel.gyro().desktopTarget({point.x,point.y},p.environment.viewport,p.settings.parallax,p.settings.perspective),time,p.cameraModel.gyro().duration);}
-    p.gyro.finishIfNeeded(time);const auto camera=p.cameraModel.desktopFrame(p.environment.viewport,p.gyro.rotation(time),p.settings.hudOffset,p.settings.hudScale);
+    if(!reduce&&(p.environment.onScreen||p.environment.canAdvanceTransition)&&!p.environment.pointerLocked){
+        if(p.settings.levelHUD)p.gyro.retarget({},time,p.cameraModel.gyro().duration);
+        else if(p.environment.pointer){const auto point=*p.environment.pointer;
+            p.gyro.retarget(p.cameraModel.gyro().desktopTarget({point.x,point.y},p.environment.viewport,p.settings.parallax,p.settings.perspective),time,p.cameraModel.gyro().duration);}
+    }
+    p.gyro.finishIfNeeded(time);
+    const auto*swing=p.desktopLevel(time,reduce);
+    const auto camera=p.cameraModel.desktopFrame(p.environment.viewport,p.gyro.rotation(time),p.settings.hudOffset,p.settings.hudScale,
+        swing?std::optional<Matrix4>(swing->matrix):std::nullopt);
     p.refreshBindings(time);p.applyArrange(time);p.refreshIndicators();const auto&tints=p.selectable.colors(time,reduce);p.refreshStyles(tints);p.refreshLogo(time);
-    const bool settled=p.playback.phase()==VisibilityPhase::visible&&!p.buttons.requiresFrames(time)&&!p.selectable.requiresFrames(time);
+    // Level HUD's swing turns nodes every frame, which the settled replay would freeze:
+    // complete frames while it eases, and the frame it lands on rebuilds once.
+    const bool settled=p.playback.phase()==VisibilityPhase::visible&&!p.buttons.requiresFrames(time)&&!p.selectable.requiresFrames(time)&&!p.levelMotion.isAnimating();
     const auto visibility=p.playback.sample(time,reduce,p.usesAmbient());if(visibility&&visibility->completedGeneration)p.completion=p.lifecycleToken;
     if(!visibility||visibility->phase==VisibilityPhase::concealed){p.hidden=true;p.hasFrame=false;p.input=false;return nullptr;}
     const bool retained=p.makePose(*visibility,camera.layout.canvasSize,time,reduce,settled);
@@ -420,7 +510,7 @@ const WatchSessionFrame* SourceWatchSession::sample(double value){auto&p=*impl_;
     return &p.rendered;
     }catch(...){conceal(*at);throw;}
 }
-FrameDemand SourceWatchSession::demand(double time){auto&p=*impl_;if(!std::isfinite(time)||p.hidden||!p.environment.presented||p.playback.phase()==VisibilityPhase::concealed)return {};const auto sampleTime=std::max(time,p.clock.value_or(time));const bool finite=p.playback.phase()!=VisibilityPhase::visible||p.gyro.isAnimating()||p.buttons.requiresFrames(sampleTime)||p.selectable.requiresFrames(sampleTime)||(p.scrollMotion.requiresFrames()&&!(p.navigationDrag&&p.navigationDrag->active))||p.logoStart.has_value()||p.arrange.requiresFrames();
+FrameDemand SourceWatchSession::demand(double time){auto&p=*impl_;if(!std::isfinite(time)||p.hidden||!p.environment.presented||p.playback.phase()==VisibilityPhase::concealed)return {};const auto sampleTime=std::max(time,p.clock.value_or(time));const bool finite=p.playback.phase()!=VisibilityPhase::visible||p.gyro.isAnimating()||p.levelMotion.isAnimating()||p.buttons.requiresFrames(sampleTime)||p.selectable.requiresFrames(sampleTime)||(p.scrollMotion.requiresFrames()&&!(p.navigationDrag&&p.navigationDrag->active))||p.logoStart.has_value()||p.arrange.requiresFrames();
     return {p.playback.phase(),!p.hidden&&p.environment.presented,p.environment.onScreen,p.environment.canAdvanceTransition,p.heldTime.has_value(),finite,p.settings.ambientEnabled,p.settings.reduceMotion,p.settings.lowPower};}
 VisibilityPhase SourceWatchSession::phase()const noexcept{return impl_->playback.phase();}
 std::uint64_t SourceWatchSession::generation()const noexcept{return impl_->lifecycleToken;}

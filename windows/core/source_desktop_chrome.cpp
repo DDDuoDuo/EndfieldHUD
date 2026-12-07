@@ -75,23 +75,25 @@ bool DesktopChromeProjectionPlan::update(std::span<const ResolvedNode>nodes,cons
             if(p&&r.size[0]>0&&r.size[1]>0){const auto matrix=nativeProjectiveTextTransform(*p,{528.28,122});changed|=result_.status!=matrix;result_.status=matrix;statusWorld_=world;statusRect_=status.rect;statusViewport_=viewport;}}
     }return changed;
 }
-std::optional<double> DesktopChromeProjectionPlan::restingPointsPerUnit(Rect viewport){
+const SourceCamera::RestingCenter* DesktopChromeProjectionPlan::restingCenter(Rect viewport){
     require(std::isfinite(viewport.width)&&std::isfinite(viewport.height)&&viewport.width>0&&viewport.height>0,"Invalid desktop content viewport");
-    for(const auto&entry:resting_)if(entry&&entry->viewport==viewport)return entry->points;
-    const auto neutral=camera_->frame({viewport.width,viewport.height},camera_->rootRotation());
-    const auto pose=animation_->pose(animation_->entrance().lastKeyTime,{},{},neutral.layout.canvasSize);
-    const auto resolved=SourceLayout(*scene_).resolve({},pose.transforms);const auto world=neutral.worldRoot*resolved[center_].worldMatrix;
-    const auto origin=projectNativePoint({0,0,0},world,neutral.projection*neutral.view,viewport),step=projectNativePoint({1,0,0},world,neutral.projection*neutral.view,viewport);
-    std::optional<double> points;if(origin&&step){const auto pixels=std::hypot(step->x-origin->x,step->y-origin->y);if(pixels>.0001)points=pixels;}
-    resting_[restingNext_]=Resting{viewport,points};restingNext_=(restingNext_+1)%resting_.size();return points;
+    for(const auto&entry:resting_)if(entry&&entry->viewport==viewport)return entry->center?&*entry->center:nullptr;
+    auto center=camera_->restingCenter(*scene_,*animation_,scene_->nodes()[center_].id,{viewport.width,viewport.height});
+    auto&slot=resting_[restingNext_];slot=Resting{viewport,std::move(center)};restingNext_=(restingNext_+1)%resting_.size();
+    return slot->center?&*slot->center:nullptr;
 }
-std::optional<Matrix4> DesktopChromeProjectionPlan::clipCenter(Rect viewport,Vec2 hudOffset,double hudScale,double contentScale,bool exit,double time){
+std::optional<double> DesktopChromeProjectionPlan::restingPointsPerUnit(Rect viewport){
+    const auto*center=restingCenter(viewport);
+    return center?center->pixelsPerUnit:std::nullopt;
+}
+std::optional<Matrix4> DesktopChromeProjectionPlan::clipCenter(Rect viewport,Vec2 hudOffset,double hudScale,double contentScale,bool exit,double time,bool levelHUD){
     require(std::isfinite(viewport.width)&&std::isfinite(viewport.height)&&viewport.width>0&&viewport.height>0&&std::isfinite(hudOffset[0])&&std::isfinite(hudOffset[1])&&
             std::isfinite(hudScale)&&hudScale>0&&std::isfinite(contentScale)&&contentScale>0&&std::isfinite(time)&&time>=0,"Invalid desktop chrome clip pose");
-    const auto pixels=restingPointsPerUnit(viewport);if(!pixels)return {};
+    const auto*resting=restingCenter(viewport);if(!resting||!resting->pixelsPerUnit)return {};
     // The calibration and the corners of update(), on the clip's pose.
-    const auto unit=desktopBaseDesignScale(viewport)*contentScale / *pixels;
-    const auto camera=camera_->desktopFrame({viewport.width,viewport.height},camera_->rootRotation(),hudOffset,hudScale);
+    const auto unit=desktopBaseDesignScale(viewport)*contentScale / *resting->pixelsPerUnit;
+    const auto level=levelHUD?std::optional<Matrix4>(SourceCamera::levelMatrix(resting->level,resting->pivot())):std::nullopt;
+    const auto camera=camera_->desktopFrame({viewport.width,viewport.height},camera_->rootRotation(),hudOffset,hudScale,level);
     // WatchAnimation::pose (the entrance, then the exit over its last key) on the centre's curves only.
     Pose pose;{auto&root=pose.transforms[scene_->rootID()];root.localScale=Vec3{1,1,1};root.anchoredPosition3D=Vec3{};root.anchorMin=Vec2{};root.anchorMax=Vec2{1,1};root.pivot=Vec2{.5,.5};root.sizeDelta=camera.layout.canvasSize;}
     applyClip(entranceChain_,exit?entranceSeconds():std::min(time,entranceSeconds()),pose,*scene_);

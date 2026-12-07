@@ -74,10 +74,11 @@ public:
     // (the retract), under the pointer-neutral camera with the HUD's offset
     // and scale: the planes the opening and closing move the design box
     // through, without ambient motion or parallax. nullopt off-screen.
-    std::optional<Matrix4> clipCenter(Rect viewport,Vec2 hudOffset,double hudScale,double contentScale,bool exit,double time);
+    std::optional<Matrix4> clipCenter(Rect viewport,Vec2 hudOffset,double hudScale,double contentScale,bool exit,double time,bool levelHUD=false);
     double entranceSeconds()const noexcept;double exitSeconds()const noexcept;
 private:
-    struct Resting {Rect viewport;std::optional<double> points;};
+    const SourceCamera::RestingCenter* restingCenter(Rect viewport);
+    struct Resting {Rect viewport;std::optional<SourceCamera::RestingCenter> center;};
     std::array<std::optional<Resting>,4> resting_;std::size_t restingNext_{};
     const SceneDefinition* scene_;const SourceCamera* camera_;const WatchAnimation* animation_;
     std::size_t center_{},status_{};DesktopChromeProjection result_;

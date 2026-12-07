@@ -25,9 +25,9 @@ int main(){try{
     check(!renderTranslation("{999999999999999999999999999}",args),"Reject overflowing placeholder index");
     check(renderTranslation("{x} {01}",args)==std::nullopt,"Missing zero index stays an error");
     check(renderTranslation("{x} {} {-1}",{})=="{x} {} {-1}","Non-numeric braces remain literal");
-    // Mac 1.3.2 (5bca47c): 819 core + 486 redesign rows (LocalizationCatalog.swift + LocalizationCatalogRedesign.swift); no
+    // Mac 1.3.2 (5bca47c) + Level HUD (229da501): 819 core + 487 redesign rows (LocalizationCatalog.swift + LocalizationCatalogRedesign.swift); no
     // Windows-kept v1.2.0 pair is left (tools/localization_windows_kept.json). Adding a kept row changes this count.
-    const auto catalog=translationCatalog();check(catalog.size()==1305,"Full pinned five-language catalog");
+    const auto catalog=translationCatalog();check(catalog.size()==1306,"Full pinned five-language catalog");
     using Row=std::array<std::string_view,5>;
     const auto five=[&](const Row&r,const char*why){const auto*e=translationEntry(r[0],r[1]);check(e&&e->traditionalChinese==r[2]&&e->japanese==r[3]&&e->korean==r[4],why);};
     for(const auto&r:std::array<Row,6>{{
@@ -37,6 +37,7 @@ int main(){try{
         {"Remove {0}?","删除{0}？","刪除{0}？","{0}を削除しますか？","{0}을(를) 삭제할까요?"},
         {"Remove {0}?","移除 {0}？","移除 {0}？","{0}を削除しますか？","{0}을(를) 제거할까요?"},
         {"Delete this document?","删除此文档？","刪除此文件？","この文書を削除しますか？","이 문서를 삭제할까요?"}}})five(r,"Redesign pair in all five languages");
+    five({"Level HUD","界面回正","介面回正","HUDの傾きを補正","HUD 기울기 보정"},"Level HUD in all five languages");
     const std::array<std::string_view,1>item{"A"};
     check(localized("Shelf cleared, {0} items","暂存架已清空，共 {0} 项",Language::japanese,item)=="シェルフを消去（A件）"&&
         localized("Clock style {0}","时钟样式 {0}",Language::korean,item)=="시계 스타일 A","Redesign placeholders render once");

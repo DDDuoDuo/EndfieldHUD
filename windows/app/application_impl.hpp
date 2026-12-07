@@ -977,7 +977,7 @@ struct Application::Impl {
     // holdDesignDensity: the density the last retract left (where the next
     // deploy starts), the held density and the layout it was derived for.
     std::optional<double> designDensityStart, heldDesignDensity;
-    struct DesignDensityLayout { double width{}, height{}, scale{}, hudScale{}, contentScale{}; source::Vec2 hudOffset{}; double start{}; bool reduceMotion{};
+    struct DesignDensityLayout { double width{}, height{}, scale{}, hudScale{}, contentScale{}; source::Vec2 hudOffset{}; double start{}; bool reduceMotion{}, levelHUD{};
         bool operator==(const DesignDensityLayout&) const = default; };
     std::optional<DesignDensityLayout> designDensityLayout;
     // replayDesignDensity's planes for the last four layouts (displays), and its resolutions and their time.

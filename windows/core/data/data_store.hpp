@@ -158,14 +158,14 @@ enum class SettingsScope : std::uint8_t { system, display, hudElements };
 // the key (the hotkey has its own Restore; the others are not settings rows).
 // A key not listed here (another build's) is never reset either.
 struct ScopedSetting { std::string_view key; std::optional<SettingsScope> scope; };
-inline constexpr std::array<ScopedSetting, 50> scopedSettings{{
+inline constexpr std::array<ScopedSetting, 51> scopedSettings{{
     // System, plus the Windows display choice beside the Mac one.
     {"language", SettingsScope::system}, {"launchAtLogin", SettingsScope::system}, {"closeOnFocusLost", SettingsScope::system},
     {"openOnActiveDisplay", SettingsScope::system}, {"hudDisplayUUID", SettingsScope::system}, {"hudDisplayName", SettingsScope::system},
     {"windowsDisplayID", SettingsScope::system}, {"windowsDisplayName", SettingsScope::system},
     // Display
     {"hudScale", SettingsScope::display}, {"hudOffsetX", SettingsScope::display}, {"hudOffsetY", SettingsScope::display},
-    {"parallaxIntensity", SettingsScope::display}, {"perspectiveIntensity", SettingsScope::display}, {"backgroundDarkness", SettingsScope::display},
+    {"parallaxIntensity", SettingsScope::display}, {"perspectiveIntensity", SettingsScope::display}, {"levelHUD", SettingsScope::display}, {"backgroundDarkness", SettingsScope::display},
     {"blurAmount", SettingsScope::display}, {"theme", SettingsScope::display}, {"clockFormat", SettingsScope::display},
     {"clockStyle", SettingsScope::display}, {"centerLogo", SettingsScope::display}, {"centerLogoRevision", SettingsScope::display},
     {"accentHex", SettingsScope::display}, {"ambientAnimation", SettingsScope::display}, {"reduceMotion", SettingsScope::display},
@@ -266,6 +266,12 @@ struct Settings {
     std::optional<double> chargeBarLength() const;
     void setChargeBarLength(std::optional<double>); // removed when nil, as the Mac does
     bool showsCloseHint() const;
+    // Display > Level HUD (Mac 229da501, Sources/Models.swift): off by default;
+    // absent or non-Boolean reads as false and the next save stores the Boolean.
+    // While on, both applied tilt intensities read as 0 while keeping the saved values.
+    bool levelHUD() const;
+    double appliedParallaxIntensity() const;
+    double appliedPerspectiveIntensity() const;
     // HUDApplicationIcon(savedValue:): 1.3.0's retired "battery" icon reads as
     // "watch" (loading rewrites nothing; the next save of any setting stores
     // "watch"); absent or not a string reads as "endfield". Any other name is

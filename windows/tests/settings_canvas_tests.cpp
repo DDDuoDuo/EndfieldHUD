@@ -175,7 +175,13 @@ void replay(const Json& data, const Json& manifest) {
     // The Mac 1.3.1 Settings pages not ported yet: their recorded differences
     // are listed but do not fail until the item named here lands, and each
     // must still differ, so a page that comes to match is taken off the list.
-    const std::set<std::string> pendingPages;
+    // Display main-page states include the new Level HUD row (Mac 229da501)
+    // added after the pinned settings-source.json oracle; regenerate the oracle
+    // on the Mac and clear this list once updated.
+    const std::set<std::string> pendingPages{
+        "display/main", "display/main.bottom", "display/menu.theme", "display/menu.clockStyle",
+        "display/menu.centerLogo", "display/menu.openModule", "display/main.back", "display/main.restored"
+    };
     const std::set<std::string> pendingIconTitles;
     std::set<std::string> pendingMatched;
     const auto row = [&](core::Module module, std::string_view state) {
@@ -829,6 +835,74 @@ void contracts() {
         "Close hint off is saved and enables Display's Restore");
     w.activate(M::display, "closeHint");
     check(committed().showsCloseHint() && !w.control(M::display, "displayRestore").enabled(), "Back on, Display is at its defaults again");
+    // Level HUD (levelHUD, Mac 229da501), right after Perspective intensity:
+    // greys out Parallax and Perspective sliders (keeping their saved values),
+    // cancels an active drag on them, blocks accessibility adjustments while
+    // disabled, and resets via Display's Restore.
+    {
+        const auto ids = rowIds(M::display);
+        const auto persp = std::find(ids.begin(), ids.end(), "row:perspective");
+        check(persp != ids.end() && persp + 1 != ids.end() && persp[1] == "row:levelHUD" && w.control(M::display, "levelHUD").label == "Level HUD",
+            "Level HUD is the row right after Perspective intensity");
+        auto& parallax = dynamic_cast<d::Slider&>(w.control(M::display, "parallax"));
+        auto& perspective = dynamic_cast<d::Slider&>(w.control(M::display, "perspective"));
+        w.update([](Settings& s) { s.set("parallaxIntensity", 1.3); s.set("perspectiveIntensity", .7); });
+        check(parallax.enabled() && perspective.enabled() && parallax.value() == 130 && perspective.value() == 70,
+            "Parallax and Perspective sliders start enabled at their saved values");
+        // Start dragging parallax, then turn Level HUD on: the drag cancels and both sliders disable.
+        check(parallax.pointerDown({10, 10}) && parallax.dragging(), "Parallax slider begins dragging");
+        const double draggedParallax = committed().number("parallaxIntensity");
+        const double draggedValue = parallax.value();
+        w.activate(M::display, "levelHUD");
+        check(committed().levelHUD() && committed().fields["levelHUD"] == Json(true) && w.control(M::display, "displayRestore").enabled(),
+            "Level HUD on is saved and enables Display's Restore");
+        check(!parallax.dragging() && !parallax.enabled() && !perspective.enabled(),
+            "Level HUD on cancels any active slider drag and disables Parallax and Perspective");
+        check(committed().number("parallaxIntensity") == draggedParallax && committed().number("perspectiveIntensity") == .7 &&
+              committed().appliedParallaxIntensity() == 0 && committed().appliedPerspectiveIntensity() == 0,
+            "Saved tilt intensities stay intact while applied intensities read as 0");
+        check(!w[M::display].adjustAccessibilitySlider("parallax", 50, w.now) && !w[M::display].adjustAccessibilitySlider("perspective", 50, w.now) &&
+              parallax.value() == draggedValue && perspective.value() == 70,
+            "Accessibility slider adjustment refuses disabled Parallax and Perspective sliders");
+        w.activate(M::display, "levelHUD");
+        check(!committed().levelHUD() && parallax.enabled() && perspective.enabled(),
+            "Turning Level HUD off re-enables Parallax and Perspective");
+        check(w[M::display].adjustAccessibilitySlider("parallax", 100, w.now) && w[M::display].adjustAccessibilitySlider("perspective", 100, w.now) &&
+              !w.control(M::display, "displayRestore").enabled(),
+            "Re-enabled sliders accept accessibility adjustments and Display returns to defaults");
+        // Sub-page swap mid-flight (Windows Q4 staged pending_): toggling levelHUD
+        // during a non-reduced-motion swap back to Display must keep pending_'s
+        // Parallax and Perspective sliders in sync once the swap lands.
+        w.appearance(false);
+        w.update([](Settings& s) { s.set("reduceMotion", false); });
+        w.activate(M::display, "battery");
+        w.now += 1; (void)w.context.advance(w.now);
+        check(w[M::display].section() == "battery" && !w[M::display].transitioning(), "Battery sub-page settles after animated swap");
+        { const auto back = w[M::display].page().back; back(); }
+        check(w[M::display].transitioning(), "Returning from Battery starts a staged sub-page swap");
+        w.update([](Settings& s) { s.set("levelHUD", true); });
+        w.now += 1; (void)w.context.advance(w.now);
+        check(!w[M::display].transitioning() && !w.control(M::display, "parallax").enabled() && !w.control(M::display, "perspective").enabled(),
+            "Toggling Level HUD on mid-swap disables Parallax and Perspective on the installed Display page");
+        w.activate(M::display, "battery");
+        w.now += 1; (void)w.context.advance(w.now);
+        { const auto back = w[M::display].page().back; back(); }
+        check(w[M::display].transitioning(), "Second return from Battery starts a staged sub-page swap");
+        w.update([](Settings& s) { s.set("levelHUD", false); });
+        w.now += 1; (void)w.context.advance(w.now);
+        check(!w[M::display].transitioning() && w.control(M::display, "parallax").enabled() && w.control(M::display, "perspective").enabled(),
+            "Toggling Level HUD off mid-swap re-enables Parallax and Perspective on the installed Display page");
+        w.update([](Settings& s) { s.set("reduceMotion", true); });
+        w.appearance(true);
+    }
+    // Five-language localization of Level HUD on Display.
+    for (const auto& [lang, expected] : std::array<std::pair<L, std::string_view>, 5>{{
+             {L::english, "Level HUD"}, {L::simplifiedChinese, "界面回正"}, {L::traditionalChinese, "介面回正"},
+             {L::japanese, "HUDの傾きを補正"}, {L::korean, "HUD 기울기 보정"}}}) {
+        w.language = lang; w.appearance(); w.controller->setLanguage(lang);
+        check(w.control(M::display, "levelHUD").label == expected, "Level HUD label localizes in every language");
+    }
+    w.language = L::english; w.appearance(); w.controller->setLanguage(L::english);
     w.clear();
     w.hide(M::display);
     w.show(M::system);

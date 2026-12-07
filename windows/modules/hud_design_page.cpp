@@ -845,7 +845,7 @@ bool Canvas::adjustAccessibilitySlider(std::string_view id, double value, double
     begin(now);
     for (Control* control : router_.controls()) {
         auto* slider = control->id() == id ? dynamic_cast<Slider*>(control) : nullptr;
-        if (!slider) continue;
+        if (!slider || !slider->enabled()) continue;
         const double before = slider->value();
         slider->setValue(value);
         if (slider->value() != before && slider->onChange) slider->onChange(slider->value(), true);

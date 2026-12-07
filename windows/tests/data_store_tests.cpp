@@ -490,7 +490,7 @@ void restoreScopes131() {
     Settings everything = defaults;
     for (const auto& [key, value] : std::vector<std::pair<std::string, Json>>{{"displayMode", "never"}, {"displayDuration", 9}, {"accentHex", "6EDFE8"},
              {"theme", "light"}, {"scale", 1.2}, {"placement", "custom"}, {"customScreenID", 5}, {"customPositionX", .2}, {"customPositionY", .3},
-             {"language", "english"}, {"hudScale", 1.5}, {"hudOffsetX", .1}, {"hudOffsetY", .1}, {"parallaxIntensity", .5}, {"perspectiveIntensity", .5},
+             {"language", "english"}, {"hudScale", 1.5}, {"hudOffsetX", .1}, {"hudOffsetY", .1}, {"parallaxIntensity", .5}, {"perspectiveIntensity", .5}, {"levelHUD", true},
              {"backgroundDarkness", .2}, {"blurAmount", .1}, {"reduceMotion", true}, {"ambientAnimation", false}, {"closeOnFocusLost", false},
              {"openOnActiveDisplay", false}, {"hudDisplayUUID", makeUUID()}, {"hudDisplayName", "Fixture"}, {"launchAtLogin", false},
              {"batteryAlertsEnabled", false}, {"lowPowerVisualMode", true}, {"applicationIcon", "babel"}, {"clockFormat", "twelveHour"},
@@ -524,10 +524,10 @@ void restoreScopes131() {
           "System resets the System page and the Windows display, and keeps Modules and Display");
     OverlayLayout openOnKept;openOnKept.openModule = "hotkeys";
     check(elements.overlayLayout() == openOnKept && elements.facilityAlerts() && elements.moduleLayout() == everything.moduleLayout() &&
-          elements.string("theme") == "light" && elements.chargeBarLength() == std::optional(.7) && !elements.showsCloseHint() &&
+          elements.string("theme") == "light" && elements.chargeBarLength() == std::optional(.7) && !elements.showsCloseHint() && elements.levelHUD() &&
           elements.restoring(S::display) == display, "HUD elements keeps Open on, Modules and the rest of Display; it is part of Display");
     check(!display.fields.contains("hudOverlayLayout") && !display.fields.contains("chargeBarLength") && display.moduleLayout().isDefault() &&
-          !display.fields.contains("hudModuleOrder") && display.applicationIcon() == "endfield" && display.showsCloseHint() && display.facilityAlerts() &&
+          !display.fields.contains("hudModuleOrder") && display.applicationIcon() == "endfield" && display.showsCloseHint() && !display.levelHUD() && display.facilityAlerts() &&
           display.string("language") == "english" && display.string("windowsDisplayID") == "DISPLAY-B" &&
           display.fields["customScreenID"].isNull(), "Display resets Open on, Modules, HUD elements, the bar, the icon and the close hint; System stays");
     auto onlyOpenOn = defaults;OverlayLayout chosen;chosen.openModule = "map";onlyOpenOn.setOverlayLayout(chosen);
@@ -559,7 +559,7 @@ void restoreScopes131() {
     Settings shown = defaults;
     for (const auto& [key, value] : std::vector<std::pair<std::string, Json>>{{"clockStyle", "futureStyle"}, {"centerLogo", "futureLogo"},
              {"alertMetric", "futureMetric"}, {"displayMode", "futureMode"}, {"accentHex", "fad41f"}, {"centerLogoRevision", "not a revision"},
-             {"showsCloseHint", "on"}})
+             {"showsCloseHint", "on"}, {"levelHUD", "yes"}})
         shown.set(key, value);
     check(shown.isDefault(S::display), "Unknown choices read as the defaults, as do an invalid revision and a non-Boolean close hint");
     shown.set("clockStyle", "dial");check(!shown.isDefault(S::display), "A known choice that is not the default is a change");
@@ -705,6 +705,31 @@ void settingsVersion131() {
         auto next = store.value();next.set("recordingMode", true);
         check(store.update(next) && settingsFile(root.path)["settings"]["showsCloseHint"] == Json(true) && store.value().fields["showsCloseHint"] == Json(true),
               "The next save stores the close hint as on");
+    }
+    // Display > Level HUD (levelHUD, Mac 229da501): off by default, absent or
+    // non-Boolean reads as false, next save stores the Boolean, and applied tilt
+    // intensities read as 0 while on without changing the stored values.
+    {
+        Settings value = Settings::defaults();
+        check(!value.levelHUD() && value.fields["levelHUD"] == Json(false) && value.appliedParallaxIntensity() == 1 && value.appliedPerspectiveIntensity() == 1,
+              "Level HUD defaults off and leaves both applied tilt intensities unchanged");
+        value.set("parallaxIntensity", 1.4); value.set("perspectiveIntensity", .8); value.set("levelHUD", true);
+        check(value.levelHUD() && value.appliedParallaxIntensity() == 0 && value.appliedPerspectiveIntensity() == 0 &&
+              value.number("parallaxIntensity") == 1.4 && value.number("perspectiveIntensity") == .8,
+              "Level HUD on zeroes applied tilt intensities while keeping stored values");
+        value.fields.erase("levelHUD");
+        check(!value.levelHUD() && value.appliedParallaxIntensity() == 1.4 && value.appliedPerspectiveIntensity() == .8,
+              "A missing levelHUD reads as off");
+    }
+    writeSettings(Json::Object{{"levelHUD", "yes"}, {"theme", "light"}});
+    {
+        SettingsStore store(root.path);
+        check(!store.value().levelHUD() && store.value().string("theme") == "light" && settingsFile(root.path)["settings"]["levelHUD"] == Json("yes"),
+              "A non-Boolean levelHUD reads as off, the record loads and nothing is written");
+        check(!store.update(store.value()), "An update that changes nothing keeps the saved levelHUD token");
+        auto next = store.value(); next.set("recordingMode", true);
+        check(store.update(next) && settingsFile(root.path)["settings"]["levelHUD"] == Json(false) && store.value().fields["levelHUD"] == Json(false),
+              "The next save normalizes levelHUD to its Boolean");
     }
     overlayLayout131(writeSettings, root.path);
     // applicationIcon: a saved "battery" reads as the watch, loads unchanged

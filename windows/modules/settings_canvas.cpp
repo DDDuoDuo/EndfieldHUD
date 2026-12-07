@@ -44,6 +44,7 @@ bool flag(const Settings& s, std::string_view key) {
     if (key == "dailyBootLog") return s.dailyBootLog();
     if (key == "facilityAlerts") return s.facilityAlerts();
     if (key == "showsCloseHint") return s.showsCloseHint();
+    if (key == "levelHUD") return s.levelHUD();
     const auto& v = s.fields[key];
     return v.isBool() && v.boolean();
 }
@@ -678,9 +679,12 @@ void SettingsCanvas::buildDisplay(d::Page& page) {
         [](const Settings& s) { return s.number("hudOffsetX") * 100; }, [this](double value, bool final) { stagePosition(value / 100, std::nullopt, final); }));
     rows.push_back(&sliderRow("positionY", text("HUD position Y", "界面位置 Y"), stagedY_.value_or(c.number("hudOffsetY")) * 100, {-50, 50, 1, 0}, d::ValueFormat::signedPercent, page,
         [](const Settings& s) { return s.number("hudOffsetY") * 100; }, [this](double value, bool final) { stagePosition(std::nullopt, value / 100, final); }));
-    rows.push_back(&percentRow("parallax", text("Parallax intensity", "视差强度"), 200, "parallaxIntensity", page));
+    // Level HUD turns the pointer tilt off, so these two wait greyed out while it is on (Mac 229da501).
+    const auto tilts = [](const Settings& s) { return !s.levelHUD(); };
+    rows.push_back(&percentRow("parallax", text("Parallax intensity", "视差强度"), 200, "parallaxIntensity", page, false, tilts));
     // Perspective drives the plane's tilt live while dragging (spec §1.3).
-    rows.push_back(&percentRow("perspective", text("Perspective intensity", "透视强度"), 200, "perspectiveIntensity", page));
+    rows.push_back(&percentRow("perspective", text("Perspective intensity", "透视强度"), 200, "perspectiveIntensity", page, false, tilts));
+    rows.push_back(&toggleRow("levelHUD", text("Level HUD", "界面回正"), "levelHUD", page));
     rows.push_back(&percentRow("darkness", text("Background brightness", "背景亮度"), 100, "backgroundDarkness", page, true));
     rows.push_back(&percentRow("blur", text("Blur amount", "模糊程度"), 100, "blurAmount", page));
     auto& theme = dropdown(page, "theme", text("Theme", "主题"), themeTitle(stringOr(c, "theme")), std::nullopt, [this](const d::Dropdown& anchor) {
@@ -1328,11 +1332,14 @@ d::RowPlate& SettingsCanvas::toggleRow(const std::string& id, const std::string&
     binders_.push_back([this, &toggle, key] { toggle.setOn(flag(config(), key), true); });
     return row(id, title, {&toggle.layer()}, page, {}, {&toggle});
 }
+// `enabled` greys the slider (keeping its value) while it answers false, as Volume's sliders do.
 d::RowPlate& SettingsCanvas::sliderRow(const std::string& id, const std::string& title, double value, d::Slider::Range range, d::ValueFormat format,
-    d::Page& page, std::function<double(const Settings&)> read, std::function<void(double, bool)> change) {
+    d::Page& page, std::function<double(const Settings&)> read, std::function<void(double, bool)> change,
+    std::function<bool(const Settings&)> enabled) {
     auto& plate = page.make<d::RowPlate>("row:" + id, title, std::nullopt, d::RowPlate::Variant::slider, "›", rowWidth());
     const auto area = plate.controlArea();
     auto& slider = page.make<d::Slider>(id, title, value, range, format, area.width);
+    if (enabled) slider.setEnabled(enabled(config()));
     slider.layer().setOrigin({area.x, area.y});
     plate.layer().add(slider.layer());
     hostBubble(slider);
@@ -1340,16 +1347,24 @@ d::RowPlate& SettingsCanvas::sliderRow(const std::string& id, const std::string&
         change(v, final);
         if (final && context().onInputStateChange) context().onInputStateChange();
     };
-    binders_.push_back([this, &slider, read] { if (!slider.dragging()) slider.setValue(read(config())); });
+    binders_.push_back([this, &slider, read, enabled] {
+        if (enabled) {
+            const bool on = enabled(config());
+            if (slider.dragging() && !on) slider.cancelDrag();
+            slider.setEnabled(on);
+        }
+        if (!slider.dragging()) slider.setValue(read(config()));
+    });
     page.add(plate); page.add(slider);
     return plate;
 }
 // percentRow (:1025-1031); `inverted`: Background brightness is 1 - backgroundDarkness (AppConfiguration.backgroundBrightness).
-d::RowPlate& SettingsCanvas::percentRow(const std::string& id, const std::string& title, double maximum, std::string key, d::Page& page, bool inverted) {
+d::RowPlate& SettingsCanvas::percentRow(const std::string& id, const std::string& title, double maximum, std::string key, d::Page& page, bool inverted,
+    std::function<bool(const Settings&)> enabled) {
     const auto read = [key, inverted](const Settings& s) { const double v = s.number(key); return (inverted ? 1 - v : v) * 100; };
     return sliderRow(id, title, read(config()), {0, maximum, 1, std::nullopt}, d::ValueFormat::percent, page, read, [this, key, inverted](double value, bool) {
         update([&](Settings& s) { s.set(key, inverted ? 1 - value / 100 : value / 100); });
-    });
+    }, std::move(enabled));
 }
 d::Dropdown& SettingsCanvas::dropdown(d::Page& page, const std::string& id, const std::string& label, std::string value, std::optional<d::TextRegion> language,
     std::function<void(const d::Dropdown&)> open) {

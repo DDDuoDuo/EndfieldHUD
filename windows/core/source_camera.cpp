@@ -1,4 +1,5 @@
 #include "core/source_camera.hpp"
+#include "core/source_native_labels.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -34,6 +35,45 @@ ScalarCurve scalar(const Json& value){
 }
 Matrix4 toFloat(Matrix4 m){for(auto&v:m.values)v=static_cast<float>(v);return m;}
 Matrix4 multiplyFloat(const Matrix4&a,const Matrix4&b){Matrix4 m;m.values.fill(0);for(unsigned c=0;c<4;++c)for(unsigned r=0;r<4;++r){float v=0;for(unsigned k=0;k<4;++k)v+=float(a.values[k*4+r])*float(b.values[c*4+k]);m.values[c*4+r]=v;}return m;}
+using Mat3=std::array<Vec3,3>; // column-major: m[col][row]
+// A matrix's turn alone: its axes with their lengths (scale) taken out (HUDSourceWatchCamera.levelBasis).
+Mat3 levelBasis(const Matrix4&m){
+    need(m.finite(),"Degenerate Level HUD basis");
+    Mat3 out{};
+    for(unsigned c=0;c<3;++c){
+        const Vec3 col{m.values[c*4+0],m.values[c*4+1],m.values[c*4+2]};
+        const double len=std::sqrt(col[0]*col[0]+col[1]*col[1]+col[2]*col[2]);
+        need(std::isfinite(len)&&len>0,"Degenerate Level HUD basis");
+        out[c]={col[0]/len,col[1]/len,col[2]/len};
+    }
+    return out;
+}
+Mat3 transpose3(const Mat3&a)noexcept{
+    Mat3 out{};for(unsigned c=0;c<3;++c)for(unsigned r=0;r<3;++r)out[c][r]=a[r][c];return out;
+}
+Mat3 multiply3(const Mat3&a,const Mat3&b)noexcept{
+    Mat3 out{};for(unsigned c=0;c<3;++c)for(unsigned r=0;r<3;++r){double v=0;for(unsigned k=0;k<3;++k)v+=a[k][r]*b[c][k];out[c][r]=v;}return out;
+}
+// Inverse of quaternionMatrix() (Shepperd's method, matching simd_quatd(simd_double3x3)).
+Quaternion quaternionFromBasis(const Mat3&m){
+    const auto at=[&](unsigned r,unsigned c){return m[c][r];};
+    const double trace=at(0,0)+at(1,1)+at(2,2);
+    Quaternion q{};
+    if(trace>0){
+        const double s=2*std::sqrt(std::max(0.,trace+1));
+        q={(at(2,1)-at(1,2))/s,(at(0,2)-at(2,0))/s,(at(1,0)-at(0,1))/s,.25*s};
+    }else if(at(0,0)>at(1,1)&&at(0,0)>at(2,2)){
+        const double s=2*std::sqrt(std::max(0.,1+at(0,0)-at(1,1)-at(2,2)));
+        q={.25*s,(at(0,1)+at(1,0))/s,(at(0,2)+at(2,0))/s,(at(2,1)-at(1,2))/s};
+    }else if(at(1,1)>at(2,2)){
+        const double s=2*std::sqrt(std::max(0.,1+at(1,1)-at(0,0)-at(2,2)));
+        q={(at(0,1)+at(1,0))/s,.25*s,(at(1,2)+at(2,1))/s,(at(0,2)-at(2,0))/s};
+    }else{
+        const double s=2*std::sqrt(std::max(0.,1+at(2,2)-at(0,0)-at(1,1)));
+        q={(at(0,2)+at(2,0))/s,(at(1,2)+at(2,1))/s,.25*s,(at(1,0)-at(0,1))/s};
+    }
+    return normalize(q);
+}
 }
 Matrix4 inverseSourceMatrix(const Matrix4& matrix){
     need(matrix.finite(),"Nonfinite camera matrix");double values[4][8]{};
@@ -96,9 +136,74 @@ CameraFrame SourceCamera::frame(Vec2 screen,std::optional<Quaternion> rotation) 
     const auto world=worldParent_*Matrix4::translation(rootPosition_[0],rootPosition_[1],rootPosition_[2])*rotationMatrix(rotation.value_or(rootRotation_))*Matrix4::scale(l.scale,l.scale,l.scale);
     return {view_,projection,world,l};
 }
-CameraFrame SourceCamera::desktopFrame(Vec2 screen,const Quaternion&rotation,Vec2 offset,double scale) const {
+CameraFrame SourceCamera::desktopFrame(Vec2 screen,const Quaternion&rotation,Vec2 offset,double scale,std::optional<Matrix4> level) const {
     need(std::isfinite(offset[0])&&std::isfinite(offset[1])&&std::isfinite(scale)&&scale>0,"Invalid desktop HUD placement");auto f=frame(screen,rotation);
-    f.worldRoot=f.worldRoot*Matrix4::translation(f.layout.canvasSize[0]*offset[0],-f.layout.canvasSize[1]*offset[1])*Matrix4::scale(scale,scale,scale);return f;
+    auto placed=f.worldRoot*Matrix4::translation(f.layout.canvasSize[0]*offset[0],-f.layout.canvasSize[1]*offset[1])*Matrix4::scale(scale,scale,scale);
+    if(level){need(level->finite(),"Invalid Level HUD matrix");f.worldRoot=placed**level;}else f.worldRoot=placed;
+    return f;
+}
+Quaternion SourceCamera::levelRotation(const Matrix4&centerWorld) const {
+    // A levelled frame has no pointer tilt: the scene root turns by the identity gyro rotation.
+    const auto still=rotationMatrix(eulerQuaternion({}));
+    const auto plane=levelBasis(centerWorld),seen=levelBasis(view_*worldParent_*still);
+    // seen x level x plane is the identity: the plane's axes become the camera's.
+    return quaternionFromBasis(transpose3(multiply3(plane,seen)));
+}
+Matrix4 SourceCamera::levelMatrix(const Quaternion&rotation,Vec3 pivot){
+    need(finite(pivot),"Invalid Level HUD pivot");
+    const auto turn=rotationMatrix(rotation);
+    return Matrix4::translation(pivot[0],pivot[1],pivot[2])*turn*Matrix4::translation(-pivot[0],-pivot[1],-pivot[2]);
+}
+std::optional<SourceCamera::LevelSwing> SourceCamera::RestingCenter::swing(const Quaternion&turn) const {
+    constexpr Quaternion identityQuat{0,0,0,1};
+    if(turn==identityQuat)return std::nullopt;
+    const auto full=normalize(level);
+    const auto angle=[](const Quaternion&q){return 2*std::atan2(std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]),std::abs(q[3]));};
+    // The swing slerps along the one arc from no turn to the full turn, so its angle's share is the eased share.
+    const double fullAngle=angle(full);
+    const double share=(turn==full||fullAngle==0)?1.:std::min(1.,angle(turn)/fullAngle);
+    // The turn made so far, so the kept nodes undo exactly what the HUD shows at this point of the swing.
+    const auto undo=transpose3(levelBasis(rotationMatrix(turn)));
+    std::vector<std::pair<std::string,Quaternion>> kept;
+    kept.reserve(keptIDs.size());
+    for(const auto&id:keptIDs){
+        const auto found=keptParents.find(id);
+        if(found==keptParents.end())throw std::invalid_argument("Level HUD's kept node "+id+" has no resting parent");
+        // The HUD's turn undone in the parent's space: parent^-1 x turn^-1 x parent.
+        const auto parent=levelBasis(found->second);
+        kept.emplace_back(id,quaternionFromBasis(multiply3(multiply3(transpose3(parent),undo),parent)));
+    }
+    return LevelSwing{SourceCamera::levelMatrix(turn,pivot()),share,std::move(kept)};
+}
+std::optional<SourceCamera::RestingCenter> SourceCamera::restingCenter(const SceneDefinition&scene,const WatchAnimation&animation,std::string_view centerID,Vec2 screenSize,std::span<const std::string> keptIDs) const {
+    if(!(std::isfinite(screenSize[0])&&std::isfinite(screenSize[1])&&screenSize[0]>0&&screenSize[1]>0))return std::nullopt;
+    const Rect viewport{0,0,screenSize[0],screenSize[1]};
+    const auto neutral=frame(screenSize,rootRotation_);
+    const auto pose=animation.pose(animation.entrance().lastKeyTime,{},{},neutral.layout.canvasSize);
+    const SourceLayout sourceLayout(scene);
+    const auto centerIdx=sourceLayout.nodeIndex(centerID);
+    if(!centerIdx)return std::nullopt;
+    const auto resolved=sourceLayout.resolve({},pose.transforms);
+    const auto&resting=resolved[*centerIdx];
+    const auto world=neutral.worldRoot*resting.worldMatrix;
+    const auto vp=neutral.projection*neutral.view;
+    std::optional<double> pixels;
+    if(const auto origin=projectNativePoint({0,0,0},world,vp,viewport);origin)
+        if(const auto step=projectNativePoint({1,0,0},world,vp,viewport);step){
+            const double length=std::hypot(step->x-origin->x,step->y-origin->y);
+            if(length>.0001)pixels=length;
+        }
+    RestingCenter out;
+    out.world=resting.worldMatrix;
+    out.rect=resting.rect;
+    out.pixelsPerUnit=pixels;
+    out.level=levelRotation(resting.worldMatrix);
+    out.keptIDs.assign(keptIDs.begin(),keptIDs.end());
+    for(const auto&id:keptIDs)
+        if(const auto*node=scene.node(id);node&&node->parent)
+            if(const auto parentIdx=sourceLayout.nodeIndex(*node->parent))
+                out.keptParents.emplace(id,resolved[*parentIdx].worldMatrix);
+    return out;
 }
 GPUCamera SourceCamera::gpu(const CameraFrame& frame) const {
     GPUCamera out;out.projection=toFloat(frame.projection);for(unsigned c=0;c<4;++c)out.projection.values[c*4+1]*=-1;
@@ -110,6 +215,15 @@ Quaternion SourceCamera::eulerQuaternion(Vec3 degrees){need(finite(degrees),"Inv
 GyroMotion::GyroMotion(Quaternion initial):start_(normalize(initial)),end_(start_){}
 Quaternion GyroMotion::rotation(double time) const {need(std::isfinite(time),"Invalid gyro animation time");if(!animating_||duration_<=0)return end_;const auto t=std::clamp((time-startedAt_)/duration_,0.,1.);return slerp(start_,end_,t*(2-t));}
 bool GyroMotion::retarget(Vec3 degrees,double time,double duration,bool reduce){need(std::isfinite(time)&&std::isfinite(duration)&&duration>0&&finite(degrees),"Invalid gyro retarget");double distance{};for(unsigned i=0;i<3;++i)distance+=(degrees[i]-lastEuler_[i])*(degrees[i]-lastEuler_[i]);need(std::isfinite(distance),"Invalid gyro target");const bool changed=distance>=double(std::bit_cast<float>(0x2edbe6feu));if(!changed&&!reduce)return false;start_=rotation(time);end_=SourceCamera::eulerQuaternion(degrees);lastEuler_=degrees;startedAt_=time;duration_=duration;animating_=!reduce;if(reduce)start_=end_;return changed;}
+bool GyroMotion::retargetRotation(const Quaternion&target,double time,double duration,bool reduce){
+    need(std::isfinite(time)&&std::isfinite(duration)&&duration>0,"Invalid gyro retarget time");
+    const auto normalizedTarget=normalize(target);
+    if(normalizedTarget==end_&&!(reduce&&animating_))return false;
+    start_=rotation(time);end_=normalizedTarget;startedAt_=time;duration_=duration;
+    animating_=!reduce;
+    if(reduce)start_=end_;
+    return true;
+}
 void GyroMotion::finishIfNeeded(double time){need(std::isfinite(time),"Invalid gyro finish time");if(animating_&&time>=startedAt_+duration_){animating_=false;start_=end_;}}
 void GyroMotion::stop(double time){start_=end_=rotation(time);animating_=false;}
 } // namespace endfield::core::source

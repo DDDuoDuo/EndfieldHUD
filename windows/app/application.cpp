@@ -2336,7 +2336,7 @@ void Application::Impl::applyConfiguration(double time){
     // reduce-motion setting (Windows: "Animation effects" off,
     // SPI_GETCLIENTAREAANIMATION), re-read on WM_SETTINGCHANGE; never saved.
     if(visibleMode()){BOOL animations=TRUE;if(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0))systemAnimationsOff=animations==FALSE;}
-    settings={configuration.boolean("reduceMotion")||systemAnimationsOff,configuration.boolean("ambientAnimation"),configuration.boolean("lowPowerVisualMode"),configuration.number("parallaxIntensity"),configuration.number("perspectiveIntensity"),configuration.number("hudScale"),{configuration.number("hudOffsetX"),configuration.number("hudOffsetY")}};
+    settings={configuration.boolean("reduceMotion")||systemAnimationsOff,configuration.boolean("ambientAnimation"),configuration.boolean("lowPowerVisualMode"),configuration.appliedParallaxIntensity(),configuration.appliedPerspectiveIntensity(),configuration.number("hudScale"),{configuration.number("hudOffsetX"),configuration.number("hudOffsetY")},configuration.levelHUD()};
     session->setSettings(settings,time);
     // A HUD scale, offset or Reduce Motion change while closed: the next opening's density (cached per layout).
     if(session->phase()==core::VisibilityPhase::concealed)holdDesignDensity();
@@ -2609,7 +2609,7 @@ void Application::Impl::prewarm(){
 // a miss.
 double Application::Impl::replayDesignDensity(double start,bool exit,double fraction){
     if(!chromePlan||!(metrics.width>0)||!(metrics.height>0))return start;
-    const DesignDensityLayout layout{metrics.width,metrics.height,metrics.scale,settings.hudScale,contentScale,settings.hudOffset,0,false};
+    const DesignDensityLayout layout{metrics.width,metrics.height,metrics.scale,settings.hudScale,contentScale,settings.hudOffset,0,false,settings.levelHUD};
     auto found=std::find_if(designDensityPlanes.begin(),designDensityPlanes.end(),[&](const DesignDensityPlanes&p){return p.layout==layout;});
     if(found==designDensityPlanes.end()){
         const auto begin=Clock::now();
@@ -2617,7 +2617,7 @@ double Application::Impl::replayDesignDensity(double start,bool exit,double frac
         const core::Rect viewport{0,0,metrics.width,metrics.height};constexpr unsigned samples=96;
         for(const bool retract:{false,true}){auto&planes=retract?found->exit:found->entrance;planes.clear();
             const double seconds=retract?chromePlan->exitSeconds():chromePlan->entranceSeconds();
-            for(unsigned k=0;k<=samples;++k)if(const auto center=chromePlan->clipCenter(viewport,settings.hudOffset,settings.hudScale,contentScale,retract,seconds*k/samples))planes.push_back(source::designBoxWorld(*center));}
+            for(unsigned k=0;k<=samples;++k)if(const auto center=chromePlan->clipCenter(viewport,settings.hudOffset,settings.hudScale,contentScale,retract,seconds*k/samples,settings.levelHUD))planes.push_back(source::designBoxWorld(*center));}
         found->layout=layout;++designDensityResolves;designDensityResolveMilliseconds+=milliseconds(begin);}
     found->used=++designDensityUses;
     // Planes k / 96 of the clip, up to `fraction` of it.
@@ -2626,7 +2626,7 @@ double Application::Impl::replayDesignDensity(double start,bool exit,double frac
     double density=start;
     for(std::size_t k=0;k<count;++k)density=tools::designDensity(planes[k],metrics.scale,density);
     // Part of the clip: its last plane exactly at `fraction` (one resolve).
-    if(fraction<1)if(const auto at=chromePlan->clipCenter({0,0,metrics.width,metrics.height},settings.hudOffset,settings.hudScale,contentScale,exit,std::clamp(fraction,0.,1.)*(exit?chromePlan->exitSeconds():chromePlan->entranceSeconds())))
+    if(fraction<1)if(const auto at=chromePlan->clipCenter({0,0,metrics.width,metrics.height},settings.hudOffset,settings.hudScale,contentScale,exit,std::clamp(fraction,0.,1.)*(exit?chromePlan->exitSeconds():chromePlan->entranceSeconds()),settings.levelHUD))
         density=tools::designDensity(source::designBoxWorld(*at),metrics.scale,density);
     return density;
 }
@@ -2646,10 +2646,10 @@ void Application::Impl::deriveDesignDensity(){
     // prewarm: first run, --settings, a device-loss reopen) 2, as RC 139's
     // live measurement started from the overlay's initial density.
     const double start=designDensityStart.value_or(2.);
-    const DesignDensityLayout layout{metrics.width,metrics.height,metrics.scale,settings.hudScale,contentScale,settings.hudOffset,start,settings.reduceMotion};
+    const DesignDensityLayout layout{metrics.width,metrics.height,metrics.scale,settings.hudScale,contentScale,settings.hudOffset,start,settings.reduceMotion,settings.levelHUD};
     if(heldDesignDensity&&designDensityLayout==layout)return;
     if(!settings.reduceMotion)heldDesignDensity=replayDesignDensity(start,false);
-    else{heldDesignDensity=start;if(const auto settled=chromePlan->clipCenter(viewport,settings.hudOffset,settings.hudScale,contentScale,false,chromePlan->entranceSeconds()))heldDesignDensity=tools::designDensity(source::designBoxWorld(*settled),metrics.scale,start);}
+    else{heldDesignDensity=start;if(const auto settled=chromePlan->clipCenter(viewport,settings.hudOffset,settings.hudScale,contentScale,false,chromePlan->entranceSeconds(),settings.levelHUD))heldDesignDensity=tools::designDensity(source::designBoxWorld(*settled),metrics.scale,start);}
     designDensityLayout=layout;
 }
 // The settings an opening's first frame applies (applyConfiguration in
@@ -2662,6 +2662,7 @@ void Application::Impl::deriveDesignDensity(){
 WatchSessionSettings Application::Impl::openingDesignSettings(){
     auto value=settings;if(!configurationPending)return value;
     value.hudScale=configuration.number("hudScale");value.hudOffset={configuration.number("hudOffsetX"),configuration.number("hudOffsetY")};
+    value.levelHUD=configuration.levelHUD();
     bool systemOff=systemAnimationsOff;if(visibleMode()){BOOL animations=TRUE;if(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0))systemOff=animations==FALSE;}
     value.reduceMotion=settings.reduceMotion||configuration.boolean("reduceMotion")||systemOff;
     return value;

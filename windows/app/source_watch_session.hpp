@@ -12,6 +12,7 @@ struct WatchSessionSettings {
     bool reduceMotion{},ambientEnabled{true},lowPower{};
     double parallax{1},perspective{1},hudScale{1};
     source::Vec2 hudOffset{};
+    bool levelHUD{};
     bool operator==(const WatchSessionSettings&)const=default;
 };
 struct WatchSessionEnvironment {

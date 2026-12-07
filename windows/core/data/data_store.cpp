@@ -186,9 +186,9 @@ Json encodeProfile(const Profile& profile) {
 void validateSettings(const Settings& value) {
     require(value.fields.isObject(),"Invalid settings object");const auto defaults=Settings::defaults();
     for(const auto& [key,expected]:defaults.fields.object()) {
-        // A 1.3.1 key is read by its typed accessor (a wrong type is its
-        // default), never rejected with the whole file.
-        if(key=="showsCloseHint") continue;
+        // Additive 1.3.1+ Boolean keys are read by their typed accessors (a
+        // wrong type is the default), never rejected with the whole file.
+        if(key=="showsCloseHint"||key=="levelHUD") continue;
         const auto& actual=value.fields[key];
         require(expected.isNull() || (expected.isString()&&actual.isString()) || (expected.isNumber()&&actual.isNumber()) ||
             (expected.isBool()&&actual.isBool()) || (expected.isObject()&&actual.isObject()),"Invalid setting value type");
@@ -235,6 +235,7 @@ Settings saved(Settings value,const CharacterPrefix& characters) {
     if(std::as_const(value.fields)["applicationIcon"]==Json("battery")) value.set("applicationIcon",value.applicationIcon());
     if(value.fields.contains("chargeBarLength")) value.setChargeBarLength(value.chargeBarLength());
     if(!std::as_const(value.fields)["showsCloseHint"].isBool()) value.set("showsCloseHint",value.showsCloseHint());
+    if(!std::as_const(value.fields)["levelHUD"].isBool()) value.set("levelHUD",value.levelHUD());
     // HUDOverlayLayout.save: written normalized with its text cut to 24
     // Characters, removed at the defaults (an undecodable layout read as the
     // defaults, so it is removed too).
@@ -280,7 +281,7 @@ Settings Settings::defaults() {
     Settings result;result.fields=Json::Object{
         {"displayMode","whenChargingStarts"},{"displayDuration",3},{"accentHex","FAD41F"},{"theme","dark"},{"scale",1},
         {"placement","topCenter"},{"customScreenID",nullptr},{"customPositionX",.5},{"customPositionY",.9},{"language","system"},
-        {"hudScale",1},{"hudOffsetX",0},{"hudOffsetY",0},{"parallaxIntensity",1},{"perspectiveIntensity",1},
+        {"hudScale",1},{"hudOffsetX",0},{"hudOffsetY",0},{"parallaxIntensity",1},{"perspectiveIntensity",1},{"levelHUD",false},
         {"backgroundDarkness",.63},{"blurAmount",.75},{"reduceMotion",false},{"ambientAnimation",true},{"closeOnFocusLost",true},
         {"openOnActiveDisplay",true},{"hudDisplayUUID",nullptr},{"hudDisplayName",nullptr},{"launchAtLogin",true},
         {"batteryAlertsEnabled",true},{"devicePopupEnabled",true},{"lowPowerVisualMode",false},{"applicationIcon","endfield"},
@@ -349,6 +350,9 @@ bool Settings::recordingMode() const {return flag(fields,"recordingMode",false);
 bool Settings::dailyBootLog() const {return flag(fields,"dailyBootLog",true);}
 bool Settings::facilityAlerts() const {return flag(fields,"facilityAlerts",true);}
 bool Settings::showsCloseHint() const {return flag(fields,"showsCloseHint",true);}
+bool Settings::levelHUD() const {return flag(fields,"levelHUD",false);}
+double Settings::appliedParallaxIntensity() const {return levelHUD()?0:number("parallaxIntensity");}
+double Settings::appliedPerspectiveIntensity() const {return levelHUD()?0:number("perspectiveIntensity");}
 std::string Settings::applicationIcon() const {
     const auto& value=fields["applicationIcon"];
     if(!value.isString()) return "endfield";

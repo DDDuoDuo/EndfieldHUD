@@ -235,6 +235,86 @@ void actual(const std::filesystem::path&path,const std::filesystem::path&runtime
             session.setInputEnabled(false,38);check(!session.scrollIndicatorAt(up)&&!session.scrollIndicatorAt(down),"Without input the arrows take no press");
             session.setScrollPosition(1,38);session.sample(38);
         }
+        // Display > Level HUD (Mac 229da501 / 39838c38) on the packaged scene:
+        // MiddleDecoNode faces the camera squarely about its resting pivot,
+        // pointer tilt is zeroed, BottonLineNode drops its authored -3 deg roll,
+        // all 12 Watch_Dot ui_plus_fx marks keep their camera-facing orientation,
+        // and the 0.5 s OutQuad swing pauses settled reuse only while easing.
+        {
+            std::string centerID,counterRolledID;std::vector<std::string> plusIDs;
+            for(const auto&n:scene.nodes()){
+                if(centerID.empty()&&n.name=="MiddleDecoNode")centerID=n.id;
+                if(std::string_view(n.path).ends_with("/RightBottomNode/DecoLine/BottonLineNode"))counterRolledID=n.id;
+                if(std::string_view(n.path).find("/WatchNode/Watch_Dot/")!=std::string_view::npos){
+                    if(const auto comps=document.components.find(n.id);comps!=document.components.end())
+                        for(const auto&c:comps->second)
+                            if(c.kind()=="UIImage"&&c.enabled()){
+                                const auto sp=document.spriteByComponent.find(c.id);
+                                if(sp!=document.spriteByComponent.end()&&sp->second["name"].isString()&&sp->second["name"].string()=="ui_plus_fx"){plusIDs.push_back(n.id);break;}
+                            }
+                }
+            }
+            check(!centerID.empty()&&!counterRolledID.empty()&&plusIDs.size()==12,"Packaged scene exposes MiddleDecoNode, BottonLineNode and all 12 floating + marks");
+            const auto findNode=[&](const WatchSessionFrame&f,std::string_view id)->const ResolvedNode&{
+                for(const auto&n:f.sourceFrame->resolved)if(n.node->id==id)return n;
+                throw std::runtime_error("Missing resolved node "+std::string(id));
+            };
+            const auto basis=[](const Matrix4&m){
+                std::array<double,9> b{};
+                for(unsigned c=0;c<3;++c){
+                    const double len=std::sqrt(m.values[c*4+0]*m.values[c*4+0]+m.values[c*4+1]*m.values[c*4+1]+m.values[c*4+2]*m.values[c*4+2]);
+                    for(unsigned r=0;r<3;++r)b[c*3+r]=m.values[c*4+r]/len;
+                }return b;
+            };
+            env.pointerLocked=false;env.pointer.reset();session.setEnvironment(env,39.5);
+            settings.ambientEnabled=false;settings.reduceMotion=true;settings.levelHUD=false;session.setSettings(settings,39.5);session.sample(39.5);
+            settings.reduceMotion=false;session.setSettings(settings,40);
+            const auto&unlevelled=*session.sample(40);
+            const auto unlevelledRoot=unlevelled.camera.worldRoot;
+            const auto unlevelledCenterSeen=unlevelled.camera.view*unlevelled.camera.worldRoot*findNode(unlevelled,centerID).worldMatrix;
+            const auto unlevelledLineLocal=findNode(unlevelled,counterRolledID).localMatrix;
+            std::vector<std::array<double,9>> unlevelledPlusBases;
+            for(const auto&id:plusIDs)unlevelledPlusBases.push_back(basis(unlevelled.camera.view*unlevelled.camera.worldRoot*findNode(unlevelled,id).worldMatrix));
+            // Flip Level HUD on while visible: eases over 0.5 s OutQuad.
+            settings.levelHUD=true;session.setSettings(settings,41);
+            const auto&startFrame=*session.sample(41);
+            check(session.demand(41).finiteAnimation,"Turning Level HUD on starts the 0.5 s swing");
+            (void)startFrame;
+            const auto posesMid=session.stats().fullPoses;
+            const auto&midFrame=*session.sample(41.25);
+            check(session.demand(41.25).finiteAnimation&&session.stats().fullPoses==posesMid+1,"Mid-swing pauses settled reuse and keeps finite animation active");
+            const auto midLineLocal=findNode(midFrame,counterRolledID).localMatrix;
+            check(midLineLocal!=unlevelledLineLocal,"Mid-swing eases BottonLineNode counter-roll smoothly");
+            // At t = 41.5 (after 0.5 s): swing lands, centre is face-on, pivot unchanged, counter-roll dropped, all 12 + marks keep camera orientation.
+            const auto&settledFrame=*session.sample(41.5);
+            check(!session.demand(41.5).finiteAnimation,"Level HUD swing settles after 0.5 s");
+            const auto settledCenterSeen=settledFrame.camera.view*settledFrame.camera.worldRoot*findNode(settledFrame,centerID).worldMatrix;
+            const auto centerBasis=basis(settledCenterSeen);
+            for(unsigned c=0;c<3;++c)for(unsigned r=0;r<3;++r)checkNear(centerBasis[c*3+r],c==r?1.:0.,1e-9,"Level HUD brings MiddleDecoNode face-on to the camera");
+            for(unsigned r=0;r<3;++r)checkNear(settledCenterSeen.values[12+r],unlevelledCenterSeen.values[12+r],1e-9,"Level HUD keeps MiddleDecoNode at its resting origin");
+            const auto settledLineBasis=basis(findNode(settledFrame,counterRolledID).localMatrix);
+            for(unsigned c=0;c<3;++c)for(unsigned r=0;r<3;++r)checkNear(settledLineBasis[c*3+r],c==r?1.:0.,1e-9,"Level HUD cancels BottonLineNode authored counter-roll");
+            for(std::size_t i=0;i<plusIDs.size();++i){
+                const auto plusBasis=basis(settledFrame.camera.view*settledFrame.camera.worldRoot*findNode(settledFrame,plusIDs[i]).worldMatrix);
+                for(unsigned k=0;k<9;++k)checkNear(plusBasis[k],unlevelledPlusBases[i][k],1e-9,"Each floating + mark keeps its camera-space orientation under Level HUD");
+            }
+            // Pointer movement while Level HUD is on does not tilt the HUD.
+            const auto settledRoot=settledFrame.camera.worldRoot;
+            env.pointer=Point{10,10};session.setEnvironment(env,42);
+            const auto&afterPointer=*session.sample(42.2);
+            check(afterPointer.camera.worldRoot==settledRoot,"Pointer movement produces no tilt while Level HUD is on");
+            // Once settled with ambient on, settled fast path runs again with zero allocations.
+            settings.ambientEnabled=true;session.setSettings(settings,43);session.sample(43);
+            const auto levelPoses=session.stats().fullPoses;const auto levelAmbient=session.frameStats().directAmbientFrames;
+            allocations=0;countAllocations=true;for(unsigned i=0;i<30;++i)session.sample(43.1+i/30.);countAllocations=false;
+            check(allocations==0&&session.stats().fullPoses==levelPoses&&session.frameStats().directAmbientFrames>=levelAmbient+30,"Settled Level HUD resumes the zero-allocation ambient fast path");
+            // Turning Level HUD off under Reduce Motion snaps straight back to the unlevelled HUD.
+            settings.ambientEnabled=false;settings.reduceMotion=true;settings.levelHUD=false;env.pointer.reset();
+            session.setEnvironment(env,50);session.setSettings(settings,50);
+            const auto&restored=*session.sample(50);
+            check(!session.demand(50).finiteAnimation&&restored.camera.worldRoot==unlevelledRoot&&findNode(restored,counterRolledID).localMatrix==unlevelledLineLocal,
+                "Turning Level HUD off under Reduce Motion snaps back to the exact unlevelled HUD");
+        }
 
     }
     std::cout<<frames<<" original macOS session checkpoints compared\n";
@@ -347,4 +427,257 @@ void arrangeSession(){
      session.setArrangeDrag(std::nullopt,std::nullopt,false,c+.02);const bool dropped=!session.arrangeLifted()&&!session.arrangeActive();session.close(c+.02);
      check(lifted&&dropped&&!session.arrangeActive()&&session.sample(c+.02)->sourceFrame->tileTranslations.empty(),"Reduce Motion: closing mid-drag puts every tile back at once");}
 }
-int main(int argc,char**argv){try{synthetic();entranceEnd();arrangeMotion();arrangeSession();check(argc<=3,"Pass original packet and optional compact runtime input");if(argc>=2)actual(argv[1],argc==3?std::filesystem::path(argv[2]):std::filesystem::path{});std::cout<<"PASS "<<checks<<" source Watch session checks\n";return 0;}catch(const std::exception&error){countAllocations=false;std::cerr<<"FAIL after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+// Standalone ctest-executed Level HUD (Mac 229da501 / 39838c38) session suite:
+// exercises swing easing, face-on basis, preserved pivot, BottonLineNode
+// counter-roll cancellation, camera-facing Watch_Dot ui_plus_fx marks,
+// zero-allocation settled ambient fast path, Reduce Motion snap, pointer-tilt
+// suppression, and conceal()/reopen behavior without needing a Mac shell packet.
+void levelSession(){
+    const auto authoredTilt=SourceCamera::eulerQuaternion({14,-18,3});
+    const auto authoredRoll=SourceCamera::eulerQuaternion({0,0,-3});
+    const auto plusParentRot=SourceCamera::eulerQuaternion({-4,7,11});
+    const auto plusOwnRot=SourceCamera::eulerQuaternion({0,0,15});
+    SceneDefinition scene=[&]{
+        Node root;root.id="root";root.name="WatchPanel_PC";root.path="WatchPanel_PC";root.children={"content"};root.rect=RectTransform{};
+        Node content;content.id="content";content.name="Content";content.path="WatchPanel_PC/Content";content.parent="root";
+        content.children={"center","botton","dot"};content.rotation=authoredTilt;content.rect=RectTransform{};
+        Node center;center.id="center";center.name="MiddleDecoNode";center.path="WatchPanel_PC/Content/MiddleDecoNode";center.parent="content";
+        center.children={"ring"};center.position={25,-15,5};center.rect=RectTransform{{.5,.5},{.5,.5},{},{200,200},{.5,.5}};
+        Node ring;ring.id="ring";ring.name="Ring";ring.path="WatchPanel_PC/Content/MiddleDecoNode/Ring";ring.parent="center";
+        ring.rect=RectTransform{{.5,.5},{.5,.5},{},{80,80},{.5,.5}};
+        Node botton;botton.id="botton";botton.name="BottonLineNode";botton.path="WatchPanel_PC/Content/RightBottomNode/DecoLine/BottonLineNode";
+        botton.parent="content";botton.rotation=authoredRoll;botton.rect=RectTransform{};
+        Node dot;dot.id="dot";dot.name="Watch_Dot";dot.path="WatchPanel_PC/Content/WatchNode/Watch_Dot";dot.parent="content";
+        dot.children={"plusParent"};dot.rect=RectTransform{};
+        Node plusParent;plusParent.id="plusParent";plusParent.name="x_fx1Node1";plusParent.path="WatchPanel_PC/Content/WatchNode/Watch_Dot/x_fx1Node1";
+        plusParent.parent="dot";plusParent.children={"plus"};plusParent.position={120,40,-10};plusParent.rotation=plusParentRot;plusParent.rect=RectTransform{};
+        Node plus;plus.id="plus";plus.name="x_fx1";plus.path="WatchPanel_PC/Content/WatchNode/Watch_Dot/x_fx1Node1/x_fx1";
+        plus.parent="plusParent";plus.rotation=plusOwnRot;plus.rect=RectTransform{{.5,.5},{.5,.5},{},{20,20},{.5,.5}};
+        return SceneDefinition("root",{root,content,center,ring,botton,dot,plusParent,plus});
+    }();
+    MountedLayoutDocument doc;
+    doc.components["root"]={{"canvas","Canvas",{},Json::Object{{"m_SortingOrder",6080}}},{"cut","MonoBehaviour","UIWatchPanelCut",Json::Object{}},{"alpha","CanvasGroup",{},Json::Object{{"m_Alpha",1}}}};
+    doc.components["ring"]={{"ring.img","MonoBehaviour","UIImage",Json::Object{{"m_RaycastTarget",false}}}};
+    doc.components["plus"]={{"plus.img","MonoBehaviour","UIImage",Json::Object{{"m_RaycastTarget",false}}}};
+    doc.spriteByComponent["plus.img"]=Json::Object{{"name","ui_plus_fx"}};
+    Clip loop=clip("_animationLoop","loop",2,1,1);
+    {
+        Key k0,k1;k0.time=0;k0.value=Value::quaternion({0,0,0,1});k0.inSlope=k0.outSlope=Value::quaternion({});k0.inWeight=k0.outWeight=Value::quaternion({1./3,1./3,1./3,1./3});
+        k1.time=2;k1.value=Value::quaternion(SourceCamera::eulerQuaternion({0,0,90}));k1.inSlope=k1.outSlope=Value::quaternion({});k1.inWeight=k1.outWeight=Value::quaternion({1./3,1./3,1./3,1./3});
+        loop.curves.emplace_back("m_RotationCurves","WatchPanel_PC/Content/MiddleDecoNode/Ring","m_LocalRotation",std::vector<std::string>{"ring"},std::vector<Key>{k0,k1});
+    }
+    Library library{std::vector<Clip>{clip("_animationIn","in",.75,0,1),std::move(loop),clip("_animationOut","out",.333,1,0)}};
+    SourceCamera camera{syntheticCamera()};
+    SourceWatchFrameResources resources;
+    resources.materialVariants["__ui_default"][0]="__ui_default";
+    resources.textureSizes["__white"]={1,1};
+    resources.ambientRotationNodes.insert("ring");
+    SourceWatchSession session(scene,doc,library,camera,resources,{},emptyTransitions());
+    auto env=environment();env.pointerLocked=false;env.pointer.reset();
+    session.setEnvironment(env,0);
+    WatchSessionSettings settings;settings.ambientEnabled=false;settings.reduceMotion=false;settings.levelHUD=false;
+    session.setSettings(settings,0);
+    session.showStable(0,1);
+    const auto findNode=[](const WatchSessionFrame&f,std::string_view id)->const ResolvedNode&{
+        for(const auto&n:f.sourceFrame->resolved)if(n.node->id==id)return n;
+        throw std::runtime_error("Missing synthetic Level HUD node "+std::string(id));
+    };
+    const auto basis=[](const Matrix4&m){
+        std::array<double,9> b{};
+        for(unsigned c=0;c<3;++c){
+            const double len=std::sqrt(m.values[c*4+0]*m.values[c*4+0]+m.values[c*4+1]*m.values[c*4+1]+m.values[c*4+2]*m.values[c*4+2]);
+            for(unsigned r=0;r<3;++r)b[c*3+r]=m.values[c*4+r]/len;
+        }return b;
+    };
+    // (a) Off: unlevelled frame untouched and steady frames allocate nothing.
+    const auto&off0=*session.sample(0);
+    const auto offRoot=off0.camera.worldRoot;
+    const auto offCenterSeen=off0.camera.view*off0.camera.worldRoot*findNode(off0,"center").worldMatrix;
+    const auto offLineLocal=findNode(off0,"botton").localMatrix;
+    const auto offPlusBasis=basis(off0.camera.view*off0.camera.worldRoot*findNode(off0,"plus").worldMatrix);
+    session.sample(.1);
+    allocations=0;countAllocations=true;for(unsigned i=0;i<20;++i)session.sample(.2+i*.01);countAllocations=false;
+    check(allocations==0,"Unlevelled steady session performs zero allocations");
+    // (b) Toggle Level HUD on while visible: eases over gyro duration (.3 s) and pauses settled reuse.
+    settings.levelHUD=true;session.setSettings(settings,1);
+    (void)session.sample(1);
+    check(session.demand(1).finiteAnimation,"Turning Level HUD on starts finite swing");
+    const auto fullBeforeMid=session.stats().fullPoses;
+    const auto&mid=*session.sample(1.15);
+    check(session.demand(1.15).finiteAnimation&&session.stats().fullPoses==fullBeforeMid+1,"Mid-swing pauses settled reuse");
+    check(findNode(mid,"botton").localMatrix!=offLineLocal,"Mid-swing eases BottonLineNode counter-roll");
+    // (c) Settled after .3 s: face-on centre, preserved pivot, cancelled counter-roll, camera-facing + mark, zero pointer tilt.
+    const auto&onSettled=*session.sample(1.3);
+    check(!session.demand(1.3).finiteAnimation,"Level HUD swing settles after gyro duration");
+    const auto onCenterSeen=onSettled.camera.view*onSettled.camera.worldRoot*findNode(onSettled,"center").worldMatrix;
+    const auto onCenterBasis=basis(onCenterSeen);
+    for(unsigned c=0;c<3;++c)for(unsigned r=0;r<3;++r)checkNear(onCenterBasis[c*3+r],c==r?1.:0.,1e-9,"Synthetic Level HUD brings MiddleDecoNode face-on");
+    for(unsigned r=0;r<3;++r)checkNear(onCenterSeen.values[12+r],offCenterSeen.values[12+r],1e-9,"Synthetic Level HUD preserves MiddleDecoNode pivot");
+    const auto onLineBasis=basis(findNode(onSettled,"botton").localMatrix);
+    for(unsigned c=0;c<3;++c)for(unsigned r=0;r<3;++r)checkNear(onLineBasis[c*3+r],c==r?1.:0.,1e-9,"Synthetic Level HUD cancels BottonLineNode counter-roll");
+    const auto onPlusBasis=basis(onSettled.camera.view*onSettled.camera.worldRoot*findNode(onSettled,"plus").worldMatrix);
+    for(unsigned k=0;k<9;++k)checkNear(onPlusBasis[k],offPlusBasis[k],1e-9,"Synthetic floating + mark keeps its camera-space orientation");
+    const auto onRoot=onSettled.camera.worldRoot;
+    env.pointer=Point{10,10};session.setEnvironment(env,2);
+    check(session.sample(2.2)->camera.worldRoot==onRoot,"Pointer movement produces no tilt while Level HUD is on");
+    // (d) Settled ambient fast path resumes with zero allocations and directAmbientFrames incrementing.
+    settings.ambientEnabled=true;session.setSettings(settings,3);session.sample(3);
+    const auto settledPoses=session.stats().fullPoses;const auto settledAmbient=session.frameStats().directAmbientFrames;
+    allocations=0;countAllocations=true;for(unsigned i=0;i<30;++i)session.sample(3.1+i/30.);countAllocations=false;
+    check(allocations==0&&session.stats().fullPoses==settledPoses&&session.frameStats().directAmbientFrames>=settledAmbient+30,
+        "Settled Level HUD ambient loop runs with zero allocations and directAmbientFrames");
+    // (e) Reduce Motion snaps immediately with no swing frames.
+    settings.ambientEnabled=false;settings.reduceMotion=true;settings.levelHUD=false;env.pointer.reset();
+    session.setEnvironment(env,10);session.setSettings(settings,10);
+    const auto&snappedOff=*session.sample(10);
+    check(!session.demand(10).finiteAnimation&&snappedOff.camera.worldRoot==offRoot&&findNode(snappedOff,"botton").localMatrix==offLineLocal,
+        "Reduce Motion snaps Level HUD off immediately to exact unlevelled pose");
+    settings.levelHUD=true;session.setSettings(settings,11);
+    const auto&snappedOn=*session.sample(11);
+    check(!session.demand(11).finiteAnimation&&snappedOn.camera.worldRoot==onRoot,"Reduce Motion snaps Level HUD on immediately");
+    // (f) conceal() resets levelMotion and gyro: turning off while concealed and reopening
+    // via showStable() or open() produces no spurious swing and matches exact unlevelled pose;
+    // turning on while concealed and reopening via showStable() lands levelled immediately.
+    settings.reduceMotion=false;session.setSettings(settings,12);session.sample(12);
+    session.conceal(13);
+    settings.levelHUD=false;session.setSettings(settings,13);
+    session.showStable(14,2);
+    const auto&reopenedOff=*session.sample(14);
+    check(!session.demand(14).finiteAnimation&&reopenedOff.camera.worldRoot==offRoot&&findNode(reopenedOff,"botton").localMatrix==offLineLocal,
+        "conceal() -> Level HUD off -> showStable() has no spurious swing and restores exact unlevelled pose");
+    // Tilt the HUD while unlevelled, then conceal, turn Level HUD on, and reopen via showStable():
+    // stale gyro tilt must be reset and Level HUD must land face-on immediately without swinging.
+    env.pointer=Point{10,10};session.setEnvironment(env,15);session.sample(15);session.sample(15.2);
+    session.conceal(16);
+    env.pointer.reset();session.setEnvironment(env,16);
+    settings.levelHUD=true;session.setSettings(settings,16);
+    session.showStable(17,3);
+    const auto&reopenedOn=*session.sample(17);
+    check(!session.demand(17).finiteAnimation&&reopenedOn.camera.worldRoot==onRoot,
+        "conceal() -> Level HUD on -> showStable() drops stale tilt and lands face-on immediately");
+    // Also verify open() after conceal() with Level HUD off runs no spurious level swing.
+    session.conceal(18);
+    settings.levelHUD=false;session.setSettings(settings,18);
+    session.open(19,4);
+    const auto&openedOff=*session.sample(19.75);
+    check(openedOff.camera.worldRoot==offRoot&&findNode(openedOff,"botton").localMatrix==offLineLocal,
+        "conceal() -> Level HUD off -> open() lands at exact unlevelled pose");
+}
+// Wheel scroll during navigation drags (both Arrange on HUD tile drag and direct
+// captured navigation drag), with Level HUD off and on, including after conceal().
+void wheelDuringNavigationDrag(){
+    auto fixture=endfield::tests::sourceListFixture();
+    // Wrap the right-hand list beside a tilted Content -> MiddleDecoNode so Level HUD
+    // genuinely applies a non-identity LevelSwing to camera.worldRoot and the list plane.
+    std::vector<Node> nodes;
+    const auto tilted=SourceCamera::eulerQuaternion({12,-16,3});
+    for(const auto&orig:fixture.scene.nodes()){
+        Node n=orig;
+        if(n.id=="root"){
+            n.children={"tilt"};
+            nodes.push_back(std::move(n));
+            Node tilt;tilt.id="tilt";tilt.name="Content";tilt.path="Root/Content";tilt.parent="root";
+            tilt.children={"center","right"};tilt.rotation=tilted;
+            tilt.rect=RectTransform{{.5,.5},{.5,.5},{},{1000,640},{.5,.5}};
+            nodes.push_back(std::move(tilt));
+            Node center;center.id="center";center.name="MiddleDecoNode";center.path="Root/Content/MiddleDecoNode";
+            center.parent="tilt";center.rect=RectTransform{{.5,.5},{.5,.5},{},{400,400},{.5,.5}};
+            nodes.push_back(std::move(center));
+            continue;
+        }
+        if(n.id=="right")n.parent="tilt";
+        // Anchor rows to the top of Content (as in the real Watch scene) so growing
+        // Content to 18 items keeps row 0 and row 1 inside the list viewport at scroll=1.
+        if(n.id.starts_with("row")&&n.rect){
+            const int r=n.id[3]-'0';
+            n.rect->anchorMin=n.rect->anchorMax={.5,1.};
+            n.rect->anchoredPosition={0,-50.-100.*r};
+        }
+        nodes.push_back(std::move(n));
+    }
+    const SceneDefinition scene("root",std::move(nodes));
+    Synthetic base;
+    const Rect viewport{0,0,1280,800};
+    std::optional<Matrix4> offRoot,onRoot;
+    for(const bool levelOn:{false,true}){
+        SourceWatchSession session(scene,fixture.document,base.library,base.camera,fixture.resources,{},emptyTransitions(),{},fixture.settings);
+        auto env=environment();
+        session.setEnvironment(env,0);
+        WatchSessionSettings settings;settings.ambientEnabled=false;settings.levelHUD=levelOn;
+        session.setSettings(settings,0);
+        WatchSessionNavigation nav;
+        for(std::uint64_t a=100;a<118;++a)nav.rightActions.push_back(a);
+        for(const auto&id:fixture.buttons)nav.managedButtons.insert(id);
+        session.setNavigation(nav,0);
+        // Tilt the HUD before conceal(), then reopen via open() so conceal()'s gyro/level reset is exercised.
+        session.open(0,1);session.sample(1);
+        env.pointer=Point{10,400};session.setEnvironment(env,1.1);session.sample(1.1);session.sample(1.3);
+        session.conceal(1.5);
+        env.pointer.reset();env.pointerLocked=false;session.setEnvironment(env,2);
+        session.open(2,2);session.sample(3);session.setInputEnabled(true,3);
+        const auto*opened=session.sample(3.5);
+        check(opened&&!session.demand(3.5).finiteAnimation,"Session opens cleanly after conceal() with Level HUD off/on");
+        if(levelOn)onRoot=opened->camera.worldRoot;else offRoot=opened->camera.worldRoot;
+        const auto centreOf=[&](std::uint64_t action)->Point{
+            const auto*f=session.currentFrame();
+            for(const auto&id:fixture.buttons){
+                if(session.rowAction(id)!=action)continue;
+                for(const auto&h:f->sourceFrame->hits)if(h.buttonID==id){
+                    const auto p=projectNativePoint({h.rect.origin[0]+h.rect.size[0]/2,h.rect.origin[1]+h.rect.size[1]/2,0},
+                        h.restWorld.value_or(h.world),f->camera.projection*f->camera.view,viewport);
+                    check(p.has_value(),"Tile centre projects into viewport");return *p;
+                }
+            }
+            throw std::runtime_error("Missing right-hand tile for action");
+        };
+        // 1. Wheel scroll during an Arrange on HUD tile drag: scrolls the list under the
+        // lifted tile, fires takeArrangeScrolled(), and moves the preview slot forward.
+        const auto aCentre=centreOf(100),bCentre=centreOf(101);
+        double t=4;
+        env.pointer=bCentre;env.pointerLocked=true;session.setEnvironment(env,t);
+        session.setArrangeDrag(100,aCentre,true,t);
+        auto order=nav.rightActions;
+        order.erase(order.begin());order.insert(order.begin()+1,100);
+        nav.rightActions=order;session.setNavigation(nav,t,true);
+        session.setArrangeDrag(100,bCentre,true,t);
+        session.sample(t);(void)session.takeArrangeScrolled();
+        const auto indexOf=[&](std::uint64_t action){return static_cast<std::size_t>(std::find(order.begin(),order.end(),action)-order.begin());};
+        const auto idxBefore=indexOf(100);
+        const double scrollBefore=session.scrollPosition();
+        check(idxBefore==1&&session.rowActionAt(bCentre,true)==100,"Before the wheel the dragged tile already owns the resting slot under the pointer");
+        const bool wheeled=session.wheel(bCentre,-1,6,t+.05);
+        std::size_t scrolledFrames=0;
+        for(unsigned frame=0;frame<30;++frame){
+            const double at=t+.1+double(frame)/60.;
+            session.sample(at);
+            if(session.takeArrangeScrolled()){
+                ++scrolledFrames;
+                if(const auto target=session.rowActionAt(bCentre,true);target&&*target!=100){
+                    const auto ti=indexOf(*target);
+                    order.erase(std::find(order.begin(),order.end(),100));
+                    order.insert(order.begin()+static_cast<std::ptrdiff_t>(ti),100);
+                    nav.rightActions=order;session.setNavigation(nav,at,true);
+                }
+                session.setArrangeDrag(100,bCentre,true,at);
+            }
+        }
+        check(wheeled&&session.scrollPosition()<scrollBefore&&scrolledFrames>0&&session.arrangeLifted()==100&&
+            indexOf(100)>idxBefore&&session.rowActionAt(bCentre,true)==100,
+            "Wheel during an Arrange on HUD tile drag scrolls the list and follows the new slot under the pointer");
+        session.setArrangeDrag(std::nullopt,std::nullopt,false,t+1);
+        env.pointerLocked=false;session.setEnvironment(env,t+1);
+        // 2. Wheel during a direct captured navigation drag: consumed without interrupting the drag.
+        session.setScrollPosition(.5,t+1.5);session.sample(t+1.5);
+        const auto dragStart=centreOf(*session.rowActionAt(bCentre,true));
+        session.pointerDown(dragStart,t+1.6);
+        const Point dragPoint{dragStart.x,dragStart.y-40};
+        session.pointerMove(dragPoint,t+1.62);session.sample(t+1.62);
+        const double heldScroll=session.scrollPosition();
+        check(session.navigationDragging()&&heldScroll<.5,"Direct navigation drag captures and scrolls the list");
+        check(session.wheel(dragPoint,-1,6,t+1.65)&&session.navigationDragging()&&session.scrollPosition()==heldScroll,
+            "Wheel during a captured navigation drag is consumed without breaking the drag");
+        (void)session.pointerUp(dragPoint,t+1.7);
+    }
+    check(offRoot&&onRoot&&*offRoot!=*onRoot,"Wheel-during-drag test exercised distinct unlevelled and levelled worldRoot transforms");
+}
+int main(int argc,char**argv){try{synthetic();entranceEnd();arrangeMotion();arrangeSession();levelSession();wheelDuringNavigationDrag();check(argc<=3,"Pass original packet and optional compact runtime input");if(argc>=2)actual(argv[1],argc==3?std::filesystem::path(argv[2]):std::filesystem::path{});std::cout<<"PASS "<<checks<<" source Watch session checks\n";return 0;}catch(const std::exception&error){countAllocations=false;std::cerr<<"FAIL after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
