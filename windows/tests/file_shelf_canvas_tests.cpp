@@ -293,8 +293,14 @@ void clearMotion() {
     check(canvas.clearingForTesting() && store.items.size() == 3, "Clear plays `gone` before emptying (:555-563)");
     canvas.click("id1");
     check(canvas.selectedIDs().empty(), "Clicks are ignored while clearing");
+    const std::array<std::string, 1> dropped{"C:\\Users\\Op\\Desktop\\DuringClear.txt"};
+    check(!canvas.importPaths(dropped) && store.items.size() == 3 && store.added.empty(),
+          "Imports are refused while clearing so a dropped or pasted file is not wiped (:479)");
     w.advance(.37); check(store.items.size() == 3, "Not before 380 ms");
     w.advance(.02); check(store.items.empty() && store.cleared == std::vector<std::size_t>{3} && w.toast() == "暂存架已清空|Shelf cleared", "Emptied after 380 ms, toasted in the UI language");
+    check(canvas.importPaths(dropped) && store.items.size() == 1 && store.added == std::vector<std::string>{"DuringClear.txt"},
+          "Imports succeed again once Clear finishes");
+    store.items.clear(); store.added.clear(); canvas.storeChanged();
     // A clear that is still animating when the shelf leaves finishes at once (no deadline runs hidden).
     for (int n = 1; n <= 2; ++n) store.items.push_back(Store::file("x" + std::to_string(n), "X.txt"));
     canvas.storeChanged(); canvas.clearShelf();

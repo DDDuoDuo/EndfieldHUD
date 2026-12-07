@@ -681,7 +681,9 @@ void FileShelfCanvas::chooseFiles() {
 }
 bool FileShelfCanvas::importPaths(std::span<const std::string> paths) {
     if (!services_.available) { reportUnavailable(); return false; }
-    if (paths.empty()) return false;
+    // FileShelfCanvas.swift:479: refuse drops and pastes while Clear is
+    // removing everything so a new file is not added and then wiped.
+    if (paths.empty() || clearing_) return false;
     Set previous;
     for (const auto& i : services_.items()) previous.insert(i.id);
     try {
