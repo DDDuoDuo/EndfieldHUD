@@ -137,8 +137,8 @@ public:
         if(text.mode==ShelfPickerMode::singleFile){options&=~FOS_ALLOWMULTISELECT;if(!text.filterSpec.empty())options|=FOS_STRICTFILETYPES;}
         if(text.mode==ShelfPickerMode::applications){options&=~(FOS_ALLOWMULTISELECT|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM);options|=FOS_ALLNONSTORAGEITEMS|FOS_NODEREFERENCELINKS|FOS_DONTADDTORECENT|FOS_NOCHANGEDIR;}
         checked(state_->dialog->SetOptions(options));
-        const auto title=wide(text.title),prompt=wide(text.addReferences),selection=wide(text.addSelection);
-        if(!title.empty())checked(state_->dialog->SetTitle(title.c_str()));if(!prompt.empty())checked(state_->dialog->SetOkButtonLabel(prompt.c_str()));
+        if(!text.title.empty()){const auto title=wide(text.title);checked(state_->dialog->SetTitle(title.c_str()));}
+        if(!text.addReferences.empty()){const auto prompt=wide(text.addReferences);checked(state_->dialog->SetOkButtonLabel(prompt.c_str()));}
         if(text.mode==ShelfPickerMode::singleReaderFile){
             const COMDLG_FILTERSPEC filters[]={{L"PDF / EPUB / TXT",L"*.pdf;*.epub;*.txt"}};
             checked(state_->dialog->SetFileTypes(1,filters));
@@ -147,7 +147,7 @@ public:
                 const COMDLG_FILTERSPEC filters[]={{name.c_str(),spec.c_str()}};checked(state_->dialog->SetFileTypes(1,filters));}
             // Packaged applications are listed in AppsFolder; the dialog starts there.
             if(text.mode==ShelfPickerMode::applications){ComPtr<IShellItem>apps;if(SUCCEEDED(SHGetKnownFolderItem(FOLDERID_AppsFolder,KF_FLAG_DEFAULT,nullptr,IID_PPV_ARGS(&apps)))&&apps)(void)state_->dialog->SetDefaultFolder(apps.Get());}
-        }else if(text.mode==ShelfPickerMode::mixedReferences){ComPtr<IFileDialogCustomize>custom;checked(state_->dialog.As(&custom));checked(custom->AddPushButton(addSelectionControl,selection.c_str()));}
+        }else if(text.mode==ShelfPickerMode::mixedReferences){const auto selection=wide(text.addSelection);ComPtr<IFileDialogCustomize>custom;checked(state_->dialog.As(&custom));checked(custom->AddPushButton(addSelectionControl,selection.c_str()));}
         events_.Attach(new DialogEvents(state_));checked(state_->dialog->Advise(events_.Get(),&advice_));advised_=true;return S_OK;
     });}
     HRESULT show(HWND owner)override{return state_->dialog?state_->dialog->Show(owner):E_UNEXPECTED;}
@@ -159,7 +159,6 @@ public:
     }
     void cancel()noexcept override{state_->canceled=true;auto dialog=state_->dialog;if(dialog)dialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));}
 };
-std::shared_ptr<ShelfPickerDialog>nativeDialog(){return std::make_shared<NativeDialog>();}
 HRESULT shellReveal(const ehud::data::ShelfFileAccess&lease)noexcept{return protect([&]{
     const auto name=wide(lease.metadata().windowsPath);PIDLIST_ABSOLUTE raw{};checked(SHParseDisplayName(name.c_str(),nullptr,&raw,0,nullptr));
     struct PIDL {PIDLIST_ABSOLUTE value;~PIDL(){CoTaskMemFree(value);}}pidl{raw};need(pidl.value!=nullptr,"Cannot resolve a Shelf Explorer selection");return SHOpenFolderAndSelectItems(pidl.value,0,nullptr,0);
@@ -172,6 +171,7 @@ HRESULT shellOpen(const ehud::data::ShelfFileAccess&lease)noexcept{return protec
     if(ShellExecuteExW(&info))return S_OK;const auto error=GetLastError();return error==ERROR_CANCELLED?S_FALSE:HRESULT_FROM_WIN32(error);
 });}
 }
+std::shared_ptr<ShelfPickerDialog>nativeShelfPickerDialog(){return std::make_shared<NativeDialog>();}
 struct NativeShelfFilePicker::State {
     const DWORD thread{GetCurrentThreadId()};ShelfPickerRoute route;ShelfPickerLabels labels;Factory factory;
     std::shared_ptr<ShelfPickerDialog>dialog;std::optional<ShelfPickerCompletion>completion;
@@ -182,7 +182,7 @@ struct NativeShelfFilePicker::State {
     bool post(ShelfPickerNotice value)noexcept{if(!alive||!route.owner)return false;if(!PostMessageW(route.owner,route.message,route.generation,static_cast<LPARAM>(value)))return false;++counts.notices;return true;}
     void cancel()noexcept{if(token<std::numeric_limits<std::uint64_t>::max())++token;queued=false;presenting=false;completion.reset();auto owned=std::exchange(dialog,{});if(owned)owned->cancel();++counts.cancellations;}
 };
-NativeShelfFilePicker::NativeShelfFilePicker(ShelfPickerRoute value,ShelfPickerLabels text,Factory factory){route(value);labels(text);if(!factory)factory=nativeDialog;state_=std::make_shared<State>(value,std::move(text),std::move(factory));}
+NativeShelfFilePicker::NativeShelfFilePicker(ShelfPickerRoute value,ShelfPickerLabels text,Factory factory){route(value);labels(text);if(!factory)factory=nativeShelfPickerDialog;state_=std::make_shared<State>(value,std::move(text),std::move(factory));}
 NativeShelfFilePicker::~NativeShelfFilePicker(){auto state=state_;if(GetCurrentThreadId()!=state->thread)std::terminate();state->alive=false;state->route={};state->cancel();}
 bool NativeShelfFilePicker::request(){auto state=state_;state->onThread();need(state->alive&&state->route.owner,"Shelf picker needs an active owner route");if(state->queued||state->presenting||state->completion)return false;
     route(state->route);need(state->token<std::numeric_limits<std::uint64_t>::max(),"Shelf picker generation exhausted");++state->token;state->queued=true;

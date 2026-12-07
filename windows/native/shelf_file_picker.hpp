@@ -94,6 +94,8 @@ public:
 private:
     struct State;std::shared_ptr<State>state_;
 };
+// Creates the native IFileOpenDialog wrapper without showing a window.
+std::shared_ptr<ShelfPickerDialog>nativeShelfPickerDialog();
 
 using ShelfRevealResolver=std::function<ehud::data::ShelfFileAccess(const ehud::data::ShelfRecord&)>;
 using ShelfRevealOperation=std::function<HRESULT(const ehud::data::ShelfFileAccess&)>;

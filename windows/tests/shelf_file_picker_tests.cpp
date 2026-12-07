@@ -106,6 +106,13 @@ void readerMode(){
     check(result&&SUCCEEDED(result->result)&&dialog->labels.title=="Add image/video notes"&&dialog->labels.addReferences=="Add media","The Notes media request carries its title and button");
     rejects([&]{picker.setLabels({{},"Add",{},n::ShelfPickerMode::mixedReferences});},"Only the media mode may leave its labels to the dialog");
 }
+void nativeDialogConfigure(){
+    // Exercises the real IFileOpenDialog configuration without calling show().
+    check(SUCCEEDED(n::nativeShelfPickerDialog()->configure({{},{},{},n::ShelfPickerMode::media})),"Real native dialog configures media mode with empty labels");
+    check(SUCCEEDED(n::nativeShelfPickerDialog()->configure({"Add image/video notes","Add media",{},n::ShelfPickerMode::media})),"Real native dialog configures Notes media labels without a selection label");
+    check(SUCCEEDED(n::nativeShelfPickerDialog()->configure({})),"Real native dialog configures mixed references with its selection label");
+    check(FAILED(n::nativeShelfPickerDialog()->configure({"Title","Add",{},n::ShelfPickerMode::mixedReferences})),"Real native dialog rejects mixed references without a selection label");
+}
 d::ShelfFileAccess lease(unsigned identity,unsigned&released){d::ShelfFileMetadata metadata;metadata.windowsPath="C:\\explicit-synthetic\\owned.txt";metadata.name="owned.txt";metadata.identity.volumeSerial=1;metadata.identity.objectID[0]=static_cast<std::uint8_t>(identity);return {std::move(metadata),[&]{++released;}};}
 void revealIdentity(){
     unsigned released{},calls{};auto result=n::revealShelfReference(lease(1,released),[&](const d::ShelfRecord&record){check(record.identity.objectID[0]==1,"Reveal independently verifies original object identity");return lease(1,released);},[&](const d::ShelfFileAccess&current){++calls;check(current.open()&&released==0,"Both leases span the Explorer handoff");return S_OK;});
@@ -120,7 +127,7 @@ void revealIdentity(){
     check(FAILED(n::openShelfReference({}, {}, {})),"Closed lease opens nothing");
 }
 }
-int main(){try{selections();COM com;deferredAndReferences();cancellationAndFailure();destructionReentry();readerMode();revealIdentity();std::cout<<"PASS "<<checks<<" Shelf picker/reference handoff checks\n";return 0;}catch(const std::exception&error){std::cerr<<"FAIL after "<<checks<<": "<<error.what()<<'\n';return 1;}}
+int main(){try{selections();COM com;deferredAndReferences();cancellationAndFailure();destructionReentry();readerMode();nativeDialogConfigure();revealIdentity();std::cout<<"PASS "<<checks<<" Shelf picker/reference handoff checks\n";return 0;}catch(const std::exception&error){std::cerr<<"FAIL after "<<checks<<": "<<error.what()<<'\n';return 1;}}
 #else
 int main(){try{selections();std::cout<<"PASS "<<checks<<" portable Shelf selection checks; native dialog/reveal fixtures not executed\n";return 0;}catch(const std::exception&error){std::cerr<<"FAIL after "<<checks<<": "<<error.what()<<'\n';return 1;}}
 #endif
