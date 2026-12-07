@@ -78,6 +78,7 @@ struct ChargePanelResidency {
     std::size_t targetBytes{}; // swap chain (or offscreen) output plus the linear composition target, from its size
     std::size_t cpuBytes{};    // CPU pixels still held: the scene's uninstalled textures
     std::uint64_t creations{}, parks{}, recoveries{}, postponements{};
+    std::uint64_t renders{}, positionMoves{};
     double lastCreationMilliseconds{};   // window + device + programs of the last creation
     double lastFirstFrameMilliseconds{}; // the last presentation's first frame (raster, creation, render)
     double lastPostponedMilliseconds{};  // how far that presentation was postponed

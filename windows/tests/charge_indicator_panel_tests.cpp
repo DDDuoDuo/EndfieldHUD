@@ -198,10 +198,43 @@ void run(const std::filesystem::path& shader) {
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {720, 30}, 10.6);
         check(!panel.editor()->confirm().hovered(), "Hover leaves it over the bar");
     }
-    check(panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::down, {720, 30}, 11) && panel.editor()->dragging(), "Drag begins on the bar");
-    panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {820, 230}, 11);
-    panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::up, {820, 230}, 11);
-    check(panel.windowRect().x == 820 - 378 && panel.windowRect().y == 188 && state.draftMoved(), "Window follows the dragged anchor");
+    // Position-only drags move the window without re-rendering, at most once per display refresh.
+    panel.advance(10.9);
+    panel.advance(10.95);
+    {
+        const auto before = panel.residency();
+        check(panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::down, {720, 30}, 11.0) && panel.editor()->dragging(), "Drag begins on the bar");
+        // Moving off the top clamp adjusts the strip offset inside the window (renders once);
+        // subsequent open-area drag moves change only the window origin.
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {740, 120}, 11.0);
+        const auto afterFirst = panel.residency();
+        check(afterFirst.positionMoves == before.positionMoves + 1, "First drag move repositions the window immediately");
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {755, 145}, 11.004);
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {770, 165}, 11.008);
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {780, 180}, 11.012);
+        const auto midRefresh = panel.residency();
+        check(midRefresh.positionMoves == afterFirst.positionMoves && midRefresh.renders == afterFirst.renders && panel.windowRect().x == 740 - 378,
+              "Sub-refresh drag moves are throttled without extra SetWindowPos or render calls");
+        check(panel.nextWakeTime() && std::abs(*panel.nextWakeTime() - (11.0 + 1.0 / 60.0)) < 1e-6,
+              "A throttled drag move schedules a wake on the next display refresh");
+        // Next refresh applies the latest position without re-rendering.
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {790, 195}, 11.020);
+        const auto secondRefresh = panel.residency();
+        check(secondRefresh.positionMoves == afterFirst.positionMoves + 1 && secondRefresh.renders == afterFirst.renders && panel.windowRect().x == 790 - 378,
+              "A position-only drag move on the next refresh repositions once without re-rendering");
+        // Another refresh step also moves without re-rendering.
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {810, 215}, 11.040);
+        const auto thirdRefresh = panel.residency();
+        check(thirdRefresh.positionMoves == secondRefresh.positionMoves + 1 && thirdRefresh.renders == afterFirst.renders && panel.windowRect().x == 810 - 378,
+              "Subsequent position-only drag moves continue moving without re-rendering");
+        // A final sub-refresh move flushes on pointer up to the exact target, still without re-rendering.
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {820, 230}, 11.044);
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::up, {820, 230}, 11.045);
+        const auto afterUp = panel.residency();
+        check(afterUp.positionMoves == thirdRefresh.positionMoves + 1 && afterUp.renders == afterFirst.renders,
+              "Pointer release flushes a throttled position-only drag move without re-rendering");
+        check(panel.windowRect().x == 820 - 378 && panel.windowRect().y == 188 && state.draftMoved(), "Window follows the dragged anchor");
+    }
     check(panel.key(VK_RETURN, 12) && finished.size() == 1 && finished[0] && finished[0]->position && finished[0]->position->screenID == 11u &&
           std::abs(finished[0]->position->x - 820.0 / 1440) < 1e-12 && std::abs(finished[0]->position->y - 670.0 / 900) < 1e-12 &&
           finished[0]->scale == 1 && finished[0]->length == 0.5, "Return confirms the dragged position with Size and Length");

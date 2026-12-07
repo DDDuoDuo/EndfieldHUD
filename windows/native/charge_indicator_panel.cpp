@@ -29,6 +29,7 @@ using Matrix = core::Matrix4;
 constexpr wchar_t windowClassName[] = L"EndfieldHUDChargeAlertPanel";
 // A UI Automation press, posted to this panel's own window (never the HUD's).
 constexpr UINT invokeMessage = WM_APP + 0x0C41;
+constexpr UINT_PTR dragMoveTimer = 1;
 // A presentation postpones by at most this much: a first frame stalled
 // longer (a blocked UI thread) still plays its entrance from the start, but
 // the alert's deadlines never drift further from the host clock.
@@ -156,10 +157,13 @@ struct ChargeIndicatorPanel::Impl {
     NativeDesignScene strip;
     const d::Layer* stripTree{}; // the tree the strip scene last synced
     bool pointerPressed{}, tracking{};
+    bool pendingDragMove{}, dragTimerArmed{};
+    std::optional<double> lastMoveAt;
+    double refreshPeriod{1.0 / 60.0};
     std::vector<LayerCompositionEntry> entries;
     std::vector<PendingAction> pending;
     // Residency counters (creations, parks, device recoveries).
-    std::uint64_t creations{}, parks{}, recoveries{}, postponements{};
+    std::uint64_t creations{}, parks{}, recoveries{}, postponements{}, renders{}, positionMoves{};
     double creationMilliseconds{}, firstFrameMilliseconds{}, postponedMilliseconds{};
     // The state was visible on the previous frame: the next frame continues
     // a presentation instead of starting one.
@@ -215,6 +219,16 @@ struct ChargeIndicatorPanel::Impl {
             }
             case WM_MOUSELEAVE: self->tracking = false; self->hover(std::nullopt); return 0;
             case WM_CAPTURECHANGED: self->input(PointerKind::cancel, {}); return 0;
+            case WM_TIMER:
+                if (wparam == dragMoveTimer) {
+                    self->killDragTimer();
+                    if (self->pendingDragMove && self->state.editingPosition()) {
+                        self->lastMoveAt = self->dragClock();
+                        self->applyDragPosition();
+                    }
+                    return 0;
+                }
+                break;
             case WM_KEYDOWN: case WM_SYSKEYDOWN:
                 if (self->keyDown(static_cast<unsigned>(wparam))) return 0;
                 break;
@@ -292,6 +306,7 @@ struct ChargeIndicatorPanel::Impl {
             }
         }
         if (!window) throw std::runtime_error("Create charge alert window");
+        refreshDisplayRate();
         titled.clear();
         published = false;
         dirty = true;
@@ -302,6 +317,9 @@ struct ChargeIndicatorPanel::Impl {
     // destroyed no longer reach this panel.
     void closeWindow() noexcept {
         if (automation) { automation->disconnect(); automation.reset(); }
+        killDragTimer();
+        pendingDragMove = false;
+        lastMoveAt.reset();
         editingStyle = false; // a new window starts click-through
         tracking = false;
         if (!window) return;
@@ -346,20 +364,80 @@ struct ChargeIndicatorPanel::Impl {
         // Content events only: the label, the strip's language and values.
         if (automation) automation->changed();
     }
+    double dragClock() const noexcept { return options.hiddenForTests ? time : clockSeconds(); }
+    void refreshDisplayRate() noexcept {
+        if (options.hiddenForTests) { refreshPeriod = 1.0 / 60.0; return; }
+        double period = 1.0 / 60.0;
+        if (window) {
+            MONITORINFOEXW monitor{};
+            monitor.cbSize = sizeof monitor;
+            DEVMODEW mode{};
+            mode.dmSize = sizeof mode;
+            if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor) &&
+                EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1) {
+                period = 1.0 / static_cast<double>(mode.dmDisplayFrequency);
+            }
+        }
+        refreshPeriod = period;
+    }
+    void armDragTimer(double now) noexcept {
+        if (dragTimerArmed || !window || options.hiddenForTests) return;
+        const double remaining = lastMoveAt ? std::max(0.0, *lastMoveAt + refreshPeriod - now) : 0.0;
+        const UINT ms = std::max<UINT>(1u, static_cast<UINT>(std::ceil(remaining * 1000.0)));
+        if (SetTimer(window, dragMoveTimer, ms, nullptr)) dragTimerArmed = true;
+    }
+    void killDragTimer() noexcept {
+        if (dragTimerArmed && window) KillTimer(window, dragMoveTimer);
+        dragTimerArmed = false;
+    }
+    static bool sameWindowContents(const m::ChargePanelLayout& a, const m::ChargePanelLayout& b) noexcept {
+        const auto same = [](double x, double y) noexcept { return std::abs(x - y) <= 1e-6; };
+        if (!same(a.window.width, b.window.width) || !same(a.window.height, b.window.height)) return false;
+        if (!same(a.barWidth, b.barWidth)) return false;
+        if (!same(a.indicator.width, b.indicator.width) || !same(a.indicator.height, b.indicator.height)) return false;
+        if (!same(a.indicator.x - a.window.x, b.indicator.x - b.window.x) ||
+            !same(a.indicator.y - a.window.y, b.indicator.y - b.window.y)) return false;
+        if (a.strip.has_value() != b.strip.has_value()) return false;
+        if (a.strip) {
+            if (!same(a.strip->width, b.strip->width) || !same(a.strip->height, b.strip->height)) return false;
+            if (!same(a.strip->x - a.window.x, b.strip->x - b.window.x) ||
+                !same(a.strip->y - a.window.y, b.strip->y - b.window.y)) return false;
+        }
+        return true;
+    }
     void positionWindow() {
         const auto next = state.place(time);
         if (!next) return;
-        const bool sizeChanged = !layout || layout->window.width != next->window.width || layout->window.height != next->window.height;
-        const bool moved = !layout || layout->window.x != next->window.x || layout->window.y != next->window.y;
-        if (!layout || *layout != *next) dirty = true;
+        const auto pixelSize = [](const core::Rect& r) noexcept {
+            return std::pair<int, int>{std::max(1, static_cast<int>(std::lround(r.width))),
+                                       std::max(1, static_cast<int>(std::lround(r.height)))};
+        };
+        const bool sizeChanged = !layout || pixelSize(layout->window) != pixelSize(next->window);
+        const bool moved = !layout || std::lround(layout->window.x) != std::lround(next->window.x) ||
+                           std::lround(layout->window.y) != std::lround(next->window.y);
+        const bool contentsChanged = !layout || !sameWindowContents(*layout, *next);
+        if (contentsChanged) dirty = true;
         layout = next;
         if (!window || !(sizeChanged || moved)) return;
         const auto& r = layout->window;
         const int w = std::max(1, static_cast<int>(std::lround(r.width))), h = std::max(1, static_cast<int>(std::lround(r.height)));
-        SetWindowPos(window, HWND_TOPMOST, static_cast<int>(std::lround(r.x)), static_cast<int>(std::lround(r.y)), w, h,
-                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        if (sizeChanged) renderer.resize(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
-        dirty = true;
+        UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if (!sizeChanged) flags |= SWP_NOSIZE;
+        SetWindowPos(window, HWND_TOPMOST, static_cast<int>(std::lround(r.x)), static_cast<int>(std::lround(r.y)), w, h, flags);
+        ++positionMoves;
+        if (sizeChanged) {
+            renderer.resize(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
+            dirty = true;
+        }
+    }
+    void applyDragPosition() {
+        pendingDragMove = false;
+        killDragTimer();
+        positionWindow();
+        if (!window || !shown || dirty || contentDirty || state.contentRevision() != contentRevision ||
+            state.requiresFrames(time) || stripAnimating(time) || animatedLastFrame) {
+            frame(time);
+        }
     }
     void setEditingStyle(bool editing) {
         if (!window || editing == editingStyle) return;
@@ -423,6 +501,9 @@ struct ChargeIndicatorPanel::Impl {
     void finishEditor() {
         if (editor) { editor->cancelPointer(); retired.push_back(std::move(editor)); }
         pointerPressed = false;
+        pendingDragMove = false;
+        lastMoveAt.reset();
+        killDragTimer();
         pending.clear();
     }
     // An editor leaves once the strip scene holds none of its layers.
@@ -550,6 +631,7 @@ struct ChargeIndicatorPanel::Impl {
         }
         composition.present(renderer);
         renderer.draw(!options.hiddenForTests);
+        ++renders;
         (void)strip.collectRetired(renderer);
         // The edit finished: the strip's artwork goes with the published list
         // that held it.
@@ -590,7 +672,14 @@ struct ChargeIndicatorPanel::Impl {
             contentRevision = state.contentRevision();
             contentDirty = false;
         }
-        positionWindow();
+        const double dragNow = dragClock();
+        const bool dragThrottled = pendingDragMove && lastMoveAt && dragNow - *lastMoveAt < refreshPeriod;
+        if (pendingDragMove && !dragThrottled) {
+            pendingDragMove = false;
+            killDragTimer();
+            lastMoveAt = dragNow;
+        }
+        if (!dragThrottled || dirty || !window || !shown) positionWindow();
         for (unsigned attempt = 0;; ++attempt) {
             if (!window) {
                 // A compositor that cannot host the alert (for example a
@@ -654,6 +743,7 @@ struct ChargeIndicatorPanel::Impl {
         const auto scan = scanChargeScreens();
         state.setScreens(scan.screens, scan.preferred);
         applyLengthSlider();
+        refreshDisplayRate();
         dirty = contentDirty = true;
         if (state.windowVisible()) frame(time);
     }
@@ -684,24 +774,54 @@ struct ChargeIndicatorPanel::Impl {
             const auto from = state.anchor();
             if (!from) return false;
             pointerPressed = true;
+            pendingDragMove = false;
+            lastMoveAt.reset();
+            killDragTimer();
             e.pointerDown(local, root, screen, *from);
             // A strip slider holds the pointer: the strip stays where it is.
             state.setStripAdjusting(e.adjusting());
+            if (e.dragging()) return true;
             break;
         }
         case PointerKind::move:
             if (!pointerPressed) { e.updateHighlights(root, local); break; }
-            if (const auto proposed = e.pointerDragged(local, root, screen))
-                if (state.moveDraft(*proposed, screen)) applyLengthSlider();
+            if (const auto proposed = e.pointerDragged(local, root, screen)) {
+                if (state.moveDraft(*proposed, screen)) {
+                    applyLengthSlider();
+                    refreshDisplayRate();
+                    contentDirty = true;
+                    dirty = true;
+                }
+                const double now = dragClock();
+                if (lastMoveAt && now - *lastMoveAt < refreshPeriod) {
+                    pendingDragMove = true;
+                    armDragTimer(now);
+                    return true;
+                }
+                lastMoveAt = now;
+                applyDragPosition();
+                return true;
+            }
             break;
-        case PointerKind::up:
+        case PointerKind::up: {
+            const bool wasDragging = e.dragging();
             pointerPressed = false;
             e.pointerUp(local, root);
             // The strip, held still under a slider, settles beside the bar again.
             state.setStripAdjusting(false);
+            if (wasDragging) {
+                if (pendingDragMove) applyDragPosition();
+                lastMoveAt.reset();
+                killDragTimer();
+                return true;
+            }
             break;
+        }
         case PointerKind::cancel:
             pointerPressed = false;
+            pendingDragMove = false;
+            lastMoveAt.reset();
+            killDragTimer();
             e.cancelPointer();
             e.updateHighlights(root, std::nullopt);
             state.setStripAdjusting(false);
@@ -783,6 +903,10 @@ std::optional<double> ChargeIndicatorPanel::nextWakeTime() const {
     // strip's work runs with the next frame; nothing wakes for it).
     if (impl_->editor && impl_->state.editingPosition())
         if (const auto strip = impl_->env.deadlines.next(); strip && (!next || *strip < *next)) next = strip;
+    if (impl_->pendingDragMove && impl_->lastMoveAt) {
+        const double due = *impl_->lastMoveAt + impl_->refreshPeriod;
+        if (!next || due < *next) next = due;
+    }
     return next;
 }
 bool ChargeIndicatorPanel::beginPositionEditing(const m::BatteryReading& previewValue, double time) {
@@ -861,6 +985,8 @@ ChargePanelResidency ChargeIndicatorPanel::residency() const noexcept {
     r.parks = i.parks;
     r.recoveries = i.recoveries;
     r.postponements = i.postponements;
+    r.renders = i.renders;
+    r.positionMoves = i.positionMoves;
     r.lastCreationMilliseconds = i.creationMilliseconds;
     r.lastFirstFrameMilliseconds = i.firstFrameMilliseconds;
     r.lastPostponedMilliseconds = i.postponedMilliseconds;
