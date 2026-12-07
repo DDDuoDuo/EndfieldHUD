@@ -850,14 +850,15 @@ void contracts() {
         check(parallax.enabled() && perspective.enabled() && parallax.value() == 130 && perspective.value() == 70,
             "Parallax and Perspective sliders start enabled at their saved values");
         // Start dragging parallax, then turn Level HUD on: the drag cancels and both sliders disable.
-        check(parallax.pointerDown({10, 10}) && parallax.dragging(), "Parallax slider begins dragging");
+        check(!w[M::display].draggingSlider(), "Before pressing a slider, draggingSlider() is false");
+        check(parallax.pointerDown({10, 10}) && parallax.dragging() && w[M::display].draggingSlider(), "Parallax slider begins dragging and draggingSlider() reports true");
         const double draggedParallax = committed().number("parallaxIntensity");
         const double draggedValue = parallax.value();
         w.activate(M::display, "levelHUD");
         check(committed().levelHUD() && committed().fields["levelHUD"] == Json(true) && w.control(M::display, "displayRestore").enabled(),
             "Level HUD on is saved and enables Display's Restore");
-        check(!parallax.dragging() && !parallax.enabled() && !perspective.enabled(),
-            "Level HUD on cancels any active slider drag and disables Parallax and Perspective");
+        check(!parallax.dragging() && !w[M::display].draggingSlider() && !parallax.enabled() && !perspective.enabled(),
+            "Level HUD on cancels any active slider drag, clears draggingSlider(), and disables Parallax and Perspective");
         check(committed().number("parallaxIntensity") == draggedParallax && committed().number("perspectiveIntensity") == .7 &&
               committed().appliedParallaxIntensity() == 0 && committed().appliedPerspectiveIntensity() == 0,
             "Saved tilt intensities stay intact while applied intensities read as 0");

@@ -480,6 +480,7 @@ public:
     // pop-up captures too, NowPlayingCanvas.swift:29).
     virtual bool capturesPointer() const { return menuOpen() || popoverOpen(); }
     bool dragging() const noexcept { return router_.tracking(); }
+    bool draggingSlider() const noexcept;
     // HUDDesignCanvas.isInputLocked (freezes parallax): overridable like the
     // Mac's (Settings adds shortcut recording, App Shortcuts its chooser).
     virtual bool inputLocked() const { return dragging() || editingText(); }

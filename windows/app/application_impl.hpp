@@ -464,6 +464,7 @@ struct Application::Impl {
     // HUDCalendarController.refreshForSystemChange after a clock, zone, locale or wake change.
     void calendarSystemChanged();
     bool flushCalendar();
+    bool applySliderDragConfiguration(double time);
     void applyConfiguration(double time);
     core::FrameDemand demand(double time);
     void scheduleDeadline();
@@ -1125,7 +1126,9 @@ struct Application::Impl {
     WatchSessionEnvironment environment{{1280,800},true,true,true,false,{}};
     WatchSessionSettings settings;
     ehud::data::Settings configuration{ehud::data::Settings::defaults()};
-    bool configurationPending{};
+    std::optional<ehud::data::Settings> appliedConfiguration;
+    bool configurationPending{}, configurationFullRequired{}, configurationPartialApplied{};
+    std::uint64_t configurationFullApplies{}, configurationDragApplies{};
     ModuleAppearance moduleAppearance;
     double canvasOpenedAt{}, canvasClosedAt{}, canvasCapturedOpacity{1};
     bool concealedBroadcast{true}; // overlayConcealed was delivered for the current closed state
@@ -1195,6 +1198,8 @@ struct Application::Impl {
     // run under that area owner's isolation; a disabled area's
     // service is skipped (false).
     ModuleOwner* serviceOwner(std::string_view key) const noexcept;
+    // The owner of the module area constructed under `name` (powerCharge, nowPlaying, ...).
+    ModuleOwner* externalOwner(std::string_view name) const noexcept;
     template <class F> bool isolateService(std::string_view key, const char* operation, F&& f) {
         if (auto* owner = serviceOwner(key)) return registry.guard(*owner, std::forward<F>(f), operation);
         f(); return true;

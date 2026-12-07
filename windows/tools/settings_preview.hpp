@@ -63,6 +63,8 @@ public:
     // Host hooks changed (e.g. an area was constructed after Settings).
     void refreshViews(double time);
     std::optional<core::Module> inputModule() const noexcept;
+    // True while any Settings canvas has an active slider drag.
+    bool draggingSlider() const noexcept;
     // Decoded logo artworks held (they are released when the HUD closed).
     std::size_t logoArtworks() const noexcept;
 private:

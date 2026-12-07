@@ -531,6 +531,7 @@ void Application::Impl::construct(){
     metadata=Json{};legacyTop=Json{};legacyBottom=Json{};chromeJSON=Json{};package.reset();if(runtime)runtime->releaseSetupJSON();startup.mark("release-full-reference-json");
     if(!args.cursor.empty())cursor=gpu::SourceCursor::fromOriginalPNG(args.cursor);startup.mark("native-cursor");
     configurationPending=!args.settingsAssets.empty()||args.storageFixture||args.nativeStorage||args.activityFixture||args.nativeActivity||args.reader||args.calendar||!args.mapGeography.empty();
+    configurationFullRequired=configurationPending;
     configuration.set("launchAtLogin",false);session->setSettings(settings,0);session->setEnvironment(environment,0);
     OverlayOptions windowOptions{!args.windowTitle.empty()?args.windowTitle:!args.dataRoot.empty()?L"EndfieldHUD Notes preview — temporary sample data":L"EndfieldHUD source shell feasibility — synthetic data",0,0,1280,800,{}};
     if(visibleMode()){
@@ -724,7 +725,7 @@ void Application::Impl::constructAreas(){
             auto owner=factory(context);
             areaHost->constructing({});
             if(!owner){areaHost->abandon(name);absentModules.push_back(name);return;}
-            owner->resize(metrics);registry.add(*owner);markDesignScreens(*owner);externalModules.push_back({name,std::move(owner)});configurationPending=true;
+            owner->resize(metrics);registry.add(*owner);markDesignScreens(*owner);externalModules.push_back({name,std::move(owner)});configurationPending=true;configurationFullRequired=true;
         };
         // Each area's construction is its own startup stage (the startup trace).
         const auto stage="area:"+name;
@@ -791,10 +792,13 @@ void Application::Impl::connectAreas(){
     if(auto*u=updates()){u->setObserver([this]{refreshUpdateStatus();if(production())updateTrayMenu();});refreshUpdateStatus();}
 }
 UpdateService* Application::Impl::updates()const noexcept{return areaHost?areaHost->find<UpdateService>(UpdateService::key):nullptr;}
-ModuleOwner* Application::Impl::serviceOwner(std::string_view key)const noexcept{
-    if(!areaHost)return nullptr;const auto name=areaHost->publisher(key);if(name.empty())return nullptr;
+ModuleOwner* Application::Impl::externalOwner(std::string_view name)const noexcept{
     for(const auto&area:externalModules)if(area.name==name)return area.owner.get();
     return nullptr;
+}
+ModuleOwner* Application::Impl::serviceOwner(std::string_view key)const noexcept{
+    if(!areaHost)return nullptr;const auto name=areaHost->publisher(key);if(name.empty())return nullptr;
+    return externalOwner(name);
 }
 void Application::Impl::refreshUpdateStatus(){
     if(!settingsUI)return;const auto l=settingsLanguage(configuration);
@@ -903,6 +907,8 @@ void Application::Impl::concealed(double time){
     // The hidden HUD has no projected controls for UI Automation.
     if(automation)automation->disconnectOwners();
     broadcast(HostEvent::Kind::overlayConcealed,time);
+    // An interrupted slider drag still finishes with one full configuration apply.
+    if(configurationPartialApplied)applyConfiguration(time);
     // The density the next opening deploys at: as the retract would have left it, then the deploy.
     if(!designDensityRetracted)retractDesignDensity(); // (a delivered shelf drag's retract was modelled when it settled)
     designDensityRetracted=false;
@@ -981,13 +987,13 @@ void Application::Impl::prepareGraphics(bool anticipated){
 void Application::Impl::systemChange(std::uint32_t message,double time){
     time=hostTime(time);
     if(calendar)isolate(calendarModuleOwner,"system change",[&]{calendarSystemChanged();updateCalendarWake();});
-    if(message==WM_SETTINGCHANGE&&configuration.string("theme")=="system")configurationPending=true;
+    if(message==WM_SETTINGCHANGE&&configuration.string("theme")=="system"){configurationPending=true;configurationFullRequired=true;}
     // A system-language change re-applies the configuration when the System
     // UI language or the text region moves (LIB-L16: a language change that
     // keeps the region still re-localizes every module).
-    if(message==WM_SETTINGCHANGE){const auto language=settingsLanguage(configuration);if(watchAppearance.language!=language||rasterizer.fontLanguage()!=textFontLanguage(language))configurationPending=true;}
+    if(message==WM_SETTINGCHANGE){const auto language=settingsLanguage(configuration);if(watchAppearance.language!=language||rasterizer.fontLanguage()!=textFontLanguage(language)){configurationPending=true;configurationFullRequired=true;}}
     if(message==WM_SETTINGCHANGE)applyTrayIcon(); // ImmersiveColorSet: the taskbar theme inks the template
-    if(message==WM_SETTINGCHANGE&&visibleMode()){BOOL animations=TRUE;if(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0)&&systemAnimationsOff!=(animations==FALSE))configurationPending=true;}
+    if(message==WM_SETTINGCHANGE&&visibleMode()){BOOL animations=TRUE;if(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0)&&systemAnimationsOff!=(animations==FALSE)){configurationPending=true;configurationFullRequired=true;}}
     if(message==WM_TIMECHANGE)broadcast(HostEvent::Kind::timeChanged,time);
     else if(message==WM_SETTINGCHANGE)broadcast(HostEvent::Kind::systemSettingsChanged,time);
     refresh(time);
@@ -1716,7 +1722,7 @@ void Application::Impl::constructSettings(){
     if(!visibleMode()){utility->waitIdle();utility->drain();need(settingsSaves->status().loaded,"Hidden Settings initial read failed");}
 }
 void Application::Impl::createSettings(const ehud::data::Settings&loaded){
-    if(stopping)return;configuration=loaded;if(!production())configuration.set("launchAtLogin",false);configurationPending=true;
+    if(stopping)return;configuration=loaded;if(!production())configuration.set("launchAtLogin",false);configurationPending=true;configurationFullRequired=true;
     // The saved pen (ProjectionSettings reads its defaults key once, at first use).
     if(projectionPen)projectionPen->load(loaded.projection());
     if(!args.orbipomAssets.empty()){
@@ -1851,7 +1857,7 @@ void Application::Impl::constructGame(double time){
     auto core=std::make_unique<tools::DesignOwnerCore>(rasterizer,designOverlay->context(),std::move(options));
     auto canvas=std::make_unique<modules::OrbiPomCanvas>(designOverlay->context(),*gameSession,[this]{return focused;});
     game=canvas.get();core->add(std::move(canvas));
-    gameModuleOwner=std::make_unique<tools::DesignModuleOwner>(std::move(core));registerModule(gameModuleOwner);configurationPending=true;(void)time;
+    gameModuleOwner=std::make_unique<tools::DesignModuleOwner>(std::move(core));registerModule(gameModuleOwner);configurationPending=true;configurationFullRequired=true;(void)time;
 }
 void Application::Impl::constructTray(){
     const auto bytes=ehud::data::detail::readFile(args.residentIcons/"manifest.json",512*1024);need(bytes.has_value(),"Missing original icon roster");
@@ -2330,8 +2336,34 @@ void Application::Impl::updateCalendarWake(){calendarWakeActive=calendarState&&c
     for(unsigned minute=0;minute<1440;++minute)if(const auto at=zone.timestamp(*tomorrow,minute/60,minute%60);at&&*at>utc){calendarNextWake=now()+(*at-utc);break;}
 }
 bool Application::Impl::flushCalendar(){if(!calendarState)return true;for(unsigned step=0;step<128;++step){calendarState->queueCapacityAvailable();calendarNotifications->queueCapacityAvailable();utility->waitIdle();utility->drain();const auto&status=calendarNotifications->status();if(!calendarState->hasPendingWork()&&!status.busy&&!status.pending)return !calendarState->hasPersistenceFailure();}return false;}
+bool Application::Impl::applySliderDragConfiguration(double time){
+    if(!appliedConfiguration)return false;
+    const auto delta=modules::settingsSliderDragDelta(*appliedConfiguration,configuration);
+    if(!delta)return false;
+    if(delta->parallax||delta->perspective){
+        settings.parallax=configuration.appliedParallaxIntensity();
+        settings.perspective=configuration.appliedPerspectiveIntensity();
+        session->setSettings(settings,time);
+    }
+    if(delta->backgroundDarkness)backdropState.backgroundDarkness=configuration.number("backgroundDarkness");
+    if(delta->blurAmount)backdropState.blurAmount=configuration.number("blurAmount");
+    if(delta->displayDuration){
+        if(auto*power=externalOwner("powerCharge"))
+            (void)registry.guard(*power,[&]{(void)power->hostEvent({HostEvent::Kind::settingsChanged,0},hostTime(time));},"settings change");
+        else if(batteryModuleOwner)
+            (void)registry.guard(*batteryModuleOwner,[&]{(void)batteryModuleOwner->hostEvent({HostEvent::Kind::settingsChanged,0},hostTime(time));},"settings change");
+    }
+    appliedConfiguration=configuration;
+    if(delta->any()){configurationPartialApplied=true;++configurationDragApplies;}
+    return true;
+}
 void Application::Impl::applyConfiguration(double time){
-    if(!configurationPending)return;configurationPending=false;time=hostTime(time);
+    const bool sliderDragging=settingsUI&&settingsUI->draggingSlider();
+    if(!configurationPending&&!(configurationPartialApplied&&!sliderDragging))return;
+    time=hostTime(time);
+    const bool pending=std::exchange(configurationPending,false);
+    if(pending&&sliderDragging&&!configurationFullRequired&&applySliderDragConfiguration(time))return;
+    configurationFullRequired=false;configurationPartialApplied=false;
     // HUDRuntimeAppearance.reduceMotion: the preference or the system's
     // reduce-motion setting (Windows: "Animation effects" off,
     // SPI_GETCLIENTAREAANIMATION), re-read on WM_SETTINGCHANGE; never saved.
@@ -2380,6 +2412,7 @@ void Application::Impl::applyConfiguration(double time){
     if(production())updateTrayMenu();
     // Baseline is the loaded record (AppDelegate.applicationDidFinishLaunching).
     if(eventRecorder&&settingsLoaded)eventRecorder->receiveConfiguration(core::RecorderDisplaySettings::from(configuration));
+    appliedConfiguration=configuration;++configurationFullApplies;
 }
 core::FrameDemand Application::Impl::demand(double time){
     time=hostTime(time);

@@ -170,8 +170,56 @@ void run(const std::filesystem::path& shader, const std::filesystem::path& resou
     owner.deadline(12.6); overlay.deadline(12.6);
     check(!settings.controller().scalePending() && !bar.isConfirming(), "Unanswered, the preview reverts and the bar closes");
     frame(core::Module::display, 12.7);
+    // P5: SettingsPreview::draggingSlider tracks live slider drags across routed pointer events and cancels on captureLost.
+    {
+        auto* parallax = [&]() -> d::Slider* {
+            for (auto* c : display.page().controls()) if (c->id() == "parallax") return dynamic_cast<d::Slider*>(c);
+            return nullptr;
+        }();
+        check(parallax != nullptr && !settings.draggingSlider(), "Display exposes Parallax slider and starts idle");
+        if (!display.page().scrollAreas().empty()) display.page().scrollAreas().front()->setOffset(0);
+        const auto p0 = d::convert(d::Point{parallax->layer().bounds().width * .15, parallax->layer().bounds().height * .5}, parallax->layer(), display.root());
+        const auto p1 = d::convert(d::Point{parallax->layer().bounds().width * .30, parallax->layer().bounds().height * .5}, parallax->layer(), display.root());
+        check(p0.has_value() && p1.has_value(), "Parallax slider coordinates convert into Display root");
+        // Route through owner.pointer using clientRect conversion (same path as production Application).
+        const auto clientOf = [&](d::Point box) -> core::Point {
+            const auto r = settings.core().clientRect({box.x, box.y, 1, 1});
+            check(r.has_value(), "Box point projects to client");
+            return {r->x, r->y};
+        };
+        const auto c0 = clientOf(*p0), c1 = clientOf(*p1);
+        check(owner.pointer({app::PointerKind::down, app::PointerButton::left, c0.x, c0.y}, 12.71) && settings.draggingSlider(),
+            "Pressing Parallax slider through owner turns SettingsPreview::draggingSlider() on");
+        owner.pointer({app::PointerKind::move, app::PointerButton::none, c1.x, c1.y, MK_LBUTTON}, 12.72);
+        check(settings.draggingSlider(), "Dragging Parallax slider keeps SettingsPreview::draggingSlider() on");
+        owner.pointer({app::PointerKind::up, app::PointerButton::left, c1.x, c1.y}, 12.73);
+        check(!settings.draggingSlider(), "Releasing Parallax slider turns SettingsPreview::draggingSlider() off");
+        // Interrupted drag (cancelInteraction / captureLost): draggingSlider() clears cleanly.
+        check(owner.pointer({app::PointerKind::down, app::PointerButton::left, c0.x, c0.y}, 12.74) && settings.draggingSlider(), "Second press starts slider drag");
+        owner.cancelInteraction(12.745);
+        check(!settings.draggingSlider(), "Cancelling interaction clears SettingsPreview::draggingSlider()");
+        // Scroll to Blur amount and verify its routed slider drag toggles draggingSlider() and updates blurAmount.
+        auto* blur = [&]() -> d::Slider* {
+            for (auto* c : display.page().controls()) if (c->id() == "blur") return dynamic_cast<d::Slider*>(c);
+            return nullptr;
+        }();
+        check(blur != nullptr, "Display exposes Blur amount slider");
+        if (!display.page().scrollAreas().empty()) display.page().scrollAreas().front()->setOffset(120);
+        const auto b0 = d::convert(d::Point{blur->layer().bounds().width * .10, blur->layer().bounds().height * .5}, blur->layer(), display.root());
+        const auto b1 = d::convert(d::Point{blur->layer().bounds().width * .25, blur->layer().bounds().height * .5}, blur->layer(), display.root());
+        check(b0.has_value() && b1.has_value(), "Blur slider coordinates convert into Display root");
+        const auto cb0 = clientOf(*b0), cb1 = clientOf(*b1);
+        check(owner.pointer({app::PointerKind::down, app::PointerButton::left, cb0.x, cb0.y}, 12.75) && settings.draggingSlider(), "Pressing Blur slider starts dragging");
+        owner.pointer({app::PointerKind::move, app::PointerButton::none, cb1.x, cb1.y, MK_LBUTTON}, 12.76);
+        check(settings.draggingSlider() && std::abs(settings.controller().configuration().number("blurAmount") - .75) > 1e-3,
+            "Dragging Blur slider updates blurAmount live while draggingSlider() stays true");
+        owner.pointer({app::PointerKind::up, app::PointerButton::left, cb1.x, cb1.y}, 12.77);
+        check(!settings.draggingSlider(), "Releasing Blur slider clears draggingSlider()");
+        if (!display.page().scrollAreas().empty()) display.page().scrollAreas().front()->setOffset(0);
+        auto restore = settings.controller().committed(); restore.set("parallaxIntensity", 1.); restore.set("blurAmount", .75); settings.controller().update(std::move(restore), 12.78);
+    }
     // Display > Modules: the list glyphs come from the packaged appearance templates.
-    check(display.performAccessibilityAction("modules", 12.76), "Modules opens from Display");
+    check(display.performAccessibilityAction("modules", 12.79), "Modules opens from Display");
     const auto modulesEntries = frame(core::Module::display, 12.8);
     report("Display > Modules", modulesEntries);
     check(modulesEntries > 0 && display.section() == "modules", "The Modules page composes its glyph rows");

@@ -696,6 +696,12 @@ void Canvas::cancelGestures() {
     }
     router_.cancel();
 }
+bool Canvas::draggingSlider() const noexcept {
+    for (const Control* control : router_.controls()) {
+        if (const auto* slider = dynamic_cast<const Slider*>(control); slider && slider->dragging()) return true;
+    }
+    return false;
+}
 
 // --- Pointer input, content-box px (:502-577) -----------------------------------------
 bool Canvas::pointerDown(Point point, const PointerInput& input, double now) {

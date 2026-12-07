@@ -38,6 +38,19 @@ std::vector<SettingsCredit> settingsCredits(core::Language);
 std::string settingsFeedbackURL(core::Language);
 // HUDSettingsController.presetAccentHexes.
 inline constexpr std::array<std::string_view,5> settingsPresetAccents{"FAD41F","6EDFE8","A8E58B","C9A2FF","FF8F78"};
+// Keys a Settings slider drag updates live on each drag frame without running
+// the full configuration apply (theme/registry, module appearances, tray).
+// Returns nullopt if any other key changed so the host runs a full apply.
+struct SettingsSliderDragDelta {
+    bool parallax{};
+    bool perspective{};
+    bool backgroundDarkness{};
+    bool blurAmount{};
+    bool displayDuration{};
+    bool any()const noexcept{return parallax||perspective||backgroundDarkness||blurAmount||displayDuration;}
+    bool operator==(const SettingsSliderDragDelta&)const=default;
+};
+std::optional<SettingsSliderDragDelta> settingsSliderDragDelta(const ehud::data::Settings& previous,const ehud::data::Settings& current);
 struct SettingsCallbacks {
     // Callbacks do not synchronously reenter/destroy this controller. persist
     // queues the immutable record in the host executor; report later storage

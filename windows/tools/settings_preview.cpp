@@ -195,6 +195,10 @@ void SettingsPreview::refreshViews(double time) {
     if (system.renderedLanguage()) system.rerender(); // the Windows-only rows read their hooks when built
 }
 std::optional<core::Module> SettingsPreview::inputModule() const noexcept { return impl_->core->inputModule(); }
+bool SettingsPreview::draggingSlider() const noexcept {
+    for (const auto* c : impl_->canvases) if (c && c->draggingSlider()) return true;
+    return false;
+}
 std::size_t SettingsPreview::logoArtworks() const noexcept {
     return std::size_t(std::count_if(impl_->logos.begin(), impl_->logos.end(), [](const auto& e) { return e.second.art.has_value(); }));
 }

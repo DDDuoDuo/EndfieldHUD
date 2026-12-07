@@ -57,6 +57,27 @@ void run(const Json&oracle){
     controller.endShortcutCapture();
     SettingsCallbacks absent;SettingsController unsupported(initial,absent);check(unsupported.setShortcut({0x77,2}).has_value()&&settingsShortcut(unsupported.configuration())==SettingsShortcut{},"Absent platform registration reports unavailable rather than pretending success");
     const auto unchanged=unsupported.configuration();rejects([&]{unsupported.previewScale(1.2,std::numeric_limits<double>::infinity());},"Nonfinite caller time rejects");check(unsupported.configuration()==unchanged&&!unsupported.confirmationRemaining(0),"Malformed time leaves preview untouched");
+    // P5: settingsSliderDragDelta classifies live slider-drag keys vs full-apply keys.
+    {
+        const Settings base=Settings::defaults();
+        const auto same=settingsSliderDragDelta(base,base);
+        check(same.has_value()&&!same->any(),"Unchanged settings yield an empty slider-drag delta");
+        {Settings s=base;s.set("parallaxIntensity",1.5);const auto d=settingsSliderDragDelta(base,s);check(d&&d->parallax&&!d->perspective&&!d->backgroundDarkness&&!d->blurAmount&&!d->displayDuration,"parallaxIntensity maps to parallax delta only");}
+        {Settings s=base;s.set("perspectiveIntensity",0.4);const auto d=settingsSliderDragDelta(base,s);check(d&&d->perspective&&!d->parallax&&!d->backgroundDarkness&&!d->blurAmount&&!d->displayDuration,"perspectiveIntensity maps to perspective delta only");}
+        {Settings s=base;s.set("backgroundDarkness",0.2);const auto d=settingsSliderDragDelta(base,s);check(d&&d->backgroundDarkness&&!d->parallax&&!d->perspective&&!d->blurAmount&&!d->displayDuration,"backgroundDarkness maps to backgroundDarkness delta only");}
+        {Settings s=base;s.set("blurAmount",0.3);const auto d=settingsSliderDragDelta(base,s);check(d&&d->blurAmount&&!d->parallax&&!d->perspective&&!d->backgroundDarkness&&!d->displayDuration,"blurAmount maps to blurAmount delta only");}
+        {Settings s=base;s.set("displayDuration",15.);const auto d=settingsSliderDragDelta(base,s);check(d&&d->displayDuration&&!d->parallax&&!d->perspective&&!d->backgroundDarkness&&!d->blurAmount,"displayDuration maps to displayDuration delta only");}
+        {Settings s=base;s.set("blurAmount",0.2);s.set("parallaxIntensity",0.8);const auto d=settingsSliderDragDelta(base,s);check(d&&d->blurAmount&&d->parallax&&!d->perspective&&!d->backgroundDarkness&&!d->displayDuration,"Multiple live slider keys combine in one delta");}
+        for(const auto&[key,val]:std::vector<std::pair<std::string,Json>>{
+                {"hudScale",1.2},{"hudOffsetX",0.1},{"hudOffsetY",-0.1},{"levelHUD",true},{"theme","light"},
+                {"accentHex","6EDFE8"},{"language","english"},{"clockStyle","dial"},{"reduceMotion",true}}){
+            Settings s=base;s.set(key,val);
+            check(!settingsSliderDragDelta(base,s).has_value(),"Non-slider-drag key requires a full apply");
+            s.set("blurAmount",0.2);
+            check(!settingsSliderDragDelta(base,s).has_value(),"Mixed slider and non-slider change requires a full apply");
+        }
+        {Settings s=base;s.fields.erase("theme");check(!settingsSliderDragDelta(base,s).has_value(),"Removed non-slider key requires a full apply");}
+    }
     std::cout<<"Settings controller: "<<checks<<" source and transaction checks passed\n";
 }
 }

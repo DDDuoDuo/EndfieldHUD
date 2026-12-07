@@ -38,6 +38,31 @@ std::optional<std::string>validateSettingsShortcut(SettingsShortcut key,core::La
 std::string settingsFeedbackURL(core::Language l){return l==core::Language::simplifiedChinese?"https://wj.qq.com/s2/28548057/ejeu/":"https://docs.google.com/forms/d/e/1FAIpQLSeDwB4CzTp5kdT5ArjwIcQlvRS9UlVkQnMpGF3OHbYJ1_uBCg/viewform?usp=sharing&ouid=103818782106751591632";}
 std::vector<SettingsCredit>settingsCredits(core::Language l){return{{"Arknights: Endfield",tr(l,"Unofficial fan project","非官方同人项目"),{}},{"llynxxx",tr(l,"Inspiration","灵感来源"),"https://www.bilibili.com/video/BV1DBaP6yEHs/"},{"QinAnze / 氰氨锗",tr(l,"Inspiration","灵感来源"),"https://github.com/QinAnze/zmd-charge"},{"Ronit Singh / FineTune",tr(l,"Audio architecture reference","音频架构参考"),"https://github.com/ronitsingh10/FineTune"}};}
 std::string settingsShortcutTitle(SettingsShortcut key){std::string result;const auto append=[&](std::string_view part){if(!result.empty())result+=" + ";result+=part;};if(key.modifiers&2)append("Ctrl");if(key.modifiers&1)append("Alt");if(key.modifiers&4)append("Shift");if(key.modifiers&8)append("Win");const auto title=keyTitle(key.key);append(title.empty()?"Key "+std::to_string(key.key):title);return result;}
+std::optional<SettingsSliderDragDelta> settingsSliderDragDelta(const ehud::data::Settings& previous,const ehud::data::Settings& current){
+    if(!previous.fields.isObject()||!current.fields.isObject())return std::nullopt;
+    SettingsSliderDragDelta delta;
+    const auto mark=[&](std::string_view key){
+        if(key=="parallaxIntensity"){delta.parallax=true;return true;}
+        if(key=="perspectiveIntensity"){delta.perspective=true;return true;}
+        if(key=="backgroundDarkness"){delta.backgroundDarkness=true;return true;}
+        if(key=="blurAmount"){delta.blurAmount=true;return true;}
+        if(key=="displayDuration"){delta.displayDuration=true;return true;}
+        return false;
+    };
+    const auto& prev=previous.fields.object();
+    const auto& next=current.fields.object();
+    for(const auto&[key,value]:next){
+        const auto found=prev.find(key);
+        if(found!=prev.end()&&found->second==value)continue;
+        if(!mark(key))return std::nullopt;
+    }
+    for(const auto&[key,value]:prev){
+        (void)value;
+        if(next.contains(key))continue;
+        if(!mark(key))return std::nullopt;
+    }
+    return delta;
+}
 SettingsShortcut settingsShortcut(const Settings&settings){const auto&value=settings.fields["windowsSummonShortcut"];if(value.isNull())return {};need(value.isObject()&&value["virtualKey"].isNumber()&&value["modifiers"].isNumber(),"Invalid Windows shortcut record");const auto key=value["virtualKey"].integer(),modifiers=value["modifiers"].integer();need(key>=0&&key<=255&&modifiers>=0&&modifiers<=15,"Invalid Windows shortcut values");SettingsShortcut result{static_cast<std::uint32_t>(key),static_cast<std::uint32_t>(modifiers)};need(!validateSettingsShortcut(result,core::Language::english),"Invalid stored Windows shortcut");return result;}
 SettingsController::Layout SettingsController::layout(const Settings&s){return {s.number("hudScale"),s.number("hudOffsetX"),s.number("hudOffsetY")};}
 void SettingsController::applyLayout(Settings&s,Layout l){s.set("hudScale",l.scale);s.set("hudOffsetX",l.x);s.set("hudOffsetY",l.y);}

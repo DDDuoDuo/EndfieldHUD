@@ -3063,6 +3063,69 @@ int Application::Impl::runHiddenVerification(){
                     if(arrangingModules)(void)arrangePage.performAccessibilityAction("modulesArrange",time);
                     hostCheck(!arrangingModules,"Arrange on HUD is off at the end");
                 }
+                // P5: dragging a live Settings slider applies only the changed keys
+                // each frame and runs full applyConfiguration once on release;
+                // non-slider updates keep the full apply immediately.
+                if(settingsUI&&settingsModuleOwner&&registry.enabled(*settingsModuleOwner)){
+                    auto&display=settingsUI->canvas(core::Module::display);
+                    if(display.section()!="main"){
+                        selectModule(core::Module::notes,time);for(unsigned f=0;f<20;++f)present(time+double(f)/60,true);time+=.5;
+                        selectModule(core::Module::display,time);for(unsigned f=0;f<40;++f)present(time+double(f)/60,true);time+=1;
+                    }
+                    const auto findSlider=[&](std::string_view id)->modules::design::Slider*{
+                        for(auto*c:display.page().controls())if(c->id()==id)return dynamic_cast<modules::design::Slider*>(c);
+                        return nullptr;};
+                    auto*parallax=findSlider("parallax");auto*blur=findSlider("blur");
+                    const auto clientPoint=[&](const modules::design::Slider&s,double fraction)->std::optional<core::Point>{
+                        const auto b=s.layer().bounds();
+                        const auto box=modules::design::convert(modules::design::Point{b.width*fraction,b.height*.5},s.layer(),display.root());
+                        if(!box)return std::nullopt;
+                        const auto r=settingsUI->core().clientRect({box->x,box->y,1,1});
+                        return r?std::optional<core::Point>({r->x,r->y}):std::nullopt;};
+                    const double origParallax=configuration.number("parallaxIntensity"),origBlur=configuration.number("blurAmount");
+                    bool dragChecked=false,releaseChecked=false;
+                    if(parallax&&blur){
+                        present(time,true);time+=.05;
+                        auto*scroll=display.page().scrollAreas().empty()?nullptr:display.page().scrollAreas().front().get();
+                        if(scroll)scroll->setOffset(0);
+                        const auto full0=configurationFullApplies,drag0=configurationDragApplies;
+                        const auto q0=clientPoint(*parallax,.10),q1=clientPoint(*parallax,.25);
+                        bool parallaxMid=false,parallaxRelease=false;
+                        if(q0&&q1){
+                            const bool down=settingsModuleOwner->pointer({PointerKind::down,PointerButton::left,q0->x,q0->y},time);present(time+.02,true);
+                            (void)settingsModuleOwner->pointer({PointerKind::move,PointerButton::none,q1->x,q1->y,MK_LBUTTON},time+.04);present(time+.04,true);
+                            const double draggedParallax=configuration.appliedParallaxIntensity();
+                            parallaxMid=down&&settingsUI->draggingSlider()&&configurationDragApplies>drag0&&configurationFullApplies==full0&&
+                                std::abs(settings.parallax-draggedParallax)<1e-9&&std::abs(draggedParallax-origParallax)>1e-3;
+                            // Releasing at the exact same point (no value change on pointerUp) still runs full apply once.
+                            (void)settingsModuleOwner->pointer({PointerKind::up,PointerButton::left,q1->x,q1->y},time+.06);present(time+.06,true);
+                            parallaxRelease=!settingsUI->draggingSlider()&&!configurationPartialApplied&&configurationFullApplies==full0+1;
+                        }
+                        if(scroll)scroll->setOffset(120);
+                        const auto full1=configurationFullApplies,drag1=configurationDragApplies;
+                        const auto p0=clientPoint(*blur,.10),p1=clientPoint(*blur,.25);
+                        bool blurMid=false,blurRelease=false;
+                        if(p0&&p1){
+                            const bool down=settingsModuleOwner->pointer({PointerKind::down,PointerButton::left,p0->x,p0->y},time+.08);present(time+.10,true);
+                            (void)settingsModuleOwner->pointer({PointerKind::move,PointerButton::none,p1->x,p1->y,MK_LBUTTON},time+.12);present(time+.12,true);
+                            const double draggedBlur=configuration.number("blurAmount");
+                            blurMid=down&&settingsUI->draggingSlider()&&configurationDragApplies>drag1&&configurationFullApplies==full1&&
+                                std::abs(backdropState.blurAmount-draggedBlur)<1e-9&&std::abs(draggedBlur-origBlur)>1e-3;
+                            (void)settingsModuleOwner->pointer({PointerKind::up,PointerButton::left,p1->x,p1->y},time+.14);present(time+.14,true);
+                            blurRelease=!settingsUI->draggingSlider()&&!configurationPartialApplied&&configurationFullApplies==full1+1;
+                        }
+                        if(scroll)scroll->setOffset(0);
+                        dragChecked=parallaxMid&&blurMid;
+                        const auto full2=configurationFullApplies;
+                        auto restore=settingsUI->controller().committed();restore.set("parallaxIntensity",origParallax);restore.set("blurAmount",origBlur);
+                        settingsUI->controller().update(std::move(restore),time+.16);present(time+.16,true);
+                        releaseChecked=parallaxRelease&&blurRelease&&configurationFullApplies==full2+1&&
+                            std::abs(settings.parallax-origParallax)<1e-9&&std::abs(backdropState.blurAmount-origBlur)<1e-9;
+                        time+=.2;
+                    }
+                    hostCheck(dragChecked,"Dragging a Settings slider applies only the changed keys each frame without a full applyConfiguration");
+                    hostCheck(releaseChecked,"Releasing a Settings slider runs full applyConfiguration once, and non-slider updates keep full apply");
+                }
                 // The clock section scrolls with a Windows mouse wheel too (the Mac
                 // reads the horizontal swipe), and a style change pushes the inner
                 // clipped page (HUDClockPageViewport.transition: 0.26 s,
