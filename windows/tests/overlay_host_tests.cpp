@@ -899,10 +899,11 @@ void gatedFrameUnderContinuousInput() {
     unsigned moves{}, limit{}, signalAt{};
     double cost{};
     bool admissionHeld{};
-    std::vector<unsigned> frameAtMove, admittedAtMove; std::vector<double> frameTimes;
+    std::vector<unsigned> frameAtMove, admittedAtMove; std::vector<double> frameTimes; std::vector<bool> frameWaited;
     HWND window{};
+    OverlayHost host;
     OverlayCallbacks callbacks;
-    callbacks.frame = [&](double now) { frameAtMove.push_back(moves); frameTimes.push_back(now); };
+    callbacks.frame = [&](double now) { frameAtMove.push_back(moves); frameTimes.push_back(now); frameWaited.push_back(host.presentationWaited()); };
     callbacks.presentationWaitable = [&] { return static_cast<void*>(gate); };
     // The owner already holds an admission (the top of pumpOnce takes the
     // frame as admitted before it dispatches the queued input).
@@ -932,7 +933,7 @@ void gatedFrameUnderContinuousInput() {
     };
     OverlayOptions options{L"Hidden gated input fixture", 0, 0, 16, 16, nullptr};
     options.offscreenScheduling = true; options.refreshRate = 60;
-    OverlayHost host; host.create(options, callbacks);
+    host.create(options, callbacks);
     window = static_cast<HWND>(host.hwnd());
     leaveFixture = window;
     struct Hook { HHOOK h{}; ~Hook() { if (h) UnhookWindowsHookEx(h); leaveFixture = nullptr; } } hook;
@@ -946,7 +947,7 @@ void gatedFrameUnderContinuousInput() {
         check(!host.stats().presentationGated && !host.stats().framePending && !host.stats().timerArmed, "No gate, timer or frame is left pending");
     };
     const auto hold = [&] {
-        settle(); frameAtMove.clear(); admittedAtMove.clear(); frameTimes.clear();
+        settle(); frameAtMove.clear(); admittedAtMove.clear(); frameTimes.clear(); frameWaited.clear();
         moves = limit = signalAt = 0; cost = 0; admissionHeld = false;
         const auto since = OverlayHost::clockNow();
         host.invalidate(); host.pumpOnce(0);
@@ -964,7 +965,7 @@ void gatedFrameUnderContinuousInput() {
     // frame runs within about half a refresh of input, not after the batch.
     hold(); drag(300, .002, 3);
     std::cout << "Gated frame under continuous input: admitted at move 3, first frame after move " << (frameAtMove.empty() ? 0 : frameAtMove.front()) << " of " << moves << '\n';
-    check(!frameAtMove.empty() && frameAtMove.front() >= 3 && frameAtMove.front() <= 15,
+    check(!frameAtMove.empty() && frameAtMove.front() >= 3 && frameAtMove.front() <= 15 && !frameWaited.front() && !host.presentationWaited(),
         "A held frame runs within about half a refresh of input after its admission while input keeps arriving");
     // The swap chain never accepts one (an occluded target): the 50 ms bound
     // still runs the frame while the moves keep arriving.
@@ -972,18 +973,18 @@ void gatedFrameUnderContinuousInput() {
     auto held = hold(); drag(300, .002, 0);
     std::cout << "Gated frame under continuous input: never admitted, first frame after move " << (frameAtMove.empty() ? 0 : frameAtMove.front()) << " of " << moves << '\n';
     check(!frameAtMove.empty() && frameAtMove.front() <= 60 && frameTimes.front() - held >= .05 &&
-        host.stats().presentationFallbacks > before.presentationFallbacks,
+        host.stats().presentationFallbacks > before.presentationFallbacks && frameWaited.front() && !host.presentationWaited(),
         "A held frame the swap chain never admits runs 50 ms after it was held while input keeps arriving");
     // The same two with a held key whose repeats the key filter consumes.
     hold(); drag(300, .002, 3, true);
     std::cout << "Gated frame under consumed key repeats: admitted at repeat 3, first frame after repeat " << (frameAtMove.empty() ? 0 : frameAtMove.front()) << " of " << moves << '\n';
-    check(!frameAtMove.empty() && frameAtMove.front() >= 3 && frameAtMove.front() <= 15,
+    check(!frameAtMove.empty() && frameAtMove.front() >= 3 && frameAtMove.front() <= 15 && !frameWaited.front() && !host.presentationWaited(),
         "A held frame runs within about half a refresh of admission while consumed key repeats keep arriving");
     before = host.stats();
     held = hold(); drag(300, .002, 0, true);
     std::cout << "Gated frame under consumed key repeats: never admitted, first frame after repeat " << (frameAtMove.empty() ? 0 : frameAtMove.front()) << " of " << moves << '\n';
     check(!frameAtMove.empty() && frameAtMove.front() <= 60 && frameTimes.front() - held >= .05 &&
-        host.stats().presentationFallbacks > before.presentationFallbacks,
+        host.stats().presentationFallbacks > before.presentationFallbacks && frameWaited.front() && !host.presentationWaited(),
         "A held frame the swap chain never admits runs 50 ms after it was held while consumed key repeats keep arriving");
     // A burst of cheap moves queued while the frame is held, then admitted at
     // once (the Projection contract): the one frame samples the whole burst,

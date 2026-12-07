@@ -1543,7 +1543,7 @@ void Application::Impl::constructWorkMode(){
     // the owner's service), and the Personal Profile area (app/areas/
     // profile_module) observes its absolute checkpoints (WorkModeController::
     // listenCheckpoints) and is the single profile.json writer.
-    workMode=std::make_unique<modules::WorkModeController>(modules::WorkModeHooks{[this]{if(workModeCanvas)workModeCanvas->controllerChanged();},{}});
+    workMode=std::make_unique<modules::WorkModeController>(modules::WorkModeHooks{[this]{if(workModeCanvas)workModeCanvas->controllerChanged();if(production())(void)syncWorkModeTrayMenu();},{}});
     (void)workMode->restoreTrackedWorkSeconds(0);
     ModuleRouting routing;routing.pointer=15;routing.keyCapture=3;routing.key=8;routing.filterKey=2;routing.message=3;routing.messageRetriesPendingClose=true;routing.finishEditing=4;
     auto options=designOwnerOptions("workMode",routing);
@@ -1873,8 +1873,11 @@ void Application::Impl::refreshExternalStatus(){
     loginStatus=LoginItemRegistration::attentionDescription(loginItem->read(),settingsLanguage(configuration));
     if(settingsUI)settingsUI->controller().setExternalStatus(loginStatus,shortcutStatus);
 }
-void Application::Impl::updateTrayMenu(){
+void Application::Impl::updateTrayMenu(std::optional<double> at){
     if(!tray)return;
+    ++trayMenuBuilds;
+    const auto workPhase=workMode?std::optional(workMode->snapshot(at.value_or(now())).phase):std::nullopt;
+    trayWorkModePhase=workPhase;
     const auto language=watchAppearance.language==core::Language::system?core::Language::english:watchAppearance.language;
     const auto t=[&](std::string_view en,std::string_view zh){return wide(core::localized(en,zh,language));};
     std::vector<gpu::TrayMenuItem>menu;
@@ -1908,7 +1911,7 @@ void Application::Impl::updateTrayMenu(){
     auto open=t("Open overlay","打开浮层");if(tray->hotkey())open+=L"\t"+wide(modules::settingsShortcutTitle(modules::settingsShortcut(configuration)));
     menu.push_back({gpu::TrayAction::openOverlay,std::move(open)});
     std::wstring work=t("Work Mode","工作模式");
-    if(workMode){using P=modules::WorkModePhase;const auto phase=workMode->snapshot(now()).phase;
+    if(workPhase){using P=modules::WorkModePhase;const auto phase=*workPhase;
         const auto state=phase==P::running?core::localized("Active","进行中",language):phase==P::paused?core::localized("Paused","已暂停",language):phase==P::stopped?core::localized("Stopped","已停止",language):phase==P::completed?core::localized("Countdown complete","倒计时结束",language):std::string{};
         if(!state.empty())work+=L" \u2014 "+wide(state);} // AppDelegate.updateWorkMenu: "Work Mode — <state>"
     menu.push_back({gpu::TrayAction::workMode,std::move(work),bool(workMode)});
@@ -1923,6 +1926,13 @@ void Application::Impl::updateTrayMenu(){
     menu.push_back({gpu::TrayAction::checkUpdates,std::move(updateTitle),bool(settingsUI)});
     menu.push_back({gpu::TrayAction::quit,t("Quit EndfieldHUD","退出 EndfieldHUD")});
     tray->setMenu(std::move(menu));
+}
+bool Application::Impl::syncWorkModeTrayMenu(std::optional<double> at){
+    if(!tray||!workMode)return false;
+    const auto phase=workMode->snapshot(at.value_or(now())).phase;
+    if(trayWorkModePhase&&*trayWorkModePhase==phase)return false;
+    updateTrayMenu(at);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -2352,7 +2362,24 @@ void Application::Impl::scheduleDeadline(){if(!liveScheduling()||!ready||stoppin
     include(calendarNextWake);include(graphicsIdleAt);if(lifecycleOpening||lifecycleClosing)include(transitionDeadline);include(preparedGraphicsUntil);include(trayFocusLossAt);if(projection)include(projection->dismissalDeadline());include(headerClock.nextDeadline());include(registry.nextWakeTime(now()));
     if(mediaBroker){const auto wake=mediaBroker->nextWakeTime();if(wake&&*wake>now())include(wake);}if(eventOwner)include(eventOwner->saveDeadline());if(activityProbe)include(activityPlan.nextWakeTime());include(lifecycle.nextWakeTime());host.setDeadline(next);
 }
-void Application::Impl::refresh(double time){if(liveScheduling()&&ready&&!stopping){
+void Application::Impl::markPointerDirty(bool automation){
+    pointerRefreshPending=true;
+    if(automation)pointerAutomationPending=true;
+    if(liveScheduling()&&ready&&!stopping)host.invalidate();
+}
+void Application::Impl::flushPointerRefresh(double time){
+    const bool dirty=std::exchange(pointerRefreshPending,false);
+    const bool automationMark=std::exchange(pointerAutomationPending,false);
+    if(!dirty&&!automationMark)return;
+    ++pointerRefreshRuns;
+    if(automationMark)automationChanged();
+    if(liveScheduling()&&ready&&!stopping){if(dirty)refresh(time,false);}
+    else if(automationMark)refreshAutomation();
+}
+void Application::Impl::refresh(double time,bool invalidate){
+    if(std::exchange(pointerAutomationPending,false))automationChanged();
+    pointerRefreshPending=false;
+    if(liveScheduling()&&ready&&!stopping){
     // A content event: its sample may predate a time an owner already saw
     // inside the event (a nested capture-lost message, an owner clock read).
     time=hostTime(time);
@@ -2366,7 +2393,7 @@ void Application::Impl::refresh(double time){if(liveScheduling()&&ready&&!stoppi
     if(eventRecorder&&workMode)eventRecorder->receiveWork(workMode->snapshot(hostTime(time)));
     if(reader&&!readerActionQueued){std::optional<tools::ReaderImportAction>action;isolate(readerModuleOwner,"import",[&]{action=reader->takeImportAction();});
         if(action){pendingReaderAction=std::move(*action);need(PostMessageW(static_cast<HWND>(host.hwnd()),readerActionMessage,serviceGeneration,0)!=FALSE,"Post Reader import action");readerActionQueued=true;}}
-    if(workMode)updateClock();host.setFrameDemand(demand(time));scheduleDeadline();host.invalidate();}}
+    if(workMode)updateClock();host.setFrameDemand(demand(time));scheduleDeadline();if(invalidate)host.invalidate();}}
 // A lifted Arrange on HUD tile holds the parallax like a module's drag (isModuleInputLocked).
 bool Application::Impl::pointerLocked(){return registry.pointerLocked()||(arrangeDrag&&arrangeDrag->lifted);}
 std::vector<modules::NotesShelfChoice> Application::Impl::shelfChoices(){std::vector<modules::NotesShelfChoice>choices;
@@ -2621,11 +2648,13 @@ bool Application::Impl::present(double time,bool submit){
     // saturates nor queues frames ahead of the display. The host's pump
     // normally took that admission while it dispatched input (the wait below
     // then returns at once, and a nested modal loop's gate timer takes it the
-    // same way); a frame the 50 ms bound runs without one waits here,
-    // bounded. Projection frames too: without it they outran the display and
-    // queued ~35 frames (200 ms) behind the pointer. Offscreen returns at once.
-    if(submit&&visibleMode())(void)renderer.waitForPresentation(50);
+    // same way); a frame the 50 ms bound runs without one only polls once here
+    // instead of blocking another 50 ms without handling input. Projection
+    // frames too: without it they outran the display and queued ~35 frames
+    // (200 ms) behind the pointer. Offscreen returns at once.
+    if(submit&&visibleMode())(void)renderer.waitForPresentation(host.presentationWaited()?0u:50u);
     time=hostTime(time);
+    flushPointerRefresh(time);
     if(projectionShown()){
         projectionPainting=true;try{mediaBroker->sample(time);(void)projectionCall("frame",[&]{projection->mediaChanged(hostTime(time));projection->render(hostTime(time),submit);});projectionPainting=false;}catch(...){projectionPainting=false;throw;}return true;
     }

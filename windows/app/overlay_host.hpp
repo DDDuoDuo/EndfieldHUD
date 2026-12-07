@@ -433,6 +433,9 @@ public:
     bool pumpOnce(std::uint32_t timeoutMilliseconds = 0xffffffffu);
     int run();
     void requestStop(); // UI thread only; cancels pending work, no PostQuitMessage
+    // True only during OverlayCallbacks::frame when the pump already waited
+    // its 50 ms presentation fallback bound for this frame.
+    bool presentationWaited() const noexcept;
     OverlayHostStats stats() const;
 private:
     struct Impl;

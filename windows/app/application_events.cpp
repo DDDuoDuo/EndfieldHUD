@@ -97,10 +97,9 @@ bool Application::Impl::routePointer(ModuleOwner&owner,const PointerPolicy&polic
     if(placingOverlay()&&&owner!=hudElements.get())clearControlHighlights(time);
     if(policy.alwaysUpdateEnvironment||handled){if(policy.updatesPointerLock)environment.pointerLocked=pointerLocked();environment.pointer=p;session->setEnvironment(environment,time);}
     if(handled){
-        automationChanged();
         if(e.kind==PointerKind::move)session->pointerMove(p,time);
         if(!policy.leftButtonCaptureOnly||e.button==PointerButton::left){if(e.kind==PointerKind::down||e.kind==PointerKind::doubleClick)host.capturePointer(true);if(e.kind==PointerKind::up)host.capturePointer(false);}
-        refresh(time);
+        markPointerDirty(true);
         // A press may open or close a projected editor under a still pointer.
         if(e.kind!=PointerKind::move)host.refreshCursor();
     }
@@ -115,7 +114,7 @@ bool Application::Impl::onPointer(const PointerEvent&e){
         // time), so the refresh after it takes the host time again.
         if(projectionHandoff.acceptsInput()){bool handled{},locked{};
             (void)projectionCall("pointer",[&]{handled=projection->pointer(e,hostTime(time));locked=projection->preview()->pointerLocked();});
-            if(handled&&e.kind!=PointerKind::move)automationChanged();host.capturePointer(locked);refresh(hostTime(time));}return true;
+            host.capturePointer(locked);if(e.kind==PointerKind::move)markPointerDirty(false);else{if(handled)automationChanged();refresh(hostTime(time));}}return true;
     }
     using C=ModuleRegistry::Chain;
     // Arrange on HUD: a press Esc or arranging turning off dropped swallows
@@ -151,7 +150,7 @@ bool Application::Impl::onPointer(const PointerEvent&e){
     // Then the list's scroll indicators (pressedScrollDirection).
     if(scrollIndicatorPointer(e,hostTime(time)))return true;
     const auto at=hostTime(time);
-    if(e.kind==PointerKind::move){environment.pointer=p;session->pointerMove(p,at);}
+    if(e.kind==PointerKind::move){environment.pointer=p;session->pointerMove(p,at);markPointerDirty(false);return true;}
     else if((e.kind==PointerKind::down||e.kind==PointerKind::doubleClick)&&e.button==PointerButton::left){environment.pointer=p;
         // HUDSourceWatchView.mouseDown forwards a press outside every source
         // control to SystemHUDView.mouseDown; nothing above consumed it, so
@@ -298,7 +297,7 @@ void Application::Impl::onDeadline(double time){
     if(mediaBroker){const auto wake=mediaBroker->nextWakeTime();const bool due=wake&&*wake<=time;if(session->phase()==core::VisibilityPhase::concealed){mediaBroker->sample(time);if(notes)notes->refreshSharedMedia(hostTime(time));if(archive)isolate(archiveModuleOwner,"deadline",[&]{(void)archive->refreshMedia(hostTime(time));});if(projectionShown()){(void)projectionCall("media",[&]{projection->mediaChanged(hostTime(time));});artwork=artwork||due;}}else artwork=artwork||due;}
     time=hostTime(time);
     if(headerClock.wake(time)||workMode)artwork=updateClock()||artwork;
-    if(workMode&&production())updateTrayMenu();
+    if(production())(void)syncWorkModeTrayMenu(time);
     if(eventRecorder&&workMode)eventRecorder->receiveWork(workMode->snapshot(hostTime(time)));
     if(eventSaves){const FatalStage save("event log save");eventSaves->capture(hostTime(time));}syncActivityTelemetry(time);if(activityProbe)activityProbe->update(hostTime(time));
     time=hostTime(time);perform(lifecycle.advance(time),time);

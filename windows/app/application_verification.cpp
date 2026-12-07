@@ -3363,6 +3363,56 @@ int Application::Impl::runHiddenVerification(){
                     perform(lifecycle.selectModule(core::Module::notes),t);session->setScrollPosition(1,t);t=run(t,.5);
                     need(focused&&lifecycle.phase()==core::SystemOverlayPhase::open&&notes->selected()==core::Module::notes,"The HUD returns to focused Notes after unfocused input checks");
                 }
+                // Step 5 (P6 and Tray): handled pointer events coalesce refresh and
+                // automation work to once per frame, and tray menu rebuilds only run
+                // when the Work Mode phase shown in the menu changes.
+                {
+                    const auto lagCheck=[&](bool value,const char*why){need(value,why);++hostChecks;};
+                    presentQuitConfirmation(t);t=run(t,.4);
+                    automationDirty=false;const auto runsBefore=pointerRefreshRuns;
+                    for(int i=0;i<5;++i)(void)onPointer({PointerKind::move,PointerButton::none,2.+i*3,2.});
+                    lagCheck(pointerRefreshPending&&pointerAutomationPending&&!automationDirty&&pointerRefreshRuns==runsBefore,
+                        "Handled pointer moves mark refresh and automation dirty instead of running per event");
+                    t=hostTime(t+1./60);present(t,true);
+                    lagCheck(!pointerRefreshPending&&!pointerAutomationPending&&pointerRefreshRuns==runsBefore+1,
+                        "Multiple handled pointer moves coalesce into one per-frame refresh");
+                    (void)onKey({KeyKind::down,VK_ESCAPE});t=run(t,.4);
+                    if(workMode){
+                        auto savedTray=std::move(tray);
+                        const auto savedPhase=trayWorkModePhase;
+                        const auto savedBuilds=trayMenuBuilds;
+                        struct TrayRestore{
+                            std::unique_ptr<gpu::TrayController>& slot;
+                            std::unique_ptr<gpu::TrayController> prior;
+                            std::optional<modules::WorkModePhase>& phaseSlot;
+                            std::optional<modules::WorkModePhase> priorPhase;
+                            std::uint64_t& buildsSlot;
+                            std::uint64_t priorBuilds;
+                            ~TrayRestore(){slot=std::move(prior);phaseSlot=priorPhase;buildsSlot=priorBuilds;}
+                        } restore{tray,std::move(savedTray),trayWorkModePhase,savedPhase,trayMenuBuilds,savedBuilds};
+                        tray=std::make_unique<gpu::TrayController>(static_cast<HWND>(host.hwnd()),trayMessage,RegisterWindowMessageW(L"TaskbarCreated"),gpu::TrayPlatform{
+                            [](DWORD,NOTIFYICONDATAW&){return true;},[](HWND,int,UINT,UINT){return true;},[](HWND,int){},
+                            [](HWND,POINT,const std::vector<gpu::TrayMenuItem>&){return gpu::TrayAction::none;},
+                            []{return DWORD{};},[](HWND){return false;},[](HWND){return false;}});
+                        trayWorkModePhase.reset();
+                        updateTrayMenu(t);const auto afterInit=trayMenuBuilds;
+                        t=hostTime(t+1);const bool idle1=syncWorkModeTrayMenu(t);
+                        t=hostTime(t+1);const bool idle2=syncWorkModeTrayMenu(t);
+                        lagCheck(!idle1&&!idle2&&trayMenuBuilds==afterInit,
+                            "Deadline ticks do not rebuild the tray menu while the Work Mode phase is unchanged");
+                        t=hostTime(t+1);const auto savedWork=workMode->snapshot(t);
+                        (void)workMode->chooseCountdown(5,t);workMode->start(t);
+                        const bool started=syncWorkModeTrayMenu(t);
+                        t=hostTime(t+1);const bool runningTick=syncWorkModeTrayMenu(t);
+                        t=hostTime(t+6);workMode->wake(t);const bool completed=syncWorkModeTrayMenu(t);
+                        t=hostTime(t+1);const bool completedTick=syncWorkModeTrayMenu(t);
+                        workMode->reset(t);
+                        if(savedWork.kind==modules::WorkModeKind::stopwatch)workMode->chooseStopwatch(t);
+                        else (void)workMode->chooseCountdown(savedWork.duration,t);
+                        lagCheck(started&&!runningTick&&completed&&!completedTick&&trayMenuBuilds==afterInit+2,
+                            "The tray menu rebuilds only when the Work Mode phase shown in the menu changes");
+                    }
+                }
                 // The HUD close's shell (Mac 5b2a9d3, 48584b5): input stops at its start, and
                 // every native layer (they all sample canvasOpacity) fades on the opening's
                 // .24 s fade reversed with an ease-in, ending with the Watch exit clip; the

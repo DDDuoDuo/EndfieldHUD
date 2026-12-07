@@ -412,6 +412,8 @@ struct Application::Impl {
     void placeOnDisplay(const gpu::DisplayDescriptor&);
     void repositionHUD(double time);
     std::wstring trayTooltip;
+    std::optional<modules::WorkModePhase> trayWorkModePhase;
+    std::uint64_t trayMenuBuilds{};
     void selectModule(core::Module, double time);
     void open(double time);
     void showOpening(double time); // open, its first frame, then the window
@@ -447,7 +449,8 @@ struct Application::Impl {
     // open HUD a press on the icon left open (trayAction shows it again).
     bool trayReturnsFocus(bool hotkey) const noexcept;
     void forwardedActivation(std::span<const std::string>);
-    void updateTrayMenu();
+    void updateTrayMenu(std::optional<double> at = std::nullopt);
+    bool syncWorkModeTrayMenu(std::optional<double> at = std::nullopt);
     void sessionEnding(SessionEnd, std::uint32_t reason);
     bool flushDocuments(double time, bool reopenOnFailure);
 
@@ -463,7 +466,11 @@ struct Application::Impl {
     void applyConfiguration(double time);
     core::FrameDemand demand(double time);
     void scheduleDeadline();
-    void refresh(double time);
+    bool pointerRefreshPending{}, pointerAutomationPending{};
+    std::uint64_t pointerRefreshRuns{};
+    void markPointerDirty(bool automation);
+    void flushPointerRefresh(double time);
+    void refresh(double time, bool invalidate = true);
     bool present(double time, bool submit);
     std::optional<bool> presentFrame(double time);
     double replayDesignDensity(double start, bool exit, double fraction = 1); // the design density stepped through (part of) the retract or deploy

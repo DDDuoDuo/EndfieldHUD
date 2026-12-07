@@ -201,6 +201,7 @@ struct OverlayHost::Impl {
     DisplayPacing pacing;
     std::optional<std::uintptr_t> gated;
     double gatedSince{};
+    bool gateTimedOut{}, frameWaitedInPump{};
     std::optional<double> frameInterval;
     // The last pointer position delivered (screen pixels, message time) and
     // the coalesced samples recovered for the current drag move.
@@ -348,6 +349,7 @@ struct OverlayHost::Impl {
     void clearGate() noexcept {
         if (gated && window) KillTimer(window, gateTimer);
         gated.reset();
+        gateTimedOut = false;
     }
     // The owner's frame latency object while a frame must still wait for
     // its admission; null when there is none or the next frame holds one.
@@ -416,8 +418,9 @@ struct OverlayHost::Impl {
     // dropped.
     bool gateDue(const std::shared_ptr<OverlayCallbacks>& handlers) {
         if (!gated || !frames.current(*gated)) { clearGate(); return false; }
-        if (admitFrame(handlers)) return true;
+        if (admitFrame(handlers)) { gateTimedOut = false; return true; }
         if (gatedSince + gateBound > monotonicSeconds()) return false;
+        gateTimedOut = true;
         ++counts.presentationFallbacks;
         return true;
     }
@@ -428,8 +431,15 @@ struct OverlayHost::Impl {
     double sampleWindow() const { return pacing.refreshPeriod().value_or(1.0 / 60) / 2; }
     void runGated() {
         if (!gated) return;
-        const auto ticket = *gated; clearGate();
+        const auto ticket = *gated;
+        const bool waited = gateTimedOut;
+        clearGate();
         const auto handlers = callbacks;
+        struct FrameWaitGuard {
+            bool& flag;
+            bool prior;
+            ~FrameWaitGuard() { flag = prior; }
+        } guard{frameWaitedInPump, std::exchange(frameWaitedInPump, waited)};
         runFrame(ticket, handlers);
     }
     void releaseCursor() noexcept {
@@ -1031,8 +1041,8 @@ bool OverlayHost::pumpOnce(std::uint32_t timeout) {
     HANDLE gate = nullptr; bool runGated = false;
     if (p.gated) {
         if (!p.frames.current(*p.gated)) p.clearGate();
-        else if (!(gate = Impl::gateObject(p.callbacks))) runGated = true; // admitted, or no gate any more
-        else if (p.gatedSince + gateBound <= monotonicSeconds()) { gate = nullptr; runGated = true; ++p.counts.presentationFallbacks; }
+        else if (!(gate = Impl::gateObject(p.callbacks))) { p.gateTimedOut = false; runGated = true; } // admitted, or no gate any more
+        else if (p.gatedSince + gateBound <= monotonicSeconds()) { gate = nullptr; p.gateTimedOut = true; runGated = true; ++p.counts.presentationFallbacks; }
     }
     DWORD wait = timeout;
     if (gate) wait = std::min<DWORD>(wait, static_cast<DWORD>(std::ceil(std::max(0., p.gatedSince + gateBound - monotonicSeconds()) * 1000)));
@@ -1045,6 +1055,7 @@ bool OverlayHost::pumpOnce(std::uint32_t timeout) {
     if (status == WAIT_FAILED) fail("MsgWaitForMultipleObjectsEx overlay");
     if (gate && status == WAIT_OBJECT_0) {
         // The wait consumed the admission: it belongs to the gated frame.
+        p.gateTimedOut = false;
         ++p.counts.presentationAdmissions; runGated = true;
         const auto handlers = p.callbacks;
         if (handlers && handlers->presentationAdmitted) handlers->presentationAdmitted();
@@ -1052,6 +1063,7 @@ bool OverlayHost::pumpOnce(std::uint32_t timeout) {
         try { p.timerReady(); }
         catch (...) { p.stopped=true;p.cancelFrames();p.releaseCursor();throw; }
     } else if (gate && status == WAIT_TIMEOUT && p.gatedSince + gateBound <= monotonicSeconds()) {
+        p.gateTimedOut = true;
         ++p.counts.presentationFallbacks; runGated = true;
     }
     p.rethrow();
@@ -1103,6 +1115,9 @@ bool OverlayHost::pumpOnce(std::uint32_t timeout) {
 int OverlayHost::run() { while (pumpOnce()) {} return impl_->exitCode; }
 void OverlayHost::requestStop() {
     auto& p = *impl_; p.requireThread(); p.stopped = true; p.cancelFrames(); p.releaseCursor();
+}
+bool OverlayHost::presentationWaited() const noexcept {
+    return impl_ && impl_->frameWaitedInPump;
 }
 OverlayHostStats OverlayHost::stats() const {
     const auto& p = *impl_; p.requireThread();
