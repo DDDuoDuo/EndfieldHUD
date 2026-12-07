@@ -65,7 +65,7 @@
 <table>
 <tr>
 <td width="120"><img src="docs/media/readme/panels/chip-download.ko.png" alt="다운로드" width="112"></td>
-<td><a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/download/v1.3.1/EndfieldHUD-1.3.1-build20-windows-x64-setup.exe"><b>설치 프로그램(EXE)</b></a> / <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/download/v1.3.1/EndfieldHUD-1.3.1-build20-windows-x64-portable.zip"><b>포터블(ZIP)</b></a> / <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases">모든 릴리스</a></td>
+<td><a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/download/v1.3.1/EndfieldHUD-1.3.1-build21-windows-x64-setup.exe"><b>설치 프로그램(EXE)</b></a> / <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/download/v1.3.1/EndfieldHUD-1.3.1-build21-windows-x64-portable.zip"><b>포터블(ZIP)</b></a> / <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases">모든 릴리스</a></td>
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-update.ko.png" alt="업데이트" width="112"></td>

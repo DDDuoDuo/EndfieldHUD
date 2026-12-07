@@ -65,7 +65,7 @@
 <table>
 <tr>
 <td width="120"><img src="docs/media/readme/panels/chip-download.ja.png" alt="ダウンロード" width="112"></td>
-<td><a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/download/v1.3.1/EndfieldHUD-1.3.1-build20-windows-x64-setup.exe"><b>セットアップ（EXE）</b></a> / <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/download/v1.3.1/EndfieldHUD-1.3.1-build20-windows-x64-portable.zip"><b>ポータブル版（ZIP）</b></a> / <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases">すべてのリリース</a></td>
+<td><a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/download/v1.3.1/EndfieldHUD-1.3.1-build21-windows-x64-setup.exe"><b>セットアップ（EXE）</b></a> / <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases/download/v1.3.1/EndfieldHUD-1.3.1-build21-windows-x64-portable.zip"><b>ポータブル版（ZIP）</b></a> / <a href="https://github.com/DDDuoDuo/EndfieldHUD/releases">すべてのリリース</a></td>
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-update.ja.png" alt="アップデート" width="112"></td>
