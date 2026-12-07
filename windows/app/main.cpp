@@ -312,6 +312,12 @@ int run(const std::vector<std::string>& values) {
         // carries the frame scheduling state.
         if (wchar_t flag[8]{}; GetEnvironmentVariableW(L"ENDFIELDHUD_MEMORY_TRACE", flag, 8) == 1 && flag[0] == L'1')
             options.memoryTrace = root->data / "Diagnostics" / "memory-trace.json";
+        // Opt-in per-frame timing trace (numbers and module names only):
+        // ENDFIELDHUD_FRAME_TRACE=1 records every shown frame's total and
+        // stage durations by activity and writes Diagnostics/frame-trace.json
+        // at quit.
+        if (wchar_t flag[8]{}; GetEnvironmentVariableW(L"ENDFIELDHUD_FRAME_TRACE", flag, 8) == 1 && flag[0] == L'1')
+            options.frameTrace = root->data / "Diagnostics" / "frame-trace.json";
         // Always: a disabled module owner leaves one bounded record
         // (app/module_failure_log.hpp) beside last-fatal.txt.
         options.moduleFailureLog = root->data / "Diagnostics" / "module-failures.txt";

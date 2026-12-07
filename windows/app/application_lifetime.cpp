@@ -118,8 +118,17 @@ void Application::Impl::writeStartupTrace(){
         const auto line=std::string("EndfieldHUD startup trace could not be written (")+typeid(e).name()+")\n";std::fputs(line.c_str(),stderr);OutputDebugStringA(line.c_str());
     }
 }
+void Application::Impl::writeFrameTrace(){
+    if(!frameTrace||frameTraceWritten||args.frameTrace.empty())return;frameTraceWritten=true;
+    try{(void)frameTrace->write();}
+    catch(const std::exception&e){
+        if(!production())throw;
+        const auto line=std::string("EndfieldHUD frame trace could not be written (")+typeid(e).name()+")\n";std::fputs(line.c_str(),stderr);OutputDebugStringA(line.c_str());
+    }
+}
 void Application::Impl::shutdownVisible(){
     writeStartupTrace();
+    writeFrameTrace();
     if(!args.liveDiagnostics.empty()){
         if(probe.enabled){probe.flush(now());probe.enabled=false;gpu::setTextInputDiagnosticsEnabled(false);}
         Json report=Json::Object{{"scope","Isolated synthetic visible HUD, actual text service, inclusive CPU stage durations; no document text or desktop capture"},{"phases","0 opening/idle; 1 focused editor; 2 focused editor with controlled tilt; 3 after editing"},{"samples",probe.rows}};

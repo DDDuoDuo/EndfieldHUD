@@ -259,9 +259,10 @@ Application::Impl::Impl(ApplicationOptions options)
      registry(args.isolateModuleFailures){
     focused=!visibleMode();
     if(args.readerScrollTrace)readerTrace=std::make_unique<ReaderScrollTrace>();
-    probe.enabled=!args.liveDiagnostics.empty();
+    probe.enabled=!args.liveDiagnostics.empty()||!args.frameTrace.empty();
     if(!args.startupTrace.empty())startupTrace=std::make_unique<StartupTrace>(preparation);
     if(!args.memoryTrace.empty())memoryTrace=std::make_unique<MemoryTrace>(args.memoryTrace);
+    if(!args.frameTrace.empty())frameTrace=std::make_unique<FrameTrace>(args.frameTrace);
     // A disabled owner leaves its record at once (the registry reports each owner once).
     if(!args.moduleFailureLog.empty()){failureLog=std::make_unique<ModuleFailureLog>(args.moduleFailureLog);registry.setFailureObserver([this](const ModuleFailure&f){recordModuleFailure(f);});}
     // A failed startup still tears owners down in the established order
@@ -438,11 +439,11 @@ void Application::Impl::markDesignScreens(const ModuleOwner&owner){
 // are recorded with it, unless live diagnostics own the probe.
 void Application::Impl::traceOpening(double time){
     const bool recording=startupTrace->recordsOpening();startupTrace->opening(Clock::now());
-    if(recording&&args.liveDiagnostics.empty()){probe.enabled=true;probe.next(static_cast<int>(probe.rows.size()),time);}
+    if(recording&&args.liveDiagnostics.empty()){probe.enabled=true;probe.next(static_cast<int>(probe.rows.size()),time);frameTraceHasBaseline=false;}
 }
 void Application::Impl::traceOpened(double time){
     if(!startupTrace)return;startupTrace->opened(Clock::now());
-    if(args.liveDiagnostics.empty()&&probe.enabled){probe.flush(time);probe.phase=-1;probe.enabled=false;gpu::setTextInputDiagnosticsEnabled(false);}
+    if(args.liveDiagnostics.empty()&&probe.enabled){probe.flush(time);probe.phase=-1;if(!frameTrace)probe.enabled=false;gpu::setTextInputDiagnosticsEnabled(false);}
 }
 // Completions of work an owner submitted from its own call run under that
 // owner's isolation (the drain runs outside any owner call).
@@ -780,7 +781,7 @@ void Application::Impl::connectAreas(){
     if(auto*apps=appNavigation()){apps->setObserver([this]{navigationDirty=true;if(ready&&!stopping)host.invalidate();});navigationDirty=true;}
     // Mac toggleSystemOverlay/openSettingsModule refuse while the battery
     // position editor is open.
-    if(auto*p=powerArea())p->setEditingObserver([this](bool editing){lifecycle.setEditingPosition(editing);});
+    if(auto*p=powerArea())p->setEditingObserver([this](bool editing){floatingBarEditing=editing;lifecycle.setEditingPosition(editing);});
     lifecycle.setModuleRestore([this](core::Module last){return restorableModule(last);}); // reopen fallback (B2b)
     // Display > Open on (hudOverlayLayout.openModule; nil: Last opened).
     lifecycle.setOpenModule([this]()->std::optional<core::Module>{const auto chosen=configuration.overlayLayout().openModule;return chosen?core::moduleNamed(*chosen):std::nullopt;});
@@ -2714,7 +2715,51 @@ void Application::Impl::retractDesignDensity(){
     designDensityStart=settings.reduceMotion?from:replayDesignDensity(from,true);heldDesignDensity.reset();holdDesignDensity();
 }
 void Application::Impl::holdDesignDensity(){deriveDesignDensity();if(designOverlay&&heldDesignDensity)designOverlay->holdDensity(heldDesignDensity);}
+void Application::Impl::recordFrameTrace(Clock::time_point start,const std::array<double,LiveProbe::count>&before,std::string_view module){
+    static_assert(static_cast<std::size_t>(LiveProbe::count)+1==static_cast<std::size_t>(FrameTrace::stageCount));
+    if(!frameTrace)return;
+    const auto end=Clock::now();
+    FrameTrace::Sample sample;
+    sample.elapsedSeconds=std::max(0.0,sinceMS(preparation,end)/1000.0);
+    sample.module=module;
+    sample.flags.pointer=std::exchange(frameTracePointer,false);
+    sample.flags.wheel=std::exchange(frameTraceWheel,false);
+    sample.flags.sliderDrag=settingsUI&&settingsUI->draggingSlider();
+    sample.flags.moduleSwitch=notes&&notes->modulePresentation().transitioning;
+    sample.flags.floatingBarEditing=floatingBarEditing||placingOverlay();
+    sample.stagesMS[FrameTrace::total]=std::max(0.0,sinceMS(start,end));
+    if(!frameTraceHasBaseline){
+        for(const auto stage:{LiveProbe::pointer,LiveProbe::key,LiveProbe::message,LiveProbe::editTransition})frameTraceStageBaseline[stage]=before[stage];
+        frameTraceHasBaseline=true;
+    }
+    for(unsigned i=0;i<LiveProbe::count;++i){
+        const bool interFrame=i==LiveProbe::pointer||i==LiveProbe::key||i==LiveProbe::message||i==LiveProbe::editTransition;
+        const double current=probe.timings[i].total;
+        if(interFrame){
+            const double base=frameTraceStageBaseline[i];
+            sample.stagesMS[i+1]=current>=base?current-base:current;
+            frameTraceStageBaseline[i]=current;
+        }else{
+            sample.stagesMS[i+1]=current>=before[i]?current-before[i]:current;
+        }
+    }
+    frameTrace->record(sample);
+}
 bool Application::Impl::present(double time,bool submit){
+    struct FrameTraceGuard {
+        Application::Impl*impl{};
+        Clock::time_point start{};
+        std::array<double,LiveProbe::count>before{};
+        std::string_view module{"none"};
+        bool active{};
+        ~FrameTraceGuard(){if(active&&impl)impl->recordFrameTrace(start,before,module);}
+    };
+    FrameTraceGuard frameTraceGuard;
+    if(frameTrace&&submit){
+        frameTraceGuard.impl=this;
+        frameTraceGuard.start=Clock::now();
+        for(unsigned i=0;i<LiveProbe::count;++i)frameTraceGuard.before[i]=probe.timings[i].total;
+    }
     const auto traceFrameStart=readerTrace?Clock::now():Clock::time_point{};
     // Frame start: the swap chain accepts this frame, so input and time are
     // sampled after it and Present neither blocks behind a GPU that a game
@@ -2729,7 +2774,8 @@ bool Application::Impl::present(double time,bool submit){
     time=hostTime(time);
     flushPointerRefresh(time);
     if(projectionShown()){
-        projectionPainting=true;try{mediaBroker->sample(time);(void)projectionCall("frame",[&]{projection->mediaChanged(hostTime(time));projection->render(hostTime(time),submit);});projectionPainting=false;}catch(...){projectionPainting=false;throw;}return true;
+        projectionPainting=true;try{mediaBroker->sample(time);(void)projectionCall("frame",[&]{projection->mediaChanged(hostTime(time));projection->render(hostTime(time),submit);});projectionPainting=false;}catch(...){projectionPainting=false;throw;}
+        frameTraceGuard.module="projection";frameTraceGuard.active=true;return true;
     }
     readerTime=time;mapTime=time;calendarTime=time;if(!visibleMode())hiddenClock=std::max(hiddenClock,time);
     if(!game&&gameEnabled&&notes&&notes->selected()==core::Module::minigame)ensureGame(time);
@@ -2801,7 +2847,10 @@ bool Application::Impl::present(double time,bool submit){
         // trims instead (releaseConcealedGraphics).
         if(notes){const bool switching=notes->modulePresentation().transitioning;if(switchPresented&&!switching)(void)renderer.releaseHiddenGroupTargets();switchPresented=switching;}}
     if(centerLogoRetire)retireCenterLogo();
-    if(readerTrace&&reader&&notes&&notes->selected()==core::Module::reader)readerTrace->record(false,time,reader->scrollSnapshot(),0,0,std::chrono::duration<double,std::milli>(Clock::now()-traceFrameStart).count());return true;
+    if(readerTrace&&reader&&notes&&notes->selected()==core::Module::reader)readerTrace->record(false,time,reader->scrollSnapshot(),0,0,std::chrono::duration<double,std::milli>(Clock::now()-traceFrameStart).count());
+    frameTraceGuard.module=notes?core::moduleIdentifier(notes->selected()):std::string_view("none");
+    frameTraceGuard.active=true;
+    return true;
 }
 // The media NSOpenPanels (files only, several): Archive (ArchiveCanvas.swift
 // :1035) and Projection (ProjectionWorkspaceView.swift:416) set no title or

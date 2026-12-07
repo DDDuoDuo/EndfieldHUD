@@ -87,6 +87,26 @@ if(BUILD_TESTING)
   endforeach()
 endif()
 
+# Opt-in per-frame timing trace (ENDFIELDHUD_FRAME_TRACE=1 -> Diagnostics/frame-trace.json).
+add_library(hud_frame_trace app/frame_trace.cpp)
+target_include_directories(hud_frame_trace PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(hud_frame_trace PUBLIC hud_data)
+if(MSVC)
+  target_compile_options(hud_frame_trace PRIVATE /W4 /permissive- /EHsc)
+else()
+  target_compile_options(hud_frame_trace PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+if(BUILD_TESTING)
+  add_executable(frame_trace_tests tests/frame_trace_tests.cpp)
+  target_link_libraries(frame_trace_tests PRIVATE hud_frame_trace)
+  if(MSVC)
+    target_compile_options(frame_trace_tests PRIVATE /W4 /permissive- /EHsc)
+  else()
+    target_compile_options(frame_trace_tests PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+  add_test(NAME frame_trace_contracts COMMAND frame_trace_tests)
+endif()
+
 # --- Application owner (Windows) -----------------------------------------------
 if(WIN32)
   set(EHUD_APP_DEFINITIONS _WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE NOMINMAX)
@@ -115,7 +135,7 @@ if(WIN32)
     app/application_navigation.cpp ${ehud_app_memory_sources} app/hud_automation.cpp app/hud_button_automation.cpp app/hud_elements_editor.cpp app/presentation_priority.cpp)
   target_include_directories(hud_application PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_definitions(hud_application PRIVATE ${EHUD_APP_DEFINITIONS})
-  target_link_libraries(hud_application PUBLIC hud_module_registry hud_system_overlay hud_application_core hud_single_instance
+  target_link_libraries(hud_application PUBLIC hud_module_registry hud_system_overlay hud_application_core hud_single_instance hud_frame_trace
     hud_battery hud_settings_save hud_archive_vault hud_archive_options hud_telemetry_owners hud_power_service hud_activity_provider
     hud_reader_canvas_owner hud_reader_import hud_projection_preview hud_shelf_owner hud_notes_preview
     hud_map_owner hud_map_store hud_latest_save hud_map_assets hud_orbipom_runtime

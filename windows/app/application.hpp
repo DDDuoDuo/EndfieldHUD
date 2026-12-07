@@ -155,6 +155,11 @@ struct ApplicationOptions {
     // hidden through launch, a cold opening, a visit of every module, closing
     // and ten more open/close cycles instead of the module coverage.
     std::filesystem::path memoryTrace;
+    // Opt-in per-frame timing trace (ENDFIELDHUD_FRAME_TRACE=1 ->
+    // Diagnostics/frame-trace.json at quit; numbers and module names only):
+    // records every shown frame's total and LiveProbe stage durations grouped
+    // by activity (p50, p95, p99, max) plus the 50 slowest frames. Empty: off.
+    std::filesystem::path frameTrace;
     // A disabled module owner's record (app/module_failure_log.hpp): one per
     // owner and run, appended to this bounded file (16 KiB, oldest records
     // dropped) on the failure path. Production always sets it

@@ -15,6 +15,7 @@
 #include "app/source_watch_session.hpp"
 #include "app/projection_handoff.hpp"
 #include "app/application_login_item.hpp"
+#include "app/frame_trace.hpp"
 #include "app/utility_executor.hpp"
 #include "app/hud_automation.hpp"
 #include "app/hud_button_automation.hpp"
@@ -333,6 +334,8 @@ struct Application::Impl {
     int runIdleTrace();         // hidden --idle-trace: closed and open idle on the real clock (wake-ups, frames, CPU)
     int runAnimationTrace();    // hidden --animation-trace: every frame of the openings and closings on the real clock
     void writeStartupTrace();   // production ENDFIELDHUD_STARTUP_TRACE: once, numbers only
+    void writeFrameTrace();     // production ENDFIELDHUD_FRAME_TRACE: at quit, numbers and module names only
+    void recordFrameTrace(Clock::time_point start, const std::array<double, LiveProbe::count>& before, std::string_view module);
     // --- memory trace (app/application_memory.cpp) --------------------------------
     int runMemoryTrace();       // hidden --memory-trace: launch, cold opening, every module, closing, cycles
     void releaseConcealedGraphics(); // after the overlayConcealed broadcast: publish, release frame targets, trim
@@ -1240,6 +1243,9 @@ struct Application::Impl {
     void startFailed(std::string_view name, const std::exception&) noexcept; // a production start site's catch
     std::unique_ptr<StartupTrace> startupTrace;
     bool startupTraceWritten{};
+    std::unique_ptr<FrameTrace> frameTrace;
+    bool frameTraceWritten{}, frameTraceHasBaseline{}, frameTracePointer{}, frameTraceWheel{}, floatingBarEditing{};
+    std::array<double, LiveProbe::count> frameTraceStageBaseline{};
     double diagnosticStart{};
     bool diagnosticEditing{}, diagnosticFinished{};
     // Fixed WM_APP routes (unchanged from the preview) and the service generation.

@@ -108,7 +108,7 @@ bool Application::Impl::routePointer(ModuleOwner&owner,const PointerPolicy&polic
 }
 
 bool Application::Impl::onPointer(const PointerEvent&e){
-    auto stage=probe.measure(LiveProbe::pointer);if(!ready)return false;const auto time=now();const core::Point p{e.x,e.y};
+    auto stage=probe.measure(LiveProbe::pointer);if(!ready)return false;if(frameTrace)frameTracePointer=true;const auto time=now();const core::Point p{e.x,e.y};
     if(projectionShown()){
         // A consumed press, release or drag can change the toolbar, menu or media state its UIA group lists.
         // Releasing the capture sends a nested WM_CAPTURECHANGED (handed a later
@@ -173,7 +173,7 @@ bool Application::Impl::onPointer(const PointerEvent&e){
 }
 
 bool Application::Impl::onWheel(const WheelEvent&e){
-    if(!ready)return false;const auto time=now();
+    if(!ready)return false;if(frameTrace)frameTraceWheel=true;const auto time=now();
     if(projectionShown()){if(projectionHandoff.acceptsInput()){bool handled{};(void)projectionCall("wheel",[&]{handled=projection->wheel(e,hostTime(time));});if(handled)automationChanged();refresh(time);}return true;}
     using C=ModuleRegistry::Chain;
     // Placing the HUD elements: the wheel neither scrolls nor turns anything.
@@ -309,7 +309,7 @@ void Application::Impl::onFrame(double time){
     const FatalStage stage("frame");
     if(!ready)return;
     time=hostTime(time);
-    if(probe.enabled&&!diagnosticFinished){
+    if(!args.liveDiagnostics.empty()&&probe.enabled&&!diagnosticFinished){
         if(diagnosticStart==0)diagnosticStart=time;const auto elapsed=time-diagnosticStart;
         const int phase=elapsed<3?0:elapsed<8?1:elapsed<13?2:3;
         if(phase!=probe.phase)probe.next(phase,time);
@@ -361,6 +361,7 @@ void Application::Impl::finishOpening(double time){
 // presents any more; the window hides (keeping the topmost band, as orderOut
 // keeps the panel's level) and the lifecycle's close completes.
 void Application::Impl::finishConcealment(double time,bool inRequest){
+    frameTraceHasBaseline=false;frameTracePointer=false;frameTraceWheel=false;
     transitionDeadline.reset();
     if(notes)notes->setMediaActive(false,hostTime(time));host.hide();concealed(time);
     core::SystemOverlayEffects closed;
