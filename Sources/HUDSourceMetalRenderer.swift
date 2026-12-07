@@ -550,6 +550,86 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
         let info: [String: Any]
     }
 
+    /// One shell frame: the main thread encodes its scene into the renderer's scene colour target, which the
+    /// frame holds, and the render queue waits for a drawable and finishes the frame into it
+    /// Frames share that target: the render queue commits a frame's last stage before any newer frame's scene,
+    /// on the one command queue, so a newer scene never overwrites a target a last stage still reads
+    private final class EncodedFrame {
+        /// Encoded on the main thread, committed once on the render queue
+        let scene: MTLCommandBuffer
+        /// The renderer's scene colour target at encoding, which the scene draws into and the last stage reads
+        let colour: MTLTexture
+        /// The original UI composite in HDR; nil in LDR, whose last stage copies the colour
+        let composite: HUDSourceUIComposite?
+        /// The view's clear colour when the frame was encoded
+        let clear: MTLClearColor
+        /// The scene draws more than its clear
+        let hasDraws: Bool
+        /// The token of the show the frame was encoded in
+        let cancellation: WorldMapPaintScheduler<EncodedFrame>.Cancellation
+        /// Render queue only: why the last stage could not be encoded
+        var failure: String?
+        /// Render queue only
+        private var committed = false
+        var width: Int { colour.width }
+        var height: Int { colour.height }
+
+        init(scene: MTLCommandBuffer, colour: MTLTexture, composite: HUDSourceUIComposite?, clear: MTLClearColor, hasDraws: Bool,
+             cancellation: WorldMapPaintScheduler<EncodedFrame>.Cancellation) {
+            self.scene = scene; self.colour = colour; self.composite = composite
+            self.clear = clear; self.hasDraws = hasDraws; self.cancellation = cancellation
+        }
+
+        /// Render queue only: the scene goes to the GPU once, before anything that reads its colour
+        func commitScene() {
+            guard !committed else { return }
+            committed = true
+            scene.commit()
+        }
+    }
+
+    /// A shell frame's last stage on the render queue, into a drawable or a capture's texture: LDR copies the
+    /// scene's colour, HDR clears the target and draws the original UI composite from it
+    private final class FrameFinisher: HUDMetalRenderer {
+        let queue: MTLCommandQueue
+
+        init(queue: MTLCommandQueue) { self.queue = queue }
+
+        func encode(_ frame: EncodedFrame, scene: Void, into target: MTLTexture, commandBuffer: MTLCommandBuffer) {
+            frame.commitScene()
+            frame.failure = nil
+            guard let composite = frame.composite else {
+                guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+                    frame.failure = "Cannot copy the source frame"; return
+                }
+                blit.copy(from: frame.colour, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                          sourceSize: MTLSize(width: frame.width, height: frame.height, depth: 1),
+                          to: target, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+                blit.endEncoding()
+                return
+            }
+            // The desktop adapter owns its initial destination contents. Clear it
+            // before the source composite's explicit Load, avoiding undefined data.
+            // This is not a claim about the game's earlier scene render contents
+            let initialize = MTLRenderPassDescriptor()
+            initialize.colorAttachments[0].texture = target
+            initialize.colorAttachments[0].loadAction = .clear
+            initialize.colorAttachments[0].storeAction = .store
+            initialize.colorAttachments[0].clearColor = frame.clear
+            guard let initialization = commandBuffer.makeRenderCommandEncoder(descriptor: initialize) else {
+                frame.failure = "Cannot initialize final UI attachment"; return
+            }
+            initialization.endEncoding()
+            do {
+                // This source fullscreen stage pairs UV.y=1-quadY with a
+                // negated clip Y. The Metal top-left RT adapter requires flipY
+                // 1 to preserve row order; independent asymmetric GPU fixtures
+                // verify it rather than reusing the UI3D camera's flip tuple
+                try composite.encode(command: commandBuffer, input: frame.colour, destination: target, flipX: 0, flipY: 1)
+            } catch { frame.failure = String(describing: error) }
+        }
+    }
+
     enum Failure: Error, CustomStringConvertible {
         case message(String)
         var description: String {
@@ -1081,9 +1161,23 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
     private(set) var compiledSourceLibraryCount = 0
     private(set) var encoderBindingChangeCount = 0
     private(set) var encoderBindingSkipCount = 0
+    /// The render queue's waits for a drawable, counted on the main thread
     private(set) var drawableAcquisitionCount = 0
     private(set) var cumulativeDrawableAcquisitionSeconds = 0.0
     private(set) var maximumDrawableAcquisitionSeconds = 0.0
+    /// Waits longer than a Low Power frame or with no drawable at all, those that returned no drawable (a
+    /// timeout or a failure at once), latest frames asked for again after one, frames whose last stage
+    /// completed with its present scheduled (not proof the compositor showed it), and last stages that could
+    /// not be encoded
+    private(set) var slowDrawableWaitCount = 0
+    private(set) var drawableTimeoutCount = 0
+    private(set) var drawableRetryCount = 0
+    private(set) var presentedFrameCount = 0
+    private(set) var finalStageFailureCount = 0
+    /// This show's drawable waits, for the log (from viewDidUnhide to viewDidHide)
+    private var shownWaits = (attempts: 0, slow: 0, timeouts: 0, retries: 0, longest: 0.0)
+    /// The depth target's mismatch with the drawable was logged this show
+    private var loggedDepthMismatch = false
     var resourceStatisticsForVerification: [String: Int] {
         var textures: [ObjectIdentifier: MTLTexture] = [:]
         for asset in textureAssets.values { textures[ObjectIdentifier(asset.texture)] = asset.texture }
@@ -1109,6 +1203,9 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
                 "drawableAcquisitions": drawableAcquisitionCount,
                 "drawableAcquisitionMicroseconds": Int(cumulativeDrawableAcquisitionSeconds * 1_000_000),
                 "maximumDrawableAcquisitionMicroseconds": Int(maximumDrawableAcquisitionSeconds * 1_000_000),
+                "slowDrawableWaits": slowDrawableWaitCount, "drawableTimeouts": drawableTimeoutCount,
+                "drawableRetries": drawableRetryCount, "presentedFrames": presentedFrameCount,
+                "finalStageFailures": finalStageFailureCount,
                 "deferredSourceTextures": Set(pendingTextures.values.map(\.id)).count,
                 "textureCount": textures.count,
                 "textureBytes": textures.values.reduce(0) { $0 + $1.allocatedSize }]
@@ -1150,10 +1247,16 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
     private var batches: [Batch] = []
     private var batchStructureToken: BatchStructureToken?
     private var dynamicBatchPrefixCount = 0
-    private var lastDrawable: CAMetalDrawable?
+    /// The latest frame's scene, committed on the render queue unless a newer frame replaces it first
     private var lastRenderCommand: MTLCommandBuffer?
-    private var measuringFirstDrawable = false
-    private var awaitingFirstPresentation = false
+    /// Last-stage command buffers of the shell's frames on the GPU at once (D92), as the briefing's and the
+    /// 3D Map's; each frame's scene buffer goes to the GPU too, committed ahead of its last stage
+    static let framesInFlight = MapOperationMetric.Briefing.framesInFlight
+    private let renderQueue: DispatchQueue
+    private let presenter: HUDMetalPresenter<FrameFinisher>
+    /// Cancelled when the view hides, so a frame from before the hide is not asked for again
+    private var frames = WorldMapPaintScheduler<EncodedFrame>.Cancellation()
+    private var latestFrame: EncodedFrame?
     private(set) var firstCompletedFrameTimestampForVerification: CFTimeInterval?
     private(set) var firstPresentedFrameTimestampForVerification: CFTimeInterval?
     private(set) var submittedFrameGeneration: UInt64 = 0
@@ -1197,6 +1300,25 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
     override var isOpaque: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    /// AppKit calls these when an ancestor hides or shows too (the watch's open, showStable, close and conceal)
+    override func viewDidHide() {
+        super.viewDidHide()
+        // Only stops asking again for a frame whose drawable timed out. Frames already
+        // encoded still present, so the hidden layer keeps its last frame from before the hide
+        frames.cancel()
+        guard shownWaits.slow > 0 else { return }
+        NSLog("Source Watch drawable waits while shown: %ld of %ld over %.0f ms, longest %.0f ms, %ld with none, %ld asked again",
+              shownWaits.slow, shownWaits.attempts, HUDRuntimeAppearance.lowPowerFrameInterval * 1000, shownWaits.longest * 1000,
+              shownWaits.timeouts, shownWaits.retries)
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        frames = .init()
+        shownWaits = (0, 0, 0, 0, 0)
+        loggedDepthMismatch = false
+    }
+
     init(frame: CGRect, resourceRoot: URL? = nil, sceneColorMode: SceneColorMode = .directLDR,
          recordStartupTimings: Bool = false) throws {
         let started = recordStartupTimings ? CACurrentMediaTime() : 0
@@ -1216,6 +1338,16 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
         self.queue = queue
         self.root = root
         self.sceneColorMode = sceneColorMode
+        // Metal and Core Animation may return autoreleased drawable helpers. Each
+        // work item drains its own, so none keeps a slot of the bounded
+        // two-drawable desktop pool past its frame
+        let renderQueue = DispatchQueue(label: "EndfieldHUD.SourceWatch.render", qos: .userInteractive, autoreleaseFrequency: .workItem)
+        self.renderQueue = renderQueue
+        // The watch's frame timer paces the shell (HUDSourceWatchView refreshPlaybackScheduling), so a request
+        // starts as soon as the render queue is free
+        presenter = HUDMetalPresenter(renderer: FrameFinisher(queue: queue), framesInFlight: Self.framesInFlight,
+                                      label: renderQueue.label, render: { renderQueue.async(execute: $0) },
+                                      pacing: .init(interval: { 0 }))
         let selectionURL = root.appendingPathComponent("runtime-selection.json")
         if FileManager.default.fileExists(atPath: selectionURL.path) {
             let selection = try JSONDecoder().decode(RuntimeSelection.self, from: HUDSourceResourceData.read(selectionURL))
@@ -1250,6 +1382,7 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
         clearDepth = 1
         clearStencil = 0
         sampleCount = 1
+        // The LDR frame's last stage copies its colour into the drawable
         framebufferOnly = false
         wantsLayer = true
         layer?.isOpaque = false
@@ -1584,38 +1717,53 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
         guard renderedFrameGeneration == submittedFrameGeneration else {
             throw Failure.message("Current source frame has no newly rendered Metal drawable")
         }
-        guard let device, let texture = lastDrawable?.texture,
-              let command = queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder() else {
-            throw Failure.message("No rendered Metal drawable to capture")
-        }
-        lastRenderCommand?.waitUntilCompleted()
-        if let error = lastRenderCommand?.error { throw error }
-        let rowBytes = ((texture.width * 4 + 255) / 256) * 256
-        guard let buffer = device.makeBuffer(length: rowBytes * texture.height, options: .storageModeShared) else {
+        guard let device, let frame = latestFrame else { throw Failure.message("No rendered Metal drawable to capture") }
+        let rowBytes = ((frame.width * 4 + 255) / 256) * 256
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: colorPixelFormat,
+            width: frame.width, height: frame.height, mipmapped: false)
+        descriptor.storageMode = .private
+        descriptor.usage = .renderTarget
+        guard let target = device.makeTexture(descriptor: descriptor),
+              let buffer = device.makeBuffer(length: rowBytes * frame.height, options: .storageModeShared) else {
             throw Failure.message("Cannot allocate Metal readback buffer")
         }
-        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0,
-                  sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1),
-                  to: buffer, destinationOffset: 0, destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes * texture.height)
-        blit.endEncoding()
-        command.commit()
-        command.waitUntilCompleted()
-        if let error = command.error { throw error }
-        let rawData = Data(bytes: buffer.contents(), count: rowBytes * texture.height)
+        var capture: MTLCommandBuffer?, failure: String?
+        // The render queue commits the frame's scene after any frame it still holds, then
+        // the screen's own last stage into this texture, and its copy out
+        renderQueue.sync {
+            guard let command = queue.makeCommandBuffer() else { return }
+            presenter.renderer.encode(frame, scene: (), into: target, commandBuffer: command)
+            guard let blit = command.makeBlitCommandEncoder() else { return }
+            blit.copy(from: target, sourceSlice: 0, sourceLevel: 0,
+                      sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: frame.width, height: frame.height, depth: 1),
+                      to: buffer, destinationOffset: 0, destinationBytesPerRow: rowBytes, destinationBytesPerImage: rowBytes * frame.height)
+            blit.endEncoding()
+            command.commit()
+            capture = command; failure = frame.failure
+        }
+        guard let capture else { throw Failure.message("No rendered Metal drawable to capture") }
+        frame.scene.waitUntilCompleted()
+        capture.waitUntilCompleted()
+        if let error = frame.scene.error ?? capture.error { throw error }
+        if let failure {
+            diagnostics.append(failure)
+            throw Failure.message(failure)
+        }
+        let rawData = Data(bytes: buffer.contents(), count: rowBytes * frame.height)
         drawableReadbackReport = try HUDSourceDrawableReadback.analyze(rawBGRA: rawData,
-            width: texture.width, height: texture.height, rowBytes: rowBytes)
+            width: frame.width, height: frame.height, rowBytes: rowBytes)
         drawableReadbackBGRA = rawData
         // Offscreen previews of the light theme keep the drawable's alpha, so
         // the shell composites over the backdrop as it does on screen.
         let data: Data
         switch Self.previewCapture {
-        case .blackMatte: data = try HUDSourceDrawableReadback.blackMatteEncodedBGRA(rawBGRA: rawData, width: texture.width,
-                                                                                     height: texture.height, rowBytes: rowBytes)
+        case .blackMatte: data = try HUDSourceDrawableReadback.blackMatteEncodedBGRA(rawBGRA: rawData, width: frame.width,
+                                                                                     height: frame.height, rowBytes: rowBytes)
         case .alpha: data = rawData
         case .blank: data = Data(count: rawData.count)
         }
         guard let provider = CGDataProvider(data: data as CFData),
-              let image = CGImage(width: texture.width, height: texture.height, bitsPerComponent: 8, bitsPerPixel: 32,
+              let image = CGImage(width: frame.width, height: frame.height, bitsPerComponent: 8, bitsPerPixel: 32,
                                   bytesPerRow: rowBytes, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
@@ -1629,58 +1777,66 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
     func copySceneColorReadback() throws -> SceneColorReadback {
         guard sceneColorMode == .sourceRGBHDR,
               renderedFrameGeneration == submittedFrameGeneration,
-              let texture = sceneColorTexture, let device else {
+              let frame = latestFrame, frame.composite != nil, let device else {
             throw Failure.message("Current frame has no original HDR scene target")
         }
-        lastRenderCommand?.waitUntilCompleted()
-        if let error = lastRenderCommand?.error { throw error }
-        let rowBytes = ((texture.width * 4 + 255) / 256) * 256
-        guard let buffer = device.makeBuffer(length: rowBytes * texture.height, options: .storageModeShared),
-              let command = queue.makeCommandBuffer(), let encoder = command.makeBlitCommandEncoder() else {
+        let rowBytes = ((frame.width * 4 + 255) / 256) * 256
+        guard let buffer = device.makeBuffer(length: rowBytes * frame.height, options: .storageModeShared) else {
             throw Failure.message("Cannot allocate original HDR readback")
         }
-        encoder.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                     sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1),
-                     to: buffer, destinationOffset: 0, destinationBytesPerRow: rowBytes,
-                     destinationBytesPerImage: rowBytes * texture.height)
-        encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
-        if let error = command.error { throw error }
-        return SceneColorReadback(data: Data(bytes: buffer.contents(), count: rowBytes * texture.height),
-            width: texture.width, height: texture.height, rowBytes: rowBytes, pixelFormat: "rg11b10Float")
+        var readback: MTLCommandBuffer?
+        // The render queue commits the frame's scene after any frame it still holds, then the copy out
+        renderQueue.sync {
+            guard let command = queue.makeCommandBuffer(), let encoder = command.makeBlitCommandEncoder() else { return }
+            frame.commitScene()
+            encoder.copy(from: frame.colour, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                         sourceSize: MTLSize(width: frame.width, height: frame.height, depth: 1),
+                         to: buffer, destinationOffset: 0, destinationBytesPerRow: rowBytes,
+                         destinationBytesPerImage: rowBytes * frame.height)
+            encoder.endEncoding(); command.commit()
+            readback = command
+        }
+        guard let readback else { throw Failure.message("Cannot allocate original HDR readback") }
+        frame.scene.waitUntilCompleted()
+        readback.waitUntilCompleted()
+        if let error = frame.scene.error ?? readback.error { throw error }
+        return SceneColorReadback(data: Data(bytes: buffer.contents(), count: rowBytes * frame.height),
+            width: frame.width, height: frame.height, rowBytes: rowBytes, pixelFormat: "rg11b10Float")
     }
 
-    private func sceneDescriptor(display: MTLRenderPassDescriptor, drawable: CAMetalDrawable,
-                                 command: MTLCommandBuffer) throws -> MTLRenderPassDescriptor {
-        guard sceneColorMode == .sourceRGBHDR else { return display }
+    /// The scene pass: the renderer's scene colour target at the depth target's size (the original packed RGB
+    /// target in HDR, the view's format in LDR), with MTKView's depth and stencil attached as MetalKit's own
+    /// descriptor attaches them (no depth for stencil8)
+    private func sceneDescriptor(depth: MTLTexture) throws -> MTLRenderPassDescriptor {
         guard let device else { throw Failure.message("Metal device unavailable") }
-        if sceneColorTexture?.width != drawable.texture.width || sceneColorTexture?.height != drawable.texture.height {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg11b10Float,
-                width: drawable.texture.width, height: drawable.texture.height, mipmapped: false)
+        let hdr = sceneColorMode == .sourceRGBHDR
+        if sceneColorTexture?.width != depth.width || sceneColorTexture?.height != depth.height
+            || sceneColorTexture?.pixelFormat != sceneColorPixelFormat {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: sceneColorPixelFormat,
+                width: depth.width, height: depth.height, mipmapped: false)
             descriptor.storageMode = .private
             descriptor.usage = [.renderTarget, .shaderRead]
             guard let texture = device.makeTexture(descriptor: descriptor) else {
-                throw Failure.message("Original B10G11R11 RGB HDR target unavailable")
+                throw Failure.message(hdr ? "Original B10G11R11 RGB HDR target unavailable" : "Source UI3D target unavailable")
             }
-            texture.label = "Source UI3D RGB HDR"
+            texture.label = hdr ? "Source UI3D RGB HDR" : "Source UI3D"
             sceneColorTexture = texture
         }
-        // The desktop adapter owns its initial destination contents. Clear it
-        // before the source composite's explicit Load, avoiding undefined data.
-        // This is not a claim about the game's earlier scene render contents.
-        let initialize = MTLRenderPassDescriptor()
-        initialize.colorAttachments[0].texture = drawable.texture
-        initialize.colorAttachments[0].loadAction = .clear
-        initialize.colorAttachments[0].storeAction = .store
-        initialize.colorAttachments[0].clearColor = clearColor
-        guard let initialization = command.makeRenderCommandEncoder(descriptor: initialize) else {
-            throw Failure.message("Cannot initialize final UI attachment")
-        }
-        initialization.endEncoding()
-        let descriptor = display.copy() as! MTLRenderPassDescriptor
+        let descriptor = MTLRenderPassDescriptor()
         descriptor.colorAttachments[0].texture = sceneColorTexture
         descriptor.colorAttachments[0].loadAction = .clear
         descriptor.colorAttachments[0].storeAction = .store
-        descriptor.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+        descriptor.colorAttachments[0].clearColor = hdr ? MTLClearColorMake(0, 0, 0, 0) : clearColor
+        if depthStencilPixelFormat != .stencil8 {
+            descriptor.depthAttachment.texture = depth
+            descriptor.depthAttachment.loadAction = .clear
+            descriptor.depthAttachment.storeAction = .dontCare
+            descriptor.depthAttachment.clearDepth = clearDepth
+        }
+        descriptor.stencilAttachment.texture = depth
+        descriptor.stencilAttachment.loadAction = .clear
+        descriptor.stencilAttachment.storeAction = .dontCare
+        descriptor.stencilAttachment.clearStencil = clearStencil
         return descriptor
     }
 
@@ -2247,9 +2403,9 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
-        // Metal/Core Animation may return autoreleased drawable helpers. Give
-        // every submission a bounded lifetime rather than the entire AppKit
-        // event iteration, which can contain several input-triggered redraws.
+        // Metal may return autoreleased encoding objects. Give every frame a
+        // bounded lifetime rather than the entire AppKit event iteration,
+        // which can contain several input-triggered redraws
         autoreleasepool { drawSourceFrame(in: view) }
     }
 
@@ -2270,20 +2426,22 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
             } catch { diagnostics = [String(describing: error)]; return }
         }
         guard let camera, let device else { return }
-        // Diagnostic readback only needs the most recently submitted frame
-        // until the next draw begins. Release it before requesting another
-        // drawable: retaining it across nextDrawable unnecessarily occupies
-        // one slot in the bounded two-drawable desktop pool.
-        lastDrawable = nil
-        let acquisitionStarted = CACurrentMediaTime()
-        let display = currentRenderPassDescriptor
-        let drawable = currentDrawable
-        let acquisitionSeconds = CACurrentMediaTime() - acquisitionStarted
-        drawableAcquisitionCount += 1
-        cumulativeDrawableAcquisitionSeconds += acquisitionSeconds
-        maximumDrawableAcquisitionSeconds = max(maximumDrawableAcquisitionSeconds, acquisitionSeconds)
-        guard let display, let drawable, let command = queue.makeCommandBuffer() else { return }
+        // MetalKit's draw applies a new drawableSize to the layer before this call, and its
+        // depthStencilTexture getter makes the texture again when the size or format no longer
+        // matches (seen in macOS 15.6's MetalKit); the scene colour target takes that size
+        guard drawableSize.width >= 1, drawableSize.height >= 1, let depth = depthStencilTexture,
+              let command = queue.makeCommandBuffer() else { return }
         diagnostics.removeAll(keepingCapacity: true)
+        guard depth.width == Int(drawableSize.width), depth.height == Int(drawableSize.height) else {
+            diagnostics.append("Source depth target does not match the drawable")
+            // Every frame drops while this lasts, so the shipped app says so once a show too
+            if !loggedDepthMismatch {
+                loggedDepthMismatch = true
+                NSLog("Source Watch depth target %ldx%ld does not match the drawable %ldx%ld",
+                      depth.width, depth.height, Int(drawableSize.width), Int(drawableSize.height))
+            }
+            return
+        }
         updateUniformCamera(camera)
         let drawBatches: [Batch]
         let mergedGeometry: [String: Geometry]
@@ -2310,7 +2468,7 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
             }
         }
         let descriptor: MTLRenderPassDescriptor
-        do { descriptor = try sceneDescriptor(display: display, drawable: drawable, command: command) }
+        do { descriptor = try sceneDescriptor(depth: depth) }
         catch { diagnostics.append(String(describing: error)); return }
         guard let encoder = command.makeRenderCommandEncoder(descriptor: descriptor) else {
             diagnostics.append("Cannot encode source UI scene"); return
@@ -2462,52 +2620,96 @@ final class HUDSourceMetalRenderer: MTKView, MTKViewDelegate {
         sourcePassDrawCount += adjacentBatchMergingEnabled && runtimeSelection != nil
             ? (adjacentMergePlan?.sourcePassCount ?? 0) : encodedPassCount
         encoder.endEncoding()
-        if sceneColorMode == .sourceRGBHDR {
-            guard let uiComposite, let sceneColorTexture else {
-                diagnostics.append("Original UI HDR composite unavailable"); return
-            }
-            do {
-                // This source fullscreen stage pairs UV.y=1-quadY with a
-                // negated clip Y. The Metal top-left RT adapter requires flipY
-                // 1 to preserve row order; independent asymmetric GPU fixtures
-                // verify it rather than reusing the UI3D camera's flip tuple.
-                try uiComposite.encode(command: command, input: sceneColorTexture,
-                    destination: drawable.texture, flipX: 0, flipY: 1)
-            } catch { diagnostics.append(String(describing: error)); return }
+        if sceneColorMode == .sourceRGBHDR, uiComposite == nil {
+            diagnostics.append("Original UI HDR composite unavailable"); return
         }
-        lastDrawable = drawable
+        guard let colour = sceneColorTexture else { return }
+        let frame = EncodedFrame(scene: command, colour: colour, composite: sceneColorMode == .sourceRGBHDR ? uiComposite : nil,
+                                 clear: clearColor, hasDraws: encodedPassCount > 0, cancellation: frames)
+        latestFrame = frame
         lastRenderCommand = command
         renderedFrameGeneration = submittedFrameGeneration
-        if !measuringFirstDrawable, encodedPassCount > 0 {
-            measuringFirstDrawable = true
-            // Measure a drawable containing real source draws, not the empty
-            // entrance clear. Callback timestamps share CACurrentMediaTime's
-            // host clock, and weak references do not extend overlay lifetime.
-            command.addCompletedHandler { [weak self] completed in
-                guard completed.status == .completed else { return }
-                let timestamp = CACurrentMediaTime()
-                DispatchQueue.main.async { [weak self] in
-                    self?.firstCompletedFrameTimestampForVerification = timestamp
+        present(frame)
+    }
+
+    /// Hands an encoded frame to the render queue, which waits there for a drawable and finishes the frame
+    /// into it. The closures that run off the main thread hold the view weakly and use it only in blocks on
+    /// the main queue
+    private func present(_ frame: EncodedFrame) {
+        guard let metal = layer as? CAMetalLayer else { return }
+        let measures = frame.hasDraws && firstPresentedFrameTimestampForVerification == nil
+            && window?.isVisible == true && !isHiddenOrHasHiddenAncestor
+        presenter.request({ frame }, scene: (), target: { [weak self] in
+            // The GPU draws the scene while this queue waits for the drawable
+            frame.commitScene()
+            let started = CACurrentMediaTime()
+            let drawable = metal.nextDrawable()
+            let waited = CACurrentMediaTime() - started, came = drawable != nil
+            DispatchQueue.main.async { self?.recordDrawableWait(waited, frame: frame, came: came) }
+            // A resize since the frame was encoded: layout draws the next frame at the new size
+            guard let drawable, drawable.texture.width == frame.width, drawable.texture.height == frame.height else { return nil }
+            return HUDMetalFrames.Target(texture: drawable.texture, present: { buffer in
+                // A failed last stage leaves the last frame on screen, as a failed encode does
+                guard frame.failure == nil else {
+                    DispatchQueue.main.async { self?.finalStageFailureCount += 1 }
+                    return
                 }
-            }
-        }
-        if #available(macOS 10.15.4, *), encodedPassCount > 0,
-           firstPresentedFrameTimestampForVerification == nil, !awaitingFirstPresentation,
-           window?.isVisible == true, !isHiddenOrHasHiddenAncestor {
-            awaitingFirstPresentation = true
-            drawable.addPresentedHandler { [weak self] presented in
-                let timestamp = presented.presentedTime
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    self.awaitingFirstPresentation = false
-                    if timestamp > 0, self.firstPresentedFrameTimestampForVerification == nil {
-                        self.firstPresentedFrameTimestampForVerification = timestamp
+                if #available(macOS 10.15.4, *), measures {
+                    drawable.addPresentedHandler { presented in
+                        let timestamp = presented.presentedTime
+                        DispatchQueue.main.async {
+                            guard let self, timestamp > 0, self.firstPresentedFrameTimestampForVerification == nil else { return }
+                            self.firstPresentedFrameTimestampForVerification = timestamp
+                        }
                     }
                 }
+                // The first completed frame is, as before the render queue, the first whose buffer holding the
+                // drawable completed with real source draws, not the empty entrance clear. Callback timestamps
+                // share CACurrentMediaTime's host clock
+                buffer.addCompletedHandler { completed in
+                    guard completed.status == .completed else { return }
+                    let timestamp = CACurrentMediaTime()
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        self.presentedFrameCount += 1
+                        if frame.hasDraws, self.firstCompletedFrameTimestampForVerification == nil {
+                            self.firstCompletedFrameTimestampForVerification = timestamp
+                        }
+                    }
+                }
+                buffer.present(drawable)
+            })
+        })
+    }
+
+    /// The render queue's wait for a drawable, on the main thread: counted, the first slow one of a show
+    /// logged, and a latest frame whose wait timed out with no drawable asked for again while the view
+    /// shows in a visible, unoccluded window at the frame's size. A covered window or a sleeping display
+    /// is not asked again: the watch view's occlusion observer draws a new frame once the window shows
+    private func recordDrawableWait(_ seconds: TimeInterval, frame: EncodedFrame, came: Bool) {
+        drawableAcquisitionCount += 1
+        cumulativeDrawableAcquisitionSeconds += seconds
+        maximumDrawableAcquisitionSeconds = max(maximumDrawableAcquisitionSeconds, seconds)
+        shownWaits.attempts += 1
+        if !came { drawableTimeoutCount += 1; shownWaits.timeouts += 1 }
+        // Longer than a frame of the slowest frame loop costs a frame in every mode
+        if !came || seconds > HUDRuntimeAppearance.lowPowerFrameInterval {
+            slowDrawableWaitCount += 1
+            shownWaits.slow += 1
+            shownWaits.longest = max(shownWaits.longest, seconds)
+            if shownWaits.slow == 1 {
+                NSLog("Source Watch drawable wait: %.0f ms%@; %ld drawables, %ldx%ld px, %@", seconds * 1000, came ? "" : ", none came",
+                      (layer as? CAMetalLayer)?.maximumDrawableCount ?? 0, frame.width, frame.height, frame.composite == nil ? "LDR" : "HDR")
             }
         }
-        command.present(drawable)
-        command.commit()
+        // Only a wait that ran into the layer's timeout: a layer that cannot make a drawable at all
+        // answers at once, and asking again would then loop
+        guard !came, seconds > HUDRuntimeAppearance.lowPowerFrameInterval, frame === latestFrame, !frame.cancellation.isCancelled,
+              window?.isVisible == true, window?.occlusionState.contains(.visible) == true, !isHiddenOrHasHiddenAncestor,
+              frame.width == Int(drawableSize.width), frame.height == Int(drawableSize.height) else { return }
+        drawableRetryCount += 1
+        shownWaits.retries += 1
+        present(frame)
     }
 
     private func updateUniformCamera(_ camera: Camera) {

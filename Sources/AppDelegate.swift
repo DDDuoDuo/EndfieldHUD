@@ -1085,9 +1085,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       "Each section has one source display clock and only bounded native pointer motion")
                 if stable && !capturedSourceOverview {
                     do {
+                        func presentedFrames() -> Int { source.renderer.resourceStatisticsForVerification["presentedFrames"] ?? 0 }
+                        let presented = presentedFrames()
                         let image = try source.renderedImageForVerification()
-                        check(image.width > 0 && image.height > 0, "The persistent scene produces an actual Metal drawable")
+                        check(image.width > 0 && image.height > 0, "The persistent scene renders its frame")
                         capturedSourceOverview = true
+                        // The capture finishes the frame into its own texture; the render queue presents it
+                        // once a drawable comes, within the layer's one-second wait or on its retry after it
+                        later(2) {
+                            check(presentedFrames() > presented, "The persistent scene presents an actual Metal drawable")
+                        }
                     } catch { preconditionFailure("Source drawable failed: \(error)") }
                 }
                 check((1...2).contains(overlay.systemCenterContentCount), "A swap may retain at most two center screens")

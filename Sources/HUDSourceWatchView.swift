@@ -296,6 +296,9 @@ final class HUDSourceWatchView: NSView {
     private var previousCursor: NSCursor?
     private var yieldedToNativeDrag = false
     private let renderedCursor = HUDRenderedCursor()
+    /// The longest wait of a pointer event for its handling here since the view last showed (s). A long one
+    /// means the main thread stalled; prompt events with a slow drawn pointer mean slow composition
+    private var longestInputDelayWhileShown: TimeInterval = 0
     private var nativeCursorTracking = false
     private var nativeCursorTrackingGeneration = 0
     private var nativeTrackingMenus = Set<ObjectIdentifier>()
@@ -577,6 +580,10 @@ final class HUDSourceWatchView: NSView {
                                        height: bounds.height * (window?.backingScaleFactor ?? 1))
         refreshBackdropGeometry()
         render(at: now)
+    }
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        longestInputDelayWhileShown = 0
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -1350,6 +1357,16 @@ final class HUDSourceWatchView: NSView {
     /// Uses existing app-local event delivery; never a render/display timer.
     func updateCursorPointer(with event: NSEvent) {
         guard let window, event.window === window else { return }
+        // Event timestamps count from system startup, as systemUptime does. Only the first
+        // event later than a Low Power frame in each show is logged. A module that conceals
+        // the watch still sends its events here, so they count only while the watch shows
+        if !isHiddenOrHasHiddenAncestor {
+            let delay = ProcessInfo.processInfo.systemUptime - event.timestamp
+            if delay > HUDRuntimeAppearance.lowPowerFrameInterval, longestInputDelayWhileShown <= HUDRuntimeAppearance.lowPowerFrameInterval {
+                NSLog("Source Watch input delay: %.0f ms", delay * 1000)
+            }
+            longestInputDelayWhileShown = max(longestInputDelayWhileShown, delay)
+        }
         if [.leftMouseUp, .rightMouseUp, .otherMouseUp, .mouseMoved].contains(event.type) {
             nativeCursorTracking = false
         }

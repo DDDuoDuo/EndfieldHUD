@@ -5,7 +5,8 @@ import simd
 
 /// The Metal frame pieces the map's briefing and the OEM 3D Map share, on
 /// the app's one device and queue (`HUDMetalDevice`): the drawable's formats
-/// and the layer they draw into.
+/// and the layer they draw into. The source shell (`HUDSourceMetalRenderer`)
+/// hands its frames to the presenter too
 enum HUDMetalFrames {
     /// Drawables and resolve targets: 8-bit BGRA tagged sRGB (the shaders
     /// encode sRGB themselves), and 16-bit depth.
@@ -162,6 +163,8 @@ protocol HUDMetalRenderer: AnyObject {
 ///   idle): the latest request wins and is drawn once the render queue frees,
 ///   at most one frame per `Pacing.interval`, so a burst of changes costs one
 ///   frame an interval and the last state always shows.
+/// - `request` with no interval (the source shell, whose frames the watch's
+///   frame timer already paces): each frame starts once the render queue frees
 /// The render executor and the pacing's clock are injected by tests.
 final class HUDMetalPresenter<Renderer: HUDMetalRenderer> {
     typealias Executor = HUDMetalFrames.Executor
