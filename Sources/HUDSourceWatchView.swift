@@ -48,6 +48,8 @@ final class HUDSourceWatchView: NSView {
     private var gyro: HUDSourceWatchGyroMotion
     /// Display > Level HUD's turn, eased by the source gyro's tween
     private var levelMotion: HUDSourceWatchGyroMotion
+    /// This frame's point of that swing, which the node fixes follow; nil while the HUD has no turn
+    private var desktopLevelSwing: HUDSourceWatchCamera.LevelSwing?
     private var animatorButtons: [HUDSourceID: HUDSourceID] = [:]
     private var actionsByID: [HUDSourceID: ButtonAction] = [:]
     private var closeButtonIDs: Set<HUDSourceID> = []
@@ -1066,8 +1068,9 @@ final class HUDSourceWatchView: NSView {
             let camera: HUDSourceWatchCamera.Frame
             if desktopMode {
                 let c = HUDRuntimeAppearance.configuration
+                desktopLevelSwing = try desktopLevel(at: time, reduce: reduce)
                 camera = try cameraModel.desktopFrame(screenSize: screen, rotation: rotation, offset: SIMD2(c.hudOffsetX, c.hudOffsetY),
-                    scale: c.hudScale, level: desktopLevel(at: time, reduce: reduce))
+                    scale: c.hudScale, level: desktopLevelSwing?.matrix)
                 updateDesktopBindings(at: time)
                 applyDesktopArrangeMotion(at: time)
                 refreshDesktopScrollIndicators()
@@ -1075,8 +1078,11 @@ final class HUDSourceWatchView: NSView {
             let tints = selectableColor.colors(at: time, reduceMotion: reduce)
             refreshDesktopHoverStyles(selectableTints: tints)
             refreshIndustryLogo(at: time)
+            // Level HUD's swing turns nodes every frame, which the settled replay of the last complete pose would freeze:
+            // complete frames while it eases, and the frame it lands on rebuilds once, as no packet is left
             let settled = desktopMode && playback.phase == .visible
                 && !buttonAnimation.requiresFrames(at: time) && !selectableColor.requiresFrames(at: time)
+                && !levelMotion.isAnimating
             let usesAmbient = !reduce && HUDRuntimeAppearance.ambientEnabled
             let ambient = usesAmbient ? playback.sampleAmbient(at: time) : nil
             var wrapperPose: HUDSourceWatchPose?
@@ -1217,8 +1223,8 @@ final class HUDSourceWatchView: NSView {
     /// their exact sampled result while only the wrapper's decorative rotations
     /// advance; every input/state/layout change takes the authoritative path.
     func applyDesktopButtons(to pose: inout HUDSourceWatchPose, at time: Double, reduceMotion: Bool, forceRebuild: Bool = false) {
-        // Display > Level HUD straightens the lower scroll line, on every exit and outside the settled cache below
-        defer { if desktopMode && HUDRuntimeAppearance.configuration.levelHUD { document.applyLevelHUD(to: &pose) } }
+        // Display > Level HUD's node fixes follow this frame's swing, on every exit and outside the settled cache below
+        defer { if desktopMode, let swing = desktopLevelSwing { document.applyLevelHUD(to: &pose, swing: swing) } }
         if forceRebuild {
             buttonAnimation.apply(to: &pose, at: time, reduceMotion: reduceMotion)
             document.applyMacButtonAvailability(to: &pose)
@@ -2435,8 +2441,9 @@ final class HUDSourceWatchView: NSView {
     }
 
     /// The centre node in the deployed pose, per document and screen size (each costs a full scene resolve): its screen
-    /// points per source unit, which calibrates the native plane, and Level HUD's turn and pivot. It depends only on the
-    /// shared document and the screen size, so every opening's new view reuses it
+    /// points per source unit, which calibrates the native plane, and Level HUD's turn and pivot, with the resting parent
+    /// of each + mark Level HUD keeps, which only Level HUD's swing reads. It depends only on the shared document and the
+    /// screen size, so every opening's new view reuses it
     private static var restingCenterCache: [String: HUDSourceWatchCamera.RestingCenter?] = [:]
     private func restingCenter(screen size: CGSize) throws -> HUDSourceWatchCamera.RestingCenter? {
         let key = "\(ObjectIdentifier(document).hashValue) \(size.width)x\(size.height)"
@@ -2448,8 +2455,9 @@ final class HUDSourceWatchView: NSView {
     }
 
     /// Display > Level HUD: the centre plane turned face-on about its own origin, eased by the source gyro's tween and
-    /// landing at once under Reduce Motion or outside the visible phase; nil while the switch is off and no turn remains
-    private func desktopLevel(at time: Double, reduce: Bool) throws -> simd_double4x4? {
+    /// landing at once under Reduce Motion or outside the visible phase, with the node fixes that follow it; nil while
+    /// the switch is off and no turn remains
+    private func desktopLevel(at time: Double, reduce: Bool) throws -> HUDSourceWatchCamera.LevelSwing? {
         let on = HUDRuntimeAppearance.configuration.levelHUD
         // Off and back at rest: today's frame, with no resting lookup
         if !on, !levelMotion.isAnimating, try levelMotion.rotation(at: time) == .identity { return nil }
@@ -2462,8 +2470,7 @@ final class HUDSourceWatchView: NSView {
         _ = try levelMotion.retarget(rotation: on ? center.level : .identity, at: time, duration: cameraModel.gyro.duration,
                                      reduceMotion: reduce || playback.phase != .visible)
         levelMotion.finishIfNeeded(at: time)
-        let turn = try levelMotion.rotation(at: time)
-        return try turn == .identity ? nil : HUDSourceWatchCamera.levelMatrix(rotation: turn, about: center.pivot)
+        return try center.swing(turn: levelMotion.rotation(at: time))
     }
 
     func bottomButtonContains(_ point: CGPoint) -> Bool {

@@ -318,18 +318,20 @@ struct HUDSourceWatchCamera {
         guard let view = HUDSourceGeometry.inverse(cameraWorld) else { throw HUDSourceError.invalid("Invalid camera view") }
         // A levelled frame has no pointer tilt: the scene root turns by the identity gyro rotation
         let still = try Self.quaternion(eulerDegrees: .zero).matrix()
-        func basis(_ m: simd_double4x4) throws -> simd_double3x3 {
-            let columns = [m.columns.0, m.columns.1, m.columns.2].map { SIMD3($0.x, $0.y, $0.z) }
-            guard columns.allSatisfy({ simd_length($0).isFinite && simd_length($0) > 0 }) else {
-                throw HUDSourceError.invalid("Degenerate Level HUD basis")
-            }
-            let unit = columns.map { simd_normalize($0) }
-            return simd_double3x3(columns: (unit[0], unit[1], unit[2]))
-        }
-        let plane = try basis(centerWorld), seen = try basis(view * worldParent * still)
+        let plane = try Self.levelBasis(centerWorld), seen = try Self.levelBasis(view * worldParent * still)
         // seen x level x plane is the identity: the plane's axes become the camera's
         let q = simd_quatd((plane * seen).transpose)
         return try HUDSourceQuaternion(q.imag.x, q.imag.y, q.imag.z, q.real).normalized()
+    }
+
+    /// A matrix's turn alone: its axes with their lengths (scale) taken out
+    fileprivate static func levelBasis(_ m: simd_double4x4) throws -> simd_double3x3 {
+        let columns = [m.columns.0, m.columns.1, m.columns.2].map { SIMD3($0.x, $0.y, $0.z) }
+        guard columns.allSatisfy({ simd_length($0).isFinite && simd_length($0) > 0 }) else {
+            throw HUDSourceError.invalid("Degenerate Level HUD basis")
+        }
+        let unit = columns.map { simd_normalize($0) }
+        return simd_double3x3(columns: (unit[0], unit[1], unit[2]))
     }
 
     /// Level HUD's turn as a matrix about the centre node's origin, so the HUD keeps its place and size
@@ -362,19 +364,62 @@ extension HUDSourceWatchCamera {
         let pixelsPerUnit: Double?
         /// Display > Level HUD's turn, about `pivot`
         let level: HUDSourceQuaternion
+        /// The nodes Level HUD keeps at today's look (the document's `levelKeptIDs`), and the resting world, in
+        /// scene-root space, of each one's parent from the same resolve; only `swing` reads them, so a kept node without
+        /// a resting parent fails the HUD's render only while Level HUD turns the HUD, and never the calibration above,
+        /// which the native plane and the desktop content scale read
+        let keptIDs: [HUDSourceID]
+        let keptParents: [HUDSourceID: simd_double4x4]
         /// The node's origin in scene-root space
         var pivot: SIMD3<Double> { SIMD3(world.columns.3.x, world.columns.3.y, world.columns.3.z) }
+
+        /// Level HUD at `turn`, a point of its eased swing from no turn to `level`; nil with no turn, so an unlevelled
+        /// HUD keeps today's frame and nodes exactly
+        func swing(turn: HUDSourceQuaternion) throws -> LevelSwing? {
+            guard turn != .identity else { return nil }
+            let full = try level.normalized()
+            func angle(_ q: HUDSourceQuaternion) -> Double { 2 * atan2(simd_length(SIMD3(q.x, q.y, q.z)), abs(q.w)) }
+            // The swing slerps along the one arc from no turn to the full turn, so its angle's share is the eased share
+            let share = turn == full || angle(full) == 0 ? 1 : min(1, angle(turn) / angle(full))
+            // The turn made so far, so the kept nodes undo exactly what the HUD shows at this point of the swing; as the
+            // swing keeps to one arc, that is the full undo at the same eased share
+            let undo = try HUDSourceWatchCamera.levelBasis(turn.matrix()).transpose
+            var kept: [HUDSourceID: HUDSourceQuaternion] = [:]
+            for id in keptIDs {
+                guard let world = keptParents[id] else {
+                    throw HUDSourceError.invalid("Level HUD's kept node \(id.rawValue) has no resting parent")
+                }
+                // The HUD's turn undone in the parent's space: parent^-1 x turn^-1 x parent
+                let parent = try HUDSourceWatchCamera.levelBasis(world)
+                let q = simd_quatd(parent.transpose * undo * parent)
+                kept[id] = try HUDSourceQuaternion(q.imag.x, q.imag.y, q.imag.z, q.real).normalized()
+            }
+            return LevelSwing(matrix: try HUDSourceWatchCamera.levelMatrix(rotation: turn, about: pivot), share: share, keptTurns: kept)
+        }
+    }
+
+    /// Display > Level HUD at one point of its eased swing between today's HUD and the face-on HUD
+    struct LevelSwing {
+        /// The HUD's turn about the centre node's origin, the desktop scene root's right-most factor
+        let matrix: simd_double4x4
+        /// How much of the full turn the HUD has made: 0 is today's HUD, 1 face-on
+        let share: Double
+        /// Each kept node's extra turn about its own origin, in its parent's space: the HUD's turn undone, so the node
+        /// faces the camera as it does today while its origin, and so its place on screen, moves with the HUD
+        let keptTurns: [HUDSourceID: HUDSourceQuaternion]
     }
 
     /// The centre node in the deployed pose on a screen of this size: the native plane's calibration, and Level HUD's
-    /// turn and pivot. The desktop view and the tests share it
+    /// turn and pivot. The same resolve also gives the resting parent of each + mark Level HUD keeps, which only Level
+    /// HUD's swing reads. The desktop view and the tests share it
     func restingCenter(of document: HUDSourceWatchDocument, centerID: HUDSourceID, screenSize: CGSize) throws -> RestingCenter? {
         guard screenSize.width > 0, screenSize.height > 0 else { return nil }
         let viewport = CGRect(origin: .zero, size: screenSize)
         let neutral = try frame(screenSize: SIMD2(Double(screenSize.width), Double(screenSize.height)), localRotation: rootRotation)
         let pose = try document.animation.pose(entranceTime: document.animation.entrance.lastKeyTime,
             ambientTime: nil, exitTime: nil, canvasResolution: neutral.layout.canvasSize)
-        guard let resting = try document.scene.resolve(overrides: pose.transforms)[centerID] else { return nil }
+        let resolved = try document.scene.resolve(overrides: pose.transforms)
+        guard let resting = resolved[centerID] else { return nil }
         let world = neutral.worldRoot * resting.worldMatrix
         var pixels: Double?
         if let origin = neutral.camera.project(.zero, world: world, viewport: viewport)?.point,
@@ -382,8 +427,13 @@ extension HUDSourceWatchCamera {
             let length = Double(hypot(step.x - origin.x, step.y - origin.y))
             pixels = length > 0.0001 ? length : nil
         }
+        var keptParents: [HUDSourceID: simd_double4x4] = [:]
+        for id in document.levelKeptIDs {
+            if let parentID = document.scene.node(id)?.parentID, let parent = resolved[parentID] { keptParents[id] = parent.worldMatrix }
+        }
         return RestingCenter(world: resting.worldMatrix, rect: resting.rect, pixelsPerUnit: pixels,
-                             level: try levelRotation(centerWorld: resting.worldMatrix))
+                             level: try levelRotation(centerWorld: resting.worldMatrix),
+                             keptIDs: document.levelKeptIDs, keptParents: keptParents)
     }
 }
 

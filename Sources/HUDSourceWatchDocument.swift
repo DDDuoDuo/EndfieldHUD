@@ -176,6 +176,9 @@ final class HUDSourceWatchDocument {
     private let desktopHiddenDecorationIDs: [HUDSourceID]
     /// RightBottomNode/DecoLine/BottonLineNode: the lower scroll line, authored turned against Content's roll
     private let counterRolledIDs: [HUDSourceID]
+    /// The watch's floating + marks, the ui_plus_fx images under WatchNode/Watch_Dot: Level HUD keeps each at today's
+    /// look, seen at an angle through Content's lean, rather than edge-on in the face-on HUD
+    let levelKeptIDs: [HUDSourceID]
     private let renderMetadataLock = NSLock()
     private var retainedRenderMetadata: RenderMetadata?
 
@@ -311,6 +314,12 @@ final class HUDSourceWatchDocument {
             if let sprite = joined[source] { joined[copy] = sprite }
         }
         spriteByComponent = joined
+        let nodeComponents = components
+        levelKeptIDs = navigationScene.nodes.filter { node in
+            node.path.contains("/WatchNode/Watch_Dot/") && nodeComponents[node.id]?.contains {
+                $0.kind == "UIImage" && $0.enabled && joined[$0.id]?["name"].string == "ui_plus_fx"
+            } == true
+        }.map(\.id)
     }
 
     /// Game-only sections and the side-button glow suppressed by the desktop adapter.
@@ -348,12 +357,24 @@ final class HUDSourceWatchDocument {
         }
     }
 
-    /// Display > Level HUD: the lower scroll line is authored turned against Content's roll so that it lies level in
-    /// the tilted HUD; Level HUD cancels Content's turn, so the line drops its own (whatever the asset authored) to stay level
-    func applyLevelHUD(to pose: inout HUDSourceWatchPose) {
+    /// Display > Level HUD's node fixes at one point of its swing, eased with the HUD so that none of them steps at the
+    /// flip. The lower scroll line is authored turned against Content's roll so that it lies level in the tilted HUD;
+    /// Level HUD cancels Content's turn, so the line drops its own (whatever the asset authored) by the share of the turn
+    /// the HUD has made, and lies level once the HUD is face-on. Each floating + mark takes the HUD's turn undone about
+    /// its own origin, so it faces the camera as it does today while its origin moves with the HUD
+    func applyLevelHUD(to pose: inout HUDSourceWatchPose, swing: HUDSourceWatchCamera.LevelSwing) {
+        func turn(_ q: HUDSourceQuaternion) -> simd_quatd { simd_normalize(simd_quatd(ix: q.x, iy: q.y, iz: q.z, r: q.w)) }
+        func source(_ q: simd_quatd) -> HUDSourceQuaternion { HUDSourceQuaternion(q.imag.x, q.imag.y, q.imag.z, q.real) }
         for id in counterRolledIDs {
+            guard let own = pose.transforms[id]?.localRotation ?? scene.node(id)?.transform.localRotation else { continue }
             var value = pose.transforms[id] ?? HUDSourceTransformOverride()
-            value.localRotation = .identity; pose.transforms[id] = value
+            value.localRotation = swing.share < 1 ? source(simd_slerp(turn(own), turn(.identity), swing.share)) : .identity
+            pose.transforms[id] = value
+        }
+        for (id, kept) in swing.keptTurns {
+            guard let own = pose.transforms[id]?.localRotation ?? scene.node(id)?.transform.localRotation else { continue }
+            var value = pose.transforms[id] ?? HUDSourceTransformOverride()
+            value.localRotation = source(turn(kept) * turn(own)); pose.transforms[id] = value
         }
     }
 
