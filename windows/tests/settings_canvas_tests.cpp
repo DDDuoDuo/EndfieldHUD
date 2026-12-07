@@ -1084,6 +1084,38 @@ void broadcastBuilds() {
     check(w.context.pagesBuilt() == pages + 1, "The reopened page builds nothing on the opening frame");
 }
 
+// Fix 32: building Display starts all four preset logo decodes, and an open
+// logo menu updates its icon tiles in place when a decode finishes.
+void logoMenuArtworkRefresh() {
+    using M = core::Module;
+    RecordedMeasurer measurer;
+    std::set<std::string> requested;
+    bool decoded = false;
+    m::SettingsCanvasHooks hooks;
+    hooks.logoArtwork = [&](std::string_view logo, std::string_view, d::Size) -> std::optional<m::SettingsLogoImage> {
+        requested.insert(std::string(logo));
+        if (!decoded) return std::nullopt;
+        return m::SettingsLogoImage{{d::ImageSource::Kind::memory, "logo." + std::string(logo), {}, 1}, {104, 28}};
+    };
+    m::SettingsUpdateStatus update;
+    World w(measurer, hooks, update);
+    w.show(M::display);
+    for (const auto id : std::span(ehud::data::SettingsChoices::centerLogos).first<4>())
+        check(requested.contains(std::string(id)), "Building Display starts preset logo decode: " + std::string(id));
+    w.activate(M::display, "centerLogo");
+    auto* menu = w[M::display].activeMenu();
+    check(menu && menu->id() == "logo", "The logo menu opens while decodes are pending");
+    for (std::size_t i = 0; i < 4; ++i)
+        check(menu->items()[i].icon && menu->items()[i].icon->image.key.empty(), "Pending preset logo tile starts empty");
+    const auto revBefore = w[M::display].contentRevision();
+    decoded = true;
+    w[M::display].artworkChanged();
+    check(w[M::display].activeMenu() == menu && w[M::display].contentRevision() > revBefore, "Completed decodes refresh the open logo menu in place");
+    for (std::size_t i = 0; i < 4; ++i)
+        check(menu->items()[i].icon && menu->items()[i].icon->image.key == "logo." + menu->items()[i].id, "Open logo menu tile shows its decoded icon");
+    w[M::display].closeMenu();
+}
+
 // Every L10n pair the canvas calls has its row in the generated catalog
 // (all five languages): read from the source text, as the Mac's l10n checks do.
 void catalogPairs(const char* source) {
@@ -1127,6 +1159,7 @@ int main(int argc, char** argv) {
         contracts();
         deferredWork();
         broadcastBuilds();
+        logoMenuArtworkRefresh();
         catalogPairs(argv[3]);
         std::cout << "Settings canvas: " << checks << " checks passed\n";
         return 0;

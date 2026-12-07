@@ -63,6 +63,8 @@ public:
     double scrollOffset() const noexcept { return offset_; }
     std::optional<std::size_t> keyboardIndex() const noexcept { return keyboard_; }
     std::vector<Control*> controls();     // rows + the long menu's track
+    // Updates an icon tile's artwork in place when a background decode finishes.
+    bool setIconImage(std::string_view itemID, const ImageSource&);
     std::function<void(const Item&)> onPick;   // the canvas closes the menu first
     std::function<void()> onClose;
 private:

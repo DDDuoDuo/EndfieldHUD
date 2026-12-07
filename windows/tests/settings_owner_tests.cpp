@@ -140,15 +140,21 @@ void run(const std::filesystem::path& shader, const std::filesystem::path& resou
     // --- Display: the Center logo chooser's artwork ---------------------------------------
     const auto displayEntries = frame(core::Module::display, .2);
     report("Display", displayEntries);
-    check(displayEntries > 0 && !queue.empty(), "Display asks for the logo in use (decoded off the UI thread)");
-    drain();
-    check(frame(core::Module::display, .25) > 0, "The decoded artwork composes (or the title stays when the wordmark is not packaged)");
+    check(displayEntries > 0 && queue.size() >= 4, "Display starts all four preset logo decodes on build (off the UI thread)");
     auto& display = settings.canvas(core::Module::display);
-    check(display.performAccessibilityAction("centerLogo", .3) && display.menuOpen(), "The logo menu opens");
+    check(display.performAccessibilityAction("centerLogo", .25) && display.menuOpen(), "The logo menu opens while decodes are pending");
     drain();
     check(settings.logoArtworks() >= 3, "The preset logos are decoded");
+    {
+        auto* menu = display.activeMenu();
+        check(menu && menu->id() == "logo", "The logo menu stays open when decodes finish");
+        std::size_t populated{};
+        for (const auto& item : menu->items()) if (item.icon && !item.icon->image.key.empty()) ++populated;
+        check(populated >= 3, "Open logo menu tiles populate in place without reopening");
+    }
+    check(frame(core::Module::display, .3) > 0, "The open icon grid composes with its decoded memory images");
     display.closeMenu();
-    check(display.performAccessibilityAction("centerLogo", .35), "Reopened, the tiles show the rasters");
+    check(display.performAccessibilityAction("centerLogo", .35), "Reopened, the tiles keep the cached rasters");
     check(frame(core::Module::display, .4) > 0, "The icon grid composes with its memory images");
     display.closeMenu();
     check(display.performAccessibilityAction("appIcon", .45) && frame(core::Module::display, .5) > 0, "The App / menu bar icon grid composes the packaged icons");

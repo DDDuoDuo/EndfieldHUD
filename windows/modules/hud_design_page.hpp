@@ -371,6 +371,7 @@ public:
     bool keepsClosingPopupsDrawn() const noexcept { return keepsClosingPopupsDrawn_; }
     void retirePopup(std::function<void()> remove, bool keepingDrawn);
     bool menuOpen() const noexcept { return menu_ != nullptr; }
+    Menu* activeMenu() const noexcept { return menu_.get(); }
     bool popoverOpen() const noexcept { return popover_ != nullptr; }
     // Text fields (one edits at a time; others end with commit).
     void registerField(TextField&);

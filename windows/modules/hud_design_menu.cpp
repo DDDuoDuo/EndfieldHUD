@@ -106,9 +106,16 @@ public:
         out.push_back(std::move(entry));
     }
     const Item& item() const noexcept { return item_; }
+    bool setIconImage(const ImageSource& source) {
+        if (!item_.icon || !picture_ || item_.icon->image == source) return false;
+        item_.icon->image = source;
+        if (source.key.empty()) picture_->clearContent();
+        else picture_->setContent(image(picture_->id(), localBounds(*picture_), source, "resizeAspect", std::nullopt, true));
+        return true;
+    }
 private:
     Item item_; Menu* menu_;
-    Layer *plate_{}, *text_{}, *ring_{}, *brighten_{};
+    Layer *plate_{}, *text_{}, *picture_{}, *ring_{}, *brighten_{};
     Color restingInk() const { return item_.danger ? palette().token(ThemeToken::danger) : palette().token(ThemeToken::menuText); }
     // The icon tile (:193-213): fill, artwork, a 1 px edge, the hover brighten
     // and the ring 3 px outside it (accent on the selection, light while highlighted).
@@ -119,10 +126,10 @@ private:
         l.setAnimatable();                               // lift 1 / press .965
         l.setBounds(icon.size);
         setBackground(l, icon.fill.value_or(p.token(ThemeToken::control)));
-        Layer& picture = b.layer(sub(id(), "menu.tile.icon"));
-        picture.setFrame(icon.frame.value_or(Rect{6, 6, icon.size.width - 12, icon.size.height - 12}));
+        picture_ = &b.layer(sub(id(), "menu.tile.icon"));
+        picture_->setFrame(icon.frame.value_or(Rect{6, 6, icon.size.width - 12, icon.size.height - 12}));
         // HUDMenu.Icon.image is optional: an unreadable artwork (empty key) leaves the well empty.
-        if (!icon.image.key.empty()) picture.setContent(image(picture.id(), localBounds(picture), icon.image, "resizeAspect", std::nullopt, true));
+        if (!icon.image.key.empty()) picture_->setContent(image(picture_->id(), localBounds(*picture_), icon.image, "resizeAspect", std::nullopt, true));
         Layer& edge = b.layer(sub(id(), "menu.tile.edge"));
         edge.setFrame(bounds);
         setBorder(edge, std::nullopt, icon.fill ? black(.25) : p.token(ThemeToken::ringField), 1);
@@ -133,7 +140,7 @@ private:
         ring_->setFrame({-3, -3, icon.size.width + 6, icon.size.height + 6}); ring_->setAnimatable();
         setBorder(*ring_, std::nullopt, item_.selected ? p.accentInk() : p.token(ThemeToken::menuText), 1.5);
         ring_->setValue(Channel::opacity, item_.selected ? 1 : 0);
-        for (Layer* child : {&picture, brighten_, &edge, ring_}) l.add(*child);
+        for (Layer* child : {picture_, brighten_, &edge, ring_}) l.add(*child);
         l.setValue(Channel::opacity, item_.enabled ? 1 : .35);
         setEnabled(item_.enabled);
         setTarget(bounds);
@@ -252,6 +259,15 @@ std::vector<Control*> Menu::controls() {
     std::vector<Control*> out(rows_.begin(), rows_.end());
     if (trackControl_) out.push_back(trackControl_);
     return out;
+}
+bool Menu::setIconImage(std::string_view itemID, const ImageSource& source) {
+    bool changed = false;
+    for (std::size_t i = 0; i < items_.size() && i < rows_.size(); ++i) {
+        if (items_[i].id != itemID || !items_[i].icon) continue;
+        items_[i].icon->image = source;
+        changed = static_cast<Row&>(*rows_[i]).setIconImage(source) || changed;
+    }
+    return changed;
 }
 // place (:353-359).
 void Menu::place(Rect anchor, Size box) {

@@ -107,6 +107,7 @@ struct SettingsPreview::Impl {
             if (error || !result->has_value()) { done.failed = true; return; }
             done.art = std::move(**result);
             if (auto* display = canvas(core::Module::display)) display->artworkChanged();
+            if (context.invalidate) context.invalidate();
         });
         entry.pending = accepted; // a full queue retries on the next request
     }

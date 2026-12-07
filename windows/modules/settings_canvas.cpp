@@ -281,6 +281,7 @@ void SettingsCanvas::artworkChanged() {
     if (!renderedLanguage()) return;
     const auto binders = binders_;
     for (const auto& bind : binders) bind();
+    refreshLogoMenu();
 }
 
 // Opened from the Power screen's battery link (:124-128).
@@ -952,8 +953,22 @@ d::RowPlate& SettingsCanvas::logoRow(d::Page& page) {
         field.setArtwork(art ? std::optional(art->image) : std::nullopt, art ? art->pixels : d::Size{}, logoFieldHeight);
     };
     show();
+    // Kick off the four preset decodes when Display is built so the logo menu opens populated.
+    if (hooks_.logoArtwork) {
+        const d::Size fitting{logoTile.width - 16, logoTile.height - 16};
+        for (const auto logo : presetLogos) (void)hooks_.logoArtwork(logo, {}, fitting);
+    }
     binders_.push_back(show);
     return row("centerLogo", rowTitle, field, page);
+}
+void SettingsCanvas::refreshLogoMenu() {
+    auto* menu = activeMenu();
+    if (!menu || menu->id() != "logo" || !hooks_.logoArtwork) return;
+    const d::Size fitting{logoTile.width - 16, logoTile.height - 16};
+    for (const auto logo : presetLogos) {
+        const auto art = hooks_.logoArtwork(logo, {}, fitting);
+        (void)menu->setIconImage(logo, art ? art->image : d::ImageSource{});
+    }
 }
 // The four preset logos as tiles (a full grid: an imported logo has no tile,
 // the field shows it), then the custom-logo import (:637-656).

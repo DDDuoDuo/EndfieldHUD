@@ -185,7 +185,7 @@ private:
     void confirmFacilityOff(std::function<void()> commit);void stagePosition(std::optional<double>x,std::optional<double>y,bool final);
     design::RowPlate& paletteRow(design::Page&);
     void buildBattery(design::Page&);std::string shownDisplayMode()const;
-    design::RowPlate& logoRow(design::Page&);void openLogoMenu(const design::Dropdown&);
+    design::RowPlate& logoRow(design::Page&);void openLogoMenu(const design::Dropdown&);void refreshLogoMenu();
     void buildIcons(design::Page&);void buildHotkeys(design::Page&);
     void buildAbout(design::Page&);void buildCredits(design::Page&);design::Layer& aboutHero(design::Page&);
     void checkForUpdates();void scheduleCheckStep();void renderUpdateStrip(bool animated);
