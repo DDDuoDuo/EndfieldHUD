@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 #include "source_graphics.hpp"
 #include "core/shell_packet.hpp"
+#include "native/dxgi_adapter.hpp"
 #include "native/layer_raster.hpp"
 #include "native/source_gpu_copy.hpp"
 #if defined(EHUD_EMBEDDED_HUD_SHADERS)
@@ -664,10 +665,12 @@ struct Renderer::Impl {
         // Production hardware still requires the requested video capability;
         // do not silently replace its device or downgrade its creation flags.
         const bool requireVideoDriver=options.mediaVideo&&options.driver==Driver::hardware;
+        const UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT|(requireVideoDriver?D3D11_CREATE_DEVICE_VIDEO_SUPPORT:0u)|(options.preventDriverThreads?D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS:0u);
         CreatedDevice created;
-        checked(D3D11CreateDevice(nullptr, options.driver == Driver::hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
-            nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT|(requireVideoDriver?D3D11_CREATE_DEVICE_VIDEO_SUPPORT:0u)|(options.preventDriverThreads?D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS:0u),
-            levels, 1, D3D11_SDK_VERSION, &created.device, nullptr, &created.context), "Create D3D11 device");
+        const HRESULT result = options.driver == Driver::hardware
+            ? createHardwareD3D11Device(flags, levels, 1, &created.device, nullptr, &created.context)
+            : D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, 1, D3D11_SDK_VERSION, &created.device, nullptr, &created.context);
+        checked(result, "Create D3D11 device");
         return created;
     }
 
@@ -2170,9 +2173,10 @@ bool Renderer::adapterCurrent() const noexcept {
     if (factory->IsCurrent()) return true;
     DXGI_ADAPTER_DESC current{}; if (FAILED(adapter->GetDesc(&current))) return true;
     ComPtr<IDXGIFactory1> fresh; if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&fresh)))) return true;
-    ComPtr<IDXGIAdapter1> preferred; if (FAILED(fresh->EnumAdapters1(0, &preferred))) return true;
+    const auto preferred = preferredHardwareAdapter(fresh.Get());
+    if (!preferred) return true;
     DXGI_ADAPTER_DESC1 next{}; if (FAILED(preferred->GetDesc1(&next))) return true;
-    // A new default adapter (D3D11CreateDevice(nullptr) would now choose it).
+    // Compare against the same high-performance adapter selection makeDevice uses.
     return next.AdapterLuid.LowPart == current.AdapterLuid.LowPart && next.AdapterLuid.HighPart == current.AdapterLuid.HighPart;
 }
 SourceGraphicsStats Renderer::sourceGraphicsStats() const {

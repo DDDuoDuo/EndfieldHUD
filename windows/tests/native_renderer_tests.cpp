@@ -1,4 +1,5 @@
 #include "native/renderer.hpp"
+#include "native/dxgi_adapter.hpp"
 #include "core/data/json.hpp"
 #include <fstream>
 #include <iterator>
@@ -952,6 +953,22 @@ void run(HWND window, const std::filesystem::path &shader, bool composition, boo
         renderer.reset();
     }
 }
+void hardwareAdapterCoverage(HWND window, const std::filesystem::path &shader) {
+    const auto preferred = preferredHardwareAdapter();
+    if (!preferred) return;
+    DXGI_ADAPTER_DESC1 expected{};
+    check(SUCCEEDED(preferred->GetDesc1(&expected)), "Read preferred high-performance adapter description");
+    Renderer renderer;
+    renderer.initialize(window, 32, 32, {Driver::hardware, shader, RenderTarget::offscreenForTests});
+    const auto info = renderer.deviceInfo();
+    std::cout << "high-performance hardware adapter: " << info.name << '\n';
+    check(!info.software, "Hardware renderer selects a non-software adapter");
+    check(info.vendorID == expected.VendorId && info.deviceID == expected.DeviceId &&
+        info.dedicatedVideoBytes == static_cast<std::uint64_t>(expected.DedicatedVideoMemory),
+        "Hardware renderer selects the DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE adapter");
+    check(renderer.adapterCurrent(), "Hardware renderer reports the selected high-performance adapter as current");
+    renderer.reset();
+}
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
@@ -970,6 +987,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         OwnedWindow window;
         run(window.get(), std::filesystem::path(argv[1]), composition, hardware);
+        hardwareAdapterCoverage(window.get(), std::filesystem::path(argv[1]));
         contentFilterCoverage(window.get(), std::filesystem::path(argv[1]), hardware);
         mipCoverage(window.get(), std::filesystem::path(argv[1]), hardware);
         std::cout << "Passed " << checks << " synthetic native renderer checks; no screen capture or live HUD parity claim\n";

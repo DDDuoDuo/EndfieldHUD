@@ -1,5 +1,6 @@
 #ifdef _WIN32
 #include "native/media_assembly_gpu.hpp"
+#include "native/dxgi_adapter.hpp"
 #include <d3d11.h>
 #include <dxgi.h>
 #include <wrl/client.h>
@@ -272,6 +273,14 @@ void run(const fs::path&assets){
     {
         const auto hardware=n::createMediaAssemblyExportDevice();std::cout<<"hardware export device "<<(hardware?"available":"unavailable")<<'\n';
         if(hardware){
+            if(const auto preferred=n::preferredHardwareAdapter()){
+                DXGI_ADAPTER_DESC1 expected{};check(SUCCEEDED(preferred->GetDesc1(&expected)),"Read preferred high-performance adapter");
+                ComPtr<IDXGIDevice>dxgi;check(SUCCEEDED(static_cast<ID3D11Device*>(hardware.get())->QueryInterface(IID_PPV_ARGS(&dxgi))),"Export device exposes IDXGIDevice");
+                ComPtr<IDXGIAdapter>actual;check(SUCCEEDED(dxgi->GetAdapter(&actual)),"Export device exposes IDXGIAdapter");
+                DXGI_ADAPTER_DESC actualDesc{};check(SUCCEEDED(actual->GetDesc(&actualDesc)),"Read export device adapter");
+                check(actualDesc.AdapterLuid.LowPart==expected.AdapterLuid.LowPart&&actualDesc.AdapterLuid.HighPart==expected.AdapterLuid.HighPart,
+                    "Hardware export device selects the DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE adapter");
+            }
             n::NativeMediaAssemblyGpuProcessor device(hardware);m::MediaAssemblyAdjustments a;a.highlights=.4;a.shadows=.6;a.filter=m::MediaAssemblyFilter::filter5;a.temperature=8000;
             device.setSource(w,h,opaque,std::size_t(w)*4,false);const auto plan=device.configure(a,cube(a.filter),true);std::vector<std::uint8_t>bgra(std::size_t(plan.outputWidth)*plan.outputHeight*4);
             device.renderToMemory(plan.outputWidth,plan.outputHeight,bgra,std::size_t(plan.outputWidth)*4);for(std::size_t i=0;i<bgra.size();i+=4)std::swap(bgra[i],bgra[i+2]);

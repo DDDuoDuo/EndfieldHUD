@@ -1,4 +1,5 @@
 #include "native/reader_document.hpp"
+#include "native/dxgi_adapter.hpp"
 #include "native/reader_formats.hpp"
 #include "modules/reader_pdf_title.hpp"
 #include "native/wic_orientation.hpp"
@@ -127,7 +128,7 @@ private:
         // calling worker; a hardware fallback starts fewer driver threads
         // (on NVIDIA about twenty instead of sixty for this extra device).
         ComPtr<ID3D11Device>d3d;constexpr UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT|D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
-        if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,flags,nullptr,0,D3D11_SDK_VERSION,&d3d,nullptr,nullptr)))hr(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,flags,nullptr,0,D3D11_SDK_VERSION,&d3d,nullptr,nullptr));
+        if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,flags,nullptr,0,D3D11_SDK_VERSION,&d3d,nullptr,nullptr)))hr(createHardwareD3D11Device(flags,nullptr,0,&d3d,nullptr,nullptr));
         ComPtr<IDXGIDevice>dxgi;hr(d3d.As(&dxgi));ComPtr<ID2D1Factory1>factory1;hr(factory.QueryInterface(IID_PPV_ARGS(&factory1)));
         ComPtr<ID2D1Device>device;hr(factory1->CreateDevice(dxgi.Get(),&device));ComPtr<ID2D1DeviceContext>context;hr(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,&context));
         ComPtr<IPdfRendererNative>renderer;hr(createRenderer(dxgi.Get(),&renderer));
