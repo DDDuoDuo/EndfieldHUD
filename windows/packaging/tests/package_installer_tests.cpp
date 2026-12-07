@@ -911,6 +911,60 @@ void contracts(const fs::path& stub, const fs::path& uninstaller, const fs::path
         run = runProgram(signedSetup, {L"--verify-payload"}, lab.resultFile(), lab.work());
         check(run.exit == 0 && run.output.find(" signed") != std::string::npos, "A certificate table after the payload is honoured: " + run.output);
     }
+    // 13. Setup diagnostic log and registry-failure diagnostics (feedback 84).
+    {
+        std::string combinedLogs;
+        for (const auto& entry : fs::directory_iterator(lab.workFolder())) {
+            const auto name = entry.path().filename().native();
+            if (name.starts_with(L"EndfieldHUD-Setup-") && name.ends_with(L".log")) combinedLogs += readFile(entry.path());
+        }
+        check(combinedLogs.find("osBuild=") != std::string::npos && combinedLogs.find("elevated=") != std::string::npos &&
+                  combinedLogs.find("installRoot=") != std::string::npos && combinedLogs.find("uninstallKey=HKCU\\") != std::string::npos &&
+                  combinedLogs.find("step=uninstallEntry code=0") != std::string::npos && combinedLogs.find("outcome=installed") != std::string::npos,
+              "Setup log records OS build, elevation, layout paths, steps and outcomes");
+        // An unwritable log folder (regular file path) never throws or breaks an install.
+        const auto payload = p::SetupPayload::open(v1.setup);
+        auto badLogLayout = lab.layout();
+        badLogLayout.installRoot = lab.work() / L"bad-log-install" / L"EndfieldHUD";
+        badLogLayout.registryRoot = lab.registry() + L"\\BadLog";
+        badLogLayout.workFolder = lab.work() / L"not-a-folder.txt";
+        // Its own Start menu and data folders: the lab's install keeps its shortcut and settings.
+        badLogLayout.programsFolder = lab.work() / L"bad-log-start-menu";
+        badLogLayout.dataBase = lab.work() / L"bad-log-data";
+        fs::create_directories(badLogLayout.programsFolder);
+        fs::create_directories(badLogLayout.dataBase);
+        writeFile(badLogLayout.workFolder, "file");
+        const auto badLogPlan = p::planInstall(payload.manifest(), badLogLayout, true, p::currentWindowsBuild());
+        const auto badLogResult = p::install(payload, badLogPlan, {}, {});
+        check(badLogResult.outcome == p::Outcome::installed, "Unwritable log folder never breaks install: " + badLogResult.error);
+        (void)p::uninstall(badLogLayout, {}, {}, nullptr);
+        RegDeleteTreeW(HKEY_CURRENT_USER, badLogLayout.registryRoot.c_str());
+        // A failing registry write reports both the full HKCU key path and the Win32 error code, and logs them.
+        auto badRegLayout = lab.layout();
+        badRegLayout.installRoot = lab.work() / L"bad-reg-install" / L"EndfieldHUD";
+        badRegLayout.registryRoot = lab.registry() + L"\\" + std::wstring(300, L'x');
+        badRegLayout.workFolder = lab.work() / L"bad-reg-log";
+        badRegLayout.programsFolder = lab.work() / L"bad-reg-start-menu";
+        badRegLayout.dataBase = lab.work() / L"bad-reg-data";
+        fs::create_directories(badRegLayout.programsFolder);
+        fs::create_directories(badRegLayout.dataBase);
+        fs::create_directories(badRegLayout.workFolder);
+        const auto badRegPlan = p::planInstall(payload.manifest(), badRegLayout, true, p::currentWindowsBuild());
+        const auto badRegResult = p::install(payload, badRegPlan, {}, {});
+        check(badRegResult.outcome == p::Outcome::failed && badRegResult.error.find("HKCU\\") != std::string::npos &&
+                  badRegResult.error.find("Windows error ") != std::string::npos &&
+                  badRegResult.error.find(p::narrow(badRegLayout.uninstallKey())) != std::string::npos,
+              "Registry failure includes full HKCU path and Win32 code: " + badRegResult.error);
+        std::string failLog;
+        for (const auto& entry : fs::directory_iterator(badRegLayout.workFolder)) {
+            const auto name = entry.path().filename().native();
+            if (name.starts_with(L"EndfieldHUD-Setup-") && name.ends_with(L".log")) failLog += readFile(entry.path());
+        }
+        check(failLog.find("step=uninstallEntry code=") != std::string::npos && failLog.find("step=uninstallEntry code=0") == std::string::npos &&
+                  failLog.find("Windows error ") != std::string::npos,
+              "Setup log captures non-zero Win32 failure code for uninstallEntry");
+        RegDeleteTreeW(HKEY_CURRENT_USER, badRegLayout.registryRoot.c_str());
+    }
     foregroundLaunches(lab, v1, v2);
     windowFlows(lab, v1);
     std::cout << "Installer contracts: " << checks << " checks passed\n";

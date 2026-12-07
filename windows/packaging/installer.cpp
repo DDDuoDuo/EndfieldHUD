@@ -32,11 +32,106 @@ namespace fs = std::filesystem;
 namespace {
 using ehud::data::Json;
 
+struct CodedPackageError final : PackageError {
+    std::uint32_t code{};
+    CodedPackageError(const std::string& message, std::uint32_t c) : PackageError(message), code(c) {}
+};
 [[noreturn]] void fail(const std::string& what) { throw PackageError(what); }
 [[noreturn]] void windowsFailure(const std::string& what, DWORD error = GetLastError()) {
-    throw PackageError(what + " (Windows error " + std::to_string(error) + ")");
+    throw CodedPackageError(what + " (Windows error " + std::to_string(error) + ")", static_cast<std::uint32_t>(error));
 }
 std::string pathText(const fs::path& path) { return narrow(path.native()); }
+std::string registryPath(const std::wstring& subkey) { return "HKCU\\" + narrow(subkey); }
+std::string registryValuePath(const std::wstring& subkey, const wchar_t* name) {
+    return registryPath(subkey) + "\\" + (name ? narrow(name) : std::string{});
+}
+std::string elevationText() noexcept {
+    HANDLE token{};
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return "unknown";
+    TOKEN_ELEVATION elevation{};
+    DWORD size{};
+    const bool ok = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size) != FALSE && size == sizeof(elevation);
+    CloseHandle(token);
+    if (!ok) return "unknown";
+    return elevation.TokenIsElevated ? "true" : "false";
+}
+std::wstring logStamp() noexcept {
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    wchar_t text[32]{};
+    std::swprintf(text, 32, L"%04u%02u%02u-%02u%02u%02u", static_cast<unsigned>(t.wYear), static_cast<unsigned>(t.wMonth),
+                  static_cast<unsigned>(t.wDay), static_cast<unsigned>(t.wHour), static_cast<unsigned>(t.wMinute), static_cast<unsigned>(t.wSecond));
+    return text;
+}
+fs::path logDirectoryFor(const InstallLayout& l) {
+    if (!l.workFolder.empty()) return l.workFolder;
+    std::wstring temp(MAX_PATH + 1, L'\0');
+    const auto n = GetTempPathW(static_cast<DWORD>(temp.size()), temp.data());
+    if (n == 0 || n > temp.size()) return {};
+    temp.resize(n);
+    fs::path dir = fs::path(temp).lexically_normal();
+    if (!dir.has_filename()) dir = dir.parent_path();
+    return dir;
+}
+// Diagnostic log appended to %TEMP%\EndfieldHUD-Setup-<time>.log (or the
+// isolated work folder in tests). Logging itself never throws.
+class SetupLog {
+public:
+    SetupLog(const InstallLayout& l, std::string_view operation, std::uint32_t osBuild) noexcept {
+        try {
+            const auto dir = logDirectoryFor(l);
+            if (dir.empty()) return;
+            path_ = dir / (L"EndfieldHUD-Setup-" + logStamp() + L".log");
+            std::string header;
+            header += "=== EndfieldHUD Setup (" + std::string(operation) + ") " + utcNow() + " ===\r\n";
+            header += "osBuild=" + std::to_string(osBuild) + " elevated=" + elevationText() + "\r\n";
+            header += "installRoot=" + pathText(l.installRoot) + "\r\n";
+            header += "programsFolder=" + pathText(l.programsFolder) + "\r\n";
+            header += "dataBase=" + pathText(l.dataBase) + "\r\n";
+            header += "workFolder=" + pathText(l.workFolder) + "\r\n";
+            header += "uninstallKey=" + registryPath(l.uninstallKey()) + "\r\n";
+            header += "classesKey=" + registryPath(l.classesKey()) + "\r\n";
+            header += "runKey=" + registryPath(l.runKey()) + "\r\n";
+            append(header);
+        } catch (...) {
+            path_.clear();
+        }
+    }
+    void step(std::string_view name, std::uint32_t code = 0, std::string_view detail = {}) noexcept {
+        try {
+            std::string line = "step=" + std::string(name) + " code=" + std::to_string(code);
+            if (!detail.empty()) line += " detail=" + std::string(detail);
+            line += "\r\n";
+            append(line);
+        } catch (...) {}
+    }
+    void outcome(const OperationResult& r) noexcept {
+        try {
+            std::string line = "outcome=" + std::string(outcomeName(r.outcome)) + " refusal=" + std::string(refusalName(r.refusal));
+            if (!r.error.empty()) line += " error=" + r.error;
+            line += "\r\n";
+            append(line);
+        } catch (...) {}
+    }
+private:
+    static std::string utcNow() {
+        SYSTEMTIME t{};
+        GetSystemTime(&t);
+        char text[32]{};
+        std::snprintf(text, sizeof(text), "%04u-%02u-%02uT%02u:%02u:%02uZ", static_cast<unsigned>(t.wYear), static_cast<unsigned>(t.wMonth),
+                      static_cast<unsigned>(t.wDay), static_cast<unsigned>(t.wHour), static_cast<unsigned>(t.wMinute), static_cast<unsigned>(t.wSecond));
+        return text;
+    }
+    void append(std::string_view bytes) noexcept {
+        if (path_.empty() || bytes.empty()) return;
+        HANDLE h = CreateFileW(path_.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return;
+        DWORD written{};
+        (void)WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+        CloseHandle(h);
+    }
+    fs::path path_;
+};
 
 struct Key {
     HKEY value{};
@@ -143,7 +238,8 @@ bool removeEmptyFolder(const fs::path& path) {
 void createDirectories(const fs::path& path) {
     std::error_code error;
     fs::create_directories(path, error);
-    if (error || !ordinaryDirectory(path)) fail("Creating " + pathText(path) + " failed");
+    if (error) windowsFailure("Creating " + pathText(path) + " failed", static_cast<DWORD>(error.value()));
+    if (!ordinaryDirectory(path)) windowsFailure("Creating " + pathText(path) + " failed", GetLastError());
 }
 std::vector<fs::path> children(const fs::path& folder) {
     std::vector<fs::path> out;
@@ -176,12 +272,12 @@ void removeTreeInto(const fs::path& path, std::vector<fs::path>& remaining) {
 }
 void writeNewFile(const fs::path& path, std::string_view bytes) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) windowsFailure("Creating " + pathText(path.filename()) + " failed");
+    if (h == INVALID_HANDLE_VALUE) windowsFailure("Creating " + pathText(path) + " failed");
     DWORD written{};
     const bool ok = WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size() && FlushFileBuffers(h);
     const auto e = GetLastError();
     CloseHandle(h);
-    if (!ok) { DeleteFileW(path.c_str()); windowsFailure("Writing " + pathText(path.filename()) + " failed", e); }
+    if (!ok) { DeleteFileW(path.c_str()); windowsFailure("Writing " + pathText(path) + " failed", e); }
 }
 std::optional<std::string> readSmallFile(const fs::path& path, std::size_t limit) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -202,11 +298,12 @@ fs::path packagePathIn(const fs::path& root, std::string_view path) {
     std::replace(native.begin(), native.end(), L'/', L'\\');
     return root / native;
 }
-std::wstring knownFolder(REFKNOWNFOLDERID id) {
+std::wstring knownFolder(REFKNOWNFOLDERID id, std::string_view label) {
     PWSTR value{};
     const auto hr = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &value);
     std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(value, &CoTaskMemFree);
-    if (FAILED(hr) || !value || !*value) fail("A Windows user folder is unavailable");
+    if (FAILED(hr) || !value || !*value)
+        throw PackageError("Windows user folder " + std::string(label) + " is unavailable (HRESULT " + std::to_string(static_cast<unsigned long>(hr)) + ")");
     return value;
 }
 
@@ -225,11 +322,12 @@ KeySnapshot snapshotKey(const std::wstring& path) {
     Key k;
     const auto opened = RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_QUERY_VALUE, &k.value);
     if (opened == ERROR_FILE_NOT_FOUND) return s;
-    if (opened != ERROR_SUCCESS) windowsFailure("Reading the uninstall entry failed", static_cast<DWORD>(opened));
+    if (opened != ERROR_SUCCESS) windowsFailure("Opening registry key " + registryPath(path) + " failed", static_cast<DWORD>(opened));
     s.existed = true;
     DWORD count{}, nameMax{}, dataMax{};
-    if (RegQueryInfoKeyW(k.value, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &count, &nameMax, &dataMax, nullptr, nullptr) != ERROR_SUCCESS)
-        fail("Reading the uninstall entry failed");
+    if (const auto queried = RegQueryInfoKeyW(k.value, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &count, &nameMax, &dataMax, nullptr, nullptr);
+        queried != ERROR_SUCCESS)
+        windowsFailure("Querying registry key " + registryPath(path) + " failed", static_cast<DWORD>(queried));
     for (DWORD n = 0; n < count; ++n) {
         std::wstring name(nameMax + 1, L'\0');
         std::vector<BYTE> data(dataMax);
@@ -252,8 +350,9 @@ void restoreKey(const std::wstring& path, const KeySnapshot& s) {
         return;
     }
     Key k;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &k.value, nullptr) != ERROR_SUCCESS)
-        fail("Restoring the uninstall entry failed");
+    if (const auto created = RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &k.value, nullptr);
+        created != ERROR_SUCCESS)
+        windowsFailure("Restoring registry key " + registryPath(path) + " failed", static_cast<DWORD>(created));
     for (const auto& v : snapshotKey(path).values) RegDeleteValueW(k.value, v.name.c_str());
     for (const auto& v : s.values)
         RegSetValueExW(k.value, v.name.c_str(), 0, v.type, v.data.empty() ? nullptr : v.data.data(), static_cast<DWORD>(v.data.size()));
@@ -284,12 +383,15 @@ void restoreValue(const std::wstring& key, std::wstring_view name, const std::op
     if (RegCreateKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k.value, nullptr) != ERROR_SUCCESS) return;
     RegSetValueExW(k.value, value->name.c_str(), 0, value->type, value->data.empty() ? nullptr : value->data.data(), static_cast<DWORD>(value->data.size()));
 }
-void setString(HKEY key, const wchar_t* name, const std::wstring& value) {
-    if (RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()), static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS)
-        fail("Writing the uninstall entry failed");
+void setString(HKEY key, const std::wstring& keyPath, const wchar_t* name, const std::wstring& value) {
+    if (const auto status = RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+                                           static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+        status != ERROR_SUCCESS)
+        windowsFailure("Writing registry value " + registryValuePath(keyPath, name) + " failed", static_cast<DWORD>(status));
 }
-void setNumber(HKEY key, const wchar_t* name, DWORD value) {
-    if (RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value)) != ERROR_SUCCESS) fail("Writing the uninstall entry failed");
+void setNumber(HKEY key, const std::wstring& keyPath, const wchar_t* name, DWORD value) {
+    if (const auto status = RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value)); status != ERROR_SUCCESS)
+        windowsFailure("Writing registry value " + registryValuePath(keyPath, name) + " failed", static_cast<DWORD>(status));
 }
 
 // --- Notification identity ---------------------------------------------------
@@ -298,10 +400,12 @@ native::AppNotificationIdentity identityFor(const InstallLayout& l, const fs::pa
             pathText(l.shortcut())};
 }
 void openClasses(const InstallLayout& l, Key& k, bool create) {
+    const auto classes = l.classesKey();
     const auto status = create
-        ? RegCreateKeyExW(HKEY_CURRENT_USER, l.classesKey().c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &k.value, nullptr)
-        : RegOpenKeyExW(HKEY_CURRENT_USER, l.classesKey().c_str(), 0, KEY_READ | KEY_WRITE, &k.value);
-    if (status != ERROR_SUCCESS && !(status == ERROR_FILE_NOT_FOUND && !create)) windowsFailure("Opening the per-user Classes key failed", static_cast<DWORD>(status));
+        ? RegCreateKeyExW(HKEY_CURRENT_USER, classes.c_str(), 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &k.value, nullptr)
+        : RegOpenKeyExW(HKEY_CURRENT_USER, classes.c_str(), 0, KEY_READ | KEY_WRITE, &k.value);
+    if (status != ERROR_SUCCESS && !(status == ERROR_FILE_NOT_FOUND && !create))
+        windowsFailure("Opening registry key " + registryPath(classes) + " failed", static_cast<DWORD>(status));
 }
 native::AppNotificationRegistration inspectIdentity(HKEY classes, const native::AppNotificationIdentity& id) {
     native::AppNotificationRegistration state{native::AppNotificationRegistration::conflict};
@@ -471,7 +575,7 @@ public:
         const auto parent = l_.installRoot.parent_path();
         createDirectories(parent);
         staging_ = parent / (L"." + l_.installRoot.filename().native() + L".staging-" + widen(token()));
-        if (!CreateDirectoryW(staging_.c_str(), nullptr)) windowsFailure("Creating the staging folder failed");
+        if (!CreateDirectoryW(staging_.c_str(), nullptr)) windowsFailure("Creating staging folder " + pathText(staging_) + " failed");
         const auto& m = payload.manifest();
         const double total = static_cast<double>(std::max<std::uint64_t>(m.storedBytes(), 1));
         std::uint64_t done = 0;
@@ -490,42 +594,48 @@ public:
         DWORD e{};
         if (pathExists(l_.installRoot)) {
             backup_ = parent / (L"." + l_.installRoot.filename().native() + L".backup-" + widen(token()));
-            if (!moveWithRetry(l_.installRoot, backup_, &e)) { backup_.clear(); windowsFailure("The EndfieldHUD folder is in use and could not be replaced", e); }
+            if (!moveWithRetry(l_.installRoot, backup_, &e)) {
+                const auto attempted = backup_;
+                backup_.clear();
+                windowsFailure("The EndfieldHUD folder is in use and could not be replaced (moving " + pathText(l_.installRoot) + " to " + pathText(attempted) + ")", e);
+            }
         }
         if (!moveWithRetry(staging_, l_.installRoot, &e)) {
             if (!backup_.empty() && moveWithRetry(backup_, l_.installRoot)) backup_.clear();
-            windowsFailure("The new EndfieldHUD folder could not be moved into place", e);
+            windowsFailure("The new EndfieldHUD folder could not be moved into place (moving " + pathText(staging_) + " to " + pathText(l_.installRoot) + ")", e);
         }
         staging_.clear();
         swapped_ = true;
     }
     void writeUninstallEntry(const PayloadManifest& m, const std::wstring& isolationArguments) {
-        uninstall_ = snapshotKey(l_.uninstallKey());
+        const auto uninstallKey = l_.uninstallKey();
+        uninstall_ = snapshotKey(uninstallKey);
         Key k;
-        if (RegCreateKeyExW(HKEY_CURRENT_USER, l_.uninstallKey().c_str(), 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &k.value, nullptr) != ERROR_SUCCESS)
-            fail("Creating the uninstall entry failed");
+        if (const auto status = RegCreateKeyExW(HKEY_CURRENT_USER, uninstallKey.c_str(), 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &k.value, nullptr);
+            status != ERROR_SUCCESS)
+            windowsFailure("Creating registry key " + registryPath(uninstallKey) + " failed", static_cast<DWORD>(status));
         const auto exe = l_.executable().native(), uninstaller = l_.uninstaller().native();
         const std::set<std::wstring> ours{L"DisplayName", L"DisplayVersion", L"Publisher", L"InstallLocation", L"InstallDate", L"DisplayIcon",
             L"UninstallString", L"QuietUninstallString", L"URLInfoAbout", L"HelpLink", L"EstimatedSize", L"NoModify", L"NoRepair",
             L"VersionMajor", L"VersionMinor", L"Comments"};
         for (const auto& v : uninstall_->values)
             if (!ours.contains(v.name)) RegDeleteValueW(k.value, v.name.c_str());
-        setString(k.value, L"DisplayName", widen(productName));
-        setString(k.value, L"DisplayVersion", widen(m.version.dotted()));
-        setString(k.value, L"Publisher", widen(publisherName));
-        setString(k.value, L"InstallLocation", l_.installRoot.native());
-        setString(k.value, L"InstallDate", installDate());
-        setString(k.value, L"DisplayIcon", exe + L",0");
-        setString(k.value, L"UninstallString", L"\"" + uninstaller + L"\"" + isolationArguments);
-        setString(k.value, L"QuietUninstallString", L"\"" + uninstaller + L"\" --quiet" + isolationArguments);
-        setString(k.value, L"URLInfoAbout", widen(productURL));
-        setString(k.value, L"HelpLink", widen(productURL));
-        setString(k.value, L"Comments", widen("Windows build of EndfieldHUD " + m.version.display() + " (" + m.commit.substr(0, 12) + ")"));
-        setNumber(k.value, L"EstimatedSize", static_cast<DWORD>(std::min<std::uint64_t>((m.installedBytes() + 1023) / 1024, 0xffffffffu)));
-        setNumber(k.value, L"NoModify", 1);
-        setNumber(k.value, L"NoRepair", 1);
-        setNumber(k.value, L"VersionMajor", static_cast<DWORD>(m.version.major));
-        setNumber(k.value, L"VersionMinor", static_cast<DWORD>(m.version.minor));
+        setString(k.value, uninstallKey, L"DisplayName", widen(productName));
+        setString(k.value, uninstallKey, L"DisplayVersion", widen(m.version.dotted()));
+        setString(k.value, uninstallKey, L"Publisher", widen(publisherName));
+        setString(k.value, uninstallKey, L"InstallLocation", l_.installRoot.native());
+        setString(k.value, uninstallKey, L"InstallDate", installDate());
+        setString(k.value, uninstallKey, L"DisplayIcon", exe + L",0");
+        setString(k.value, uninstallKey, L"UninstallString", L"\"" + uninstaller + L"\"" + isolationArguments);
+        setString(k.value, uninstallKey, L"QuietUninstallString", L"\"" + uninstaller + L"\" --quiet" + isolationArguments);
+        setString(k.value, uninstallKey, L"URLInfoAbout", widen(productURL));
+        setString(k.value, uninstallKey, L"HelpLink", widen(productURL));
+        setString(k.value, uninstallKey, L"Comments", widen("Windows build of EndfieldHUD " + m.version.display() + " (" + m.commit.substr(0, 12) + ")"));
+        setNumber(k.value, uninstallKey, L"EstimatedSize", static_cast<DWORD>(std::min<std::uint64_t>((m.installedBytes() + 1023) / 1024, 0xffffffffu)));
+        setNumber(k.value, uninstallKey, L"NoModify", 1);
+        setNumber(k.value, uninstallKey, L"NoRepair", 1);
+        setNumber(k.value, uninstallKey, L"VersionMajor", static_cast<DWORD>(m.version.major));
+        setNumber(k.value, uninstallKey, L"VersionMinor", static_cast<DWORD>(m.version.minor));
     }
     void registerIdentity(const std::optional<fs::path>& previousRoot) {
         const auto identity = identityFor(l_, l_.installRoot);
@@ -548,7 +658,9 @@ public:
             return;
         }
         const auto hr = native::installAppNotificationIdentity(classes.value, identity);
-        if (FAILED(hr)) throw PackageError("Creating the Start menu entry failed (HRESULT " + std::to_string(static_cast<unsigned long>(hr)) + ")");
+        if (FAILED(hr))
+            throw PackageError("Creating the Start menu entry " + pathText(l_.shortcut()) + " under " + registryPath(l_.classesKey()) +
+                               " failed (HRESULT " + std::to_string(static_cast<unsigned long>(hr)) + ")");
         installedIdentity_ = identity;
     }
     void applyLoginItem(bool enabled, core::Language language) {
@@ -750,12 +862,12 @@ std::wstring InstallLayout::loginCommand() const { return app::LoginItemLocation
 
 InstallLayout InstallLayout::production() {
     InstallLayout l;
-    l.installRoot = fs::path(knownFolder(FOLDERID_UserProgramFiles)).lexically_normal() / productName;
-    l.programsFolder = fs::path(knownFolder(FOLDERID_Programs)).lexically_normal();
+    l.installRoot = fs::path(knownFolder(FOLDERID_UserProgramFiles, "UserProgramFiles")).lexically_normal() / productName;
+    l.programsFolder = fs::path(knownFolder(FOLDERID_Programs, "Programs")).lexically_normal();
     l.dataBase = ehud::data::localApplicationDataBase();
     std::wstring temp(MAX_PATH + 1, L'\0');
     const auto n = GetTempPathW(static_cast<DWORD>(temp.size()), temp.data());
-    if (n == 0 || n > temp.size()) fail("The temporary folder is unavailable");
+    if (n == 0 || n > temp.size()) windowsFailure("Reading the temporary folder failed");
     temp.resize(n);
     l.workFolder = fs::path(temp).lexically_normal();
     if (l.workFolder.has_filename() == false) l.workFolder = l.workFolder.parent_path();
@@ -961,25 +1073,32 @@ OperationResult install(const SetupPayload& payload, const InstallPlan& plan, co
     r.installRoot = l.installRoot;
     r.warnings = plan.warnings;
     if (plan.installed) r.previous = plan.installed->version;
+    SetupLog log(l, "install", plan.windowsBuild ? plan.windowsBuild : currentWindowsBuild());
     if (plan.intended == Outcome::refused) {
         r.outcome = Outcome::refused;
         r.refusal = plan.refusal;
         if (plan.refusal == Refusal::unsupportedWindows) r.error = setupText(SetupText::refusedWindows, options.language, {std::to_string(plan.windowsBuild)});
+        log.outcome(r);
         return r;
     }
     const auto progress = [&](double fraction, SetupText step) { if (callbacks.progress) callbacks.progress(fraction, step); };
     Apartment apartment;
     Transaction tx(l, r.warnings);
     std::optional<ApplicationStop> stop;
+    std::string_view currentStep = "extract";
     try {
         progress(0, SetupText::stepExtract);
         tx.extract(payload, [&](double f) { progress(0.8 * f, SetupText::stepExtract); });
+        log.step("extract");
         inject(options.failAfter, InstallStep::extract);
+        currentStep = "stop";
         auto running = runningFrom(l.installRoot, plan.installed, 0);
         if (!running.empty()) {
             if (callbacks.confirmStop && !callbacks.confirmStop(running)) {
                 tx.discardStaging();
                 r.outcome = Outcome::cancelled;
+                log.step("stop", ERROR_CANCELLED, "cancelled");
+                log.outcome(r);
                 return r;
             }
             progress(0.82, SetupText::stepStop);
@@ -989,39 +1108,59 @@ OperationResult install(const SetupPayload& payload, const InstallPlan& plan, co
                 r.outcome = Outcome::refused;
                 r.refusal = Refusal::closeFailed;
                 r.error = text(SetupText::closeFailed, options.language);
+                log.step("stop", 0, r.error);
+                log.outcome(r);
                 return r;
             }
             r.stoppedApplications = running.size();
         }
+        log.step("stop");
         inject(options.failAfter, InstallStep::stop);
         progress(0.88, SetupText::stepRegister);
         // The registered folder before this run (a moved install replaces exactly its own Start menu entry).
         std::optional<fs::path> previousRoot;
         if (const auto location = readString(l.uninstallKey(), L"InstallLocation")) previousRoot = fs::path(*location);
+        currentStep = "swap";
         tx.swap();
+        log.step("swap");
         inject(options.failAfter, InstallStep::swap);
+        currentStep = "uninstallEntry";
         tx.writeUninstallEntry(payload.manifest(), isolationArguments(l));
+        log.step("uninstallEntry");
         inject(options.failAfter, InstallStep::uninstallEntry);
+        currentStep = "identity";
         tx.registerIdentity(previousRoot);
+        log.step("identity");
         inject(options.failAfter, InstallStep::identity);
+        currentStep = "loginItem";
         const bool login = options.launchAtLogin.value_or(plan.launchAtLogin);
         tx.applyLoginItem(login, options.language);
         r.launchAtLogin = login;
+        log.step("loginItem");
         inject(options.failAfter, InstallStep::loginItem);
+        currentStep = "settings";
         if (options.launchAtLogin) tx.saveLaunchAtLogin(*options.launchAtLogin);
+        log.step("settings");
         inject(options.failAfter, InstallStep::settings);
         progress(0.96, SetupText::stepFinish);
+        currentStep = "commit";
         inject(options.failAfter, InstallStep::commit);
         tx.commit(plan.installed);
+        log.step("commit");
     } catch (const std::exception& e) {
+        const auto* coded = dynamic_cast<const CodedPackageError*>(&e);
+        log.step(currentStep, coded ? coded->code : 0u, e.what());
         tx.rollback();
+        log.step("rollback");
         if (stop) r.restarted = stop->restart();
         r.outcome = Outcome::failed;
         r.error = e.what();
+        log.outcome(r);
         return r;
     }
     if (stop) r.restarted = stop->restart();
     r.outcome = plan.intended;
+    log.outcome(r);
     progress(1, SetupText::stepFinish);
     return r;
 }
@@ -1029,6 +1168,7 @@ OperationResult install(const SetupPayload& payload, const InstallPlan& plan, co
 OperationResult uninstall(const InstallLayout& l, const UninstallOptions& options, const OperationCallbacks& callbacks, ScheduledNotifications* notifications) {
     OperationResult r;
     r.installRoot = l.installRoot;
+    SetupLog log(l, "uninstall", currentWindowsBuild());
     const auto progress = [&](double fraction, SetupText step) { if (callbacks.progress) callbacks.progress(fraction, step); };
     Apartment apartment;
     recoverInterruptedInstall(l, r.warnings);
@@ -1039,22 +1179,31 @@ OperationResult uninstall(const InstallLayout& l, const UninstallOptions& option
     if (!manifest && !entryOwnsRoot) {
         r.outcome = Outcome::refused;
         r.refusal = Refusal::notInstalled;
+        log.outcome(r);
         return r;
     }
     if (manifest) r.previous = manifest->version;
     progress(0.05, SetupText::stepStop);
     const auto running = runningFrom(l.installRoot, manifest, options.parentProcess);
     if (!running.empty()) {
-        if (callbacks.confirmStop && !callbacks.confirmStop(running)) { r.outcome = Outcome::cancelled; return r; }
+        if (callbacks.confirmStop && !callbacks.confirmStop(running)) {
+            r.outcome = Outcome::cancelled;
+            log.step("stop", ERROR_CANCELLED, "cancelled");
+            log.outcome(r);
+            return r;
+        }
         ApplicationStop stop(running, l.executable(), callbacks.grantForeground); // never restarted
         if (!stop.stop()) {
             r.outcome = Outcome::refused;
             r.refusal = Refusal::closeFailed;
             r.error = text(SetupText::closeFailed, options.language);
+            log.step("stop", 0, r.error);
+            log.outcome(r);
             return r;
         }
         r.stoppedApplications = running.size();
     }
+    log.step("stop");
     progress(0.2, SetupText::stepRegister);
     // Scheduled reminders first, while the identity still resolves them; then
     // exactly the matching Start menu entry and activator binding.
@@ -1120,10 +1269,15 @@ OperationResult uninstall(const InstallLayout& l, const UninstallOptions& option
         }
     }
     progress(0.8, SetupText::stepFinish);
-    if (r.failedFiles.empty() && entryOwnsRoot) RegDeleteTreeW(HKEY_CURRENT_USER, l.uninstallKey().c_str());
+    if (r.failedFiles.empty() && entryOwnsRoot) {
+        const auto deleted = RegDeleteTreeW(HKEY_CURRENT_USER, l.uninstallKey().c_str());
+        log.step("removeUninstallKey", static_cast<std::uint32_t>(deleted == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : deleted));
+    }
     if (options.removeUserData) r.dataRemoved = removeUserData(l, r.warnings);
     r.outcome = r.failedFiles.empty() ? Outcome::uninstalled : Outcome::failed;
     if (!r.failedFiles.empty()) r.error = "Some installed files could not be removed";
+    log.step("removeFiles", 0, "failedFiles=" + std::to_string(r.failedFiles.size()));
+    log.outcome(r);
     progress(1, SetupText::stepFinish);
     return r;
 }
