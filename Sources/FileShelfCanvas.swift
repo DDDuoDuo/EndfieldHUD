@@ -478,7 +478,7 @@ final class FileShelfCanvas: HUDDesignCanvas {
     @discardableResult
     func importURLs(_ urls: [URL]) -> Bool {
         guard let store else { reportUnavailable(); return false }
-        guard !urls.isEmpty else { return false }
+        guard !urls.isEmpty, !clearing else { return false }
         let previous = Set(store.items.map(\.id))
         do {
             try store.add(urls: urls)
