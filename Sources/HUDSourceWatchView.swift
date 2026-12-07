@@ -2029,23 +2029,26 @@ final class HUDSourceWatchView: NSView {
                 if isReport {
                     artwork = HUDSourceDesktopIconLayout.trimmed("report", tint: ink.cgColor) { reportArtwork }
                 } else if let shortcut = entry.shortcut {
-                    iconLayers.vector.path = HUDSourceDesktopIconLayout.path(AppShortcutArtwork.path(for: shortcut.iconPreset, in: iconLayers.content.bounds))
-                    iconLayers.vector.lineWidth = 32 / 17
-                    iconLayers.vector.fillColor = nil
                     artwork = shortcut.iconPreset == .original && shortcut.icon != nil
                         ? AppShortcutArtwork.image(for: .original, original: shortcut.icon, size: 96, color: ink).map(HUDSourceDesktopIconLayout.image)
                         : AppShortcutArtwork.trimmedImage(for: shortcut.iconPreset, color: ink)
+                    // The vector is drawn only where no artwork exists.
+                    iconLayers.vector.path = artwork != nil ? nil
+                        : HUDSourceDesktopIconLayout.path("preset." + shortcut.iconPreset.rawValue, strokeWidth: HUDSourceDesktopIconLayout.strokeWidth) {
+                            AppShortcutArtwork.path(for: shortcut.iconPreset, in: iconLayers.content.bounds)
+                        }
+                    iconLayers.vector.lineWidth = HUDSourceDesktopIconLayout.strokeWidth
+                    iconLayers.vector.fillColor = nil
                 } else {
                     let module = entry.target.module ?? .addApp
-                    iconLayers.vector.path = HUDSourceDesktopIconLayout.path(HUDNavigationEntry.iconPath(for: module))
+                    artwork = HUDNavigationEntry.trimmedGameIcon(for: module, ink: ink)
+                    iconLayers.vector.path = artwork != nil ? nil
+                        : HUDSourceDesktopIconLayout.path("module." + module.rawValue) { HUDNavigationEntry.iconPath(for: module) }
                     iconLayers.vector.lineWidth = 0
-                    artwork = HUDNavigationEntry.gameIcon(for: module).flatMap { icon in
-                        HUDSourceDesktopIconLayout.trimmed("module." + module.rawValue, tint: ink.cgColor) { icon.cgImage(size: 96, tint: ink) }
-                    }
                 }
                 iconLayers.image.contents = artwork
                 iconLayers.image.transform = CATransform3DIdentity; iconLayers.vector.transform = CATransform3DIdentity
-                let glyph = artwork.map { HUDSourceDesktopIconLayout.glyphFrame(CGSize(width: $0.width, height: $0.height)) }
+                let glyph = artwork.map(HUDSourceDesktopIconLayout.glyphFrame)
                     ?? iconLayers.vector.path?.boundingBoxOfPath ?? iconLayers.content.bounds
                 iconLayers.image.frame = glyph
                 desktopIconGlyphs[iconID] = glyph
@@ -2094,7 +2097,7 @@ final class HUDSourceWatchView: NSView {
         guard desktopMode, let card = document.desktopProfileCard else { return }
         desktopProfileInput = (profile, avatar, background, avatarOrientation)
         let accent = profile.resolvedAccent(fallback: HUDRuntimeAppearance.accent).usingColorSpace(.sRGB) ?? .white
-        let key = ProfileKey(strings: [profile.displayedName, desktopUIDRedacted ? "" : profile.displayedUID, L10n.text("Authority", "权限等级"), L10n.text("MAX", "满级")],
+        let key = ProfileKey(strings: [profile.displayedName, desktopUIDRedacted ? "" : profile.displayedUID, profile.authorityCaption, L10n.text("MAX", "满级")],
             values: [Double(profile.permissionLevel), profile.avatarZoom, profile.avatarOffsetX, profile.avatarOffsetY,
                 profile.thumbnailOffsetX, profile.thumbnailOffsetY, profile.thumbnailZoom, Double(avatarOrientation),
                 Double(accent.redComponent), Double(accent.greenComponent), Double(accent.blueComponent)],
@@ -2103,7 +2106,7 @@ final class HUDSourceWatchView: NSView {
         desktopProfileKey = key
         let level = min(60, max(1, profile.permissionLevel))
         let captions = ["managerName": profile.displayedName, "managerNumber": desktopUIDRedacted ? "UID:" : "UID: " + profile.displayedUID,
-            "managerLevel": String(level), "managerLevelLabel": L10n.text("Authority", "权限等级"),
+            "managerLevel": String(level), "managerLevelLabel": profile.authorityCaption,
             "progressTxt": level == 60 ? L10n.text("MAX", "满级") : ""]
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for (binding, caption) in captions {

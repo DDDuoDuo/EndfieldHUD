@@ -179,7 +179,7 @@ enum AppShortcutArtwork {
     /// HUD's 32-point icon box: the same optical size as the side lists.
     static func placedImage(for icon: AppShortcutIcon, in rect: CGRect, color: NSColor) -> (image: CGImage, frame: CGRect)? {
         guard let image = trimmedImage(for: icon, color: color) else { return nil }
-        let glyph = HUDSourceDesktopIconLayout.glyphFrame(CGSize(width: image.width, height: image.height))
+        let glyph = HUDSourceDesktopIconLayout.glyphFrame(image)
         let unit = rect.width / HUDSourceDesktopIconLayout.box
         return (image, CGRect(x: rect.minX + glyph.minX * unit, y: rect.minY + glyph.minY * unit,
                               width: glyph.width * unit, height: glyph.height * unit))

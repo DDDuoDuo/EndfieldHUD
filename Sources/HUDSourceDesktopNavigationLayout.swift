@@ -4,27 +4,96 @@ import QuartzCore
 import simd
 
 /// Every desktop button icon is drawn in a 32-point box. Glyphs are sized
-/// optically, not by their longest side: a wide or tall glyph keeps the same
-/// bounding area as a square one (23 × 23) within 28 × 28, so round,
-/// wide and narrow artwork read as one size on both sides of the HUD.
+/// optically by their visible ink, not by their longest side or bounding box:
+/// the bounding area is weighted by the square root of `coverage`, the share
+/// of it that is painted. Sparse artwork (diamonds, rings, triangles) grows
+/// and dense, filled artwork shrinks, so every icon of a side reads as one
+/// size. A square at `referenceCoverage` takes 23 x 23; no glyph passes 28.
 enum HUDSourceDesktopIconLayout {
     static let box: CGFloat = 32
-    static func glyphSize(_ size: CGSize) -> CGSize {
+    static let maximumSide: CGFloat = 28
+    static let squareSide: CGFloat = 23
+    /// The median painted share of the module artwork, which keeps its
+    /// average glyph at the earlier 23 x 23 size.
+    static let referenceCoverage: CGFloat = 0.56
+    /// Coverage is measured on this many pixels per side of the glyph's bounds.
+    private static let coverageSide = 64
+    static func glyphSize(_ size: CGSize, coverage: CGFloat) -> CGSize {
         guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return CGSize(width: 26, height: 26) }
-        let scale = min(28 / max(size.width, size.height), 23 / (size.width * size.height).squareRoot())
+        // An unmeasurable glyph (nothing painted) is sized by its bounds alone.
+        let painted = coverage > 0 && coverage.isFinite ? min(1, coverage) : referenceCoverage
+        let optical = squareSide * (referenceCoverage / painted).squareRoot().squareRoot()
+        let scale = min(maximumSide / max(size.width, size.height), optical / (size.width * size.height).squareRoot())
         return CGSize(width: size.width * scale, height: size.height * scale)
     }
     /// The glyph's frame in the 32-point box (top-down), centred.
-    static func glyphFrame(_ size: CGSize) -> CGRect {
-        let fitted = glyphSize(size)
+    static func glyphFrame(_ size: CGSize, coverage: CGFloat) -> CGRect {
+        let fitted = glyphSize(size, coverage: coverage)
         return CGRect(x: (box - fitted.width) / 2, y: (box - fitted.height) / 2, width: fitted.width, height: fitted.height)
     }
-    static func path(_ source: CGPath) -> CGPath {
+    /// A trimmed artwork's frame in the 32-point box, sized by its own ink.
+    /// Artwork from `trimmed` was measured once when it was made.
+    static func glyphFrame(_ image: CGImage) -> CGRect {
+        glyphFrameCache.object(forKey: image)?.rectValue ?? measuredGlyphFrame(image)
+    }
+    private static func measuredGlyphFrame(_ image: CGImage) -> CGRect {
+        glyphFrame(CGSize(width: image.width, height: image.height), coverage: coverage { context, bounds in
+            context.interpolationQuality = .high
+            context.draw(image, in: bounds)
+        })
+    }
+    /// Each cached trimmed artwork's glyph frame, keyed by that image.
+    private static let glyphFrameCache: NSCache<CGImage, NSValue> = {
+        let cache = NSCache<CGImage, NSValue>(); cache.countLimit = trimmedCacheLimit; return cache
+    }()
+    /// The painted share (0...1) of what `draw` paints into its bounds.
+    /// Stretching to a square keeps the share, so any aspect ratio measures alike.
+    private static func coverage(_ draw: (CGContext, CGRect) -> Void) -> CGFloat {
+        let side = coverageSide
+        var alpha = [UInt8](repeating: 0, count: side * side)
+        return alpha.withUnsafeMutableBytes { raw in
+            guard let context = CGContext(data: raw.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return 0 }
+            draw(context, CGRect(x: 0, y: 0, width: side, height: side))
+            let painted = raw.bindMemory(to: UInt8.self).reduce(0) { $0 + Int($1) }
+            return CGFloat(painted) / CGFloat(side * side * 255)
+        }
+    }
+    /// A stroked vector glyph's line width in the 32-point box (shortcut presets).
+    static let strokeWidth: CGFloat = box / 17
+    /// A vector glyph fitted to the 32-point box, made once per name and stroke.
+    static func path(_ name: String, strokeWidth: CGFloat = 0, source: () -> CGPath) -> CGPath {
+        let key = (name + ":" + String(describing: strokeWidth)) as NSString
+        if let cached = pathCache.object(forKey: key) { return (cached as! CGPath) }
+        let result = path(source(), strokeWidth: strokeWidth)
+        pathCache.setObject(result, forKey: key)
+        return result
+    }
+    private static let pathCache: NSCache<NSString, AnyObject> = {
+        let cache = NSCache<NSString, AnyObject>(); cache.countLimit = trimmedCacheLimit; return cache
+    }()
+    /// `source` fitted to the 32-point box. A glyph drawn as a `strokeWidth`
+    /// round-capped line is measured by that line, not by its filled area.
+    static func path(_ source: CGPath, strokeWidth: CGFloat = 0) -> CGPath {
         let bounds = source.boundingBoxOfPath
         guard !bounds.isEmpty, bounds.width.isFinite, bounds.height.isFinite else { return source }
-        let scale = glyphSize(bounds.size).width / bounds.width
+        // The line keeps its width in the box, so it is measured at the size the
+        // bounds alone would take, over the bounds it paints.
+        let line = strokeWidth > 0 ? strokeWidth / (glyphSize(bounds.size, coverage: referenceCoverage).width / bounds.width) : 0
+        let measured = bounds.insetBy(dx: -line / 2, dy: -line / 2)
+        let painted = coverage { context, square in
+            context.concatenate(CGAffineTransform(a: square.width / measured.width, b: 0, c: 0, d: square.height / measured.height,
+                tx: -measured.minX * square.width / measured.width, ty: -measured.minY * square.height / measured.height))
+            context.addPath(source)
+            if line > 0 {
+                context.setLineWidth(line); context.setLineCap(.round); context.setLineJoin(.round); context.strokePath()
+            } else {
+                context.fillPath(using: .evenOdd)
+            }
+        }
+        let scale = glyphSize(bounds.size, coverage: painted).width / bounds.width
         var transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
-            tx: 16 - bounds.midX * scale, ty: 16 - bounds.midY * scale)
+            tx: box / 2 - bounds.midX * scale, ty: box / 2 - bounds.midY * scale)
         return source.copy(using: &transform) ?? source
     }
     /// A tinted artwork trimmed to its visible bounds, made once per name and tint.
@@ -34,10 +103,12 @@ enum HUDSourceDesktopIconLayout {
         guard let artwork = source() else { return nil }
         let result = image(artwork)
         trimmedCache.setObject(result, forKey: key)
+        glyphFrameCache.setObject(NSValue(rect: measuredGlyphFrame(result)), forKey: result)
         return result
     }
+    private static let trimmedCacheLimit = 96
     private static let trimmedCache: NSCache<NSString, AnyObject> = {
-        let cache = NSCache<NSString, AnyObject>(); cache.countLimit = 96; return cache
+        let cache = NSCache<NSString, AnyObject>(); cache.countLimit = trimmedCacheLimit; return cache
     }()
     /// Remove transparent padding once when artwork is bound. All icon images
     /// then fit the same visible box, irrespective of source canvas dimensions.

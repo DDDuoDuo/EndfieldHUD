@@ -64,6 +64,8 @@ final class HUDDesignTextField: HUDControl {
     private var finishing = false
     private let delegateProxy = HUDDesignTextDelegate()
     var isEditing: Bool { editor != nil }
+    /// An input method is composing (marked text not yet committed).
+    var isComposing: Bool { textView?.hasMarkedText() == true }
 
     init(id: String, label: String, text: String, placeholder: String = "", size: CGSize, options: Options = Options(),
          env: HUDDesignEnvironment) {
@@ -97,7 +99,7 @@ final class HUDDesignTextField: HUDControl {
 
     func setText(_ value: String) {
         text = bounded(value)
-        if let textView, !textView.hasMarkedText(), textView.string != text { textView.string = text; editor?.resizeDocument() }
+        if let textView, !isComposing, textView.string != text { textView.string = text; editor?.resizeDocument() }
         renderIdle()
     }
 
@@ -269,7 +271,7 @@ final class HUDDesignTextField: HUDControl {
 
     private func textDidChange(_ notification: Notification) {
         guard let view = textView, notification.object as? NSTextView === view else { return }
-        if !view.hasMarkedText() {
+        if !isComposing {
             let limited = bounded(view.string)
             if limited != view.string {
                 let selection = view.selectedRange()

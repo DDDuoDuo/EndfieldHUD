@@ -503,6 +503,7 @@ extension LocalizationCatalog {
         R("Mac account info", "已使用 Mac 账户信息", "已使用 Mac 帳號資訊", "Mac のアカウント情報を使用しました", "Mac 계정 정보 사용됨"),
         R("Follow HUD", "跟随浮层", "跟隨浮層", "HUDに合わせる", "HUD에 맞춤"),
         R("Default", "默认", "預設", "既定", "기본값"),
+        R("Rename label", "重命名标签", "重新命名標籤", "ラベル名を変更", "라벨 이름 변경"),
         // Projection
         R("Open projection", "打开投影", "開啟投影", "プロジェクションを開く", "화면 필기 열기"),
         R("Projection", "投影已打开", "投影已開啟", "プロジェクションを開きました", "화면 필기 열림"),

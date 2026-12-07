@@ -8,6 +8,12 @@ final class HUDProjectedTextEditor: NSView {
     static let maximumPixels = 2_097_152
     /// Offscreen previews draw in a window that never becomes key.
     static var treatsWindowAsKeyForPreview = false
+    /// A single line's text inset on each side, and the caret's room past the text.
+    static let singleLineInset: CGFloat = 3, singleLineCaretRoom: CGFloat = 5
+    /// The logical width a single line needs to show `textWidth` without scrolling.
+    static func singleLineWidth(fitting textWidth: CGFloat) -> CGFloat {
+        ceil(textWidth) + singleLineInset * 2 + singleLineCaretRoom
+    }
     let textView: HUDProjectedTextView
     let scrollView: NSScrollView
     let artwork = CALayer()
@@ -139,14 +145,14 @@ final class HUDProjectedTextEditor: NSView {
         textView.textContainer?.maximumNumberOfLines = 1
         textView.textContainer?.containerSize = NSSize(width: logicalRect.width, height: logicalRect.height)
         let font = textView.font ?? HUDFontResolver.nsFont(size: 13)
-        textView.textContainerInset = NSSize(width: 3, height: max(0, (logicalRect.height - font.ascender + font.descender - font.leading) / 2))
+        textView.textContainerInset = NSSize(width: Self.singleLineInset, height: max(0, (logicalRect.height - font.ascender + font.descender - font.leading) / 2))
         resizeDocument()
     }
     func resizeDocument() {
         guard let manager = textView.layoutManager, let container = textView.textContainer else { return }
         // A finite width preserves center/right paragraph alignment. An
         // effectively infinite width would place centered glyphs far offscreen.
-        let singleLineWidth = singleLine ? max(logicalRect.width, ceil(textView.textStorage?.size().width ?? 0) + textView.textContainerInset.width * 2 + 5) : logicalRect.width
+        let singleLineWidth = singleLine ? max(logicalRect.width, Self.singleLineWidth(fitting: textView.textStorage?.size().width ?? 0)) : logicalRect.width
         if singleLine {
             container.containerSize = NSSize(width: singleLineWidth - textView.textContainerInset.width * 2,
                                             height: logicalRect.height)
