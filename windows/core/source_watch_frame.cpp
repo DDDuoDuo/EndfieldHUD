@@ -93,9 +93,10 @@ struct SourceWatchFrameBuilder::Impl {
     std::vector<AmbientBatch> ambientBatches;
     bool ambientSupported{},slantIndependent{true};std::uint64_t revision{};
     // Arrange on HUD: the requested placements, those the retained frame drew,
-    // the raised button and its subtree, and the right-hand row pool.
+    // the raised button and its subtree, the right-hand row pool, and Watch_Dot
+    // (HUDSourceWatchFrameBuilder.watchDotNodeIDs).
     SourceWatchFrameBuilder::TilePlacements placements,builtPlacements;std::optional<std::string> raisedButton;
-    std::vector<unsigned char> raisedNodes,rowPoolNodes;std::map<std::size_t,Vec3> tileMoves;
+    std::vector<unsigned char> raisedNodes,rowPoolNodes,watchDotNodes;std::map<std::size_t,Vec3> tileMoves;
     static constexpr std::size_t noAmbient=std::numeric_limits<std::size_t>::max();
     struct Order {std::int64_t order{};std::size_t sequence{},index{};};std::vector<Order> batchOrder,hitOrder;
     Impl(const SceneDefinition&s,const MountedLayoutDocument&d,const SourceWatchFrameResources&r,SourceDesktopFrameSettings config)
@@ -111,6 +112,7 @@ struct SourceWatchFrameBuilder::Impl {
             if(isRoot)ambientRoots.push_back(index);
         }
         {std::vector<std::size_t> rows;for(const auto&id:writer.slantRootIDs())if(const auto index=layout.nodeIndex(id))rows.push_back(*index);rowPoolNodes=layout.subtrees(rows);}
+        {std::vector<std::size_t> dots;for(std::size_t index=0;index<s.nodes().size();++index)if(s.nodes()[index].name=="Watch_Dot")dots.push_back(index);watchDotNodes=layout.subtrees(dots);}
         ambientStaged.resize(ambientTraversal.size());currentAmbientRotations.resize(ambientRoots.size());
         presentationResolved.resize(s.nodes().size());ambientBatches.reserve(ambientTraversal.size());
         for(const auto index:layout.traversalIndices())if(const auto*effect=d.component("UIScrollCellSlantEffect",s.nodes()[index].id)){
@@ -412,6 +414,11 @@ struct SourceWatchFrameBuilder::Impl {
         // The raised tile draws over the other tiles of the row pool only.
         if(raisedButton)DesktopTiles::raise(frame.batches,[&](const SourceWatchBatch&b){const auto i=layout.nodeIndex(b.sourceNodeID);return i&&raisedNodes[*i]!=0;},
             [&](const SourceWatchBatch&b){const auto i=layout.nodeIndex(b.sourceNodeID);return i&&rowPoolNodes[*i]!=0;});
+        // Watch_Dot shares canvas_watch's sorting order and comes after it, so
+        // its + marks would paint over the profile card canvas_watch holds: the
+        // card moves to just after them (HUDSourceWatchFrameBuilder.swift:961-964).
+        if(!resources->profileNodeIDs.empty())DesktopTiles::raise(frame.batches,[&](const SourceWatchBatch&b){return resources->profileNodeIDs.contains(b.sourceNodeID);},
+            [&](const SourceWatchBatch&b){const auto i=layout.nodeIndex(b.sourceNodeID);return i&&watchDotNodes[*i]!=0;});
         restHits(root);builtPlacements=placements;
         for(const auto&p:pose.unboundPaths)frame.diagnostics.push_back("Unbound source curve: "+p);for(const auto&p:pose.unregisteredBindings)frame.diagnostics.push_back("Ignored unregistered native animation binding: "+p);
         prepareAmbient(input);previousInput=input;previousRoot=root;previousScroll=scroll;previousEntries=entries;previousTints=tints;++revision;return frame;

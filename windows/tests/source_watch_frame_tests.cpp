@@ -161,4 +161,28 @@ void arrangePlacements(){
  builder.setDesktopRaisedButton(std::nullopt);builder.setDesktopTilePlacements({});const auto&back=builder.build(pose,root,1,&navigation);
  check(back.batches.size()==restBatches.size()&&std::equal(back.batches.begin(),back.batches.end(),restBatches.begin(),[](const auto&a,const auto&b){return a.sourceNodeID==b.sourceNodeID&&a.world==b.world;})&&back.tileTranslations.empty(),"Without placements the frame is as before");
 }
-int main(int argc,char**argv){try{synthetic();ambientSynthetic();slantRetention();arrangePlacements();check(argc<=3,"Pass original packet and optional compact runtime input");if(argc>1)actual(argv[1],argc==3?std::filesystem::path(argv[2]):std::filesystem::path{});std::cout<<checks<<" source frame checks passed; max normalized floating error "<<maximumFloatError<<'\n';return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+// Feedback 59 (HUDSourceWatchFrameBuilder.swift): the profile card draws after
+// Watch_Dot's floating + marks while staying before later siblings.
+void profileCardOverWatchDot(){
+ Node root;root.id="root";root.name="root";root.children={"canvas","dots","after"};root.rect=RectTransform{{},{},{},{100,80},{.5,.5}};
+ Node canvas;canvas.id="canvas";canvas.name="canvas_watch";canvas.parent="root";canvas.children={"card_bg","card_fg"};canvas.rect=RectTransform{{},{},{},{100,80},{.5,.5}};
+ Node cardBg;cardBg.id="card_bg";cardBg.name="CardBg";cardBg.parent="canvas";cardBg.rect=RectTransform{{},{},{},{40,20},{.5,.5}};
+ Node cardFg;cardFg.id="card_fg";cardFg.name="CardFg";cardFg.parent="canvas";cardFg.rect=RectTransform{{},{},{},{30,10},{.5,.5}};
+ Node dots;dots.id="dots";dots.name="Watch_Dot";dots.parent="root";dots.children={"fx"};dots.rect=RectTransform{{},{},{},{100,80},{.5,.5}};
+ Node fx;fx.id="fx";fx.name="x_fx1";fx.parent="dots";fx.rect=RectTransform{{},{},{},{8,8},{.5,.5}};
+ Node after;after.id="after";after.name="After";after.parent="root";after.rect=RectTransform{{},{},{},{10,10},{.5,.5}};
+ SceneDefinition scene("root",{root,canvas,cardBg,cardFg,dots,fx,after});MountedLayoutDocument doc;
+ Json canvasComp(Json::Object{});canvasComp["m_SortingOrder"]=6080;doc.components["root"]={{"canvas","MonoBehaviour","Canvas",canvasComp},{"cut","MonoBehaviour","UIWatchPanelCut",Json::Object{}}};
+ for(const auto&id:{"card_bg","card_fg","fx","after"})doc.components[id].push_back({std::string("image/")+id,"MonoBehaviour","UIImage",Json::Object{}});
+ SourceWatchFrameResources resources;resources.materialVariants["__ui_default"][0]="__ui_default";resources.textureSizes["__white"]={1,1};
+ {
+  SourceWatchFrameBuilder plain(scene,doc,resources);const auto&f=plain.build({},{});
+  check(f.batches.size()==4&&f.batches[0].sourceNodeID=="card_bg"&&f.batches[1].sourceNodeID=="card_fg"&&f.batches[2].sourceNodeID=="fx"&&f.batches[3].sourceNodeID=="after",
+      "Without profileNodeIDs batches keep source traversal order");
+ }
+ resources.profileNodeIDs={"card_bg","card_fg"};
+ SourceWatchFrameBuilder builder(scene,doc,resources);const auto&f=builder.build({},{});
+ check(f.batches.size()==4&&f.batches[0].sourceNodeID=="fx"&&f.batches[1].sourceNodeID=="card_bg"&&f.batches[2].sourceNodeID=="card_fg"&&f.batches[3].sourceNodeID=="after",
+     "Profile card batches move immediately after Watch_Dot's subtree while preserving order and later siblings");
+}
+int main(int argc,char**argv){try{synthetic();ambientSynthetic();slantRetention();arrangePlacements();profileCardOverWatchDot();check(argc<=3,"Pass original packet and optional compact runtime input");if(argc>1)actual(argv[1],argc==3?std::filesystem::path(argv[2]):std::filesystem::path{});std::cout<<checks<<" source frame checks passed; max normalized floating error "<<maximumFloatError<<'\n';return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
