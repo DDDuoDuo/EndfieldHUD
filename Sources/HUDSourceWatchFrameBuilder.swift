@@ -107,6 +107,8 @@ final class HUDSourceWatchFrameBuilder {
     private var raisedNodeIDs: Set<HUDSourceID> = []
     /// The recycled right-hand rows and everything under them.
     private let rowPoolNodeIDs: Set<HUDSourceID>
+    /// The watch's floating marks (Watch_Dot) and everything under them, drawn below the desktop profile card
+    private let watchDotNodeIDs: Set<HUDSourceID>
     /// The placements, and the nodes they moved, of the cached complete frame
     /// and of the latest pointer frame.
     private var builtTilePlacements: [HUDSourceID: HUDSourceDesktopTiles.Placement] = [:]
@@ -398,6 +400,7 @@ final class HUDSourceWatchFrameBuilder {
         pointerNodeIDs = pointerNodes
         pointerTraversalIDs = document.scene.traversalIDs.filter { pointerNodes.contains($0) }
         rowPoolNodeIDs = Self.subtrees(of: sourceLayout.slantRootIDs, in: document.scene)
+        watchDotNodeIDs = Self.subtrees(of: Set(document.scene.nodes.filter { $0.name == "Watch_Dot" }.map(\.id)), in: document.scene)
         slantIndependentOfAmbient = !document.scene.nodes.contains { node in
             guard let effect = document.component("UIScrollCellSlantEffect", on: node.id) else { return false }
             return dynamicNodes.contains(node.id) || effect["_cells"].array.compactMap(\.targetID).contains { dynamicNodes.contains($0) }
@@ -956,10 +959,16 @@ final class HUDSourceWatchFrameBuilder {
         }
         batches.sort { $0.order == $1.order ? $0.sequence < $1.sequence : $0.order < $1.order }
         hits.sort { $0.order == $1.order ? $0.sequence < $1.sequence : $0.order < $1.order }
+        func node(_ entry: (order: Int, sequence: Int, batch: HUDSourceMetalRenderer.Batch)) -> HUDSourceID? {
+            entry.batch.sourceNodeID.map { HUDSourceID(rawValue: $0) }
+        }
+        // Watch_Dot shares canvas_watch's sorting order and comes after it, so its + marks would paint over the
+        // profile card canvas_watch holds: the card moves to just after them
+        if !desktopProfileNodeIDs.isEmpty {
+            batches = HUDSourceDesktopTiles.raising(batches, isRaised: { node($0).map(desktopProfileNodeIDs.contains) ?? false },
+                                                    inGroup: { node($0).map(watchDotNodeIDs.contains) ?? false })
+        }
         if !raisedNodeIDs.isEmpty {
-            func node(_ entry: (order: Int, sequence: Int, batch: HUDSourceMetalRenderer.Batch)) -> HUDSourceID? {
-                entry.batch.sourceNodeID.map { HUDSourceID(rawValue: $0) }
-            }
             batches = HUDSourceDesktopTiles.raising(batches, isRaised: { node($0).map(raisedNodeIDs.contains) ?? false },
                                                     inGroup: { node($0).map(rowPoolNodeIDs.contains) ?? false })
         }
