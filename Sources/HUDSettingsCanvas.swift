@@ -30,6 +30,11 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     private var renderedStructure: Structure?
     /// Updates of the visible controls from the current configuration.
     private var binders: [() -> Void] = []
+    /// A page swap installs a new page built from the current settings, so the leaving one keeps its state
+    private func runBinders() {
+        guard !isTransitioning else { return }
+        binders.forEach { $0() }
+    }
     private var stagedLayout: (scale: Double?, x: Double?, y: Double?) = (nil, nil, nil)
     private var layoutPromptOpen = false
     private var revertedScaleText: String?
@@ -120,7 +125,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
 
     private func controllerChanged() {
         guard renderedLanguage != nil else { return }
-        if structure != renderedStructure { rerender() } else { binders.forEach { $0() } }
+        if structure != renderedStructure { rerender() } else { runBinders() }
         guard isActive else { return }
         updateLayoutPrompt()
         // A language change re-localizes the same status: only a new one toasts.
@@ -1078,7 +1083,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
             // Hold at the last step until the real check reports.
             guard self.controller.updateState.phase != .checking else { self.scheduleCheckStep(); return }
             self.checkProgress = nil; self.checkTimer = nil
-            self.binders.forEach { $0() }
+            self.runBinders()
         }
         checkTimer = work
         DispatchQueue.main.asyncAfter(deadline: .now() + (env.reducesMotion ? 0.05 : 0.65), execute: work)
@@ -1196,8 +1201,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
             if final { self?.context.onInputStateChange?() }
         }
         binders.append { [weak self, weak slider] in
-            // A page swap installs a new page built from the current settings, so the leaving one keeps its state
-            guard let self, let slider, !self.isTransitioning else { return }
+            guard let self, let slider else { return }
             if let enabled {
                 let on = enabled(self.config)
                 if slider.isDragging, !on { slider.cancelDrag() }
