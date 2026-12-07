@@ -289,9 +289,13 @@ final class HUDSourceWatchView: NSView {
     }
     private var tracking: NSTrackingArea?
     private var cursorTracking: NSTrackingArea?
-    private let cursorBitmap: CGImage
-    private let cursorHotspotPixels: CGPoint
+    /// Display > Pointer: the picture both the drawn pointer and the hidden hardware cursor show
+    private let endfieldPointer: HUDPointerArt
+    private var pointer: HUDPointerArt
+    private var pointerKey: String?
     private var sourceCursor: NSCursor?
+    /// Every cursor built here, so an earlier HUD cursor is never taken for the one to restore
+    private let builtCursors = NSHashTable<NSCursor>.weakObjects()
     private var cursorBackingScale: CGFloat = 0
     private var previousCursor: NSCursor?
     private var yieldedToNativeDrag = false
@@ -303,6 +307,8 @@ final class HUDSourceWatchView: NSView {
     private var nativeCursorTrackingGeneration = 0
     private var nativeTrackingMenus = Set<ObjectIdentifier>()
     var renderedCursorVisibleForVerification: Bool { !renderedCursor.layer.isHidden }
+    /// The drawn pointer's picture and its frame in the host layer
+    var renderedCursorForVerification: (image: AnyObject?, frame: CGRect) { (renderedCursor.layer.contents as AnyObject?, renderedCursor.layer.frame) }
     private(set) var sourceCursorSetCountForVerification = 0
     var sourceCursorOwnedForVerification: Bool { sourceCursor.map { NSCursor.current === $0 } ?? false }
     private var hovered: HUDSourceID?
@@ -399,23 +405,8 @@ final class HUDSourceWatchView: NSView {
         cameraModel = try HUDSourceWatchCamera(runtimeRoot: document.runtimeRoot)
         gyro = try HUDSourceWatchGyroMotion(initialRotation: cameraModel.rootRotation)
         levelMotion = try HUDSourceWatchGyroMotion()
-        guard let cursorURL = HUDResources.url(for: "WatchSource/Cursor/player-default-icon_mouse.png"),
-              let image = NSImage(contentsOf: cursorURL),
-              let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let cursorManifestURL = HUDResources.url(for: "WatchSource/Cursor/player-default.json") else {
-            throw HUDSourceError.invalid("Missing original Watch cursor resource")
-        }
-        let cursorManifest = try HUDSourceJSON.decoder().decode(HUDSourceJSONValue.self,
-            from: Data(contentsOf: cursorManifestURL))
-        guard bitmap.width == Int(cursorManifest["width"].float()),
-              bitmap.height == Int(cursorManifest["height"].float()),
-              let hotspot = cursorManifest["typed_prefix_fields"].array.first(where: { $0["name"].string == "cursorHotspot" }),
-              let hotspotX = hotspot["value"]["x"].number,
-              let hotspotY = hotspot["value"]["y"].number else {
-            throw HUDSourceError.invalid("Invalid original Watch cursor manifest")
-        }
-        cursorBitmap = bitmap
-        cursorHotspotPixels = CGPoint(x: hotspotX, y: hotspotY)
+        endfieldPointer = try HUDPointerArt.endfield()
+        pointer = endfieldPointer
         HUDStartupTrace.end("source.cameraCursor", since: &startup)
         frameBuilder = try HUDSourceWatchFrameBuilder(document: document, renderer: renderer, includeDomain: !desktopMode,
             includeSourceText: !desktopMode,
@@ -1287,14 +1278,36 @@ final class HUDSourceWatchView: NSView {
               window.isKeyWindow, !window.ignoresMouseEvents else { return nil }
         let scale = max(window.backingScaleFactor, 1)
         if sourceCursor == nil || cursorBackingScale != scale {
-            let image = NSImage(cgImage: cursorBitmap,
-                size: NSSize(width: CGFloat(cursorBitmap.width) / scale,
-                             height: CGFloat(cursorBitmap.height) / scale))
-            sourceCursor = NSCursor(image: image,
-                hotSpot: NSPoint(x: cursorHotspotPixels.x / scale, y: cursorHotspotPixels.y / scale))
+            let image = NSImage(cgImage: pointer.image,
+                size: NSSize(width: CGFloat(pointer.image.width) / scale,
+                             height: CGFloat(pointer.image.height) / scale))
+            let cursor = NSCursor(image: image,
+                hotSpot: NSPoint(x: pointer.hotspotPixels.x / scale, y: pointer.hotspotPixels.y / scale))
+            sourceCursor = cursor; builtCursors.add(cursor)
             cursorBackingScale = scale
         }
         return sourceCursor
+    }
+    /// Display > Pointer. Both the drawn pointer and the hidden hardware cursor switch in
+    /// this call, without waiting for the pointer to move. A custom picture that no
+    /// longer loads shows the Endfield pointer. So does a bundled PRTS picture that
+    /// fails its manifest check, which only a damaged install of the signed app can
+    /// give: the HUD keeps a pointer rather than none. Either way the error goes into
+    /// `diagnostics` until the next frame replaces them, as the centre logo's errors
+    /// do, and nothing is logged. Shell state only: no page content, timer or animation
+    func setPointer(from configuration: AppConfiguration) {
+        let style = configuration.pointerStyle
+        let clickPoint = CGPoint(x: configuration.pointerClickX, y: configuration.pointerClickY)
+        let key = style == .custom ? "custom:\(configuration.pointerRevision ?? ""):\(clickPoint.x),\(clickPoint.y)" : style.rawValue
+        // The configuration also arrives with every battery reading
+        guard pointerKey != key else { return }
+        pointerKey = key
+        do { pointer = try style.art(revision: configuration.pointerRevision, clickPoint: clickPoint) } catch {
+            pointer = endfieldPointer
+            diagnostics.append("Pointer: " + String(describing: error))
+        }
+        sourceCursor = nil
+        refreshSourceCursor()
     }
     @discardableResult
     func refreshSourceCursor(fromCursorUpdate event: NSEvent? = nil, atWindowPoint point: CGPoint? = nil) -> Bool {
@@ -1337,7 +1350,7 @@ final class HUDSourceWatchView: NSView {
             if event != nil || NSCursor.current !== module { module.set() }
             renderedCursor.hide(); return true
         }
-        if previousCursor == nil { previousCursor = NSCursor.current === cursor ? .arrow : NSCursor.current }
+        if previousCursor == nil { previousCursor = builtCursors.contains(NSCursor.current) ? .arrow : NSCursor.current }
         // cursorUpdate is AppKit's arbitration point, before mouse delivery.
         // Always answer it even if the cursor stack still reports our object.
         // Event delivery happens before native controls. Their tracking-loop
@@ -1349,7 +1362,7 @@ final class HUDSourceWatchView: NSView {
         // no longer has to reproduce custom hardware-cursor image updates.
         // A single balanced hide lease leaves native text and drag cursors alone.
         if NSApp.isActive, window.occlusionState.contains(.visible), let parent = host.layer {
-            renderedCursor.show(image: cursorBitmap, size: cursor.image.size, hotspot: cursor.hotSpot,
+            renderedCursor.show(image: pointer.image, size: cursor.image.size, hotspot: cursor.hotSpot,
                 point: host.convert(windowPoint, from: nil), parent: parent)
         } else { renderedCursor.hide() }
         return true
@@ -1403,8 +1416,9 @@ final class HUDSourceWatchView: NSView {
         }
         guard let previousCursor else { return }
         // Never overwrite a cursor already chosen by an editor, drag or another
-        // application after this panel loses ownership.
-        if let sourceCursor, NSCursor.current === sourceCursor { previousCursor.set() }
+        // application after this panel loses ownership. Any HUD cursor counts as
+        // this panel's own, including one an earlier pointer or scale built
+        if builtCursors.contains(NSCursor.current) { previousCursor.set() }
         self.previousCursor = nil
     }
     private func button(at point: CGPoint) -> HUDSourceID? {

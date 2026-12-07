@@ -29,7 +29,8 @@ enum HUDCenterLogoPresentation {
     /// Runs only when a choice/revision changes, never on pointer or animation
     /// frames. Inspect canonical alpha bytes so transparent file margins do not
     /// determine a logo's displayed size. Custom artwork keeps its own colors.
-    private static func visibleArtwork(_ source: CGImage) -> CGImage? {
+    /// The custom pointer trims its picture with it too; nil when nothing shows
+    static func visibleArtwork(_ source: CGImage) -> CGImage? {
         let width = source.width, height = source.height
         guard let context = CGContext(data: nil, width: width, height: height,
             bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),

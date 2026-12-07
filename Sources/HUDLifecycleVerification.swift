@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 /// Explicit, isolated live-window checks. This harness never terminates the
 /// application itself; the caller owns completion and the diagnostic session.
@@ -86,6 +87,8 @@ enum HUDLifecycleVerification {
         private var openingSourceFrames = 0
         private weak var closingSource: HUDSourceWatchView?
         private weak var presentedCursor: NSCursor?
+        /// The HUD cursors the pointer check saw; none may stay current after the HUD closes
+        private let pointerCursors = NSHashTable<NSCursor>.weakObjects()
         private var windowIDs = Set<ObjectIdentifier>()
         private let priorPointerProvider: (() -> CGPoint)?
         private let priorClosed: (() -> Void)?
@@ -116,6 +119,8 @@ enum HUDLifecycleVerification {
             configuration.perspectiveIntensity = 1
             // The pointer-tilt checks need the tilt, which Level HUD turns off
             configuration.levelHUD = false
+            // The cursor checks start from the Endfield pointer
+            configuration.pointerStyle = .endfield
             let screen = HUDDisplayPolicy.targetScreen(configuration: configuration, screens: NSScreen.screens)
                 ?? NSScreen.main
             guard let screen else { fail("Lifecycle verification requires an attached display") }
@@ -201,6 +206,7 @@ enum HUDLifecycleVerification {
                   && overlay.systemReportGeometryMatchesSelectionForVerification,
                   "Event Log remains a real native canvas inside the persistent shell")
             checkCursorOwnership("native module")
+            checkPointerChoice()
             let shell = overlay.systemShellIdentity
             let section = overlay.systemSelectedModule
             clickProjectedQuit()
@@ -489,6 +495,68 @@ enum HUDLifecycleVerification {
                   "cursorUpdate reinstalls the cursor even when NSCursor.current still names it during \(phase)")
         }
 
+        /// Display > Pointer: PRTS and a custom picture each replace the HUD cursor and the drawn picture in the
+        /// same call, at their own pixel size with the drawn picture's click point on the pointer; Endfield comes back
+        /// as the original bitmap. Runs on the open HUD with the fixture's own settings, then puts them back
+        private func checkPointerChoice() {
+            guard let source = overlay.systemSourceWatchForVerification, let host = source.superview as? SystemHUDView,
+                  let window = source.window, let endfieldCursor = source.presentedSourceCursor else {
+                fail("Pointer verification requires the visible source and native host")
+            }
+            let scale = max(window.backingScaleFactor, 1)
+            let point = host.convert(window.convertPoint(fromScreen: screenPointer), from: nil)
+            let drawsPointer = NSApp.isActive && window.occlusionState.contains(.visible)
+            pointerCursors.add(endfieldCursor)
+            /// The cursor and drawn picture after `choice` reaches the HUD and AppKit asks for the cursor again
+            func apply(_ choice: AppConfiguration, _ art: HUDPointerArt, _ label: String) -> NSCursor {
+                host.set(snapshot: snapshot, configuration: choice)
+                sendCursorUpdate(at: point, host: host, window: window)
+                guard let cursor = source.presentedSourceCursor else { fail("The HUD keeps a cursor after choosing \(label)") }
+                pointerCursors.add(cursor)
+                let size = CGSize(width: CGFloat(art.image.width) / scale, height: CGFloat(art.image.height) / scale)
+                let hotSpot = CGPoint(x: art.hotspotPixels.x / scale, y: art.hotspotPixels.y / scale)
+                check(source.sourceCursorOwnedForVerification && cursor.image.size == size && cursor.hotSpot == hotSpot,
+                      "\(label) sets a hardware cursor of its own pixel size and click point")
+                if drawsPointer {
+                    let drawn = source.renderedCursorForVerification
+                    check(source.renderedCursorVisibleForVerification && drawn.image === art.image && drawn.frame.size == size
+                          && abs(drawn.frame.minX - (point.x - hotSpot.x)) < 0.01 && abs(drawn.frame.minY - (point.y - hotSpot.y)) < 0.01,
+                          "\(label) draws its picture with its click point on the pointer")
+                }
+                return cursor
+            }
+            let prts: HUDPointerArt, endfield: HUDPointerArt
+            do { prts = try HUDPointerArt.prts(); endfield = try HUDPointerArt.endfield() } catch { fail("Pointer pictures: \(error)") }
+            var choice = configuration
+            choice.pointerStyle = .prts
+            let prtsCursor = apply(choice, prts, "PRTS")
+            check(prtsCursor !== endfieldCursor && prts.image.width > endfield.image.width,
+                  "PRTS replaces the Endfield cursor and is drawn larger than it")
+            // A custom picture in the run's throwaway pointer folder, clicking at its middle
+            let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("EndfieldHUD-PointerFixture-\(UUID().uuidString).png")
+            defer { try? FileManager.default.removeItem(at: fixture) }
+            do {
+                guard let context = CGContext(data: nil, width: 96, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                      let destination = CGImageDestinationCreateWithURL(fixture as CFURL, "public.png" as CFString, 1, nil) else {
+                    fail("Cannot create the custom pointer fixture")
+                }
+                context.setFillColor(NSColor.systemGreen.cgColor); context.fill(CGRect(x: 0, y: 0, width: 96, height: 48))
+                CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+                guard CGImageDestinationFinalize(destination) else { fail("Cannot write the custom pointer fixture") }
+                choice.pointerStyle = .custom; choice.pointerRevision = try HUDCenterLogoStore.pointer.importImage(from: fixture)
+                choice.pointerClickX = 0.5; choice.pointerClickY = 0.5
+                let custom = try HUDPointerStyle.custom.art(revision: choice.pointerRevision, clickPoint: CGPoint(x: 0.5, y: 0.5))
+                check(custom.image.width == endfield.image.width && custom.hotspotPixels == CGPoint(x: custom.image.width / 2, y: custom.image.height / 2),
+                      "A custom picture fills the Endfield box's longer side and clicks at its middle")
+                let customCursor = apply(choice, custom, "Custom at 50 %")
+                check(customCursor !== prtsCursor, "Custom replaces the PRTS cursor")
+            } catch { fail("Custom pointer fixture: \(error)") }
+            let back = apply(configuration, endfield, "Endfield")
+            check(back !== endfieldCursor && (!drawsPointer || source.renderedCursorForVerification.image === endfield.image),
+                  "Endfield comes back as the original bitmap in a fresh cursor")
+        }
+
         private func checkCursorDispatchAndIdle(completion: @escaping () -> Void) {
             guard let source = overlay.systemSourceWatchForVerification,
                   let host = source.superview as? SystemHUDView, let window = host.window,
@@ -742,6 +810,7 @@ enum HUDLifecycleVerification {
             if let presentedCursor {
                 check(NSCursor.current !== presentedCursor, "Closing releases the Endfield cursor")
             }
+            check(!pointerCursors.contains(NSCursor.current), "Closing releases every HUD cursor, including ones a pointer change replaced")
             if requireReleasedView { checkReleasedSource(label) }
         }
 

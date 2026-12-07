@@ -42,7 +42,8 @@ enum HUDCenterLogo: String, Codable, CaseIterable {
 }
 
 enum HUDCenterLogoError: LocalizedError {
-    case invalidImage, imageTooLarge, imageDimensionsTooLarge, persistence(String)
+    case invalidImage, imageTooLarge, imageDimensionsTooLarge, noVisiblePixels
+    case persistence(String, HUDCenterLogoStore.Kind)
 
     var errorDescription: String? {
         switch self {
@@ -52,24 +53,36 @@ enum HUDCenterLogoError: LocalizedError {
             return L10n.text("Choose an image no larger than 32 MB", "请选择不超过 32 MB 的图片")
         case .imageDimensionsTooLarge:
             return L10n.text("Choose an image no larger than 64 megapixels or 16,384 pixels on either side", "请选择不超过 6400 万像素、且单边不超过 16,384 像素的图片")
-        case .persistence(let detail):
+        case .noVisiblePixels:
+            return L10n.text("Choose an image with visible pixels", "请选择有可见内容的图片")
+        case .persistence(let detail, .centerLogo):
             return L10n.text("The center logo could not be saved: ", "无法保存中心标志：") + detail
+        case .persistence(let detail, .pointer):
+            return L10n.text("The pointer could not be saved: ", "无法保存鼠标指针：") + detail
         }
     }
 }
 
-/// Owns only custom center-logo assets. Import is an explicit action, with no
-/// watchers or idle work. Keep the newly imported revision and the prior saved
-/// revision so the caller can finish updating its preferences safely.
+/// Owns only imported pictures of one kind (the custom center logo or the
+/// custom pointer). Import is an explicit action, with no watchers or idle
+/// work. Keep the newly imported revision and the prior saved revision so the
+/// caller can finish updating its preferences safely
 final class HUDCenterLogoStore {
+    /// What a store holds, named by its folder. Each kind keeps its own folder,
+    /// since an import deletes the other pictures in its folder; the limits are shared
+    enum Kind: String {
+        case centerLogo = "CenterLogo", pointer = "Pointer"
+    }
     static let maximumEncodedBytes = 32 * 1024 * 1024
     static let maximumPixels = 64_000_000
     static let maximumSourceDimension = 16_384
     static let maximumDimension = 768
-    static let shared = HUDCenterLogoStore(directory: applicationDirectory())
+    static let shared = HUDCenterLogoStore(.centerLogo, in: storageDirectory())
+    static let pointer = HUDCenterLogoStore(.pointer, in: storageDirectory())
     private static let diagnosticDirectory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("EndfieldHUD-CenterLogo-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("EndfieldHUD-ImportedImages-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
 
+    let kind: Kind
     private let directory: URL
     private let importLock = NSLock()
     private let cacheLock = NSLock()
@@ -77,15 +90,22 @@ final class HUDCenterLogoStore {
     private var cache: [String: CachedImage] = [:]
     private var cacheOrder: [String] = []
 
-    init(directory: URL) { self.directory = directory }
+    init(directory: URL, kind: Kind = .centerLogo) { self.directory = directory; self.kind = kind }
 
-    static func applicationDirectory() -> URL {
+    /// The store of `kind` in its own folder inside `root`
+    convenience init(_ kind: Kind, in root: URL) {
+        self.init(directory: root.appendingPathComponent(kind.rawValue, isDirectory: true), kind: kind)
+    }
+
+    /// The folder that holds each kind's folder: the app's support folder, or a
+    /// throwaway one for verification and render runs
+    static func storageDirectory() -> URL {
         if CommandLine.arguments.contains(where: {
             $0 == "--ui-test" || $0.hasSuffix("smoke-test") || $0.hasPrefix("--render-")
         }) { return diagnosticDirectory }
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return support.appendingPathComponent("EndfieldCharge/CenterLogo", isDirectory: true)
+        return support.appendingPathComponent("EndfieldCharge", isDirectory: true)
     }
 
     /// No user-selected file remains required after this succeeds. Only its
@@ -123,6 +143,8 @@ final class HUDCenterLogoStore {
               let image = Self.normalizedImage(thumbnail) else {
             throw HUDCenterLogoError.invalidImage
         }
+        // A pointer has to show something to point with; nothing is saved otherwise
+        if kind == .pointer, HUDCenterLogoPresentation.visibleArtwork(image) == nil { throw HUDCenterLogoError.noVisiblePixels }
         let png = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil) else {
             throw HUDCenterLogoError.invalidImage
@@ -133,7 +155,7 @@ final class HUDCenterLogoStore {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try (png as Data).write(to: fileURL(for: next), options: .atomic)
-        } catch { throw HUDCenterLogoError.persistence(error.localizedDescription) }
+        } catch { throw HUDCenterLogoError.persistence(error.localizedDescription, kind) }
         let retained = Set([next, revision.flatMap(Self.validRevision)].compactMap { $0 })
         discardUnreferencedImages(keeping: retained)
         remember(image, revision: next)

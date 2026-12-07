@@ -86,6 +86,12 @@ struct AppConfiguration: Equatable {
     var clockStyle: HUDClockStyle = .digital
     var centerLogo: HUDCenterLogo = .endfield
     var centerLogoRevision: String? = nil
+    /// Display > Pointer: the HUD's pointer picture, and for a custom picture its saved revision and click
+    /// point (fractions of its width and height from its top-left corner)
+    var pointerStyle: HUDPointerStyle = .endfield
+    var pointerRevision: String? = nil
+    var pointerClickX: Double = 0
+    var pointerClickY: Double = 0
     var alertMetric: HUDChargeMetric = .battery
     var summonShortcut: SummonShortcut = .default
     /// Off: the summon shortcut no longer opens the HUD (checklist 6).
@@ -134,6 +140,9 @@ struct AppConfiguration: Equatable {
         }
         if result.hudDisplayName?.isEmpty == true { result.hudDisplayName = nil }
         result.centerLogoRevision = centerLogoRevision.flatMap { UUID(uuidString: $0)?.uuidString }
+        result.pointerRevision = pointerRevision.flatMap { UUID(uuidString: $0)?.uuidString }
+        result.pointerClickX = Self.clamp(pointerClickX, to: 0...1, fallback: Self.defaults.pointerClickX)
+        result.pointerClickY = Self.clamp(pointerClickY, to: 0...1, fallback: Self.defaults.pointerClickY)
         if summonShortcut.validationError != nil { result.summonShortcut = .default }
         result.overlayLayout = overlayLayout.normalized
         return result
@@ -190,6 +199,7 @@ enum HUDSettingsScope: CaseIterable {
             return [Field(\.hudScale), Field(\.hudOffsetX), Field(\.hudOffsetY), Field(\.parallaxIntensity),
                     Field(\.perspectiveIntensity), Field(\.levelHUD), Field(\.backgroundDarkness), Field(\.blurAmount), Field(\.theme),
                     Field(\.clockFormat), Field(\.clockStyle), Field(\.centerLogo), Field(\.centerLogoRevision),
+                    Field(\.pointerStyle), Field(\.pointerRevision), Field(\.pointerClickX), Field(\.pointerClickY),
                     Field(\.accentHex), Field(\.ambientAnimation), Field(\.reduceMotion), Field(\.lowPowerVisualMode),
                     Field(\.recordingMode), Field(\.dailyBootLog), Field(\.showsCloseHint),
                     // App / menu bar icon
@@ -311,6 +321,10 @@ final class ConfigurationStore {
             clockStyle: defaults.string(forKey: "clockStyle").flatMap(HUDClockStyle.init(rawValue:)) ?? .digital,
             centerLogo: defaults.string(forKey: "centerLogo").flatMap(HUDCenterLogo.init(rawValue:)) ?? .endfield,
             centerLogoRevision: defaults.string(forKey: "centerLogoRevision"),
+            pointerStyle: defaults.string(forKey: "pointerStyle").flatMap(HUDPointerStyle.init(rawValue:)) ?? AppConfiguration.defaults.pointerStyle,
+            pointerRevision: defaults.string(forKey: "pointerRevision"),
+            pointerClickX: Self.double(defaults, "pointerClickX", fallback: AppConfiguration.defaults.pointerClickX),
+            pointerClickY: Self.double(defaults, "pointerClickY", fallback: AppConfiguration.defaults.pointerClickY),
             alertMetric: defaults.string(forKey: "alertMetric").flatMap(HUDChargeMetric.init(rawValue:)) ?? .battery,
             summonShortcut: defaults.data(forKey: "summonShortcut").flatMap {
                 try? JSONDecoder().decode(SummonShortcut.self, from: $0)
@@ -371,6 +385,10 @@ final class ConfigurationStore {
         defaults.set(next.clockStyle.rawValue, forKey: "clockStyle")
         defaults.set(next.centerLogo.rawValue, forKey: "centerLogo")
         defaults.set(next.centerLogoRevision, forKey: "centerLogoRevision")
+        defaults.set(next.pointerStyle.rawValue, forKey: "pointerStyle")
+        defaults.set(next.pointerRevision, forKey: "pointerRevision")
+        defaults.set(next.pointerClickX, forKey: "pointerClickX")
+        defaults.set(next.pointerClickY, forKey: "pointerClickY")
         defaults.set(ReleaseFallback.alertMetric(next.alertMetric).rawValue, forKey: "alertMetric")
         defaults.set(try? JSONEncoder().encode(next.summonShortcut), forKey: "summonShortcut")
         defaults.set(next.summonHotkeyEnabled, forKey: "summonHotkeyEnabled")

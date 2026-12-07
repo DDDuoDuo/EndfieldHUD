@@ -25,6 +25,7 @@ Asset sources and checksums are recorded in the resource manifests:
 - [OrbiPom rules and artwork](Resources/OrbiPom/provenance.json).
 - [Open Endfield Map snapshot](Resources/OEM/SOURCES.json) and [OEM type names](Resources/OEM/OEMTypeNames-SOURCES.json), from OEM's data channel and Atlos
 - [Center logo presets](Resources/AppIconSources/CenterLogos/SOURCE.json). The Windows build ships byte-identical copies in `windows/resources/center-logos`.
+- PRTS pointer ([Resources/AppIconSources/Pointers/prts.json](Resources/AppIconSources/Pointers/prts.json)): a user-supplied picture, bundled byte for byte; the original artwork belongs to its respective rights holders
 
 User-supplied portraits, logos and reference recordings retain their owners' rights. The wiki's page-content license does not relicense the game artwork.
 

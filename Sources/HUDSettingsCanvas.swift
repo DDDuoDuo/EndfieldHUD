@@ -9,6 +9,8 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     var onChooseColor: ((NSColor) -> Void)?
     var onChooseLogo: (() -> Void)?
     var onLogoSelection: (() -> Void)?
+    var onChoosePointer: (() -> Void)?
+    var onPointerSelection: (() -> Void)?
     var onCaptureChanged: ((Bool) -> Void)?
     /// Display > HUD elements > Edit position and size: the HUD places its title,
     /// Sanity gauge and alert tags by drag, with a Cancel / Confirm strip.
@@ -159,6 +161,22 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
 
     func setCustomLogo(revision: String) {
         controller.update { $0.centerLogo = .custom; $0.centerLogoRevision = revision }
+    }
+
+    /// A finished pointer import: Custom with its picture, clicking where a new pointer starts (the top left)
+    func setCustomPointer(revision: String) {
+        controller.update {
+            $0.pointerStyle = .custom; $0.pointerRevision = revision
+            $0.pointerClickX = AppConfiguration.defaults.pointerClickX; $0.pointerClickY = AppConfiguration.defaults.pointerClickY
+        }
+    }
+
+    /// What an import of `kind` replaces: the saved choice and its custom revision
+    func importedChoice(_ kind: HUDCenterLogoStore.Kind) -> (choice: String, revision: String?) {
+        switch kind {
+        case .centerLogo: return (config.centerLogo.rawValue, config.centerLogoRevision)
+        case .pointer: return (config.pointerStyle.rawValue, config.pointerRevision)
+        }
     }
 
     func showImportError(_ error: String) { toast(icon: .warn, "Import failed", "导入失败", detail: error) }
@@ -556,6 +574,13 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         binders.append { [weak self, weak style] in guard let self else { return }; style?.setValue(self.clockStyleTitle(self.config.clockStyle)) }
         rows.append(row("clockStyle", L10n.text("Clock style", "时钟样式"), [style], page))
         rows.append(logoRow(page))
+        rows.append(pointerRow(page))
+        // The click point moves only a custom picture's, so both sliders wait greyed out until Custom is chosen
+        let customPointer: (AppConfiguration) -> Bool = { $0.pointerStyle == .custom }
+        rows.append(percentRow("pointerX", L10n.text("Click point X", "点击位置 X"), maximum: 100, \.pointerClickX, page,
+                               enabled: customPointer))
+        rows.append(percentRow("pointerY", L10n.text("Click point Y", "点击位置 Y"), maximum: 100, \.pointerClickY, page,
+                               enabled: customPointer))
         rows.append(openModuleRow(page))
         rows.append(modulesRow(page))
         rows.append(navRow("overlay", L10n.text("HUD elements", "界面元素"), page) { [weak self] in self?.go(.overlay, forward: true) })
@@ -794,11 +819,18 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     /// Alerts switched off (the former System toggle, also in v1.2.0) read as Don't display.
     private var shownDisplayMode: DisplayMode { config.batteryAlertsEnabled ? config.displayMode : .never }
 
-    // MARK: Center logo (an icon grid; the field shows the logo in use)
+    // MARK: Center logo and Pointer (icon grids; each field shows the picture in use)
 
     private static let logoTile = CGSize(width: 120, height: 44), logoFieldHeight: CGFloat = 16
-    /// Chooser and field rasters by logo, custom revision, size and scale.
-    private static var logoRasters: [String: CGImage] = [:]
+    /// The pointer chooser's tiles: square, as tall as the logo tiles
+    private static let pointerTile = CGSize(width: logoTile.height, height: logoTile.height)
+    /// The picture a field shows in place of its value text
+    private static let fieldArtwork = CGSize(width: 130, height: logoFieldHeight)
+    /// Chooser and field rasters by chooser, choice, custom revision, size and scale
+    private static var artworkRasters: [String: CGImage] = [:]
+
+    /// A chooser tile's picture box
+    private static func tileBox(_ tile: CGSize) -> CGRect { CGRect(origin: .zero, size: tile).insetBy(dx: 8, dy: 8) }
 
     private func logoRow(_ page: HUDDesignPage) -> HUDRowPlate {
         let title = L10n.text("Center logo", "中心标志")
@@ -806,8 +838,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         let show = { [weak self, weak field] in
             guard let self, let field else { return }
             field.setValue(self.config.centerLogo.title)
-            field.setArtwork(self.logoArtwork(self.config.centerLogo, fitting: CGSize(width: 130, height: Self.logoFieldHeight)),
-                             height: Self.logoFieldHeight)
+            field.setArtwork(self.logoArtwork(self.config.centerLogo, fitting: Self.fieldArtwork), height: Self.logoFieldHeight)
         }
         show()
         binders.append(show)
@@ -817,7 +848,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     /// The four preset logos as tiles (a full grid: an imported logo has no
     /// tile, the field shows it), then the custom-logo import.
     private func openLogoMenu(_ anchor: HUDDropdown) {
-        let box = CGRect(origin: .zero, size: Self.logoTile).insetBy(dx: 8, dy: 8)
+        let box = Self.tileBox(Self.logoTile)
         var items: [HUDMenu.Item] = HUDCenterLogo.allCases.compactMap { logo in
             // The presets stay offered even if their artwork is unreadable.
             guard logo != .custom else { return nil }
@@ -838,15 +869,62 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     /// The logo as the centre shows it (trimmed, with its glow), drawn once at `size`.
     private func logoArtwork(_ logo: HUDCenterLogo, fitting size: CGSize) -> CGImage? {
         let revision = logo == .custom ? customLogoRevision : nil
-        let key = "\(logo.rawValue):\(revision ?? ""):\(size.width)x\(size.height)@\(env.renderScale)"
-        if let cached = Self.logoRasters[key] { return cached }
-        guard let source = logo == .endfield ? Self.endfieldWordmark() : logo.image(revision: revision),
-              let presented = HUDCenterLogoPresentation.image(source),
-              let image = HUDMenu.Icon.raster(presented, fitting: size, scale: env.renderScale) else { return nil }
-        // Only the current custom revision stays.
-        if logo == .custom { Self.logoRasters = Self.logoRasters.filter { !$0.key.hasPrefix("custom:") || $0.key.hasPrefix("custom:\(revision ?? ""):") } }
-        Self.logoRasters[key] = image
+        return artwork("logo", logo.rawValue, revision: revision, fitting: size) {
+            (logo == .endfield ? Self.endfieldWordmark() : logo.image(revision: revision)).flatMap(HUDCenterLogoPresentation.image)
+        }
+    }
+
+    /// `source()`, the picture as the HUD shows it, drawn once at `size`. Of each
+    /// chooser's custom pictures only the current revision stays
+    private func artwork(_ chooser: String, _ choice: String, revision: String?, fitting size: CGSize,
+                         source: () -> CGImage?) -> CGImage? {
+        let prefix = chooser + "." + choice + ":"
+        let key = prefix + "\(revision ?? ""):\(size.width)x\(size.height)@\(env.renderScale)"
+        if let cached = Self.artworkRasters[key] { return cached }
+        guard let picture = source(), let image = HUDMenu.Icon.raster(picture, fitting: size, scale: env.renderScale) else { return nil }
+        if let revision { Self.artworkRasters = Self.artworkRasters.filter { !$0.key.hasPrefix(prefix) || $0.key.hasPrefix(prefix + revision + ":") } }
+        Self.artworkRasters[key] = image
         return image
+    }
+
+    private func pointerRow(_ page: HUDDesignPage) -> HUDRowPlate {
+        let title = L10n.text("Pointer", "鼠标指针")
+        let field = dropdown("pointer", title, config.pointerStyle.title) { [weak self] anchor in self?.openPointerMenu(anchor) }
+        let show = { [weak self, weak field] in
+            guard let self, let field else { return }
+            field.setValue(self.config.pointerStyle.title)
+            field.setArtwork(self.pointerArtwork(self.config.pointerStyle, fitting: Self.fieldArtwork), height: Self.logoFieldHeight)
+        }
+        show()
+        binders.append(show)
+        return row("pointer", title, [field], page)
+    }
+
+    /// Endfield and PRTS as tiles (an imported picture has no tile, the field
+    /// shows it), then the custom pointer import
+    private func openPointerMenu(_ anchor: HUDDropdown) {
+        let box = Self.tileBox(Self.pointerTile)
+        var items: [HUDMenu.Item] = HUDPointerStyle.allCases.compactMap { style in
+            guard style != .custom else { return nil }
+            return HUDMenu.Item(id: style.rawValue, title: style.title, selected: config.pointerStyle == style,
+                                icon: HUDMenu.Icon(image: pointerArtwork(style, fitting: box.size), size: Self.pointerTile, frame: box))
+        }
+        items.append(HUDMenu.Item(id: "import", title: L10n.text("Choose custom pointer", "选择自定义指针")))
+        openMenu(id: "pointer", items: items, anchor: anchor) { [weak self] item in
+            guard let self else { return }
+            if item.id == "import" { self.onChoosePointer?(); return }
+            guard let style = HUDPointerStyle(rawValue: item.id) else { return }
+            self.onPointerSelection?()
+            self.controller.update { $0.pointerStyle = style }
+        }
+    }
+
+    /// The pointer's picture as the HUD draws it (never tinted), drawn once at `size`
+    private func pointerArtwork(_ style: HUDPointerStyle, fitting size: CGSize) -> CGImage? {
+        let revision = style == .custom ? config.pointerRevision : nil
+        return artwork("pointer", style.rawValue, revision: revision, fitting: size) {
+            try? style.art(revision: revision, clickPoint: .zero).image
+        }
     }
 
     /// The default ENDFIELD INDUSTRIES lettering: the band of the supplied

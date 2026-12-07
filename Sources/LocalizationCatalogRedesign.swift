@@ -538,6 +538,15 @@ extension LocalizationCatalog {
         R("Close hint", "关闭提示", "關閉提示", "閉じるヒント", "닫기 안내"),
         // Display: Level HUD, right after Perspective intensity
         R("Level HUD", "界面回正", "介面回正", "HUDの傾きを補正", "HUD 기울기 보정"),
+        // Display: Pointer, then its click point, right after Center logo
+        R("Pointer", "鼠标指针", "滑鼠指標", "ポインタ", "포인터"),
+        R("PRTS", "PRTS", "PRTS", "PRTS", "PRTS"),
+        R("Choose custom pointer", "选择自定义指针", "選擇自訂指標", "カスタムポインタを選択", "사용자 지정 포인터 선택"),
+        R("Click point X", "点击位置 X", "點擊位置 X", "クリック位置 X", "클릭 지점 X"),
+        R("Click point Y", "点击位置 Y", "點擊位置 Y", "クリック位置 Y", "클릭 지점 Y"),
+        R("The pointer could not be saved: ", "无法保存鼠标指针：", "無法儲存滑鼠指標：", "ポインタを保存できませんでした：", "포인터를 저장할 수 없습니다: "),
+        R("Choose an image with visible pixels", "请选择有可见内容的图片", "請選擇有可見內容的圖片",
+          "見える部分のある画像を選択してください", "보이는 부분이 있는 이미지를 선택하세요"),
         // Display > HUD elements (the title, Sanity gauge and alert tags)
         R("HUD elements", "界面元素", "介面元素", "HUD 要素", "HUD 요소"),
         R("Show title", "显示标题", "顯示標題", "タイトルを表示", "제목 표시"),
