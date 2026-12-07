@@ -29,7 +29,7 @@ struct ActivityGPUCounter {std::string instance;std::uint64_t runningTime{};bool
 // collection's 100 ns time base. Instances that do not parse or carry invalid
 // data are skipped; a repeated (engine, pid) keeps its first reading; the list
 // is sorted by (engine, pid), engines by (adapter, type, index). With `pids`
-// (sorted) only those processes are kept. Unavailable above
+// (sorted) only those processes are kept. Truncates at
 // ActivityGPUSample::maximumUsage readings. The live collector below orders
 // its readings with the same code.
 std::optional<modules::ActivityGPUSample>activityGPUSample(std::span<const ActivityGPUCounter>,std::uint64_t time,std::span<const std::uint32_t>pids={});
@@ -45,12 +45,16 @@ std::optional<modules::ActivityGPUSample>activityGPUSample(std::span<const Activ
 // Apps GPU column is read with the per-app CPU, only while the Apps page is
 // shown (its own sampling demand, native::ActivityCatalogSampler).
 struct WindowsActivityGPUStats {
-    std::uint64_t collections{},reuses{},opens{},closes{},failures{},recycled{};
-    bool open{};std::size_t instances{};
+    std::uint64_t collections{},reuses{},opens{},closes{},failures{},recycled{},truncations{};
+    bool open{},truncated{};std::size_t instances{};
     // Capacity kept between samples: the raw counter array, the parse buffer,
     // the latest collection and the recycled system reading.
     std::size_t retainedBytes{};
     double lastSeconds{},maximumSeconds{};
+    // Most recent open or collection failure reason (static label; empty when
+    // the latest attempt succeeded) and its PDH/Win32 status code.
+    std::string_view lastFailure;
+    std::uint32_t lastFailureStatus{};
 };
 WindowsActivityGPUStats windowsActivityGPUStats()noexcept;
 // Sampling worker only (the shared UtilityExecutor). One PDH query over

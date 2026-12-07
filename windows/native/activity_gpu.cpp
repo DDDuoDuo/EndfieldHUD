@@ -43,11 +43,11 @@ void order(std::vector<Reading>&readings,std::vector<modules::ActivityGPUUsage>&
 std::optional<ActivityGPUInstance>activityGPUInstance(std::string_view text){return instance(text);}
 std::optional<ActivityGPUInstance>activityGPUInstance(std::wstring_view text){return instance(text);}
 std::optional<modules::ActivityGPUSample>activityGPUSample(std::span<const ActivityGPUCounter>counters,std::uint64_t time,std::span<const std::uint32_t>pids){
-    if(counters.size()>4*modules::ActivityGPUSample::maximumUsage||!std::is_sorted(pids.begin(),pids.end()))return {};
+    if(!std::is_sorted(pids.begin(),pids.end()))return {};
     std::vector<Reading>readings;readings.reserve(std::min(counters.size(),modules::ActivityGPUSample::maximumUsage));
     for(std::size_t n=0;n<counters.size();++n){const auto&counter=counters[n];if(!counter.valid)continue;const auto parsed=activityGPUInstance(counter.instance);if(!parsed)continue;
         if(!pids.empty()&&!std::binary_search(pids.begin(),pids.end(),parsed->pid))continue;
-        if(readings.size()==modules::ActivityGPUSample::maximumUsage)return {};readings.push_back({{parsed->pid,parsed->engine,counter.runningTime},std::uint32_t(n)});}
+        if(readings.size()==modules::ActivityGPUSample::maximumUsage)break;readings.push_back({{parsed->pid,parsed->engine,counter.runningTime},std::uint32_t(n)});}
     modules::ActivityGPUSample out;out.time=time;out.usage.reserve(readings.size());order(readings,out.usage);return out;
 }
 }
@@ -80,42 +80,47 @@ struct Collector {
     std::vector<std::max_align_t>storage;std::vector<Reading>readings;modules::ActivityGPUSample spare;WindowsActivityGPUStats stats;
     ~Collector(){close();}
     void close()noexcept{if(query){PdhCloseQuery(query);++stats.closes;}query=nullptr;counter=nullptr;fresh=false;stats.open=false;stats.instances=0;}
-    void release()noexcept{close();openFailed=false;std::vector<std::max_align_t>().swap(storage);std::vector<Reading>().swap(readings);
+    void release()noexcept{close();openFailed=false;stats.truncated=false;stats.lastFailure={};stats.lastFailureStatus=0;std::vector<std::max_align_t>().swap(storage);std::vector<Reading>().swap(readings);
         std::vector<modules::ActivityGPUUsage>().swap(last.usage);std::vector<modules::ActivityGPUUsage>().swap(spare.usage);}
+    bool fail(std::string_view reason,std::uint32_t status=0)noexcept{stats.lastFailure=reason;stats.lastFailureStatus=status;return false;}
     bool open(){if(query)return true;const auto now=GetTickCount64();if(openFailed&&now-failedTick<retryMilliseconds)return false;
-        const auto failed=[&](PDH_HQUERY candidate){if(candidate)PdhCloseQuery(candidate);openFailed=true;failedTick=now;return false;};
-        PDH_HQUERY candidate{};if(PdhOpenQueryW(nullptr,0,&candidate)!=ERROR_SUCCESS)return failed(nullptr);PDH_HCOUNTER c{};
-        if(PdhAddEnglishCounterW(candidate,L"\\GPU Engine(*)\\Running Time",0,&c)!=ERROR_SUCCESS)return failed(candidate);
-        DWORD infoBytes{};if(PdhGetCounterInfoW(c,FALSE,&infoBytes,nullptr)!=PDH_MORE_DATA||infoBytes<sizeof(PDH_COUNTER_INFO_W)||infoBytes>64*1024)return failed(candidate);
+        const auto failed=[&](PDH_HQUERY candidate,std::string_view reason,std::uint32_t status){if(candidate)PdhCloseQuery(candidate);openFailed=true;failedTick=now;return fail(reason,status);};
+        PDH_HQUERY candidate{};if(const auto status=PdhOpenQueryW(nullptr,0,&candidate);status!=ERROR_SUCCESS)return failed(nullptr,"open-query",std::uint32_t(status));PDH_HCOUNTER c{};
+        if(const auto status=PdhAddEnglishCounterW(candidate,L"\\GPU Engine(*)\\Running Time",0,&c);status!=ERROR_SUCCESS)return failed(candidate,"add-counter",std::uint32_t(status));
+        DWORD infoBytes{};if(const auto status=PdhGetCounterInfoW(c,FALSE,&infoBytes,nullptr);status!=PDH_MORE_DATA||infoBytes<sizeof(PDH_COUNTER_INFO_W)||infoBytes>64*1024)return failed(candidate,"counter-info-size",std::uint32_t(status));
         std::vector<std::max_align_t>info((infoBytes+sizeof(std::max_align_t)-1)/sizeof(std::max_align_t));const DWORD capacity=infoBytes;auto*value=reinterpret_cast<PDH_COUNTER_INFO_W*>(info.data());
         // A cumulative 100 ns count (the documented raw "Running Time").
-        if(PdhGetCounterInfoW(c,FALSE,&infoBytes,value)!=ERROR_SUCCESS||infoBytes>capacity||(value->dwType!=PERF_COUNTER_LARGE_RAWCOUNT&&value->dwType!=PERF_COUNTER_BULK_COUNT))return failed(candidate);
-        query=candidate;counter=c;openFailed=false;++stats.opens;stats.open=true;return true;}
+        if(const auto status=PdhGetCounterInfoW(c,FALSE,&infoBytes,value);status!=ERROR_SUCCESS||infoBytes>capacity)return failed(candidate,"counter-info",std::uint32_t(status));
+        if(value->dwType!=PERF_COUNTER_LARGE_RAWCOUNT&&value->dwType!=PERF_COUNTER_BULK_COUNT)return failed(candidate,"counter-type",std::uint32_t(value->dwType));
+        query=candidate;counter=c;openFailed=false;++stats.opens;stats.open=true;stats.lastFailure={};stats.lastFailureStatus=0;return true;}
     PDH_RAW_COUNTER_ITEM_W*items(){return reinterpret_cast<PDH_RAW_COUNTER_ITEM_W*>(storage.data());}
     // At most 80 MiB (a probed 64 MiB array and its headroom).
     DWORD capacity()const{return DWORD(storage.size()*sizeof(std::max_align_t));}
     // One collection into `last`; true when it holds a valid reading.
     bool collect(){
-        if(!open())return false;if(PdhCollectQueryData(query)!=ERROR_SUCCESS){++stats.failures;close();return false;}
+        if(!open())return false;if(const auto collectStatus=PdhCollectQueryData(query);collectStatus!=ERROR_SUCCESS){++stats.failures;close();return fail("collect-query",std::uint32_t(collectStatus));}
         // The raw array of every instance, into the kept buffer. A larger
         // array: probe its size afresh (the size a short buffer reports is
         // not reliable), grow with headroom and read again; two bounded tries.
         DWORD bytes=capacity(),count{};auto status=bytes?PdhGetRawCounterArrayW(counter,&bytes,&count,items()):static_cast<PDH_STATUS>(PDH_MORE_DATA);
         for(unsigned attempt=0;status==PDH_MORE_DATA&&attempt<2;++attempt){bytes=0;count=0;const auto probe=PdhGetRawCounterArrayW(counter,&bytes,&count,nullptr);
             if(probe==ERROR_SUCCESS&&!count){status=ERROR_SUCCESS;break;}
-            if(probe!=PDH_MORE_DATA||bytes<sizeof(PDH_RAW_COUNTER_ITEM_W)||bytes>64*1024*1024||count>4*modules::ActivityGPUSample::maximumUsage)return false;
+            if(probe!=PDH_MORE_DATA)return fail("probe-array",std::uint32_t(probe));
+            if(bytes<sizeof(PDH_RAW_COUNTER_ITEM_W)||bytes>64*1024*1024)return fail("array-size-bound",std::uint32_t(probe));
             const std::size_t wanted=std::size_t(bytes)+bytes/4;storage.resize((wanted+sizeof(std::max_align_t)-1)/sizeof(std::max_align_t));
             bytes=capacity();count=0;status=PdhGetRawCounterArrayW(counter,&bytes,&count,items());}
-        if(status!=ERROR_SUCCESS||bytes>capacity()||std::size_t(count)>bytes/sizeof(PDH_RAW_COUNTER_ITEM_W)||count>4*modules::ActivityGPUSample::maximumUsage)return false;
+        if(status!=ERROR_SUCCESS)return fail("read-array",std::uint32_t(status));
+        if(bytes>capacity()||std::size_t(count)>bytes/sizeof(PDH_RAW_COUNTER_ITEM_W))return fail("array-bounds",std::uint32_t(status));
         // Names are parsed where PDH wrote them (no converted copy).
-        const auto begin=reinterpret_cast<std::uintptr_t>(storage.data()),end=begin+bytes;const auto*array=items();room(readings,count);readings.clear();std::uint64_t time{};
-        for(DWORD n=0;n<count;++n){const auto address=reinterpret_cast<std::uintptr_t>(array[n].szName);if(address<begin||address>=end||address%alignof(wchar_t))return false;
+        const auto begin=reinterpret_cast<std::uintptr_t>(storage.data()),end=begin+bytes;const auto*array=items();
+        room(readings,std::min<std::size_t>(count,modules::ActivityGPUSample::maximumUsage));readings.clear();std::uint64_t time{};bool truncated{};
+        for(DWORD n=0;n<count;++n){const auto address=reinterpret_cast<std::uintptr_t>(array[n].szName);if(address<begin||address>=end||address%alignof(wchar_t))return fail("instance-name-bounds");
             const auto maximum=std::min<std::size_t>((end-address)/sizeof(wchar_t),257);std::size_t length{};while(length<maximum&&array[n].szName[length])++length;if(!length||length==maximum)continue;
             const auto&raw=array[n].RawValue;if((raw.CStatus!=PDH_CSTATUS_VALID_DATA&&raw.CStatus!=PDH_CSTATUS_NEW_DATA)||raw.FirstValue<0)continue;
             if(!time)time=(std::uint64_t(raw.TimeStamp.dwHighDateTime)<<32)|raw.TimeStamp.dwLowDateTime;
             const auto parsed=activityGPUInstance(std::wstring_view(array[n].szName,length));if(!parsed)continue;
-            if(readings.size()==modules::ActivityGPUSample::maximumUsage)return false;readings.push_back({{parsed->pid,parsed->engine,std::uint64_t(raw.FirstValue)},std::uint32_t(n)});}
-        room(last.usage,readings.size());order(readings,last.usage);last.time=time?time:now();stats.instances=last.usage.size();return true;}
+            if(readings.size()==modules::ActivityGPUSample::maximumUsage){truncated=true;break;}readings.push_back({{parsed->pid,parsed->engine,std::uint64_t(raw.FirstValue)},std::uint32_t(n)});}
+        room(last.usage,readings.size());order(readings,last.usage);last.time=time?time:now();stats.instances=last.usage.size();stats.truncated=truncated;if(truncated)++stats.truncations;stats.lastFailure={};stats.lastFailureStatus=0;return true;}
     static std::uint64_t now(){FILETIME value{};GetSystemTimePreciseAsFileTime(&value);return (std::uint64_t(value.dwHighDateTime)<<32)|value.dwLowDateTime;}
 };
 Collector&collector(){static Collector value;return value;}

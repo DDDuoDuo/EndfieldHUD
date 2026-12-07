@@ -88,8 +88,13 @@ void samples(){
     const auto&u=all->usage;check(u[0].pid==7&&u[0].runningTime==20&&u[1].pid==8&&u[1].engine.engine==0&&u[2].pid==8&&u[2].engine.engine==1&&u[3].pid==9,"Sorted by engine then process; a repeated instance keeps its first reading");
     const std::array<std::uint32_t,2>pids{8,9};const auto some=n::activityGPUSample(raw,1234,pids);check(some&&some->usage.size()==3&&some->usage[0].pid==8,"Filtered to the given processes");
     const std::array<std::uint32_t,2>unsorted{9,8};check(!n::activityGPUSample(raw,1234,unsorted),"Process filter must be sorted");
-    std::vector<n::ActivityGPUCounter>many(m::ActivityGPUSample::maximumUsage+1);for(std::size_t k=0;k<many.size();++k)many[k]={"pid_"+std::to_string(k+1)+"_luid_0x0_0x1_phys_0_eng_0_engtype_3D",1,true};
-    check(!n::activityGPUSample(many,1),"More readings than the bound are unavailable");many.pop_back();check(n::activityGPUSample(many,1)->usage.size()==m::ActivityGPUSample::maximumUsage,"Exactly the bound is accepted");
+    std::vector<n::ActivityGPUCounter>many(m::ActivityGPUSample::maximumUsage+5);for(std::size_t k=0;k<many.size();++k)many[k]={"pid_"+std::to_string(k+1)+"_luid_0x0_0x1_phys_0_eng_0_engtype_3D",1,true};
+    const auto truncated=n::activityGPUSample(many,1);check(truncated&&truncated->usage.size()==m::ActivityGPUSample::maximumUsage,"Readings above the cap truncate cleanly instead of failing the sample");
+    auto manyLater=many;manyLater[0].runningTime=1+5'000'000;
+    const auto truncatedLater=n::activityGPUSample(manyLater,1+10'000'000);
+    const auto truncatedPercent=truncated&&truncatedLater?m::activityGPUPercent(*truncatedLater,*truncated):std::nullopt;
+    check(truncatedPercent&&std::abs(*truncatedPercent-50)<1e-9,"A truncated GPU sample still derives a valid percentage");
+    many.resize(m::ActivityGPUSample::maximumUsage);check(n::activityGPUSample(many,1)->usage.size()==m::ActivityGPUSample::maximumUsage,"Exactly the bound is accepted");
     // Derivation end to end: two collections one second apart. Adapter 1:
     // 3D 50% + Copy 10%; adapter 2: 3D 25%. The total load is adapter 1's.
     std::vector<n::ActivityGPUCounter>later=raw;later[0].runningTime=50+2'500'000;later[3].runningTime=20+5'000'000;later[1].runningTime=40+1'000'000;
@@ -128,9 +133,9 @@ void live(){
     const auto baseline=threads();
     // No visibility gate: the first system reading opens the one query.
     const auto first=n::readWindowsActivityGPU();auto stats=n::windowsActivityGPUStats();
-    if(!first){std::cout<<"GPU Engine counters unavailable on this machine (no WDDM GPU counters); the GPU row shows —\n";check(!stats.open,"Unavailable counters keep no query");
+    if(!first){std::cout<<"GPU Engine counters unavailable on this machine ("<<stats.lastFailure<<", status 0x"<<std::hex<<stats.lastFailureStatus<<std::dec<<"); the GPU row shows —\n";check(!stats.open&&!stats.lastFailure.empty(),"Unavailable counters keep no query and record the failure reason");
         const auto attempts=stats.collections;(void)n::readWindowsActivityGPU();check(!n::windowsActivityGPUStats().open&&n::windowsActivityGPUStats().collections==attempts+1,"Every sample asks again, still without a query");return;}
-    check(stats.open&&stats.opens==1&&stats.collections==1,"The first system sample opens one query and collects");
+    check(stats.open&&stats.opens==1&&stats.collections==1&&stats.lastFailure.empty()&&stats.lastFailureStatus==0,"The first system sample opens one query, collects, and clears any failure reason");
     for(std::size_t k=1;k<first->usage.size();++k){const auto&a=first->usage[k-1],&b=first->usage[k];check(a.engine<b.engine||(a.engine==b.engine&&a.pid<b.pid),"Collection sorted by engine then process");}
     std::optional<m::ActivityGPUSample>previous=n::readWindowsActivityGPU();stats=n::windowsActivityGPUStats();check(previous&&previous->time==first->time&&previous->usage==first->usage&&stats.collections==1&&stats.reuses==1,"The system and Apps readers of one sampling job share a collection");
     const std::array<std::uint32_t,1>self{GetCurrentProcessId()};const auto mine=n::readWindowsActivityGPU(self);check(mine&&mine->usage.size()<=first->usage.size(),"Filtered to this process");for(const auto&v:mine->usage)check(v.pid==self[0],"Only this process");

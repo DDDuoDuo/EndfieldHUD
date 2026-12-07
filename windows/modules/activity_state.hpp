@@ -71,7 +71,7 @@ std::uint32_t activityGPUEngineType(std::string_view label)noexcept;
 struct ActivityGPUUsage {std::uint32_t pid{};ActivityGPUEngine engine;std::uint64_t runningTime{};bool operator==(const ActivityGPUUsage&)const=default;};
 // One collection of every engine instance: `time` is the collection's own
 // 100 ns time base; `usage` is sorted by (engine, pid) without duplicates.
-// At most maximumUsage entries (a larger collection is unavailable).
+// At most maximumUsage entries (a larger collection truncates at the cap).
 struct ActivityGPUSample {
     static constexpr std::size_t maximumUsage=16384;
     std::uint64_t time{};std::vector<ActivityGPUUsage>usage;
