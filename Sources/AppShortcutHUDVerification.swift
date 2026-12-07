@@ -48,11 +48,11 @@ enum AppShortcutHUDVerification {
                 check(visible.allSatisfy { source.navigationTarget(at: $0.point) == target },
                       "Map clipping preserves navigation on each visible bottom plate")
                 check(cutouts.allSatisfy { source.navigationTarget(at: $0.point) == nil },
-                      "Transparent bottom-card cutouts leave native Map clicks and pin actions available")
+                      "Transparent bottom-card cutouts leave the centre beneath them (Map clicks and pins, Personal ID's art) to the module")
             }
             source.desktopMapOcclusionEnabled = false
             check(samples.allSatisfy { source.navigationTarget(at: $0.point) == $0.target },
-                  "Other modules retain the authored bottom-button hit regions")
+                  "Without a map or Personal ID's art beneath them, the bottom buttons keep their authored hit regions")
         }
         func verifyDesktopPresentations() {
             guard let source = overlay.systemSourceWatchForVerification else {

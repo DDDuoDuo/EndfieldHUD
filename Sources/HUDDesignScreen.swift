@@ -34,8 +34,9 @@ final class HUDDesignContext {
     var unproject: ((CGPoint) -> CGPoint?)?
     /// Recording mode (spec §3.26): private content is redacted.
     private(set) var recordingMode = false
-    /// Menus, pop-overs, editors or drags changed: the host refreshes pointer
-    /// capture, accessibility stand-ins and its parallax lock.
+    /// Menus, pop-overs, editors, drags or the installed page changed: the
+    /// host refreshes its accessibility stand-ins, the control highlight and
+    /// the bottom plates' cut-out (`HUDDesignCanvas.drawsUnderShellPlates`)
     var onInputStateChange: (() -> Void)?
     /// A gesture or editor that needs a still plane began.
     var onLockParallax: (() -> Void)?
@@ -210,6 +211,11 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
     /// Presses and wheel inside this rect belong to the module rather than the
     /// shell (box px). Modules that overflow the box widen it.
     var hitBounds: CGRect { CGRect(origin: .zero, size: HUDMetric.box) }
+    /// The installed page runs under the source shell's bottom plates, so the
+    /// host cuts them out of the centre (`HUDModule.drawsUnderShellPlates`).
+    /// A page whose art reaches the plates answers for itself; the host reads
+    /// it again after every page install (`HUDDesignContext.onInputStateChange`)
+    var drawsUnderShellPlates: Bool { module.drawsUnderShellPlates }
 
     init(module: HUDModule, context: HUDDesignContext) {
         self.module = module; self.context = context

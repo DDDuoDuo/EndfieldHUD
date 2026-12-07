@@ -175,6 +175,9 @@ final class PersonalProfileCanvas: HUDDesignCanvas {
     /// A file chooser or the colour panel is up (the host keeps the HUD open).
     override var isPresentingPanel: Bool { chooser != nil || colorPanel != nil }
     override var isInputLocked: Bool { super.isInputLocked || isPresentingPanel }
+    /// The background art fills the centre backdrop disc down under Storage
+    /// and Activity Monitor, so the host cuts those plates out while the page shows it
+    override var drawsUnderShellPlates: Bool { refs.artHost != nil }
 
     init(context: HUDDesignContext, store: UserProfileStore?, error: String? = nil,
          workSeconds: @escaping () -> TimeInterval = { 0 }, minigameBest: @escaping () -> Int = { 0 }) {

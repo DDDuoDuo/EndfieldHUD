@@ -32,8 +32,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private var sourceEntranceReady: (() -> Void)?
     private var sourceCenterProjection: CATransform3D?
     private let moduleContrast = CAGradientLayer()
-    /// Map occlusion (v1.2.0): the round map runs under the source shell's
-    /// Storage and Activity Monitor plates, which are cut out of the centre.
+    /// Map occlusion (v1.2.0): the round maps, and Personal ID's background
+    /// art, run under the source shell's Storage and Activity Monitor plates,
+    /// which are cut out of the centre
     private let mapForegroundMask = CAShapeLayer()
     private let mapContrastMask = CAShapeLayer()
     private var sourceBottomSilhouettes: [[CGPoint]] = []
@@ -248,7 +249,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private let eventLogCanvas: EventLogCanvas
     private let mapCanvas: WorldMapCanvas
     private let oemCanvas: OEMCanvas
-    /// The disc-filling maps (`HUDModule.drawsUnderShellPlates`).
+    /// The disc-filling maps (Map, OEM)
     private var discMaps: [HUDDiscMapContent] { [mapCanvas, oemCanvas] }
     private let volumeCanvas: VolumeCanvas
     private let nowPlayingCanvas: NowPlayingCanvas
@@ -1940,7 +1941,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             view.onDesktopCenterPlane = { [weak self] projection in self?.applySourceCenterProjection(projection) }
             view.onDesktopStatusPlane = { [weak self] projection in self?.applySourceStatusProjection(projection) }
             view.onDesktopBottomSilhouettes = { [weak self] polygons in self?.applySourceMapOcclusion(polygons) }
-            view.desktopMapOcclusionEnabled = selectedModule.drawsUnderShellPlates
+            view.desktopMapOcclusionEnabled = moduleContent.isPresentingShellPlateMap
             view.isDesktopPointerLocked = { [weak self] in self?.isModuleInputLocked ?? false }
             view.layer?.zPosition = -1000
             blurBackdrop.layer?.zPosition = -2000
@@ -1971,8 +1972,12 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         activeDesignCanvas?.refreshTextFieldProjection()
     }
 
-    private func updateMapOcclusionPresentation() {
+    /// The bottom plates stay above a screen that runs under them
+    /// (`isPresentingShellPlateMap`). `changedOnly`: nothing unless the
+    /// cut-out is to be turned on or off
+    private func updateMapOcclusionPresentation(changedOnly: Bool = false) {
         let enabled = usesSourceShell && moduleContent.isPresentingShellPlateMap
+        if changedOnly, enabled == (sourceWatch?.desktopMapOcclusionEnabled == true) { return }
         sourceWatch?.desktopMapOcclusionEnabled = enabled
         if enabled { applySourceMapOcclusion(sourceBottomSilhouettes) }
         else {
@@ -1984,8 +1989,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
 
     /// Cuts the bottom plates' contours out of the centre host and its
-    /// contrast. The redesigned map overflows the host, so the kept region
-    /// spans the whole core plane; the host and the contrast share a frame.
+    /// contrast. The maps and Personal ID's background art overflow the host,
+    /// so the kept region spans the whole core plane; the host and the
+    /// contrast share a frame
     private func applySourceMapOcclusion(_ polygons: [[CGPoint]]) {
         sourceBottomSilhouettes = polygons
         guard moduleContent.isPresentingShellPlateMap, usesSourceShell else { return }
@@ -3187,6 +3193,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private func designInputStateChanged() {
         layoutDesignAccessibility()
         HUDControlHighlightLayer.requestRefresh(on: self)
+        // A page installed with or without Personal ID's background art turns the plates' cut-out on or off
+        updateMapOcclusionPresentation(changedOnly: true)
     }
     private func layoutDesignAccessibility() {
         let overlay = designContext.overlay

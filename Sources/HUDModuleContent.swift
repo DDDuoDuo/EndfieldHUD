@@ -26,16 +26,19 @@ protocol HUDDirectionalContent: AnyObject {
 }
 
 extension HUDModule {
-    /// The module's map fills the disc and runs under the source shell's
-    /// bottom plates (Map, OEM): the host cuts the plates' contours out of the
-    /// centre and the plates' buttons take presses only on their own contour.
+    /// The module's map always fills the disc and runs under the source
+    /// shell's bottom plates (Map, OEM): the host cuts the plates' contours out
+    /// of the centre and the plates' buttons take presses only on their own
+    /// contour. Personal ID runs under them only while its page shows the
+    /// background art, so its canvas answers for itself
+    /// (`HUDDesignCanvas.drawsUnderShellPlates`)
     var drawsUnderShellPlates: Bool { self == .map || self == .oem }
 }
 
-/// A disc-filling map module (`HUDModule.drawsUnderShellPlates`). The host
-/// starts its data while the shell deploys, passes Reduce Motion changes on,
-/// lets its working set go whenever module input stops, and leaves its idle
-/// pulse loops out of the deployment count.
+/// A disc-filling map module (Map, OEM). The host starts its data while the
+/// shell deploys, passes Reduce Motion changes on, lets its working set go
+/// whenever module input stops, and leaves its idle pulse loops out of the
+/// deployment count
 protocol HUDDiscMapContent: AnyObject {
     var module: HUDModule { get }
     /// Idle loops (pulsing pins) that keep running while the module is settled.
@@ -65,9 +68,15 @@ final class HUDModuleContent {
     func isPresenting(_ module: HUDModule) -> Bool {
         current.module == module || incoming?.module == module
     }
-    /// A disc-filling map (`HUDModule.drawsUnderShellPlates`) is shown or entering.
+    /// A screen that runs under the bottom plates is shown or entering: a map,
+    /// or Personal ID while its page shows the background art. The name, like
+    /// the host's map occlusion this drives, comes from the maps
     var isPresentingShellPlateMap: Bool {
-        current.module.drawsUnderShellPlates || incoming?.module.drawsUnderShellPlates == true
+        drawsUnderShellPlates(current.module) || incoming.map { drawsUnderShellPlates($0.module) } == true
+    }
+    /// A redesigned canvas answers for its installed page, any other screen by its module
+    private func drawsUnderShellPlates(_ module: HUDModule) -> Bool {
+        (factories[module] as? HUDDesignCanvas)?.drawsUnderShellPlates ?? module.drawsUnderShellPlates
     }
     var activeTransitionAnimationCount: Int {
         func count(_ item: CALayer) -> Int {

@@ -1386,8 +1386,9 @@ final class HUDSourceWatchView: NSView {
     private func mapFilteredButton(_ id: HUDSourceID?, at point: CGPoint) -> HUDSourceID? {
         guard desktopMapOcclusionEnabled, let id, let target = actionsByID[id]?.target,
               target == .module(.storage) || target == .module(.activityMonitor) else { return id }
-        // The map remains visible in the transparent parts of these source
-        // quads. Navigation and native map handlers must share its cutout edge.
+        // The centre beneath (a map, Personal ID's background art) remains
+        // visible in the transparent parts of these source quads, so navigation
+        // stops at the cutout edge and leaves those parts to the module
         return desktopBottomHitPaths.contains { $0.contains(point) } ? id : nil
     }
     func navigationTarget(at point: CGPoint) -> HUDNavigationTarget? {
@@ -2312,8 +2313,9 @@ final class HUDSourceWatchView: NSView {
     }
 
     /// The transparent UIButton quad is larger than the visible plate. Cache
-    /// the exported sprite mesh's boundary once so map clipping and pointer
-    /// precedence preserve its curved edge and transparent cutouts.
+    /// the exported sprite mesh's boundary once so the centre's clipping (a
+    /// map, Personal ID's art) and pointer precedence preserve its curved edge
+    /// and transparent cutouts
     private func makeDesktopBottomSilhouettes() -> [DesktopBottomSilhouette] {
         guard desktopMode else { return [] }
         return ["/TechtreeBtn/Icon", "/ReportBtn/Icon"].compactMap { suffix in
