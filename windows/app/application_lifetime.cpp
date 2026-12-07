@@ -21,6 +21,7 @@ void Application::Impl::cleanup(){if(cleaned)return;cleaned=true;ready=false;sto
     // fields borrow Notes' activated TSF manager, so Notes releases last.
     if(renderer.stats().initialized)registry.releaseAll(renderer);
     if(moduleContrast&&renderer.stats().initialized){try{(void)moduleContrast->scene.releaseResources(renderer);}catch(...){}}moduleContrast.reset();
+    if(renderer.stats().initialized){try{(void)shellPlateCut.release(renderer);}catch(...){}}
     // Owners are destroyed in the established order after every GPU release.
     const auto drop=[&](std::unique_ptr<ModuleOwner>&adapter){unregisterModule(adapter);};
     if(clockAutomation){registry.remove(*clockAutomation);clockAutomation.reset();}

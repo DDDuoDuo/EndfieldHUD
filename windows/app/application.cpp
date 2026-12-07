@@ -341,8 +341,9 @@ void Application::Impl::constructHudElements(){
 // It is a smooth ramp, so it is rasterized at a quarter of its box size and
 // scaled up (one 165 px surface instead of 661 px at density 1); the hidden
 // verification reads the ramp back (application_verification.cpp). Windows
-// 1.2.0 never drew it. While the Map is presented the bottom plates are cut
-// out of it (SystemHUDView.mapContrastMask; MapOwner::hostCut).
+// 1.2.0 never drew it. While a screen that draws under the bottom plates (Map,
+// or Personal ID with background art) is presented, those plates are cut out of
+// it (SystemHUDView.mapContrastMask; shared HostPlateCut shellPlateCut).
 Application::Impl::ModuleContrast::ModuleContrast(gpu::LayerRasterizer&r,const gpu::LayerRasterOptions&o)
     :root(arena.make("root")),ramp(arena.make("ramp")),scene(r,o,"shell.contrast"){
     namespace d=modules::design;
@@ -373,6 +374,30 @@ void Application::Impl::updateModuleContrast(const core::Matrix4&center,double t
         d::motion::animate(c.ramp,d::Channel::opacity,visible?1.:0.,d::duration::leave,clock,d::easing::linear);}
     (void)c.scene.syncContent(c.root,designOverlay->context().env().text,c.arena.revision(),1,time);
     c.scene.updatePose({source::designBoxWorld(center),static_cast<float>(canvasOpacity(time)),time,{},{}});c.posed=true;
+}
+bool Application::Impl::shellPlateOcclusionActive()const noexcept{
+    if(!notes||!chromePlan||!chromePlan->projection().center)return false;
+    const auto&sample=notes->modulePresentation();
+    const auto under=[&](core::Module m){
+        auto*o=registry.presenter(m);
+        return o&&o->drawsUnderShellPlates();
+    };
+    return under(sample.current.module)
+        ||(sample.incoming&&under(sample.incoming->module))
+        ||(sample.departing&&under(sample.departing->module));
+}
+std::optional<modules::MapSourceView> Application::Impl::sourceCutoutView()const{
+    const auto*frame=session?session->currentFrame():nullptr;
+    if(!frame||!frame->sourceFrame)return std::nullopt;
+    return modules::MapSourceView{frame->sourceFrame->resolved,frame->sourceFrame->inheritedAlpha,&frame->camera};
+}
+void Application::Impl::updateShellPlateCut(const core::Matrix4&center,const core::source::DesktopChromeSettings&chrome){
+    const bool enabled=chrome.sourceShell&&shellPlateOcclusionActive();
+    const auto view=enabled?sourceCutoutView():std::nullopt;
+    const auto staticBox=core::source::designBoxWorld(center);
+    const auto camera=gpu::layerViewportProjection(metrics.pixelWidth,metrics.pixelHeight)*core::Matrix4::scale(metrics.scale,metrics.scale);
+    shellPlateCut.update(view,staticBox,camera,metrics.pixelWidth,metrics.pixelHeight,metrics.scale,{0,0,metrics.width,metrics.height},enabled);
+    shellPlateCutWanted=enabled&&!shellPlateCut.clientCutouts().empty();
 }
 std::uint32_t Application::Impl::registerMessage(){
     need(registeredMessages<areaMessageLimit,"Module areas and design owners registered too many messages");
@@ -473,6 +498,11 @@ void Application::Impl::construct(){
     const std::array contentSnapshots{gpu::WatchContentSnapshot{&top,1},gpu::WatchContentSnapshot{&bottom,0}};
     contentCatalog=std::make_unique<gpu::WatchContentCatalog>(*scene,*document,labelPlan->bindings(),contentSnapshots);
     const auto&catalogNavigation=contentCatalog->navigation();
+    const auto storageAction=contentCatalog->actionForTarget("storage"),activityAction=contentCatalog->actionForTarget("activityMonitor");
+    for(const auto&[id,action]:catalogNavigation.fixedActions){
+        if(storageAction&&action==*storageAction)shellPlateButtons[0]=id;
+        else if(activityAction&&action==*activityAction)shellPlateButtons[1]=id;
+    }
     WatchSessionNavigation sessionNavigation{catalogNavigation.fixedActions,catalogNavigation.rightActions,catalogNavigation.managedButtons};
     if(profile)if(const auto action=contentCatalog->actionForTarget("profile")){sessionNavigation.fixedActions[profile->rootID]=*action;for(const auto&id:profile->buttonIDs)sessionNavigation.fixedActions[id]=*action;
         // The profile card's one accessibility button (HUDSourceWatchView.accessibilityHitIDs).
@@ -893,7 +923,7 @@ void Application::Impl::concealed(double time){
 // open/close cycles).
 void Application::Impl::releaseConcealedGraphics(){
     if(!ready||stopping||!renderer.stats().initialized)return;
-    try{publishNative();if(moduleContrast&&moduleContrast->scene.park(renderer))moduleContrast->posed=false;(void)renderer.releaseFrameTargets();}
+    try{shellPlateCutWanted=false;publishNative();if(moduleContrast&&moduleContrast->scene.park(renderer))moduleContrast->posed=false;(void)shellPlateCut.release(renderer);(void)renderer.releaseFrameTargets();}
     catch(const std::exception&e){
         if(!production())throw;
         const auto line=std::string("EndfieldHUD could not release the closed HUD's graphics (")+typeid(e).name()+")\n";
@@ -1093,7 +1123,14 @@ void Application::Impl::constructNotes(){
     // had no event yet, so its first selection completes before any opening.
     if(production())notes->select(core::Module::map,hostTime(endfield::app::now()-1));
     mediaPicker=std::make_unique<gpu::NativeShelfFilePicker>(gpu::ShelfPickerRoute{static_cast<HWND>(host.hwnd()),mediaPickerMessage,serviceGeneration},gpu::ShelfPickerLabels{{},{},{},gpu::ShelfPickerMode::media});
-    session->setHitFilter([this](std::string_view,core::Point p){return !registry.covers(p);},0);
+    session->setHitFilter([this](std::string_view id,core::Point p){
+        const bool bottomPlate=!id.empty()&&(id==shellPlateButtons[0]||id==shellPlateButtons[1]);
+        if(shellPlateCutWanted&&bottomPlate){
+            if(!shellPlateCut.contains(p))return false;
+            return !registry.any([p](ModuleOwner&o){return o.covers(p)&&!(o.drawsUnderShellPlates()&&!o.capturesPointer());},"hit test");
+        }
+        return !registry.covers(p);
+    },0);
     notesModuleOwner=notesModule(*notes,[this]{return areaClock();},[this]{automationChanged();refresh(now());});registerModule(notesModuleOwner);
     startup.mark("isolated-notes-owner");
 }
@@ -1175,14 +1212,15 @@ void Application::Impl::constructMap(){
     options.recentered=[recordWhenSaved]{recordWhenSaved(modules::EventKind::mapRecentered,{});};
     options.paint=[painter](const auto&request,const auto&cancel){return painter->paint(request,cancel);};options.releaseWorkerCaches=[painter]{painter->clear();};
     options.player=gpu::loadMapPlayerImages(args.mapPlayerAssets,{"72a2f41cbf39d04c3852a09e9505227630be6a4f1caa7e74fd1714ccb3b8b11b","0290f8eb3f1bf2f0329fd776e0556803c813ec37"});
-    // HUDSourceWatchView desktop Map occlusion (core/map_source_cutout.hpp):
-    // the Map reads the source frame poseShell presented, so the Storage and
-    // Activity Monitor plates below the circle stay above it - cut out of the
-    // whole module host and its contrast while the Map is presented, and
-    // their presses left to the navigation (MapOwner::covers feeds the
-    // session's source hit filter set in constructNotes).
-    options.sourceFrame=[this]()->std::optional<modules::MapSourceView>{const auto*frame=session?session->currentFrame():nullptr;
-        if(!frame||!frame->sourceFrame)return std::nullopt;return modules::MapSourceView{frame->sourceFrame->resolved,frame->sourceFrame->inheritedAlpha,&frame->camera};};
+    // HUDSourceWatchView desktop plate occlusion (core/map_source_cutout.hpp,
+    // Mac 94716dfe): the Map reads the source frame poseShell presented so
+    // MapOwner::covers yields plate clicks, while the host owns the single
+    // shared HostPlateCut (shellPlateCut) for Map, Personal ID background art,
+    // module contrast and switches, and filters Storage/Activity Monitor hits
+    // in constructNotes.
+    options.sourceFrame=[this]{return sourceCutoutView();};
+    // The host owns the single shared HostPlateCut for both Map and Personal ID (Mac 94716dfe).
+    options.publishHostCut=false;
     ModuleRouting routing;routing.pointerCapture=5;routing.pointer=6;routing.wheel=11;routing.key=12;
     routing.pointerPolicy={true,true,true};routing.wheelRefreshesPointerLock=routing.deadlineRefreshesPointerLock=true;
     options.owner=designOwnerOptions("map",routing);
@@ -2415,15 +2453,16 @@ void Application::Impl::publishNative(){
     // confirmations stay above everything.
     const auto appendModule=[&](core::Module module,const gpu::PlaneAlphaMask*cut){auto*owner=registry.presenter(module);if(!owner||std::find(appendedOwners.begin(),appendedOwners.end(),owner)!=appendedOwners.end())return;appendedOwners.push_back(owner);
         registry.guard(*owner,[&]{for(const auto&e:owner->entries(module)){ordered.push_back(e);if(cut&&!ordered.back().cut)ordered.back().cut=cut;}},"publish");};
-    // SystemHUDView.applySourceMapOcclusion masks the whole module host and
-    // its contrast while the Map is presented, at rest and during its
-    // switches: the contrast and, during a switch into or out of the Map, the
-    // other module's content and registration brackets are cut by the
-    // Storage and Activity Monitor plates too (the Map cuts its own entries;
-    // MapOwner::hostCut, valid after upload).
+    // SystemHUDView.applySourceMapOcclusion (Mac 94716dfe) masks the whole
+    // module host and its contrast while a screen that draws under the Storage
+    // and Activity Monitor plates (Map, or Personal ID while its page shows
+    // background art) is presented, at rest and during its switches.
     if(notes){const auto&sample=notes->modulePresentation();
-        const bool mapShown=map&&sample.shows(core::Module::map);
-        const auto*cut=mapShown?map->hostCut():nullptr;
+        const gpu::PlaneAlphaMask*cut{};
+        if(shellPlateCutWanted&&session->phase()!=core::VisibilityPhase::concealed){
+            shellPlateCut.upload(renderer);
+            cut=shellPlateCut.mask();
+        }
         // The centre's contrast backdrop under the module host (shown HUD only).
         if(moduleContrast&&moduleContrast->posed&&session->phase()!=core::VisibilityPhase::concealed){(void)moduleContrast->scene.uploadAnimations(renderer);
             for(const auto&e:moduleContrast->scene.entries()){ordered.push_back(e);if(cut&&!ordered.back().cut)ordered.back().cut=cut;}}
@@ -2433,9 +2472,9 @@ void Application::Impl::publishNative(){
         // range the confirm dim covers and cut like the others. An owner that
         // presents both (Settings, Profile) appends once: the landed screen it
         // then skips is hidden anyway.
-        if(sample.departing)appendModule(sample.departing->module,sample.departing->module==core::Module::map?nullptr:cut);
-        appendModule(sample.current.module,sample.current.module==core::Module::map?nullptr:cut);
-        if(sample.incoming)appendModule(sample.incoming->module,sample.incoming->module==core::Module::map?nullptr:cut);}
+        if(sample.departing)appendModule(sample.departing->module,cut);
+        appendModule(sample.current.module,cut);
+        if(sample.incoming)appendModule(sample.incoming->module,cut);}
     else moduleEntryBegin=ordered.size();
     moduleEntryCount=ordered.size()-moduleEntryBegin;
     // SystemHUDView layer order above the module host: the shared overlay
@@ -2469,7 +2508,7 @@ void Application::Impl::publishNative(){
     // count alone cannot detect those resource-identity changes.
     if(!changed)changed=!composition.supplementalBindingsMatch(ordered);
     if(changed){composition.setEntries(renderer,ordered);published.clear();for(const auto&e:ordered)published.push_back({e.scene,e.scene->contentRevision(),e.scene->resourceRevision(),e.after.data(),e.after.size(),e.cut});
-        registry.forEach([&](ModuleOwner&o){o.collected(renderer);},"collect");if(moduleContrast)(void)moduleContrast->scene.collectRetired(renderer);if(mediaBroker)mediaBroker->collectRetired();
+        registry.forEach([&](ModuleOwner&o){o.collected(renderer);},"collect");if(moduleContrast)(void)moduleContrast->scene.collectRetired(renderer);if(!shellPlateCutWanted)(void)shellPlateCut.release(renderer);if(mediaBroker)mediaBroker->collectRetired();
         // Once every owner gave its replaced parts back, a crowded shared
         // cache parks the pages of modules switched away, the page left
         // longest ago first; the page left last only near the hard bounds
@@ -2693,6 +2732,7 @@ bool Application::Impl::present(double time,bool submit){
             const ModuleFrame frame{*chromePlan->projection().center,noteChromeSettings,notes->modulePresentation(),opacity,hostTime(time),focused};o.update(frame);
             if(probe.enabled)probe.owner(o.name(),false,begin);},"frame");
         updateModuleContrast(*chromePlan->projection().center,hostTime(time));
+        updateShellPlateCut(*chromePlan->projection().center,noteChromeSettings);
     }
     // A module switch that settled, or the active module's accept-input that
     // changed (its confirmation card shown or gone), changes which UI

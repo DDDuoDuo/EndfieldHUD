@@ -524,6 +524,7 @@ const IdCardTexture*ProfileOwner::cardTexture(IdCardTextureKind kind)const noexc
     const auto&t=impl_->cardTextures[static_cast<std::size_t>(kind)];return t?&*t:nullptr;
 }
 bool ProfileOwner::pickerOpen()const noexcept{return impl_->choosing||impl_->coloring;}
+bool ProfileOwner::drawsUnderShellPlates()const noexcept{return impl_->canvas&&impl_->canvas->drawsUnderShellPlates();}
 ProfileOwnerStats ProfileOwner::stats()const{return impl_->statistics;}
 }
 #endif

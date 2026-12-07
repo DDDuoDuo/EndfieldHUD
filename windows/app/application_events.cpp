@@ -88,6 +88,7 @@ void Application::Impl::onResize(const ClientMetrics&value){
 
 bool Application::Impl::routePointer(ModuleOwner&owner,const PointerPolicy&policy,const PointerEvent&e,double time,core::Point p){
     if(!session->inputEnabled())return false;
+    if((e.kind==PointerKind::down||e.kind==PointerKind::doubleClick)&&owner.drawsUnderShellPlates()&&!owner.capturesPointer()&&shellPlateCutWanted&&shellPlateCut.contains(p))return false;
     bool handled{};
     if(!registry.guard(owner,[&]{handled=owner.pointer(e,hostTime(time));},"pointer"))return false;
     time=hostTime(time);

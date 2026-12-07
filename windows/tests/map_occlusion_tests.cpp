@@ -130,8 +130,78 @@ void display(n::Renderer*renderer,const s::WatchRuntimeInput&runtime,const s::Wa
      check(leavingFrames>=3&&enteringFrames>=3,"Both switches are sampled through their motion (the directional swap)");
      check(leaving==interior.size()&&entering==interior.size(),"With the host cut every plate point shows above the Map and the other module on every frame of both switches");
      composition.detach(*renderer);check(otherScene.releaseResources(*renderer),"The other-module stand-in releases its resources");}
+    // Feedback 28 (Mac 94716dfe): the lifted HostPlateCut masks a layer that
+    // already carries its own alphaMask (Personal ID's background art with its
+    // radial backdrop ramp) without overriding the ramp.
+    {n::HostPlateCut hostCut("fixture.host.cut");
+     const auto staticBox=s::designBoxWorld(shell.center);
+     const auto camera=n::layerViewportProjection(1280,800);
+     hostCut.update(m::MapSourceView{shell.nodes,{},&shell.frame},staticBox,camera,1280,800,1.,viewport,true);
+     hostCut.upload(*renderer);
+     check(hostCut.mask()!=nullptr&&!hostCut.clientCutouts().empty(),"Lifted HostPlateCut publishes its mask independently of MapOwner");
+     n::LayerScene carrier(raster);carrier.load(J(J::Object{{"bounds",J::Array{0,0,1,1}},{"children",J::Array{}}}),{});
+     const std::array<n::Vertex,4> quad{{{{0,0,0},{0,0}},{{860,0,0},{1,0}},{{860,860,0},{1,1}},{{0,860,0},{0,1}}}};
+     const std::array<std::uint32_t,6> idx{0,1,2,0,2,3};
+     const std::array<std::uint8_t,4> red{255,0,0,255};
+     // Non-uniform 1x4 ramp (alphaMaskSampler uses bilinear filtering): top two
+     // rows transparent (v <= 0.375, box y <= 196.5), bottom two rows opaque
+     // (v >= 0.625, box y >= 411.5, covering both lower-center and shell plates).
+     const std::array<std::uint8_t,16> rampPx{0,0,0,0, 0,0,0,0, 0,0,0,255, 0,0,0,255};
+     renderer->setMesh("fixture.art.mesh",1,{quad,idx});
+     renderer->setTexture("fixture.art.tex",1,{1,1,red,n::TextureColorSpace::sRGB});
+     renderer->setTexture("fixture.art.ramp",1,{1,4,rampPx,n::TextureColorSpace::sRGB});
+     n::DrawObject art;art.sourceID="fixture.art.draw";art.meshID="fixture.art.mesh";art.textureID="fixture.art.tex";
+     art.world=staticBox*c::Matrix4::translation(-135,-126,0);
+     art.alphaMask=n::PlaneAlphaMask{s::inverseSourceMatrix(art.world),{0,0,860,860},"fixture.art.ramp"};
+     const auto drawArt=[&](const n::PlaneAlphaMask*cut){
+         ordered.assign(1,{&shellStandIn,{}});
+         ordered.push_back({&carrier,std::span(&art,1),cut});
+         composition.setEntries(*renderer,ordered);composition.present(*renderer);
+         renderer->setCamera(camera);renderer->draw(false);return renderer->readback();};
+     const auto artUncut=drawArt(nullptr);
+     const auto artCut=drawArt(hostCut.mask());
+     std::size_t artHidden{},artShown{};
+     for(const auto&points:deep)for(const auto p:points){artHidden+=green(artUncut,p)?0:1;artShown+=green(artCut,p)?1:0;}
+     check(artHidden==total,"Without the host cut, alpha-masked art over the backdrop disc darkens the Storage and Activity Monitor plates");
+     check(artShown==total,"With the host cut, alpha-masked art leaves every Storage and Activity Monitor plate point clear");
+     // Upper band (ramp alpha 0) stays green while lower-center (ramp alpha 255,
+     // outside plates) draws red, proving alphaMask and cutMask intersect cleanly.
+     const auto boxViewport=c::Projection::viewport(camera*staticBox,1280,800);
+     const auto clearProj=boxViewport.project({295,50});
+     const auto opaqueProj=boxViewport.project({295,450});
+     check(clearProj.has_value()&&opaqueProj.has_value(),"Ramp bands project into the viewport");
+     check(green(artCut,*clearProj),"Transparent alphaMask region stays clear when cutMask is also active");
+     const auto oi=std::size_t(std::lround(opaqueProj->y))*artCut.rowBytes+std::size_t(std::lround(opaqueProj->x))*4;
+     check(artCut.pixels.at(oi+2)>=250&&artCut.pixels.at(oi+1)<=5,"Opaque alphaMask region outside the plates still draws red");
+     // Clearing cut via setEntries (same scenes, no detach or present) must
+     // republish immediately so HostPlateCut::release succeeds at once.
+     ordered.assign(1,{&shellStandIn,{}});
+     ordered.push_back({&carrier,std::span(&art,1),nullptr});
+     composition.setEntries(*renderer,ordered);
+     hostCut.update(std::nullopt,staticBox,camera,1280,800,1.,viewport,false);
+     check(!hostCut.mask()&&hostCut.release(*renderer)&&hostCut.stats().bytes==0,
+         "Clearing cut via setEntries immediately lets HostPlateCut release its GPU texture");
+     composition.detach(*renderer);
+     check(carrier.releaseResources(*renderer)&&renderer->removeTexture("fixture.art.tex")&&renderer->removeTexture("fixture.art.ramp")&&renderer->removeMesh("fixture.art.mesh"),
+         "Alpha-masked art fixture resources release cleanly");}
     composition.detach(*renderer);check(shellStandIn.releaseResources(*renderer),"The stand-in releases its resources");map->release(*renderer);overlay.release(*renderer);
-    check(renderer->stats().textures==0&&renderer->stats().meshes==0,"Every fixture resource is released");finish();
+    check(renderer->stats().textures==0&&renderer->stats().meshes==0,"Every fixture resource is released");
+    // HostPlateCut recovers cleanly if the renderer drops resources (clearResources / device loss).
+    {n::HostPlateCut hostCut("fixture.host.cut.recover");
+     const auto staticBox=s::designBoxWorld(shell.center);
+     const auto camera=n::layerViewportProjection(1280,800);
+     hostCut.update(m::MapSourceView{shell.nodes,{},&shell.frame},staticBox,camera,1280,800,1.,viewport,true);
+     hostCut.upload(*renderer);
+     check(hostCut.resident()&&hostCut.mask()!=nullptr,"HostPlateCut uploads before clearResources");
+     renderer->clearResources();
+     check(renderer->stats().textures==0,"clearResources drops the resident cut texture");
+     hostCut.upload(*renderer);
+     check(hostCut.resident()&&hostCut.mask()!=nullptr&&renderer->textureRevision(*hostCut.texture()).has_value(),
+         "HostPlateCut re-creates its texture after clearResources");
+     renderer->clearResources();
+     check(hostCut.release(*renderer)&&!hostCut.resident()&&hostCut.stats().bytes==0,
+         "HostPlateCut::release succeeds cleanly after clearResources already dropped the texture");}
+    finish();
 }
 }
 int wmain(int argc,wchar_t**argv){const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);

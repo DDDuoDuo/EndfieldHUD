@@ -273,6 +273,7 @@ public:
     void collected(gpu::Renderer& r) override { owner_->collected(r); }
     void release(gpu::Renderer& r) override { owner_->release(r); }
     bool covers(core::Point p) const override { return core().covers(p); }
+    bool drawsUnderShellPlates() const noexcept override { return owner_->drawsUnderShellPlates(); }
     bool pointerLocked() const override { return owner_->pickerOpen() || core().pointerLocked(); }
     bool capturesPointer() const override { return owner_->pickerOpen() || core().capturesPointer(); }
     bool capturesWheel() const override { return core().capturesWheel(); }
@@ -564,8 +565,8 @@ void ProfileArea::coverageModule(app::ModuleCoverage& step) {
             done(art);
             drainUntil(step, [&] { return owner_->state()->profile().backgroundFilename.has_value() && canvas().artBox(); });
             for (unsigned n = 0; n < 4; ++n) step.present(t += 1. / 60);
-            step.check(canvas().artBox() && owner_->stats().artResident && owner_->stats().rampResident && owner_->stats().artDraws > 0,
-                       "The art layers exist and the owner draws the photo through the shared ramp");
+            step.check(canvas().artBox() && drawsUnderShellPlates() && owner_->stats().artResident && owner_->stats().rampResident && owner_->stats().artDraws > 0,
+                       "The art layers exist, the module draws under shell plates, and the owner draws the photo through the shared ramp");
             const auto draws = owner_->stats().artDraws, uploads = owner_->stats().artUploads;
             step.check(canvas().adjustAccessibilitySlider("profile:backgroundZoom", 3, t), "Background zoom commits");
             for (unsigned n = 0; n < 4; ++n) step.present(t += 1. / 60);
@@ -573,7 +574,7 @@ void ProfileArea::coverageModule(app::ModuleCoverage& step) {
             step.check(canvas().perform("theme:default", t) && !owner_->state()->profile().backgroundFilename && owner_->state()->profile().backgroundZoom == 1,
                        "Default removes the art and resets the background values");
             for (unsigned n = 0; n < 4; ++n) step.present(t += 1. / 60);
-            step.check(!canvas().artBox(), "Without art the page has no art layers");
+            step.check(!canvas().artBox() && !drawsUnderShellPlates(), "Without art the page has no art layers and does not draw under shell plates");
         }
         canvas().closePopover();
         // 4. The inline editor over the name: an Edit peer holding its draft.

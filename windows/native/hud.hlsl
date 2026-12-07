@@ -25,11 +25,15 @@ cbuffer Object : register(b1) {
     column_major float4x4 angularWorldToLocal;
     float4 angularCenterControl;
     float4 angularNormals;
+    column_major float4x4 cutWorldToLocal;
+    float4 cutBounds;
+    float4 cutControl;
 };
 Texture2D<float4> colorTexture : register(t0);
 SamplerState colorSampler : register(s0);
 Texture2D<float4> alphaMaskTexture : register(t1);
 SamplerState alphaMaskSampler : register(s1);
+Texture2D<float4> cutMaskTexture : register(t2);
 
 struct VertexInput {
     float3 position : POSITION;
@@ -123,6 +127,14 @@ float4 sceneColor(SceneVertex input,bool encodedInput,bool encodedOutput,bool al
         clip(float4(alphaPoint - alphaBounds.xy, alphaBounds.zw - alphaPoint));
         float2 uv = (alphaPoint-alphaBounds.xy)/(alphaBounds.zw-alphaBounds.xy);
         opacityFactor *= saturate(alphaMaskTexture.Sample(alphaMaskSampler,uv).a);
+    }
+    [branch] if (cutControl.x != 0) {
+        float4 local = mul(cutWorldToLocal, input.worldPosition);
+        clip(local.w - 0.0000001);
+        float2 cutPoint = local.xy / local.w;
+        clip(float4(cutPoint - cutBounds.xy, cutBounds.zw - cutPoint));
+        float2 uv = (cutPoint - cutBounds.xy) / (cutBounds.zw - cutBounds.xy);
+        opacityFactor *= saturate(cutMaskTexture.Sample(alphaMaskSampler, uv).a);
     }
     [branch] if (angularCenterControl.z != 0) {
         [branch] if (angularCenterControl.z == 1) {

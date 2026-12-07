@@ -272,10 +272,10 @@ void LayerScene::present(Renderer& renderer,const Matrix& placement){
     renderer.setDrawList(prepareDraws(placement));
 }
 namespace {
-// A draw's own alpha mask wins; otherwise the entry's host cut, mapped through
-// the composition transform (engaged storage is reused: no per-frame allocation).
-void assignAlphaMask(std::optional<PlaneAlphaMask>& target,const std::optional<PlaneAlphaMask>& own,const PlaneAlphaMask* cut,const Matrix& inverse){
-    if(own||!cut){target=own;return;}
+// The entry's host cut intersects any alpha mask the draw already carries
+// (engaged storage is reused: no per-frame allocation).
+void assignCutMask(std::optional<PlaneAlphaMask>& target,const PlaneAlphaMask* cut,const Matrix& inverse){
+    if(!cut){target.reset();return;}
     if(target)*target=*cut;else target=*cut;
     target->worldToLocal=cut->worldToLocal*inverse;
 }
@@ -318,8 +318,8 @@ void LayerComposition::setEntries(Renderer& renderer,std::span<const LayerCompos
     // Stage CPU identities/capacities before GPU mutation. The last published
     // list keeps its assets resident throughout preparation, even on failure.
     for(const auto&entry:next){
-        for(const auto&draw:entry.scene->draws()){nextDraws.push_back(draw);nextDraws.back().masks.reserve(8);assignAlphaMask(nextDraws.back().alphaMask,draw.alphaMask,entry.cut,Matrix{});}
-        for(const auto&draw:entry.after){validateDrawObject(draw);nextDraws.push_back(draw);nextDraws.back().masks.reserve(8);assignAlphaMask(nextDraws.back().alphaMask,draw.alphaMask,entry.cut,Matrix{});nextStage.push_back(draw);nextStage.back().masks.reserve(8);}
+        for(const auto&draw:entry.scene->draws()){nextDraws.push_back(draw);nextDraws.back().masks.reserve(8);assignCutMask(nextDraws.back().cutMask,entry.cut,Matrix{});}
+        for(const auto&draw:entry.after){validateDrawObject(draw);nextDraws.push_back(draw);nextDraws.back().masks.reserve(8);assignCutMask(nextDraws.back().cutMask,entry.cut,Matrix{});nextStage.push_back(draw);nextStage.back().masks.reserve(8);}
     }
     try{
         for(const auto&entry:next)entry.scene->uploadResources(renderer);
@@ -344,9 +344,15 @@ void LayerComposition::setEntries(Renderer& renderer,std::span<const LayerCompos
 bool LayerComposition::supplementalBindingsMatch(std::span<const LayerCompositionEntry> order)const noexcept{
     if(order.size()!=scenes_.size())return false;
     for(std::size_t n=0;n<order.size();++n){const auto&input=order[n];const auto&entry=scenes_[n];
-        if(input.scene!=entry.scene||input.after.size()!=entry.after.size())return false;
+        if(input.scene!=entry.scene||input.after.size()!=entry.after.size()||input.cut!=entry.cut)return false;
         for(std::size_t j=0;j<input.after.size();++j){const auto&a=input.after[j];const auto&b=stagedAfter_[entry.stageBegin+j];
             if(a.sourceID!=b.sourceID||a.meshID!=b.meshID||a.textureID!=b.textureID)return false;
+        }
+        if(input.cut){
+            for(std::size_t j=0;j<entry.count+entry.after.size();++j){
+                const auto&mask=draws_[entry.begin+j].cutMask;
+                if(!mask||mask->textureID!=input.cut->textureID)return false;
+            }
         }
     }return true;
 }
@@ -357,9 +363,15 @@ bool LayerComposition::updateRetainedResources(Renderer& renderer,std::span<cons
     // revisions may differ; immutable identities/ordering may not. In
     // particular, equal counts alone are insufficient after a scene reload.
     for(std::size_t n=0;n<order.size();++n){const auto&input=order[n];const auto&entry=scenes_[n];const auto*scene=input.scene;
-        if(scene!=entry.scene||scene->compositionOwner_!=this||scene->groupOwner_||scene->resourceOwner_!=&renderer||scene->revision_!=entry.structureRevision||scene->draws_.size()!=entry.count||input.after.size()!=entry.after.size())return false;
+        if(scene!=entry.scene||scene->compositionOwner_!=this||scene->groupOwner_||scene->resourceOwner_!=&renderer||scene->revision_!=entry.structureRevision||scene->draws_.size()!=entry.count||input.after.size()!=entry.after.size()||input.cut!=entry.cut)return false;
         for(std::size_t j=0;j<entry.count;++j)if(!sameIdentity(scene->draws_[j],draws_[entry.begin+j]))return false;
         for(std::size_t j=0;j<input.after.size();++j)if(!sameIdentity(input.after[j],stagedAfter_[entry.stageBegin+j]))return false;
+        if(input.cut){
+            for(std::size_t j=0;j<entry.count+entry.after.size();++j){
+                const auto&mask=draws_[entry.begin+j].cutMask;
+                if(!mask||mask->textureID!=input.cut->textureID)return false;
+            }
+        }
     }
     // Keep malformed late supplemental updates from partially uploading an
     // earlier scene. Numeric changes themselves are committed by present().
@@ -374,14 +386,14 @@ bool LayerComposition::updateRetainedResources(Renderer& renderer,std::span<cons
     return true;
 }
 void LayerComposition::upload(Renderer& renderer){
-    checkRenderer(renderer);std::vector<LayerCompositionEntry> order;order.reserve(scenes_.size());for(const auto&entry:scenes_)order.push_back({entry.scene,entry.after});
+    checkRenderer(renderer);std::vector<LayerCompositionEntry> order;order.reserve(scenes_.size());for(const auto&entry:scenes_)order.push_back({entry.scene,entry.after,entry.cut});
     setEntries(renderer,order);
 }
 void LayerComposition::copyPrepared(const Entry&entry,const Matrix&inverse){
     const auto source=entry.scene->draws();
     for(std::size_t i=0;i<entry.count;++i){auto&target=draws_[entry.begin+i];const auto&draw=source[i];
         target.world=draw.world;target.linearTint=draw.linearTint;target.opacity=draw.opacity;
-        target.shutter=draw.shutter;assignAlphaMask(target.alphaMask,draw.alphaMask,entry.cut,inverse);target.angularMask=draw.angularMask;target.blend=draw.blend;
+        target.shutter=draw.shutter;target.alphaMask=draw.alphaMask;assignCutMask(target.cutMask,entry.cut,inverse);target.angularMask=draw.angularMask;target.blend=draw.blend;
         target.masks.resize(draw.masks.size());std::copy(draw.masks.begin(),draw.masks.end(),target.masks.begin());
     }
 }
@@ -408,7 +420,7 @@ void LayerComposition::present(Renderer& renderer,std::span<const Matrix> transf
     }
     for(std::size_t i=0;i<scenes_.size();++i){const auto&entry=scenes_[i];entry.scene->prepare(transforms.empty()?Matrix{}:transforms[i],inverseTransforms_[i]);copyPrepared(entry,inverseTransforms_[i]);
         for(std::size_t j=0;j<entry.after.size();++j){const auto&stage=stagedAfter_[entry.stageBegin+j];auto&out=draws_[entry.begin+entry.count+j];
-            out.world=stage.world;out.opacity=stage.opacity;out.linearTint=stage.linearTint;out.shutter=stage.shutter;assignAlphaMask(out.alphaMask,stage.alphaMask,entry.cut,inverseTransforms_[i]);out.angularMask=stage.angularMask;out.blend=stage.blend;
+            out.world=stage.world;out.opacity=stage.opacity;out.linearTint=stage.linearTint;out.shutter=stage.shutter;out.alphaMask=stage.alphaMask;assignCutMask(out.cutMask,entry.cut,inverseTransforms_[i]);out.angularMask=stage.angularMask;out.blend=stage.blend;
             out.masks.resize(stage.masks.size());std::copy(stage.masks.begin(),stage.masks.end(),out.masks.begin());
         }
     }

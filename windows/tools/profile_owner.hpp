@@ -124,6 +124,9 @@ public:
     const modules::IdCardBinding*card()const noexcept;
     const IdCardTexture*cardTexture(IdCardTextureKind)const noexcept;
     bool pickerOpen()const noexcept;
+    // PersonalProfileCanvas.drawsUnderShellPlates (Mac 94716dfe): true only
+    // while Personal ID's installed page shows background art.
+    bool drawsUnderShellPlates()const noexcept;
     ProfileOwnerStats stats()const;
 private:struct Impl;std::shared_ptr<Impl>impl_;
 };

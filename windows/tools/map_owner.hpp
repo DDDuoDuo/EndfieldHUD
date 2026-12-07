@@ -51,6 +51,10 @@ struct MapOwnerOptions {
     // The presented source shell frame (the plates above the Map), read on
     // every update while the Map is posed on the source shell; nullopt: no plates.
     std::function<std::optional<modules::MapSourceView>()> sourceFrame;
+    // True when the Map owner builds its own host-cut texture (standalone Map
+    // tests). The production host owns a single shared HostPlateCut for both
+    // the Map and Personal ID and sets this false.
+    bool publishHostCut{true};
     DesignOwnerOptions owner;               // name "map", routing, raster, clock, text field services
 };
 class MapOwner final : public app::ModuleOwner {
@@ -102,6 +106,7 @@ public:
     void collected(native::Renderer&) override;
     void release(native::Renderer&) override;
     bool covers(core::Point) const override;
+    bool drawsUnderShellPlates() const noexcept override { return true; }
     bool pointerLocked() const override;
     bool capturesPointer() const override;
     bool capturesWheel() const override;

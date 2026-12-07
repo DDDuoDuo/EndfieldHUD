@@ -151,6 +151,7 @@ struct DrawObject {
     std::vector<PlaneMask> masks;
     std::optional<PlaneShutter> shutter;
     std::optional<PlaneAlphaMask> alphaMask; // intersects ordinary masks/shutter
+    std::optional<PlaneAlphaMask> cutMask;   // optional host occlusion mask, intersects alphaMask
     std::optional<AngularMask> angularMask; // no texture or tessellation
     // Screen is supported only inside an encoded native group (root/default
     // linear groups reject it).

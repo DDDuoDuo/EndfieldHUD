@@ -6,8 +6,8 @@
 #include <stdexcept>
 
 namespace endfield::native {
-std::uint32_t mapHostCutSide()noexcept{return std::uint32_t(std::ceil(modules::MapSurfaceGeometry::side*mapHostCutScale));}
-core::Rect mapHostCutBounds()noexcept{const double side=mapHostCutSide()/mapHostCutScale;return {-135,-126,side,side};}
+std::uint32_t mapHostCutSide()noexcept{return hostPlateCutSide();}
+core::Rect mapHostCutBounds()noexcept{return hostPlateCutBounds();}
 }
 
 #ifdef _WIN32
@@ -54,15 +54,13 @@ struct NativeMapScene::Impl {
     std::optional<std::string>selection;bool restartPulses{},appearanceDirty{true},contentDirty{},resourcesDirty{true},localDirty{true},ready{},uploaded{},active{},meshResident{};
     std::uint64_t shapeRevision{1},imageRevision{},cameraRevision{},pinRevision{},styleRevision{};double time{},lastLocalTime{-1},boxDensity{1};
     Renderer*owner{};std::vector<std::string>residentTextures;DrawObject output,staged;std::array<LayerCompositionEntry,1>entries;MapSceneStats counts;
-    // The host cut: wanted plates (box px from the cut's origin), those
-    // its resident texture holds, and whether it is resident/current.
-    std::uint32_t hostCutSide{};std::vector<std::uint8_t>maskRegion;std::vector<float>maskRow;
-    modules::MapCutouts hostCut,appliedHostCut;std::string hostCutID;std::uint64_t hostCutRevision{};bool hostCutWanted{},hostCutResident{},hostCutCurrent{};
+    // The host cut: delegates to the shared HostPlateCut helper.
+    std::unique_ptr<HostPlateCut> hostCut;
     Impl(modules::MapState&s,NativeMapRaster&r,LayerRasterizer&p,LayerRasterOptions o,MapPlayerImages images,MapAppearance a):state(s),raster(r),paint(p),options(std::move(o)),player(std::move(images)),appearance(a),carrier(p){
         need(imageValid(player.halo)&&imageValid(player.beam)&&imageValid(player.glyph),"Map needs all three bounded original player images");
-        static std::atomic<std::uint64_t>serial{};prefix="map.scene:"+std::to_string(serial.fetch_add(1,std::memory_order_relaxed));groupID=prefix+"/group";quadID=prefix+"/quad";rampID=prefix+"/ramp";scrimID=prefix+"/scrim";hostCutID=prefix+"/host-cut";
+        static std::atomic<std::uint64_t>serial{};prefix="map.scene:"+std::to_string(serial.fetch_add(1,std::memory_order_relaxed));groupID=prefix+"/group";quadID=prefix+"/quad";rampID=prefix+"/ramp";scrimID=prefix+"/scrim";
         for(unsigned n=0;n<3;++n)playerIDs[n]=prefix+"/player"+std::to_string(n);for(unsigned n=0;n<4;++n)shapeIDs[n]=prefix+"/shape"+std::to_string(n);
-        hostCutSide=mapHostCutSide();
+        hostCut=std::make_unique<HostPlateCut>(prefix+"/host-cut");
         // HUDCentreBackdrop.mask: one shared half-resolution ramp (WorldMapSurface.prepareForPresentation),
         // the one definition shared with Personal ID's art (native/centre_backdrop_ramp.hpp).
         ramp=rasterizeCentreBackdropRamp(paint,options,rampID);
@@ -75,27 +73,18 @@ struct NativeMapScene::Impl {
     }
     void clock(double t)const{need(std::isfinite(t)&&t>=time,"Map scene requires a finite monotonic owner clock");}
     double unitDensity()const{return groupDensity(boxDensity)*G::unitScale;}
-    // Creates the host cut on the first presentation (one full texture), then
-    // repaints in place only the texels under the old and new plates.
-    void applyHostCut(Renderer&r){if(!hostCutResident)raster.requestWhiteTexture(hostCutSide);if(!hostCutWanted)return;const auto side=hostCutSide;
-        // White everywhere made on the raster's worker (NativeMapRaster::requestWhiteTexture): only the plates' texels are painted in below.
-        if(!hostCutResident)if(const auto white=raster.takeWhiteTexture(side);white&&r.preparedOnDevice(*white)){
-            r.setWorkerTexture(hostCutID,++hostCutRevision,white);hostCutResident=true;appliedHostCut={};++counts.hostCutUploads;counts.hostCutBytes=std::size_t(side)*side;}
-        if(!hostCutResident){std::vector<std::uint8_t>pixels(std::size_t(side)*side*4,255);
-            // Opaque white but under the plates (their texels rastered in the staging, then copied in).
-            if(const auto region=modules::mapCutoutTexels(hostCut,mapHostCutScale,side,side);!region.empty()){const auto bytes=std::size_t(region.width)*region.height*4;
-                if(maskRegion.size()<bytes)maskRegion.resize(bytes+bytes/2);if(maskRow.size()<region.width)maskRow.resize(region.width+region.width/2);
-                modules::mapCutoutMask(hostCut,mapHostCutScale,region,std::span<std::uint8_t>(maskRegion.data(),bytes),std::span<float>(maskRow.data(),maskRow.size()));
-                for(std::uint32_t y=0;y<region.height;++y)std::copy_n(maskRegion.data()+std::size_t(y)*region.width*4,std::size_t(region.width)*4,pixels.data()+((std::size_t(region.y)+y)*side+region.x)*4);
-                counts.cutoutMaskBytes=maskRegion.capacity()+maskRow.capacity()*sizeof(float);}
-            r.setTexture(hostCutID,++hostCutRevision,{side,side,pixels,TextureColorSpace::sRGB,TextureFilter::linear,true});
-            hostCutResident=true;appliedHostCut=hostCut;++counts.hostCutUploads;counts.hostCutBytes=std::size_t(side)*side;} // white alpha: one byte per texel (A8)
-        else if(!(hostCut==appliedHostCut)){const auto region=modules::mapCutoutUnion(modules::mapCutoutTexels(appliedHostCut,mapHostCutScale,side,side),modules::mapCutoutTexels(hostCut,mapHostCutScale,side,side));
-            if(!region.empty()){const auto bytes=std::size_t(region.width)*region.height*4;if(maskRegion.size()<bytes)maskRegion.resize(bytes+bytes/2);if(maskRow.size()<region.width)maskRow.resize(region.width+region.width/2);
-                const std::span<std::uint8_t>pixels(maskRegion.data(),bytes);modules::mapCutoutMask(hostCut,mapHostCutScale,region,pixels,std::span<float>(maskRow.data(),maskRow.size()));
-                r.updateTexture(hostCutID,++hostCutRevision,region.x,region.y,{region.width,region.height,pixels});++counts.hostCutUploads;counts.cutoutMaskBytes=maskRegion.capacity()+maskRow.capacity()*sizeof(float);}
-            appliedHostCut=hostCut;}
-        hostCutCurrent=true;}
+    void syncHostCutStats() noexcept {
+        const auto s = hostCut->stats();
+        counts.hostCutUploads = s.uploads;
+        counts.hostCutBytes = s.bytes;
+        counts.cutoutMaskBytes = s.stagingBytes;
+    }
+    void applyHostCut(Renderer&r){
+        if(!hostCut->wanted())return;
+        if(!hostCut->resident())raster.requestWhiteTexture(hostPlateCutSide());
+        hostCut->upload(r, hostCut->resident() ? std::shared_ptr<const WorkerTexture>{} : raster.takeWhiteTexture(hostPlateCutSide()));
+        syncHostCutStats();
+    }
     double progress(double t)const{return cameraStart?core::CubicTiming{.42,0,.58,1}.value(std::clamp((t-*cameraStart)/.18,0.,1.)):1;}
     void loadShapes(){auto o=options;o.pixelsPerPoint=std::min(4.,unitDensity());const std::array<double,4>radius{5.3,8,4,1.8},width{0,.55,1.2,0};
         for(unsigned n=0;n<4;++n){shapes[n]=paint.rasterize(shapeIDs[n],shapeRevision,circle(shapeIDs[n],radius[n],width[n],n==0||n==3),o);need(shapes[n]->complete(),"Unsupported original Map pin path");shapeBounds[n]=shapes[n]->bounds;}}
@@ -190,16 +179,12 @@ bool NativeMapScene::uploadResources(Renderer&r){auto&i=*impl_;need(i.ready&&(!i
 }
 bool NativeMapScene::requiresFrames(double t)const{const auto&i=*impl_;i.clock(t);if(i.cameraStart&&t<*i.cameraStart+.18)return true;for(const auto&[id,m]:i.markers){(void)id;if(m.wanted&&m.styleStart&&t<*m.styleStart+.16)return true;}return false;}
 bool NativeMapScene::pulsing()const noexcept{const auto&i=*impl_;return i.state.active()&&!i.appearance.reducedMotion&&i.appearance.ambient&&!i.appearance.pulseStripped&&i.counts.pulsingPins>0;}
-bool NativeMapScene::setHostCut(const modules::MapCutouts&c,bool wanted){auto&i=*impl_;need(c.count<=modules::MapCutouts::capacity,"Invalid Map host cut");const auto origin=mapHostCutBounds();
-    modules::MapCutouts local;for(std::size_t k=0;k<c.count;++k){need(c.polygons[k].count<=modules::MapCutoutPolygon::capacity,"Invalid Map host cut");auto&polygon=local.polygons[local.count++];polygon.count=0;
-        for(const auto p:c.polygons[k].view()){need(std::isfinite(p.x)&&std::isfinite(p.y),"Invalid Map host cut point");polygon.points[polygon.count++]={p.x-origin.x,p.y-origin.y};}}
-    const bool changed=i.hostCutWanted!=wanted||!(local==i.hostCut);i.hostCutWanted=wanted;if(wanted)i.hostCut=local;if(changed)i.hostCutCurrent=false;return changed;}
-const std::string*NativeMapScene::hostCutTexture()const noexcept{const auto&i=*impl_;return i.hostCutWanted&&i.hostCutResident&&i.hostCutCurrent?&i.hostCutID:nullptr;}
-bool NativeMapScene::releaseHostCut(Renderer&r){auto&i=*impl_;i.hostCutWanted=i.hostCutCurrent=false;if(!i.hostCutResident)return true;need(!i.owner||i.owner==&r,"Map resource owner mismatch");
-    if(!r.removeTexture(i.hostCutID))return false;i.hostCutResident=false;i.appliedHostCut.count=0;i.counts.hostCutBytes=0;return true;}
+bool NativeMapScene::setHostCut(const modules::MapCutouts&c,bool wanted){return impl_->hostCut->setBoxPlates(c,wanted);}
+const std::string*NativeMapScene::hostCutTexture()const noexcept{return impl_->hostCut->texture();}
+bool NativeMapScene::releaseHostCut(Renderer&r){auto&i=*impl_;need(!i.owner||i.owner==&r,"Map resource owner mismatch");const bool done=i.hostCut->release(r);i.syncHostCutStats();return done;}
 void NativeMapScene::settle(){auto&i=*impl_;i.cameraStart.reset();for(auto&[id,m]:i.markers){(void)id;m.styleStart.reset();}i.localDirty=true;}
 std::span<const LayerCompositionEntry>NativeMapScene::entries()const noexcept{return impl_->uploaded?std::span<const LayerCompositionEntry>(impl_->entries):std::span<const LayerCompositionEntry>{};}
-bool NativeMapScene::releaseResources(Renderer&r){auto&i=*impl_;need(!i.owner||i.owner==&r,"Map resource owner mismatch");if(i.uploaded){if(!r.removeNativeGroup(i.groupID))return false;i.uploaded=false;}for(auto&[id,m]:i.markers){(void)id;if(m.configured){if(!r.removeNativeGroup(m.groupID))return false;m.configured=false;}}if(!i.carrier.releaseResources(r))return false;if(i.hostCutResident){if(!r.removeTexture(i.hostCutID))return false;i.hostCutResident=i.hostCutCurrent=false;i.appliedHostCut.count=0;i.counts.hostCutBytes=0;}for(auto it=i.residentTextures.begin();it!=i.residentTextures.end();)if(r.removeTexture(*it))it=i.residentTextures.erase(it);else ++it;if(i.meshResident&&r.removeMesh(i.quadID))i.meshResident=false;if(i.residentTextures.empty()&&!i.meshResident){i.owner=nullptr;i.resourcesDirty=true;i.uploadedDetail=i.uploadedBackdrop=nullptr;return true;}return false;}
+bool NativeMapScene::releaseResources(Renderer&r){auto&i=*impl_;need(!i.owner||i.owner==&r,"Map resource owner mismatch");if(i.uploaded){if(!r.removeNativeGroup(i.groupID))return false;i.uploaded=false;}for(auto&[id,m]:i.markers){(void)id;if(m.configured){if(!r.removeNativeGroup(m.groupID))return false;m.configured=false;}}if(!i.carrier.releaseResources(r))return false;if(!i.hostCut->release(r))return false;i.syncHostCutStats();for(auto it=i.residentTextures.begin();it!=i.residentTextures.end();)if(r.removeTexture(*it))it=i.residentTextures.erase(it);else ++it;if(i.meshResident&&r.removeMesh(i.quadID))i.meshResident=false;if(i.residentTextures.empty()&&!i.meshResident){i.owner=nullptr;i.resourcesDirty=true;i.uploadedDetail=i.uploadedBackdrop=nullptr;return true;}return false;}
 MapSceneStats NativeMapScene::stats()const noexcept{return impl_->counts;}
 }
 #endif

@@ -1,5 +1,6 @@
 #pragma once
 #include "native/map_raster.hpp"
+#include "native/host_plate_cut.hpp"
 #include "core/data/json.hpp"
 #include "core/map_source_cutout.hpp"
 #include "core/motion.hpp"
@@ -29,7 +30,7 @@ inline constexpr core::Rect mapSceneBounds{220-mapDiscUnits,220-mapDiscUnits,2*m
 // static content-box plane (the box world without the switch motion, which
 // moves the module content but not the host), over the map square, at
 // v1.2.0's two texels per design unit (its plate edges).
-inline constexpr double mapHostCutScale=2*core::DesignBox::baseUnit; // texels per box px
+inline constexpr double mapHostCutScale=hostPlateCutScale; // texels per box px
 std::uint32_t mapHostCutSide()noexcept;                                // texels per side
 core::Rect mapHostCutBounds()noexcept;                                 // box px
 #ifdef _WIN32

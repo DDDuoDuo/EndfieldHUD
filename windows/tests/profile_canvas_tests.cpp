@@ -378,6 +378,20 @@ void behaviour() {
     check(w.toast() && w.toast()->title == "Picture changed", "A successful avatar import toasts Picture changed");
     canvas.perform("profile:menu", w.now); canvas.perform("profile.more:restore", w.now);
     check(w.toast() && w.toast()->title == "Default picture", "Restore default picture toasts");
+    // Feedback 28 (PersonalProfileCanvas.swift:148, Mac 94716dfe): drawsUnderShellPlates
+    // follows whether background art is shown on the installed page.
+    {
+        auto p = store->profile();
+        p.backgroundFilename.reset();
+        o.background = false; store->commit(p); canvas.imagesChanged();
+        check(!canvas.artSlot() && !canvas.drawsUnderShellPlates(), "Without background art Personal ID does not draw under shell plates");
+        p.backgroundFilename = "00000000-0000-4000-8000-000000000002.png";
+        o.background = true; store->commit(p); canvas.imagesChanged();
+        check(canvas.artSlot() && canvas.drawsUnderShellPlates(), "With background art Personal ID draws under shell plates");
+        p.backgroundFilename.reset();
+        o.background = false; store->commit(p); canvas.imagesChanged();
+        check(!canvas.artSlot() && !canvas.drawsUnderShellPlates(), "Removing background art stops drawing under shell plates");
+    }
     // Deactivation cancels the panels and reverts a drag (:171-177).
     canvas.perform("profile:menu", w.now); canvas.perform("profile.more:picture", w.now);
     canvas.setActive(false, w.now);

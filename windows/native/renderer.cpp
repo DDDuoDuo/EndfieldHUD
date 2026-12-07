@@ -135,8 +135,10 @@ struct alignas(16) ObjectUniform {
     std::array<float,4> alphaBounds{},alphaControl{};
     std::array<float,16> angularWorldToLocal{};
     std::array<float,4> angularCenterControl{},angularNormals{};
+    std::array<float,16> cutWorldToLocal{};
+    std::array<float,4> cutBounds{},cutControl{};
 };
-static_assert(sizeof(Vertex) == 36 && sizeof(MaskUniform) == 96 && sizeof(ObjectUniform) == 1600);
+static_assert(sizeof(Vertex) == 36 && sizeof(MaskUniform) == 96 && sizeof(ObjectUniform) == 1696);
 void shutterUniforms(ObjectUniform& result, const PlaneShutter& shutter) {
     result.shutterEnabled = static_cast<std::uint32_t>(shutter.path.index())+1;
     result.shutterWorldToLocal = matrix(shutter.worldToLocal);
@@ -220,6 +222,13 @@ ObjectUniform uniforms(const DrawObject &object) {
         const std::array<double,4> bounds{b.x,b.y,b.x+b.width,b.y+b.height};
         for(unsigned k=0;k<4;++k){require(std::isfinite(bounds[k])&&std::abs(bounds[k])<=std::numeric_limits<float>::max(),"Alpha-mask bounds exceed GPU range");result.alphaBounds[k]=static_cast<float>(bounds[k]);}
         require(result.alphaBounds[2]>result.alphaBounds[0]&&result.alphaBounds[3]>result.alphaBounds[1],"Alpha-mask bounds collapse at GPU precision");result.alphaControl[0]=1;
+    }
+    if(object.cutMask){const auto& mask=*object.cutMask;identity(mask.textureID);
+        result.cutWorldToLocal=matrix(mask.worldToLocal);const auto& b=mask.bounds;
+        require(std::isfinite(b.x)&&std::isfinite(b.y)&&std::isfinite(b.width)&&std::isfinite(b.height)&&b.width>0&&b.height>0,"Invalid cut-mask rectangle");
+        const std::array<double,4> bounds{b.x,b.y,b.x+b.width,b.y+b.height};
+        for(unsigned k=0;k<4;++k){require(std::isfinite(bounds[k])&&std::abs(bounds[k])<=std::numeric_limits<float>::max(),"Cut-mask bounds exceed GPU range");result.cutBounds[k]=static_cast<float>(bounds[k]);}
+        require(result.cutBounds[2]>result.cutBounds[0]&&result.cutBounds[3]>result.cutBounds[1],"Cut-mask bounds collapse at GPU precision");result.cutControl[0]=1;
     }
     if(object.angularMask){const auto& mask=*object.angularMask;
         constexpr double tau=6.283185307179586476925286766559;
@@ -543,7 +552,7 @@ struct Renderer::Impl {
     struct Draw {
         std::string sourceID;
         Mesh *mesh{};
-        Texture *texture{},*alphaMask{};
+        Texture *texture{},*alphaMask{},*cutMask{};
         ObjectUniform values{};
         NativeBlend blend{NativeBlend::sourceOver};
         ComPtr<ID3D11Buffer> constants;
@@ -697,6 +706,7 @@ struct Renderer::Impl {
                 require(object.blend==NativeBlend::sourceOver,"Nested group output uses source-over composition");depth=2;
             }
             if(object.alphaMask){const auto mask=textures.find(object.alphaMask->textureID);require(mask!=textures.end()&&!mask->second.groupOwned,"Native group cannot consume a missing/group alpha-mask texture");}
+            if(object.cutMask){const auto mask=textures.find(object.cutMask->textureID);require(mask!=textures.end()&&!mask->second.groupOwned,"Native group cannot consume a missing/group cut-mask texture");}
         }
         if(configured&&configured->depth==1&&depth==2)for(const auto&[id,parent]:groups){(void)id;if(parent.get()==configured)continue;for(const auto&draw:parent->draws)require(draw.mesh->group!=configured,"A borrowed leaf cannot become a nested parent");}
         return depth;
@@ -716,11 +726,11 @@ struct Renderer::Impl {
         for(const auto&[id,group]:groups){(void)id;for(const auto&draw:group->draws)if(draw.mesh==mesh)return true;}return false;
     }
     bool textureReferenced(const Texture* texture)const{
-        for(const auto&draw:draws)if((draw.texture==texture||draw.alphaMask==texture))return true;
-        for(const auto&[id,group]:groups){(void)id;for(const auto&draw:group->draws)if((draw.texture==texture||draw.alphaMask==texture))return true;}return false;
+        for(const auto&draw:draws)if((draw.texture==texture||draw.alphaMask==texture||draw.cutMask==texture))return true;
+        for(const auto&[id,group]:groups){(void)id;for(const auto&draw:group->draws)if((draw.texture==texture||draw.alphaMask==texture||draw.cutMask==texture))return true;}return false;
     }
     void invalidate(const Mesh* mesh){for(auto&[id,group]:groups){(void)id;for(const auto&draw:group->draws)if(draw.mesh==mesh){group->dirty=true;break;}}}
-    void invalidate(const Texture* texture){for(auto&[id,group]:groups){(void)id;for(const auto&draw:group->draws)if((draw.texture==texture||draw.alphaMask==texture)){group->dirty=true;break;}}}
+    void invalidate(const Texture* texture){for(auto&[id,group]:groups){(void)id;for(const auto&draw:group->draws)if((draw.texture==texture||draw.alphaMask==texture||draw.cutMask==texture)){group->dirty=true;break;}}}
 
     // The ten-minute release, a reset or a new device: every parked copy goes.
     void dropParked() noexcept {
@@ -1450,11 +1460,12 @@ void Renderer::retainMediaPoster(const RendererMediaTexture&handle){
 namespace {
 bool sameIdentity(const DrawObject& a, const DrawObject& b) noexcept {
     return a.sourceID == b.sourceID && a.meshID == b.meshID && a.textureID == b.textureID &&
-        a.alphaMask.has_value() == b.alphaMask.has_value() && (!a.alphaMask || a.alphaMask->textureID == b.alphaMask->textureID);
+        a.alphaMask.has_value() == b.alphaMask.has_value() && (!a.alphaMask || a.alphaMask->textureID == b.alphaMask->textureID) &&
+        a.cutMask.has_value() == b.cutMask.has_value() && (!a.cutMask || a.cutMask->textureID == b.cutMask->textureID);
 }
 bool samePose(const DrawObject& a, const DrawObject& b) noexcept {
     if (!(a.world == b.world && a.linearTint == b.linearTint && a.opacity == b.opacity && a.blend == b.blend &&
-          a.shutter == b.shutter && a.alphaMask == b.alphaMask && a.angularMask == b.angularMask && a.masks.size() == b.masks.size())) return false;
+          a.shutter == b.shutter && a.alphaMask == b.alphaMask && a.cutMask == b.cutMask && a.angularMask == b.angularMask && a.masks.size() == b.masks.size())) return false;
     for (std::size_t n = 0; n < a.masks.size(); ++n)
         if (!(a.masks[n].worldToLocal == b.masks[n].worldToLocal && a.masks[n].bounds == b.masks[n].bounds && a.masks[n].cornerRadius == b.masks[n].cornerRadius && a.masks[n].exclude == b.masks[n].exclude)) return false;
     return true;
@@ -1464,7 +1475,7 @@ bool samePose(const DrawObject& a, const DrawObject& b) noexcept {
 void assignPose(DrawObject& last, const DrawObject& object) {
     last.world = object.world; last.linearTint = object.linearTint; last.opacity = object.opacity; last.blend = object.blend;
     last.masks.assign(object.masks.begin(), object.masks.end());
-    last.shutter = object.shutter; last.alphaMask = object.alphaMask; last.angularMask = object.angularMask;
+    last.shutter = object.shutter; last.alphaMask = object.alphaMask; last.cutMask = object.cutMask; last.angularMask = object.angularMask;
 }
 }
 bool Renderer::Impl::assignDraws(std::vector<Draw>&activeDraws,std::vector<ObjectUniform>&staged,
@@ -1480,9 +1491,11 @@ bool Renderer::Impl::assignDraws(std::vector<Draw>&activeDraws,std::vector<Objec
         const auto mesh = r.meshes.find(object.meshID);
         const auto texture = r.textures.find(object.textureID);
         const auto alpha = object.alphaMask?r.textures.find(object.alphaMask->textureID):r.textures.end();
+        const auto cut = object.cutMask?r.textures.find(object.cutMask->textureID):r.textures.end();
         retained = object.sourceID == draw.sourceID && mesh != r.meshes.end() && &mesh->second == draw.mesh &&
             (object.textureID.empty() ? draw.texture == &r.white : texture != r.textures.end() && &texture->second == draw.texture) &&
-            (object.alphaMask ? alpha!=r.textures.end() && &alpha->second==draw.alphaMask : draw.alphaMask==&r.white);
+            (object.alphaMask ? alpha!=r.textures.end() && &alpha->second==draw.alphaMask : draw.alphaMask==&r.white) &&
+            (object.cutMask ? cut!=r.textures.end() && &cut->second==draw.cutMask : draw.cutMask==&r.white);
     }
     if (retained) {
         // Validate the complete pose before touching any active GPU constants.
@@ -1524,6 +1537,9 @@ bool Renderer::Impl::assignDraws(std::vector<Draw>&activeDraws,std::vector<Objec
         auto alpha=object.alphaMask?r.textures.find(object.alphaMask->textureID):r.textures.end();
         require(!object.alphaMask||alpha!=r.textures.end(),"Draw refers to an unregistered alpha-mask texture");
         draw.alphaMask=object.alphaMask?&alpha->second:&r.white;
+        auto cut=object.cutMask?r.textures.find(object.cutMask->textureID):r.textures.end();
+        require(!object.cutMask||cut!=r.textures.end(),"Draw refers to an unregistered cut-mask texture");
+        draw.cutMask=object.cutMask?&cut->second:&r.white;
         draw.values = uniforms(object);draw.blend=object.blend;draw.last=object;draw.epoch=r.resourceEpoch;
         draw.last.masks.reserve(8); // the most a pose may carry: later poses copy without allocating
         if (i < activeDraws.size())
@@ -1755,8 +1771,8 @@ void Renderer::Impl::renderNativeDraws(std::span<const Draw>objects,ID3D11Render
     const D3D11_VIEWPORT viewport{originX, originY, static_cast<float>(pixelWidth), static_cast<float>(pixelHeight), 0, 1};
     r.context->RSSetViewports(1, &viewport); r.context->RSSetState(r.raster.Get());
     r.context->OMSetDepthStencilState(r.noDepth.Get(), 0);
-    ID3D11ShaderResourceView *emptyResources[2]{};
-    r.context->PSSetShaderResources(0, 2, emptyResources);
+    ID3D11ShaderResourceView *emptyResources[3]{};
+    r.context->PSSetShaderResources(0, 3, emptyResources);
     auto *linear = passTarget;
     r.context->OMSetRenderTargets(1, &linear, nullptr);
     constexpr float clear[4]{};
@@ -1781,12 +1797,12 @@ void Renderer::Impl::renderNativeDraws(std::span<const Draw>objects,ID3D11Render
         r.context->IASetIndexBuffer(draw.mesh->indices.Get(), DXGI_FORMAT_R32_UINT, 0);
         auto *constants = draw.constants.Get();
         r.context->VSSetConstantBuffers(1, 1, &constants); r.context->PSSetConstantBuffers(1, 1, &constants);
-        ID3D11ShaderResourceView* views[2]{draw.texture->view.Get(),draw.alphaMask->view.Get()};
+        ID3D11ShaderResourceView* views[3]{draw.texture->view.Get(),draw.alphaMask->view.Get(),draw.cutMask->view.Get()};
         ID3D11SamplerState* samplers[2]{draw.texture->filter==TextureFilter::nearest?r.nearestSampler.Get():r.linearSampler.Get(),r.linearSampler.Get()};
-        r.context->PSSetShaderResources(0,2,views);r.context->PSSetSamplers(0,2,samplers);
+        r.context->PSSetShaderResources(0,3,views);r.context->PSSetSamplers(0,2,samplers);
         r.context->DrawIndexed(draw.mesh->indexCount, 0, 0); ++r.counters.drawCalls;if(group)++r.counters.nativeGroupDrawCalls;
     }
-    r.context->PSSetShaderResources(0,2,emptyResources);
+    r.context->PSSetShaderResources(0,3,emptyResources);
     r.context->OMSetRenderTargets(0,nullptr,nullptr);
 }
 void Renderer::draw(bool present) {
@@ -1818,7 +1834,7 @@ void Renderer::draw(bool present) {
     // Mark only published positive-opacity routes. A child becomes visible
     // through its retained parent; hidden modules still do no group rendering.
     for(auto&[id,group]:r.groups){(void)id;group->visibleFrame=false;}
-    const auto expose=[](const Impl::Draw&draw){if(draw.values.opacity<=0||draw.values.tint[3]<=0)return;if(draw.texture->group)draw.texture->group->visibleFrame=true;if(draw.alphaMask->group)draw.alphaMask->group->visibleFrame=true;};
+    const auto expose=[](const Impl::Draw&draw){if(draw.values.opacity<=0||draw.values.tint[3]<=0)return;if(draw.texture->group)draw.texture->group->visibleFrame=true;if(draw.alphaMask->group)draw.alphaMask->group->visibleFrame=true;if(draw.cutMask->group)draw.cutMask->group->visibleFrame=true;};
     for(const auto&draw:r.draws)expose(draw);
     for(auto&[id,group]:r.groups){(void)id;if(group->visibleFrame&&group->depth==2)for(const auto&draw:group->draws)expose(draw);}
     const double nativeBegin=qpcNow();

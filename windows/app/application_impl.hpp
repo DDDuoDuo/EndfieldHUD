@@ -27,6 +27,7 @@
 #include "app/areas/power_module.hpp"
 #include "app/areas/update_service.hpp"
 #include "native/id_card_presenter.hpp"
+#include "native/host_plate_cut.hpp"
 #include "native/profile_pickers.hpp"
 #include "modules/display_center_logo.hpp"
 #include "native/event_log_time.hpp"
@@ -731,6 +732,12 @@ struct Application::Impl {
         ModuleContrast(gpu::LayerRasterizer&, const gpu::LayerRasterOptions&);
     };
     void updateModuleContrast(const core::Matrix4& center, double time);
+    // SystemHUDView.applySourceMapOcclusion (Mac 94716dfe): one shared host cut
+    // for every screen that draws under Storage and Activity Monitor (Map, and
+    // Personal ID while its page shows background art).
+    std::optional<modules::MapSourceView> sourceCutoutView() const;
+    bool shellPlateOcclusionActive() const noexcept;
+    void updateShellPlateCut(const core::Matrix4& center, const core::source::DesktopChromeSettings& chrome);
 
     // --- module construction ----------------------------------------------------
     void constructNotes();
@@ -868,6 +875,11 @@ struct Application::Impl {
     std::unique_ptr<tools::SettingsPreview> settingsUI;
     std::unique_ptr<tools::StorageService> storage;
     std::unique_ptr<tools::ActivityService> activity;
+    // Outlives composition: composition's destructor detaches draws that may
+    // borrow shellPlateCut.mask() before shellPlateCut is destroyed.
+    gpu::HostPlateCut shellPlateCut{"host.plate.cut"};   // shared Storage/Activity Monitor cut (Mac 94716dfe)
+    bool shellPlateCutWanted{};
+    std::array<std::string, 2> shellPlateButtons;        // Storage and Activity Monitor fixed button IDs
     gpu::LayerComposition composition;
     // Process/thread/GPU priority while the HUD is shown (restored concealed).
     PresentationPriority presentationPriority;

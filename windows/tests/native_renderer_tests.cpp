@@ -389,6 +389,41 @@ void alphaCoverage(Renderer& renderer,DrawObject& object){
     const std::array<std::uint8_t,4>opaque{0,0,0,255};renderer.setTexture("alpha.fixture",2,{1,1,opaque,TextureColorSpace::linear});object.masks.clear();object.alphaMask->bounds={-1,-1,2,2};object.alphaMask->worldToLocal={};renderer.setDrawList(std::span(&object,1));renderer.draw(false);pixel(renderer.readback(),16,16,{0,0,255,255},0,"Replacing resident alpha bytes updates stable draw references");
     object.alphaMask.reset();renderer.setDrawList(std::span(&object,1));check(renderer.removeTexture("alpha.fixture"),"Mask retires after publication stops referencing it");
 }
+void cutMaskCoverage(Renderer& renderer,DrawObject& object){
+    renderer.setCamera({});object.textureID.clear();object.world={};object.opacity=1;object.linearTint={1,0,0,1};
+    object.masks.clear();object.shutter.reset();object.angularMask.reset();
+    const std::array<std::uint8_t,4> half{0,0,0,128},opaque{0,0,0,255};
+    renderer.setTexture("cut.alpha",1,{1,1,half,TextureColorSpace::linear});
+    renderer.setTexture("cut.mask",1,{1,1,opaque,TextureColorSpace::linear});
+    object.alphaMask=PlaneAlphaMask{{},{-1,-1,1,2},"cut.alpha"}; // left half, half alpha
+    object.cutMask=PlaneAlphaMask{{},{-1,0,2,1},"cut.mask"};     // top half, opaque
+    renderer.setDrawList(std::span(&object,1));renderer.draw(false);
+    auto image=renderer.readback();
+    pixel(image,image.width/4,image.height/4,{0,0,128,128},1,"alphaMask and cutMask intersect on their overlap quadrant");
+    pixel(image,image.width*3/4,image.height/4,{0,0,0,0},0,"alphaMask clips pixels outside its bounds when cutMask is active");
+    pixel(image,image.width/4,image.height*3/4,{0,0,0,0},0,"cutMask clips pixels outside its bounds when alphaMask is active");
+    pixel(image,image.width*3/4,image.height*3/4,{0,0,0,0},0,"Pixels outside both alphaMask and cutMask stay clear");
+    check(!renderer.removeTexture("cut.mask"),"Published cutMask texture cannot be removed");
+    const auto saved=image.pixels;const auto uploads=renderer.stats().objectUploads;
+    auto invalid=object;invalid.cutMask->textureID="missing-cut";
+    rejects([&]{renderer.setDrawList(std::span(&invalid,1));},"Missing cutMask texture rejects before replacing live draw");
+    invalid=object;invalid.cutMask->bounds.width=0;
+    rejects([&]{renderer.setDrawList(std::span(&invalid,1));},"Collapsed cutMask bounds reject before replacing live draw");
+    renderer.draw(false);check(renderer.readback().pixels==saved&&renderer.stats().objectUploads==uploads,"Rejected cutMask leaves previous pixels and constants untouched");
+    renderer.setTexture("cut.mask",2,{1,1,half,TextureColorSpace::linear});
+    renderer.draw(false);image=renderer.readback();
+    pixel(image,image.width/4,image.height/4,{0,0,64,64},1,"cutMask alpha multiplies alphaMask alpha in the overlap quadrant");
+    const auto beforeSuspend=image.pixels;
+    check(renderer.suspendDevice()&&renderer.deviceSuspended(),"Renderer suspends with a published cutMask");
+    check(renderer.resumeDevice()&&!renderer.deviceSuspended(),"Renderer resumes with its retained cutMask");
+    (void)renderer.restorePresentation();
+    renderer.draw(false);
+    check(renderer.readback().pixels==beforeSuspend,"cutMask rendering survives suspendDevice and resumeDevice identically");
+    object.cutMask.reset();renderer.setDrawList(std::span(&object,1));
+    check(renderer.removeTexture("cut.mask"),"cutMask texture retires immediately once cleared from the draw list");
+    object.alphaMask.reset();renderer.setDrawList(std::span(&object,1));
+    check(renderer.removeTexture("cut.alpha"),"Paired alphaMask texture retires cleanly");
+}
 void angularCoverage(Renderer& renderer,DrawObject& object){
     using namespace endfield::core;constexpr double pi=3.1415926535897932384626433832795;
     renderer.setCamera({});object.world={};object.opacity=1;object.textureID.clear();object.shutter.reset();object.alphaMask.reset();object.masks.clear();object.linearTint={1,0,0,1};
@@ -846,6 +881,7 @@ void run(HWND window, const std::filesystem::path &shader, bool composition, boo
 
     textureStorage(renderer, red);
     suspendedStorage(renderer, red);
+    cutMaskCoverage(renderer, red);
     parkedStorage(renderer, red);
 
     if (composition) {

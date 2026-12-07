@@ -154,6 +154,9 @@ public:
     // aspect-filled in artPicture's bounds, clipped by artBox and the ramp,
     // composed right after artSlot's part (below the card).
     const design::Layer* artSlot() const noexcept { return refs_.artHost; }
+    // PersonalProfileCanvas.swift:148 (94716dfe): background art fills the
+    // centre backdrop disc under Storage and Activity Monitor.
+    bool drawsUnderShellPlates() const noexcept { return refs_.artHost != nullptr; }
     const design::Layer* artBox() const noexcept { return refs_.artBox; }
     const design::Layer* artPicture() const noexcept { return refs_.artImage; }
     const design::Layer* artWrapper() const noexcept { return refs_.wrapper; }

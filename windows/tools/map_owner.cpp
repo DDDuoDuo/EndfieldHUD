@@ -56,6 +56,7 @@ struct MapOwner::Impl {
     modules::MapCutouts boxPlates;
     Matrix staticBox;
     std::optional<gpu::PlaneAlphaMask> cut;
+    bool publishHostCut{true};
     bool cutValid{};
     std::vector<gpu::LayerCompositionEntry> composed;
     // Pin pulse fallback: the last presented frame and whether its wake fired.
@@ -64,7 +65,8 @@ struct MapOwner::Impl {
     bool pulseWakeTaken{};
     Impl(gpu::LayerRasterizer& r, d::Context& c, MapOwnerOptions& o)
         : state(std::move(o.initial), std::move(o.persistence)), paint(r), context(c), geography(std::move(o.geography)),
-          changed(std::move(o.changed)), requestGeography(std::move(o.requestGeography)), sourceFrame(std::move(o.sourceFrame)) { composed.reserve(16); }
+          changed(std::move(o.changed)), requestGeography(std::move(o.requestGeography)), sourceFrame(std::move(o.sourceFrame)),
+          publishHostCut(o.publishHostCut) { composed.reserve(16); }
     void clock(double t) { need(std::isfinite(t), "Map owner needs finite time"); time = std::max(time, t); }
     void notify() { if (!alive || !ready) return; auto callback = changed; if (callback) callback(); }
     // The raster follows the surface's camera (its WorldMapGeometry space) and
@@ -102,18 +104,8 @@ struct MapOwner::Impl {
         std::optional<modules::MapSourceView> view;
         if (sourceFrame && settings.sourceShell) view = sourceFrame();
         if (view) (void)cutoutPlan.update(*view, {0, 0, metrics.width, metrics.height}); else (void)cutoutPlan.clear();
-        const auto& plates = cutoutPlan.cutouts();
-        const auto plane = core::Projection::viewport(camera * staticBox, metrics.pixelWidth, metrics.pixelHeight);
-        boxPlates.count = 0;
-        for (std::size_t k = 0; k < plates.count; ++k) {
-            auto& polygon = boxPlates.polygons[boxPlates.count]; polygon.count = 0; bool inverted = true;
-            for (const auto p : plates.polygons[k].view()) {
-                const auto q = plane.unproject({p.x * metrics.scale, p.y * metrics.scale});
-                if (!q || !std::isfinite(q->x) || !std::isfinite(q->y)) { inverted = false; break; }
-                polygon.points[polygon.count++] = *q;
-            }
-            if (inverted) ++boxPlates.count;
-        }
+        if (!publishHostCut) return;
+        gpu::HostPlateCut::unproject(cutoutPlan.cutouts(), staticBox, camera, metrics.pixelWidth, metrics.pixelHeight, metrics.scale, boxPlates);
         (void)scene->setHostCut(boxPlates, boxPlates.count > 0);
     }
 };
@@ -280,7 +272,7 @@ void MapOwner::upload(gpu::Renderer& r) {
     // Hidden on another module: the host cut goes once no published draw samples it.
     if (!i.posed) { if (i.scene->stats().hostCutBytes) (void)i.scene->releaseHostCut(r); return; }
     i.scene->uploadResources(r);
-    if (const auto* texture = i.scene->hostCutTexture()) {
+    if (i.publishHostCut) if (const auto* texture = i.scene->hostCutTexture()) {
         if (!i.cut) i.cut = gpu::PlaneAlphaMask{{}, gpu::mapHostCutBounds(), *texture};
         i.cut->worldToLocal = core::source::inverseSourceMatrix(i.staticBox);
         i.cutValid = true;

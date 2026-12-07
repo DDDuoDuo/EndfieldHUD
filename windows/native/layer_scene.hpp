@@ -161,10 +161,11 @@ struct LayerCompositionEntry {
     std::span<const DrawObject> after;
     // Optional host occlusion, borrowed until the next setEntries: an alpha
     // mask in world coordinates applied in present() to every draw of this
-    // entry (scene surfaces and `after`) that carries no alpha mask of its
-    // own - e.g. the Map's transition cut over the other module of a switch
-    // into or out of the Map. Its texture is caller-owned and resident; its
-    // numeric values may change between presents, the pointer may not.
+    // entry (scene surfaces and `after`), populating DrawObject::cutMask and
+    // intersecting any alphaMask the draw already carries - e.g. the shared
+    // host plate cut over Map, Personal ID background art, module contrast and
+    // switch partners. Its texture is caller-owned and resident; its numeric
+    // values may change between presents, the pointer and textureID may not.
     const PlaneAlphaMask* cut{};
 };
 class LayerComposition final {

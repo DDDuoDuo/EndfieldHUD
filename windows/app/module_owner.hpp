@@ -345,6 +345,10 @@ public:
     virtual void release(native::Renderer&) {}
 
     virtual bool covers(core::Point) const { return false; }
+    // The installed screen runs under the source shell's Storage and Activity
+    // Monitor plates (Mac HUDDesignCanvas.drawsUnderShellPlates, 94716dfe):
+    // the host cuts those plates' contours out of the centre and its contrast.
+    virtual bool drawsUnderShellPlates() const noexcept { return false; }
     virtual bool pointerLocked() const { return false; }
     virtual bool capturesPointer() const { return false; }
     virtual bool capturesWheel() const { return false; }
