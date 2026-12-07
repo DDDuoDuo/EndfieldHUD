@@ -104,7 +104,7 @@ std::string applicationIdentity(HANDLE process)noexcept{
     if(GetApplicationUserModelId(process,&length,buffer)!=ERROR_SUCCESS)return {};
     return utf8Optional(std::wstring_view(buffer,wcsnlen(buffer,APPLICATION_USER_MODEL_ID_MAX_LENGTH)));
 }
-struct Handle{HANDLE value{};~Handle(){if(value)CloseHandle(value);}Handle()=default;Handle(const Handle&)=delete;Handle&operator=(const Handle&)=delete;};
+struct Handle{HANDLE value{};bool synchronize{};~Handle(){if(value)CloseHandle(value);}Handle()=default;Handle(const Handle&)=delete;Handle&operator=(const Handle&)=delete;};
 std::wstring utf16(std::string_view text){
     if(text.empty()||text.size()>32767*3)return {};const int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),nullptr,0);if(length<=0||length>=32768)return {};
     std::wstring out(static_cast<std::size_t>(length),L'\0');if(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),out.data(),length)!=length)return {};return out;
@@ -183,7 +183,7 @@ class NativeBackend final:public AudioSessionBackend {
     struct Idle{std::unique_ptr<Handle>process;HANDLE exitWait{};};
     AudioIdleProcesses<Idle>idle{capacity};
     static void unwatch(Idle&i)noexcept{if(i.exitWait){UnregisterWaitEx(i.exitWait,INVALID_HANDLE_VALUE);i.exitWait=nullptr;}}
-    void watch(Idle&i)noexcept{if(route&&!i.exitWait&&i.process&&i.process->value&&!RegisterWaitForSingleObject(&i.exitWait,i.process->value,processExited,route.get(),INFINITE,WT_EXECUTEONLYONCE|WT_EXECUTEINWAITTHREAD))i.exitWait=nullptr;}
+    void watch(Idle&i)noexcept{if(route&&!i.exitWait&&i.process&&i.process->value&&i.process->synchronize&&!RegisterWaitForSingleObject(&i.exitWait,i.process->value,processExited,route.get(),INFINITE,WT_EXECUTEONLYONCE|WT_EXECUTEINWAITTHREAD))i.exitWait=nullptr;}
     // A handle without SYNCHRONIZE cannot be waited on: its exit code tells.
     static bool running(HANDLE process)noexcept{
         const auto wait=WaitForSingleObject(process,0);if(wait==WAIT_OBJECT_0)return false;if(wait==WAIT_TIMEOUT)return true;
@@ -233,7 +233,9 @@ class NativeBackend final:public AudioSessionBackend {
                 auto process=std::make_unique<Handle>();
                 // SYNCHRONIZE lets termination be observed; a process whose DACL
                 // refuses it is still listed, only without the exit wake.
-                process->value=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);if(!process->value)process->value=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+                process->value=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);
+                if(process->value)process->synchronize=true;
+                else process->value=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
                 if(const auto stamp=readWindowsProcessCreation(process->value)){
                     next.record.pid=pid;next.record.processKey=std::to_string(pid)+":"+std::to_string(*stamp);next.process=std::move(process);
                     // Share one immutable discovery result across this exact
@@ -279,7 +281,7 @@ class NativeBackend final:public AudioSessionBackend {
         }
         auto&e=found->second;if(route&&!e.registered){e.events.Attach(new SessionEvents(route));hr=e.control->RegisterAudioSessionNotification(e.events.Get());e.registered=SUCCEEDED(hr);if(FAILED(hr)){e.events.Reset();return hr;}}
         // A paused player's session raises no event when its process quits.
-        if(route&&!e.exitWait&&e.process&&e.process->value&&!e.exitReported&&!RegisterWaitForSingleObject(&e.exitWait,e.process->value,processExited,route.get(),INFINITE,WT_EXECUTEONLYONCE|WT_EXECUTEINWAITTHREAD))e.exitWait=nullptr;
+        if(route&&!e.exitWait&&e.process&&e.process->value&&e.process->synchronize&&!e.exitReported&&!RegisterWaitForSingleObject(&e.exitWait,e.process->value,processExited,route.get(),INFINITE,WT_EXECUTEONLYONCE|WT_EXECUTEINWAITTHREAD))e.exitWait=nullptr;
         return S_OK;
     }
     HRESULT collect(){if(!route)return S_OK;batchProcesses.reset();if(route->overflow.load(std::memory_order_acquire))return HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW);HRESULT first=S_OK;
