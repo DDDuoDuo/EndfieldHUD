@@ -131,6 +131,8 @@ final class MediaAssemblyCanvas: HUDDesignCanvas {
     }
 
     private func processChange() {
+        // First, so an overwrite's reload is known before the reloaded document arrives
+        if exportShown != nil, exportOutcome == nil, !controller.isExporting { exportEnded() }
         if controller.document?.id != sourceID { sourceChanged() }
         // A pending page swap builds from the latest state anyway.
         else if !quiet, !isTransitioning, renderedLanguage != nil, structure != renderedStructure { rerender() }
@@ -644,26 +646,20 @@ final class MediaAssemblyCanvas: HUDDesignCanvas {
     private func startExport(to url: URL, overwrite: Bool, document: MediaAssemblyDocument, original: Bool) {
         guard isPresented, !controller.isBusy, !isExporting, controller.document?.id == document.id else { return }
         exportShown = 0; exportOutcome = nil
-        let name = url.lastPathComponent
-        controller.export(to: url, overwrite: overwrite, expectedDocumentID: document.id) { [weak self] result in
-            self?.exportFinished(result, name: name, original: original)
-        }
+        controller.export(to: url, overwrite: overwrite, original: original, expectedDocumentID: document.id)
         if !controller.isExporting { exportShown = nil }
         startExportTicker()
     }
 
-    private func exportFinished(_ result: Result<URL, Error>, name: String, original: Bool) {
-        switch result {
-        case .success(let url):
-            if url.standardizedFileURL.resolvingSymlinksInPath() == controller.document?.sourceURL.standardizedFileURL.resolvingSymlinksInPath() {
-                reloadingAfterOverwrite = true
-            }
-            exportOutcome = original ? .overwritten : .saved(name)
-            if exportShown == nil || !isActive { finishExportDisplay() } else { startExportTicker() }
-        case .failure:
-            exportShown = nil; exportOutcome = nil; stopExportTicker()
-            if renderedLanguage != nil { rerender() }
+    /// The result comes from the session, not from a closure of the page that started the export: a page
+    /// built after the HUD closed and reopened adopts the running export (didActivate) and ends it the same way
+    private func exportEnded() {
+        if let finished = controller.finishedExport, case .success(let url) = finished.result {
+            if controller.document?.isSource(url) == true { reloadingAfterOverwrite = true }
+            exportOutcome = finished.original ? .overwritten : .saved(finished.url.lastPathComponent)
         }
+        // A failed or cancelled export, or one that ends while the page is inactive, clears the gauge with no Exported toast
+        if exportOutcome != nil, isActive { startExportTicker() } else { finishExportDisplay() }
     }
 
     /// The gauge eases toward the real progress on the demo's 90 ms cadence,

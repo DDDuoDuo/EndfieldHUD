@@ -162,6 +162,8 @@ struct MediaAssemblyDocument {
     var isVideo: Bool { reference.kind == .video }
     var isAnimated: Bool { reference.kind == .gif && reference.frameCount > 1 }
     var name: String { sourceURL.lastPathComponent }
+    /// The file at `url` is this source, through symlinks (an overwrite comes back as a new inode at the same path)
+    func isSource(_ url: URL) -> Bool { url.standardizedFileURL.resolvingSymlinksInPath() == sourceURL.standardizedFileURL.resolvingSymlinksInPath() }
     var suggestedFilename: String {
         sourceURL.deletingPathExtension().lastPathComponent + "-edited." + (isVideo ? "mov" : "png")
     }

@@ -16,6 +16,11 @@ final class MediaAssemblyController {
     private(set) var progress = 0.0
     private(set) var error: Error?
     private(set) var lastExport: URL?
+    /// How the latest export ended, with the URL it was asked to write and whether it was Overwrite original
+    struct FinishedExport { let url: URL; let original: Bool; let result: Result<URL, Error> }
+    /// Cleared when an export starts. The session outlives the HUD's pages, so whichever page shows the export
+    /// when it ends reads the result here, including a page built after the HUD closed and reopened
+    private(set) var finishedExport: FinishedExport?
     private(set) var completedPreviewCount = 0
     var onChange: (() -> Void)?
     var onEvent: ((String) -> Void)?
@@ -211,7 +216,8 @@ final class MediaAssemblyController {
         playerAccess?.close(); playerAccess = nil
     }
     func exportExtensions() -> [String] { document.map(MediaAssemblyEngine.exportExtensions) ?? [] }
-    func export(to url: URL, overwrite: Bool, expectedDocumentID: UUID? = nil, completion: ((Result<URL, Error>) -> Void)? = nil) {
+    /// `original` marks Overwrite original, which the page's result toast names apart from a Save As to the same file
+    func export(to url: URL, overwrite: Bool, original: Bool = false, expectedDocumentID: UUID? = nil, completion: ((Result<URL, Error>) -> Void)? = nil) {
         // A save panel can outlive its source document. Never export an old
         // document while its replacement imports, or a replacement into the
         // destination chosen for a previous document.
@@ -221,7 +227,7 @@ final class MediaAssemblyController {
         }
         flushEditedEvent()
         wantsPlayback = false; releasePlayer()
-        let ticket = MediaAssemblyExportTicket(); exportTicket = ticket; isExporting = true; progress = 0; error = nil
+        let ticket = MediaAssemblyExportTicket(); exportTicket = ticket; isExporting = true; progress = 0; error = nil; finishedExport = nil
         // This timer exists only for an explicitly requested finite export;
         // paused editing and closed HUDs otherwise have no Media Assembly poller.
         let progressTimer = Timer(timeInterval: 0.25, repeats: true) { [weak self, weak ticket] _ in
@@ -237,12 +243,14 @@ final class MediaAssemblyController {
                     guard let self, self.exportTicket === ticket else { completion?(result); return }
                     self.exportProgressTimer?.invalidate(); self.exportProgressTimer = nil
                     self.exportTicket = nil; self.isExporting = false
+                    // Recorded before the reload below, whose import notifies the page first
+                    self.finishedExport = FinishedExport(url: url, original: original, result: result)
                     switch result {
                     case .success(let resultURL):
                         self.lastExport = resultURL; self.progress = 1; self.onEvent?("exported")
                         // Atomic overwrite creates a new inode. Reload the new
                         // source instead of ever applying the edits twice.
-                        if resultURL.standardizedFileURL.resolvingSymlinksInPath() == document.sourceURL.standardizedFileURL.resolvingSymlinksInPath() { self.importURL(resultURL, recordEvent: false) }
+                        if document.isSource(resultURL) { self.importURL(resultURL, recordEvent: false) }
                     case .failure(let failure): self.error = failure; self.progress = 0
                     }
                     self.onChange?(); completion?(result)
