@@ -50,6 +50,12 @@ final class HUDNotesInteraction: NSObject, NSTextViewDelegate {
         return forwarder.target(in: host)
     }
 
+    /// The edited note's text view under a host point, so a press inside its text stays in the editor
+    func editorHitTest(host point: CGPoint) -> NSView? {
+        guard let projectedEditor, let host else { return nil }
+        return projectedEditor.hitTest(projectedEditor.convert(point, from: host))
+    }
+
     /// The host routes its first background click here before invoking a module.
     /// Native child controls receive clicks inside their projected menu frames.
     @discardableResult func dismissMenuIfOutside(at hostPoint: CGPoint) -> Bool {

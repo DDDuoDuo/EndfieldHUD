@@ -1637,6 +1637,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     /// Capture a HUD popover before AppKit considers transparent navigation
     /// hit targets or a pinned note underneath it. The first outside click
     /// dismisses the menu instead of activating whatever is behind it.
+    /// The rest follows mouseDown's order: desktop and pinned notes come before
+    /// the centre's text editors, so a note lying over an editor keeps its own presses
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         if allowsModuleInput, overlayEditor != nil, bounds.contains(local) { return self }
@@ -1646,15 +1648,18 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
            facilityBannerRouter.control(at: point, in: facilityBanner.layer) != nil { return self }
         if allowsModuleInput, let point = facilityTagPoint(local),
            facilityTagRouter.control(at: point, in: facilityTags.layer) != nil { return self }
-        if let canvas = activeDesignCanvas {
-            if let editor = canvas.textView(atHost: local) { return editor }
-            if canvas.capturesPointer, bounds.contains(local) { return self }
+        if let canvas = activeDesignCanvas, canvas.capturesPointer, bounds.contains(local) {
+            return canvas.textView(atHost: local) ?? self
         }
         if notesWorkspaceIsInteractive, notesInteraction?.capturesPointer == true, bounds.contains(local) {
             return notesInteraction?.hitTestMenu(at: local) ?? self
         }
         if allowsModuleInput, accountGauge.isInteractive, let gaugePoint = accountGaugePoint(local),
            CGRect(origin: .zero, size: HUDAccountGauge.size).contains(gaugePoint) { return self }
+        // Desktop and pinned notes are painted above the centre, the map and the source controls
+        // A press inside the edited note's own text stays in its editor
+        if notesCover(local) { return notesInteraction?.editorHitTest(host: local) ?? self }
+        if let editor = activeDesignCanvas?.textView(atHost: local) { return editor }
         // Arrange on HUD: this view drags the right-hand tiles (native or drawn).
         if rightRowTarget(atView: local) != nil { return self }
         guard usesSourceShell, sourceOverviewPresented, bounds.contains(local) else { return super.hitTest(point) }
@@ -1662,8 +1667,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         if let native, native !== self, native !== sourceWatch,
            !native.isDescendant(of: blurBackdrop), native !== blurBackdrop { return native }
         let design = designPoint(local)
-        // Pinned cards are painted above the map and source controls.
-        if notesCover(local) { return self }
         if clockPoint(local) != nil { return self }
         if sourceWatch?.bottomButtonContains(local) == true { return sourceWatch }
         if designControlContains(local) || centreContains(local, module: selectedModule) { return self }
