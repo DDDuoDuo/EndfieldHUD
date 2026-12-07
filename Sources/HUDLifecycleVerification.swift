@@ -114,6 +114,8 @@ enum HUDLifecycleVerification {
             configuration.closeOnFocusLost = true
             configuration.parallaxIntensity = 1
             configuration.perspectiveIntensity = 1
+            // The pointer-tilt checks need the tilt, which Level HUD turns off
+            configuration.levelHUD = false
             let screen = HUDDisplayPolicy.targetScreen(configuration: configuration, screens: NSScreen.screens)
                 ?? NSScreen.main
             guard let screen else { fail("Lifecycle verification requires an attached display") }

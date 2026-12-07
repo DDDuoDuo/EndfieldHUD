@@ -174,6 +174,8 @@ final class HUDSourceWatchDocument {
     let desktopProfileCard: HUDSourceDesktopProfileCard?
     private let desktopButtonIDs: [HUDSourceID]
     private let desktopHiddenDecorationIDs: [HUDSourceID]
+    /// RightBottomNode/DecoLine/BottonLineNode: the lower scroll line, authored turned against Content's roll
+    private let counterRolledIDs: [HUDSourceID]
     private let renderMetadataLock = NSLock()
     private var retainedRenderMetadata: RenderMetadata?
 
@@ -277,6 +279,7 @@ final class HUDSourceWatchDocument {
             while let id = ancestor, !mainButtons.contains(id) { ancestor = navigationScene.node(id)?.parentID }
             return ancestor == nil ? nil : node.id
         }
+        counterRolledIDs = navigationScene.nodes.filter { $0.path.hasSuffix("/RightBottomNode/DecoLine/BottonLineNode") }.map(\.id)
         // Observe a worker failure at the same point as the serial decoder:
         // earlier scene/profile errors retain their original precedence.
         let clips = try clipDecode?.value() ?? decoder.decode(AnimationPayload.self, from: clipData)
@@ -342,6 +345,15 @@ final class HUDSourceWatchDocument {
         for id in desktopHiddenDecorationIDs {
             var value = pose.transforms[id] ?? HUDSourceTransformOverride()
             value.active = false; pose.transforms[id] = value
+        }
+    }
+
+    /// Display > Level HUD: the lower scroll line is authored turned against Content's roll so that it lies level in
+    /// the tilted HUD; Level HUD cancels Content's turn, so the line drops its own (whatever the asset authored) to stay level
+    func applyLevelHUD(to pose: inout HUDSourceWatchPose) {
+        for id in counterRolledIDs {
+            var value = pose.transforms[id] ?? HUDSourceTransformOverride()
+            value.localRotation = .identity; pose.transforms[id] = value
         }
     }
 

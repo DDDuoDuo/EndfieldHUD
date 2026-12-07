@@ -46,6 +46,8 @@ final class HUDSourceWatchView: NSView {
     let buttonAnimation: HUDSourceWatchButtonAnimation
     let selectableColor: HUDSourceSelectableColor
     private var gyro: HUDSourceWatchGyroMotion
+    /// Display > Level HUD's turn, eased by the source gyro's tween
+    private var levelMotion: HUDSourceWatchGyroMotion
     private var animatorButtons: [HUDSourceID: HUDSourceID] = [:]
     private var actionsByID: [HUDSourceID: ButtonAction] = [:]
     private var closeButtonIDs: Set<HUDSourceID> = []
@@ -221,6 +223,7 @@ final class HUDSourceWatchView: NSView {
     private lazy var desktopCenterID = document.scene.nodes.first { $0.name == "MiddleDecoNode" }?.id
     private var desktopPlaneCalibration: (bounds: CGRect, unitsPerPoint: Double)?
     private var desktopContentScaleCache: (size: CGSize, value: CGFloat)?
+    private var desktopRestingCenterCache: (size: CGSize, value: HUDSourceWatchCamera.RestingCenter?)?
     private var lastDesktopCenterWorld: simd_double4x4?
     private var lastDesktopCenterBounds: CGRect?
     private lazy var desktopStatusID = document.scene.nodes.first { $0.name == "BannerNode" && $0.path.contains("/RightBottomNode/") }?.id
@@ -390,6 +393,7 @@ final class HUDSourceWatchView: NSView {
         }
         cameraModel = try HUDSourceWatchCamera(runtimeRoot: document.runtimeRoot)
         gyro = try HUDSourceWatchGyroMotion(initialRotation: cameraModel.rootRotation)
+        levelMotion = try HUDSourceWatchGyroMotion()
         guard let cursorURL = HUDResources.url(for: "WatchSource/Cursor/player-default-icon_mouse.png"),
               let image = NSImage(contentsOf: cursorURL),
               let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
@@ -883,7 +887,7 @@ final class HUDSourceWatchView: NSView {
     private func stopTimer() { timer?.invalidate(); timer = nil }
     /// Finite motion besides the opening and closing: each frame until it settles.
     private func requiresFiniteFrames(at time: Double) -> Bool {
-        gyro.isAnimating || buttonAnimation.requiresFrames(at: time) || frameBuilder.requiresWidgetFrames
+        gyro.isAnimating || levelMotion.isAnimating || buttonAnimation.requiresFrames(at: time) || frameBuilder.requiresWidgetFrames
             || selectableColor.requiresFrames(at: time) || desktopScrollMotion.requiresFrames || logoIsAnimating
             || desktopArrangeMotion.requiresFrames
     }
@@ -1049,26 +1053,25 @@ final class HUDSourceWatchView: NSView {
             // occlusion update is pending, so entrance/exit tilt follows input.
             if !reduce, (isOnScreen || canAdvanceTransition), window != nil, isDesktopPointerLocked?() != true {
                 guard let p = pointerPoint else { throw HUDSourceError.invalid("Source Watch pointer conversion failed") }
-                var euler = try cameraModel.gyro.targetEuler(mouseUnity: SIMD2(Double(p.x), Double(bounds.height - p.y)), screenSize: screen)
-                if desktopMode {
-                    let c = HUDRuntimeAppearance.configuration
-                    euler *= 1.25 * max(0, min(2, c.parallaxIntensity)) * max(0, min(2, c.perspectiveIntensity))
-                }
+                let mouse = SIMD2(Double(p.x), Double(bounds.height - p.y))
+                let c = HUDRuntimeAppearance.configuration
+                let euler = try desktopMode
+                    ? cameraModel.gyro.desktopTarget(mouseUnity: mouse, screenSize: screen,
+                        parallax: c.appliedParallaxIntensity, perspective: c.appliedPerspectiveIntensity)
+                    : cameraModel.gyro.targetEuler(mouseUnity: mouse, screenSize: screen)
                 _ = try gyro.retarget(eulerDegrees: euler, at: time, duration: cameraModel.gyro.duration)
             }
             gyro.finishIfNeeded(at: time)
-            var camera = try cameraModel.frame(screenSize: screen, localRotation: gyro.rotation(at: time))
+            let rotation = try gyro.rotation(at: time)
+            let camera: HUDSourceWatchCamera.Frame
             if desktopMode {
                 let c = HUDRuntimeAppearance.configuration
-                let translation = HUDSourceGeometry.translation(SIMD3<Double>(camera.layout.canvasSize.x * c.hudOffsetX,
-                    -camera.layout.canvasSize.y * c.hudOffsetY, 0))
-                camera = HUDSourceWatchCamera.Frame(camera: camera.camera,
-                    worldRoot: camera.worldRoot * translation * HUDSourceGeometry.scale(SIMD3<Double>(repeating: c.hudScale)),
-                    layout: camera.layout)
+                camera = try cameraModel.desktopFrame(screenSize: screen, rotation: rotation, offset: SIMD2(c.hudOffsetX, c.hudOffsetY),
+                    scale: c.hudScale, level: desktopLevel(at: time, reduce: reduce))
                 updateDesktopBindings(at: time)
                 applyDesktopArrangeMotion(at: time)
                 refreshDesktopScrollIndicators()
-            }
+            } else { camera = try cameraModel.frame(screenSize: screen, localRotation: rotation) }
             let tints = selectableColor.colors(at: time, reduceMotion: reduce)
             refreshDesktopHoverStyles(selectableTints: tints)
             refreshIndustryLogo(at: time)
@@ -1214,6 +1217,8 @@ final class HUDSourceWatchView: NSView {
     /// their exact sampled result while only the wrapper's decorative rotations
     /// advance; every input/state/layout change takes the authoritative path.
     func applyDesktopButtons(to pose: inout HUDSourceWatchPose, at time: Double, reduceMotion: Bool, forceRebuild: Bool = false) {
+        // Display > Level HUD straightens the lower scroll line, on every exit and outside the settled cache below
+        defer { if desktopMode && HUDRuntimeAppearance.configuration.levelHUD { document.applyLevelHUD(to: &pose) } }
         if forceRebuild {
             buttonAnimation.apply(to: &pose, at: time, reduceMotion: reduceMotion)
             document.applyMacButtonAvailability(to: &pose)
@@ -2417,7 +2422,7 @@ final class HUDSourceWatchView: NSView {
     func desktopContentScale(for size: CGSize) -> CGFloat {
         if let cached = desktopContentScaleCache, cached.size == size { return cached.value }
         func ratio(_ size: CGSize) -> Double? {
-            guard let pixels = try? restingPixelsPerUnit(screen: size) else { return nil }
+            guard let pixels = try? restingCenter(screen: size)?.pixelsPerUnit else { return nil }
             return pixels / Double(Self.baseDesignScale(size))
         }
         var value: CGFloat = 1
@@ -2429,31 +2434,36 @@ final class HUDSourceWatchView: NSView {
         return value
     }
 
-    /// Screen points per source unit at the centre node in the deployed pose.
-    /// It depends only on the shared document and the screen size, so every
-    /// opening's new view reuses it (each costs a full scene resolve).
-    private static var restingPixelsCache: [String: Double?] = [:]
-    private func restingPixelsPerUnit(screen size: CGSize) throws -> Double? {
+    /// The centre node in the deployed pose, per document and screen size (each costs a full scene resolve): its screen
+    /// points per source unit, which calibrates the native plane, and Level HUD's turn and pivot. It depends only on the
+    /// shared document and the screen size, so every opening's new view reuses it
+    private static var restingCenterCache: [String: HUDSourceWatchCamera.RestingCenter?] = [:]
+    private func restingCenter(screen size: CGSize) throws -> HUDSourceWatchCamera.RestingCenter? {
         let key = "\(ObjectIdentifier(document).hashValue) \(size.width)x\(size.height)"
-        if let cached = Self.restingPixelsCache[key] { return cached }
-        let value = try measureRestingPixelsPerUnit(screen: size)
-        if Self.restingPixelsCache.count > 16 { Self.restingPixelsCache.removeAll() }
-        Self.restingPixelsCache[key] = value
+        if let cached = Self.restingCenterCache[key] { return cached }
+        let value = try desktopCenterID.flatMap { try cameraModel.restingCenter(of: document, centerID: $0, screenSize: size) }
+        if Self.restingCenterCache.count > 16 { Self.restingCenterCache.removeAll() }
+        Self.restingCenterCache[key] = value
         return value
     }
-    private func measureRestingPixelsPerUnit(screen size: CGSize) throws -> Double? {
-        guard let id = desktopCenterID, size.width > 0, size.height > 0 else { return nil }
-        let viewport = CGRect(origin: .zero, size: size)
-        let neutral = try cameraModel.frame(screenSize: SIMD2(Double(size.width), Double(size.height)),
-                                            localRotation: cameraModel.rootRotation)
-        let pose = try document.animation.pose(entranceTime: document.animation.entrance.lastKeyTime,
-            ambientTime: nil, exitTime: nil, canvasResolution: neutral.layout.canvasSize)
-        guard let resting = try document.scene.resolve(overrides: pose.transforms)[id],
-              let origin = neutral.camera.project(.zero, world: neutral.worldRoot * resting.worldMatrix, viewport: viewport)?.point,
-              let step = neutral.camera.project(SIMD3(1, 0, 0), world: neutral.worldRoot * resting.worldMatrix, viewport: viewport)?.point
-        else { return nil }
-        let pixels = Double(hypot(step.x - origin.x, step.y - origin.y))
-        return pixels > 0.0001 ? pixels : nil
+
+    /// Display > Level HUD: the centre plane turned face-on about its own origin, eased by the source gyro's tween and
+    /// landing at once under Reduce Motion or outside the visible phase; nil while the switch is off and no turn remains
+    private func desktopLevel(at time: Double, reduce: Bool) throws -> simd_double4x4? {
+        let on = HUDRuntimeAppearance.configuration.levelHUD
+        // Off and back at rest: today's frame, with no resting lookup
+        if !on, !levelMotion.isAnimating, try levelMotion.rotation(at: time) == .identity { return nil }
+        let center: HUDSourceWatchCamera.RestingCenter?
+        if let cached = desktopRestingCenterCache, cached.size == bounds.size { center = cached.value } else {
+            center = try restingCenter(screen: bounds.size)
+            desktopRestingCenterCache = (bounds.size, center)
+        }
+        guard let center else { return nil }
+        _ = try levelMotion.retarget(rotation: on ? center.level : .identity, at: time, duration: cameraModel.gyro.duration,
+                                     reduceMotion: reduce || playback.phase != .visible)
+        levelMotion.finishIfNeeded(at: time)
+        let turn = try levelMotion.rotation(at: time)
+        return try turn == .identity ? nil : HUDSourceWatchCamera.levelMatrix(rotation: turn, about: center.pivot)
     }
 
     func bottomButtonContains(_ point: CGPoint) -> Bool {
@@ -2469,7 +2479,7 @@ final class HUDSourceWatchView: NSView {
         if desktopPlaneCalibration?.bounds != bounds {
             // Calibrate once against the deployed source plane. Wrapper scale
             // and live gyro must remain in the projection, never normalized out.
-            guard let pixelsPerUnit = try restingPixelsPerUnit(screen: bounds.size) else { return }
+            guard let pixelsPerUnit = try restingCenter(screen: bounds.size)?.pixelsPerUnit else { return }
             let designScale = Self.baseDesignScale(bounds.size) * desktopContentScale(for: bounds.size)
             desktopPlaneCalibration = (bounds, Double(designScale) / pixelsPerUnit)
         }

@@ -546,8 +546,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             }
         HUDStartupTrace.end("native.interactions", since: &startupPhase)
         headerClock.setFormat(configuration.clockFormat)
-        motion.configure(parallax: CGFloat(configuration.parallaxIntensity),
-                         perspective: CGFloat(configuration.perspectiveIntensity),
+        motion.configure(parallax: CGFloat(configuration.appliedParallaxIntensity),
+                         perspective: CGFloat(configuration.appliedPerspectiveIntensity),
                          ambient: HUDRuntimeAppearance.ambientEnabled)
         // Install the configured appearance once, then build only the requested
         // center. Production no longer constructs with defaults and repaints it
@@ -703,8 +703,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         let layoutChanged = scaleChanged || old.hudOffsetX != configuration.hudOffsetX || old.hudOffsetY != configuration.hudOffsetY
         let previousTransform = canvas.presentation()?.transform ?? canvas.transform
         let previousPosition = canvas.presentation()?.position ?? canvas.position
-        motion.configure(parallax: CGFloat(configuration.parallaxIntensity),
-                         perspective: CGFloat(configuration.perspectiveIntensity),
+        motion.configure(parallax: CGFloat(configuration.appliedParallaxIntensity),
+                         perspective: CGFloat(configuration.appliedPerspectiveIntensity),
                          ambient: HUDRuntimeAppearance.ambientEnabled)
         if previousReduceMotion != HUDRuntimeAppearance.reduceMotion {
             motion.stop(freezePresentation: false)
@@ -712,7 +712,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             scheduleVisibleMotion()
         }
         if layoutChanged { needsLayout = true; layoutSubtreeIfNeeded() }
-        if old.parallaxIntensity != configuration.parallaxIntensity || old.perspectiveIntensity != configuration.perspectiveIntensity {
+        if old.appliedParallaxIntensity != configuration.appliedParallaxIntensity
+            || old.appliedPerspectiveIntensity != configuration.appliedPerspectiveIntensity {
             updateNavigationGeometry()
         }
         updateContent()
@@ -782,16 +783,16 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                     plane.spatial.transform = HUDMotionMath.transform(normalizedPoint: pointer,
                         depth: plane.depth, travel: plane.travel,
                         reducedMotion: HUDRuntimeAppearance.reduceMotion,
-                        parallaxIntensity: CGFloat(self.configuration.parallaxIntensity),
-                        perspectiveIntensity: CGFloat(self.configuration.perspectiveIntensity))
+                        parallaxIntensity: CGFloat(self.configuration.appliedParallaxIntensity),
+                        perspectiveIntensity: CGFloat(self.configuration.appliedPerspectiveIntensity))
                 }
             }
             if !preservingPointerMotion {
                 self.notesPlane.spatial.transform = HUDMotionMath.transform(normalizedPoint: pointer,
                     depth: self.notesPlane.depth, travel: self.notesPlane.travel,
                     reducedMotion: HUDRuntimeAppearance.reduceMotion,
-                    parallaxIntensity: CGFloat(self.configuration.parallaxIntensity),
-                    perspectiveIntensity: CGFloat(self.configuration.perspectiveIntensity),
+                    parallaxIntensity: CGFloat(self.configuration.appliedParallaxIntensity),
+                    perspectiveIntensity: CGFloat(self.configuration.appliedPerspectiveIntensity),
                     projectionBounds: self.notesPlane.projectionBounds)
             }
             for item in self.contentGroups { item.opacity = 1; item.transform = CATransform3DIdentity }
@@ -1313,8 +1314,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             CATransform3DEqualToTransform(plane.spatial.transform,
                 HUDMotionMath.transform(normalizedPoint: point, depth: plane.depth, travel: plane.travel,
                                         reducedMotion: HUDRuntimeAppearance.reduceMotion,
-                                        parallaxIntensity: CGFloat(configuration.parallaxIntensity),
-                                        perspectiveIntensity: CGFloat(configuration.perspectiveIntensity),
+                                        parallaxIntensity: CGFloat(configuration.appliedParallaxIntensity),
+                                        perspectiveIntensity: CGFloat(configuration.appliedPerspectiveIntensity),
                                         projectionBounds: plane.projectionBounds))
         }
     }
@@ -2824,7 +2825,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         let transforms = samples.flatMap { y in samples.map { x in
             HUDMotionMath.transform(normalizedPoint: CGPoint(x: x, y: y),
                 depth: panelsPlane.depth, travel: panelsPlane.travel,
-                parallaxIntensity: CGFloat(configuration.parallaxIntensity), perspectiveIntensity: CGFloat(configuration.perspectiveIntensity))
+                parallaxIntensity: CGFloat(configuration.appliedParallaxIntensity),
+                perspectiveIntensity: CGFloat(configuration.appliedPerspectiveIntensity))
         } } + [CATransform3DIdentity]
         for entry in navigation.entries {
             guard let button = navigationButtons[entry.target] else { continue }
@@ -2833,7 +2835,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             let rect = interaction.insetBy(dx: -12, dy: -10)
             let applicable = (entry.group == .bottom || entry.module == .power) ? samples.flatMap { y in samples.map { x in
                 HUDMotionMath.transform(normalizedPoint: CGPoint(x: x, y: y), depth: corePlane.depth, travel: corePlane.travel,
-                    parallaxIntensity: CGFloat(configuration.parallaxIntensity), perspectiveIntensity: CGFloat(configuration.perspectiveIntensity))
+                    parallaxIntensity: CGFloat(configuration.appliedParallaxIntensity),
+                    perspectiveIntensity: CGFloat(configuration.appliedPerspectiveIntensity))
             } } + [CATransform3DIdentity] : transforms
             let envelope = projectedBounds(rect, through: applicable).insetBy(dx: -8, dy: -8)
             let frame = viewRect(envelope)

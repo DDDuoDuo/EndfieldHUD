@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import simd
 
 /// Runtime rules from UICanvasScaleHelper, UIConst and UIGyroscopeEffect.
@@ -74,6 +75,15 @@ struct HUDSourceWatchCamera {
             let pitch = Float(pitchValue) * Float(maxPitch)
             let yaw = Float(yawValue) * Float(maxYaw)
             return SIMD3(Double(pitch), Double(yaw), 0)
+        }
+
+        /// The desktop's pointer tilt: the source target at 1.25 times, scaled by Parallax and Perspective
+        /// (callers pass the applied intensities, zero while Level HUD is on)
+        func desktopTarget(mouseUnity: SIMD2<Double>, screenSize: SIMD2<Double>,
+                           parallax: Double, perspective: Double) throws -> SIMD3<Double> {
+            guard parallax.isFinite, perspective.isFinite else { throw HUDSourceError.invalid("Invalid desktop tilt intensity") }
+            return try targetEuler(mouseUnity: mouseUnity, screenSize: screenSize)
+                * (1.25 * max(0, min(2, parallax)) * max(0, min(2, perspective)))
         }
     }
 
@@ -289,6 +299,45 @@ struct HUDSourceWatchCamera {
         return Frame(camera: camera, worldRoot: simd_mul(worldParent, trs), layout: layout)
     }
 
+    /// The desktop frame: HUD position and UI scale move and scale the scene root in canvas units, and Level HUD's turn
+    /// comes last, in scene-root space, so the Metal shell, hit tests and every native plane share it
+    func desktopFrame(screenSize: SIMD2<Double>, rotation: HUDSourceQuaternion, offset: SIMD2<Double>, scale: Double,
+                      level: simd_double4x4? = nil) throws -> Frame {
+        guard offset.x.isFinite, offset.y.isFinite, scale.isFinite, scale > 0 else {
+            throw HUDSourceError.invalid("Invalid desktop HUD placement")
+        }
+        let frame = try self.frame(screenSize: screenSize, localRotation: rotation)
+        let placed = frame.worldRoot * HUDSourceGeometry.translation(SIMD3<Double>(frame.layout.canvasSize.x * offset.x,
+            -frame.layout.canvasSize.y * offset.y, 0)) * HUDSourceGeometry.scale(SIMD3<Double>(repeating: scale))
+        return Frame(camera: frame.camera, worldRoot: level.map { placed * $0 } ?? placed, layout: frame.layout)
+    }
+
+    /// Level HUD's turn, read from the asset: the rotation in scene-root space that brings the resting centre plane
+    /// face-on to this camera, cancelling WatchPanel_PC/Content's authored lean-back, yaw and roll
+    func levelRotation(centerWorld: simd_double4x4) throws -> HUDSourceQuaternion {
+        guard let view = HUDSourceGeometry.inverse(cameraWorld) else { throw HUDSourceError.invalid("Invalid camera view") }
+        // A levelled frame has no pointer tilt: the scene root turns by the identity gyro rotation
+        let still = try Self.quaternion(eulerDegrees: .zero).matrix()
+        func basis(_ m: simd_double4x4) throws -> simd_double3x3 {
+            let columns = [m.columns.0, m.columns.1, m.columns.2].map { SIMD3($0.x, $0.y, $0.z) }
+            guard columns.allSatisfy({ simd_length($0).isFinite && simd_length($0) > 0 }) else {
+                throw HUDSourceError.invalid("Degenerate Level HUD basis")
+            }
+            let unit = columns.map { simd_normalize($0) }
+            return simd_double3x3(columns: (unit[0], unit[1], unit[2]))
+        }
+        let plane = try basis(centerWorld), seen = try basis(view * worldParent * still)
+        // seen x level x plane is the identity: the plane's axes become the camera's
+        let q = simd_quatd((plane * seen).transpose)
+        return try HUDSourceQuaternion(q.imag.x, q.imag.y, q.imag.z, q.real).normalized()
+    }
+
+    /// Level HUD's turn as a matrix about the centre node's origin, so the HUD keeps its place and size
+    static func levelMatrix(rotation: HUDSourceQuaternion, about pivot: SIMD3<Double>) throws -> simd_double4x4 {
+        let turn = try rotation.matrix()
+        return HUDSourceGeometry.translation(pivot) * turn * HUDSourceGeometry.translation(-pivot)
+    }
+
     /// Unity Quaternion.Euler applies Z, then X, then Y. Mouse Z is zero.
     static func quaternion(eulerDegrees: SIMD3<Double>) throws -> HUDSourceQuaternion {
         guard [eulerDegrees.x, eulerDegrees.y, eulerDegrees.z].allSatisfy({ $0.isFinite }) else {
@@ -300,6 +349,41 @@ struct HUDSourceWatchCamera {
         let qz = simd_quatd(angle: radians.z, axis: SIMD3<Double>(0, 0, 1))
         let q = simd_normalize(qy * qx * qz)
         return HUDSourceQuaternion(q.imag.x, q.imag.y, q.imag.z, q.real)
+    }
+}
+
+extension HUDSourceWatchCamera {
+    /// The centre node (MiddleDecoNode) at rest in the deployed pose, which one full scene resolve gives the desktop
+    struct RestingCenter {
+        /// The node's resting world in scene-root space, and its rect
+        let world: simd_double4x4
+        let rect: HUDSourceRect?
+        /// Screen points per source unit at the node in the untilted frame, which calibrates the native plane; nil when it does not project
+        let pixelsPerUnit: Double?
+        /// Display > Level HUD's turn, about `pivot`
+        let level: HUDSourceQuaternion
+        /// The node's origin in scene-root space
+        var pivot: SIMD3<Double> { SIMD3(world.columns.3.x, world.columns.3.y, world.columns.3.z) }
+    }
+
+    /// The centre node in the deployed pose on a screen of this size: the native plane's calibration, and Level HUD's
+    /// turn and pivot. The desktop view and the tests share it
+    func restingCenter(of document: HUDSourceWatchDocument, centerID: HUDSourceID, screenSize: CGSize) throws -> RestingCenter? {
+        guard screenSize.width > 0, screenSize.height > 0 else { return nil }
+        let viewport = CGRect(origin: .zero, size: screenSize)
+        let neutral = try frame(screenSize: SIMD2(Double(screenSize.width), Double(screenSize.height)), localRotation: rootRotation)
+        let pose = try document.animation.pose(entranceTime: document.animation.entrance.lastKeyTime,
+            ambientTime: nil, exitTime: nil, canvasResolution: neutral.layout.canvasSize)
+        guard let resting = try document.scene.resolve(overrides: pose.transforms)[centerID] else { return nil }
+        let world = neutral.worldRoot * resting.worldMatrix
+        var pixels: Double?
+        if let origin = neutral.camera.project(.zero, world: world, viewport: viewport)?.point,
+           let step = neutral.camera.project(SIMD3(1, 0, 0), world: world, viewport: viewport)?.point {
+            let length = Double(hypot(step.x - origin.x, step.y - origin.y))
+            pixels = length > 0.0001 ? length : nil
+        }
+        return RestingCenter(world: resting.worldMatrix, rect: resting.rect, pixelsPerUnit: pixels,
+                             level: try levelRotation(centerWorld: resting.worldMatrix))
     }
 }
 
@@ -341,6 +425,18 @@ struct HUDSourceWatchGyroMotion {
         isAnimating = !reduceMotion
         if reduceMotion { start = end }
         return changed
+    }
+    /// Level HUD's turn: the same OutQuad slerp, toward a rotation rather than Unity Euler angles, landing at once under Reduce Motion
+    @discardableResult
+    mutating func retarget(rotation target: HUDSourceQuaternion, at time: Double, duration: Double,
+                           reduceMotion: Bool = false) throws -> Bool {
+        guard time.isFinite, duration.isFinite, duration > 0 else { throw HUDSourceError.invalid("Invalid gyro retarget time") }
+        let target = try target.normalized()
+        guard target != end || (reduceMotion && isAnimating) else { return false }
+        start = try rotation(at: time); end = target; startedAt = time; self.duration = duration
+        isAnimating = !reduceMotion
+        if reduceMotion { start = end }
+        return true
     }
     mutating func finishIfNeeded(at time: Double) {
         if isAnimating && time >= startedAt + duration { isAnimating = false; start = end }

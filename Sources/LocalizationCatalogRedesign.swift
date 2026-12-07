@@ -536,6 +536,8 @@ extension LocalizationCatalog {
         R("Confirm", "确认", "確認", "確定", "확인"),
         // Display > Battery alert: the "ESC / hotkey / click outside to close" line
         R("Close hint", "关闭提示", "關閉提示", "閉じるヒント", "닫기 안내"),
+        // Display: Level HUD, right after Perspective intensity
+        R("Level HUD", "界面回正", "介面回正", "HUDの傾きを補正", "HUD 기울기 보정"),
         // Display > HUD elements (the title, Sanity gauge and alert tags)
         R("HUD elements", "界面元素", "介面元素", "HUD 要素", "HUD 요소"),
         R("Show title", "显示标题", "顯示標題", "タイトルを表示", "제목 표시"),

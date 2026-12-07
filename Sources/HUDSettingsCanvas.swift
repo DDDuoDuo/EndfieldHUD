@@ -509,9 +509,14 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
                               read: { $0.hudOffsetY * 100 }) { [weak self] value, final in
             self?.stagePosition(x: nil, y: value / 100, final: final)
         })
-        rows.append(percentRow("parallax", L10n.text("Parallax intensity", "视差强度"), maximum: 200, \.parallaxIntensity, page))
+        // Level HUD turns the pointer tilt off, so these two wait greyed out while it is on
+        let tilts: (AppConfiguration) -> Bool = { !$0.levelHUD }
+        rows.append(percentRow("parallax", L10n.text("Parallax intensity", "视差强度"), maximum: 200, \.parallaxIntensity, page,
+                               enabled: tilts))
         // Perspective drives the plane's tilt live while dragging (spec §1.3).
-        rows.append(percentRow("perspective", L10n.text("Perspective intensity", "透视强度"), maximum: 200, \.perspectiveIntensity, page))
+        rows.append(percentRow("perspective", L10n.text("Perspective intensity", "透视强度"), maximum: 200, \.perspectiveIntensity, page,
+                               enabled: tilts))
+        rows.append(toggleRow("levelHUD", L10n.text("Level HUD", "界面回正"), \.levelHUD, page))
         rows.append(percentRow("darkness", L10n.text("Background brightness", "背景亮度"), maximum: 100, \.backgroundBrightness, page))
         rows.append(percentRow("blur", L10n.text("Blur amount", "模糊程度"), maximum: 100, \.blurAmount, page))
         let theme = dropdown("theme", L10n.text("Theme", "主题"), themeTitle(c.theme)) { [weak self] anchor in
@@ -1175,12 +1180,15 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         return row(id, title, [toggle.layer], page, controls: [toggle])
     }
 
+    /// `enabled` greys the slider (keeping its value) while it answers false, as Volume's sliders do
     private func sliderRow(_ id: String, _ title: String, value: Double, range: HUDSlider.Range, format: HUDValueFormat,
-                           page: HUDDesignPage, read: @escaping (AppConfiguration) -> Double,
+                           page: HUDDesignPage, enabled: ((AppConfiguration) -> Bool)? = nil,
+                           read: @escaping (AppConfiguration) -> Double,
                            change: @escaping (Double, Bool) -> Void) -> HUDRowPlate {
         let plate = HUDRowPlate(id: "row:" + id, title: title, variant: .slider, width: rowWidth(page), env: env)
         let area = plate.controlArea
         let slider = HUDSlider(id: id, label: title, value: value, range: range, format: format, width: area.width, env: env)
+        if let enabled { slider.isEnabled = enabled(config) }
         HUDMotion.perform { slider.layer.frame.origin = area.origin; plate.layer.addSublayer(slider.layer) }
         hostBubble(slider)
         slider.onChange = { [weak self] value, final in
@@ -1188,17 +1196,23 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
             if final { self?.context.onInputStateChange?() }
         }
         binders.append { [weak self, weak slider] in
-            guard let self, let slider, !slider.isDragging else { return }
-            slider.setValue(read(self.config))
+            // A page swap installs a new page built from the current settings, so the leaving one keeps its state
+            guard let self, let slider, !self.isTransitioning else { return }
+            if let enabled {
+                let on = enabled(self.config)
+                if slider.isDragging, !on { slider.cancelDrag() }
+                slider.isEnabled = on
+            }
+            if !slider.isDragging { slider.setValue(read(self.config)) }
         }
         page.add(plate); page.add(slider)
         return plate
     }
 
     private func percentRow(_ id: String, _ title: String, maximum: Double, _ key: WritableKeyPath<AppConfiguration, Double>,
-                            _ page: HUDDesignPage) -> HUDRowPlate {
+                            _ page: HUDDesignPage, enabled: ((AppConfiguration) -> Bool)? = nil) -> HUDRowPlate {
         sliderRow(id, title, value: config[keyPath: key] * 100, range: HUDSlider.Range(minimum: 0, maximum: maximum, step: 1),
-                  format: .percent, page: page, read: { $0[keyPath: key] * 100 }) { [weak self] value, _ in
+                  format: .percent, page: page, enabled: enabled, read: { $0[keyPath: key] * 100 }) { [weak self] value, _ in
             self?.controller.update { $0[keyPath: key] = value / 100 }
         }
     }

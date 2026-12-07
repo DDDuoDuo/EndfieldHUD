@@ -761,7 +761,7 @@ class HUDDesignCanvas: NSObject, HUDModuleContentFactory, HUDDirectionalContent 
     }
 
     func adjustAccessibilitySlider(_ id: String, value: Double) {
-        guard let slider = router.controls.first(where: { $0.id == id }) as? HUDSlider else { return }
+        guard let slider = router.controls.first(where: { $0.id == id }) as? HUDSlider, slider.isEnabled else { return }
         let before = slider.value
         slider.setValue(value)
         if slider.value != before { slider.onChange?(slider.value, true) }

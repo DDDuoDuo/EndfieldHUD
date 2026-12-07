@@ -58,6 +58,8 @@ struct AppConfiguration: Equatable {
     var hudOffsetY: Double = 0
     var parallaxIntensity: Double = 1
     var perspectiveIntensity: Double = 1
+    /// Display > Level HUD: the HUD faces the viewer squarely, with no pointer tilt and none of the Watch's own lean-back, yaw or roll
+    var levelHUD = false
     /// Stored as dimming opacity for compatibility; settings expose its inverse.
     var backgroundDarkness: Double = 0.63
     var blurAmount: Double = 0.75
@@ -65,6 +67,9 @@ struct AppConfiguration: Equatable {
         get { 1 - backgroundDarkness }
         set { backgroundDarkness = 1 - newValue }
     }
+    /// What the motion code reads: Level HUD turns both intensities to zero, and their sliders are greyed out meanwhile
+    var appliedParallaxIntensity: Double { levelHUD ? 0 : parallaxIntensity }
+    var appliedPerspectiveIntensity: Double { levelHUD ? 0 : perspectiveIntensity }
     var reduceMotion = false
     var ambientAnimation = true
     var closeOnFocusLost = true
@@ -183,7 +188,7 @@ enum HUDSettingsScope: CaseIterable {
                     Field(\.hudDisplayUUID), Field(\.hudDisplayName)]
         case .display:
             return [Field(\.hudScale), Field(\.hudOffsetX), Field(\.hudOffsetY), Field(\.parallaxIntensity),
-                    Field(\.perspectiveIntensity), Field(\.backgroundDarkness), Field(\.blurAmount), Field(\.theme),
+                    Field(\.perspectiveIntensity), Field(\.levelHUD), Field(\.backgroundDarkness), Field(\.blurAmount), Field(\.theme),
                     Field(\.clockFormat), Field(\.clockStyle), Field(\.centerLogo), Field(\.centerLogoRevision),
                     Field(\.accentHex), Field(\.ambientAnimation), Field(\.reduceMotion), Field(\.lowPowerVisualMode),
                     Field(\.recordingMode), Field(\.dailyBootLog), Field(\.showsCloseHint),
@@ -288,6 +293,7 @@ final class ConfigurationStore {
             hudOffsetY: Self.double(defaults, "hudOffsetY", fallback: 0),
             parallaxIntensity: Self.double(defaults, "parallaxIntensity", fallback: 1),
             perspectiveIntensity: Self.double(defaults, "perspectiveIntensity", fallback: 1),
+            levelHUD: Self.bool(defaults, "levelHUD", fallback: false),
             backgroundDarkness: Self.double(defaults, "backgroundDarkness", fallback: AppConfiguration.defaults.backgroundDarkness),
             blurAmount: Self.double(defaults, "blurAmount", fallback: AppConfiguration.defaults.blurAmount),
             reduceMotion: Self.bool(defaults, "reduceMotion", fallback: false),
@@ -347,6 +353,7 @@ final class ConfigurationStore {
         defaults.set(next.hudOffsetY, forKey: "hudOffsetY")
         defaults.set(next.parallaxIntensity, forKey: "parallaxIntensity")
         defaults.set(next.perspectiveIntensity, forKey: "perspectiveIntensity")
+        defaults.set(next.levelHUD, forKey: "levelHUD")
         defaults.set(next.backgroundDarkness, forKey: "backgroundDarkness")
         defaults.set(next.blurAmount, forKey: "blurAmount")
         defaults.set(next.reduceMotion, forKey: "reduceMotion")
