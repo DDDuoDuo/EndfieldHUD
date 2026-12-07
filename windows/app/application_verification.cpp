@@ -3318,6 +3318,51 @@ int Application::Impl::runHiddenVerification(){
                  overOpenHUD(gpu::TrayAction::checkUpdates,core::Module::about,"Check for Updates over the open HUD selects About and the HUD keeps the foreground");
                  perform(lifecycle.selectModule(core::Module::notes),t);t=run(t,.5);
                  need(lifecycle.phase()==core::SystemOverlayPhase::open&&notes->selected()==core::Module::notes,"The HUD is back on Notes after the items over it");}
+                // Pointer, wheel and drop input while visible and unfocused (Mac
+                // non-activating panel parity; hotkey summon without foreground or
+                // drag from File Explorer): keys still require keyboard focus.
+                {
+                    const auto unfocusedCheck=[&](bool value,const char*why){need(value,why);++hostChecks;};
+                    session->setScrollPosition(1,t);t=run(t,.1);
+                    onFocus(false);
+                    unfocusedCheck(!focused&&session->inputEnabled(),"Losing keyboard focus keeps pointer, wheel and drop input enabled while the HUD stays open");
+                    perform(lifecycle.toggle(),t);t=run(t,1.2);
+                    need(lifecycle.phase()==core::SystemOverlayPhase::closed,"The HUD closes before testing an unfocused opening");
+                    perform(lifecycle.openOverlay(),t);t=run(t,1.2);
+                    unfocusedCheck(!focused&&lifecycle.phase()==core::SystemOverlayPhase::open&&session->inputEnabled(),"Opening without keyboard focus enables pointer, wheel and drop input once visible");
+                    session->setScrollPosition(0,t);t=run(t,.3);
+                    std::optional<core::Point> navPoint;
+                    // The navigation rows as Arrange on HUD finds them (rowAction, navigationEntry, buttonFrame)
+                    for(const auto&[id,action]:session->actions()){if(!session->rowAction(id))continue;const auto*entry=navigationEntry(action);if(!entry||!entry->module)continue;
+                        const std::array<std::string,1> ids{id};const auto frame=session->buttonFrame(ids);if(!frame)continue;const core::Point centre{frame->x+frame->width/2,frame->y+frame->height/2};
+                        if(entry->target=="map"&&!navPoint)navPoint=centre;}
+                    bool hoveredOnMove{},clearedOnLeave{};
+                    if(navPoint){
+                        (void)onPointer({PointerKind::move,PointerButton::none,navPoint->x,navPoint->y});t=run(t,.1);hoveredOnMove=session->hovered().has_value();
+                        (void)onPointer({PointerKind::leave,PointerButton::none,0,0});t=run(t,.1);clearedOnLeave=!session->hovered().has_value();
+                    }
+                    unfocusedCheck(navPoint.has_value(),"Unfocused checks find the Map navigation button");unfocusedCheck(hoveredOnMove,"Unfocused hover lights on pointer move");unfocusedCheck(clearedOnLeave,"Unfocused hover lights on pointer move and clears when the pointer leaves");
+                    const bool clickedMap=navPoint&&notes->selected()==core::Module::notes&&
+                        onPointer({PointerKind::down,PointerButton::left,navPoint->x,navPoint->y})&&
+                        onPointer({PointerKind::up,PointerButton::left,navPoint->x,navPoint->y});
+                    t=run(t,.5);
+                    unfocusedCheck(clickedMap&&!focused&&notes->selected()==core::Module::map,"A pointer press on a navigation button activates it while visible and unfocused");
+                    session->setScrollPosition(1,t);t=run(t,.3);const auto scrollArea=session->scrollFrame();const double scrollStart=session->scrollPosition();
+                    const bool wheelHandled=scrollArea&&onWheel({scrollArea->x+scrollArea->width*.5,scrollArea->y+scrollArea->height*.5,-1.,false,0,3});
+                    t=run(t,.3);
+                    unfocusedCheck(wheelHandled&&!focused&&session->scrollPosition()<scrollStart-1e-6,"The wheel scrolls the navigation list while unfocused");
+                    perform(lifecycle.selectModule(core::Module::notes),t);t=run(t,1.);
+                    unfocusedCheck(!focused&&dropTarget({metrics.width/2,metrics.height/2})==std::optional<std::string>("notes"),"A file drop on Notes is accepted while visible and unfocused");
+                    const bool escapeIgnored=!onKey({KeyKind::down,VK_ESCAPE})&&lifecycle.phase()==core::SystemOverlayPhase::open&&!closing;
+                    presentQuitConfirmation(t);t=run(t,.4);
+                    const bool confirmIgnored=quitPromptOpen&&!onKey({KeyKind::down,VK_RETURN})&&!onKey({KeyKind::down,VK_ESCAPE})&&quitPromptOpen&&!quitRequested;
+                    unfocusedCheck(escapeIgnored&&confirmIgnored&&!focused,"Keyboard input is still ignored without keyboard focus");
+                    onFocus(true);
+                    unfocusedCheck(focused&&onKey({KeyKind::down,VK_ESCAPE})&&!quitPromptOpen,"Restoring keyboard focus lets Escape dismiss the confirm bar again");
+                    t=run(t,.4);
+                    perform(lifecycle.selectModule(core::Module::notes),t);session->setScrollPosition(1,t);t=run(t,.5);
+                    need(focused&&lifecycle.phase()==core::SystemOverlayPhase::open&&notes->selected()==core::Module::notes,"The HUD returns to focused Notes after unfocused input checks");
+                }
                 // The HUD close's shell (Mac 5b2a9d3, 48584b5): input stops at its start, and
                 // every native layer (they all sample canvasOpacity) fades on the opening's
                 // .24 s fade reversed with an ease-in, ending with the Watch exit clip; the

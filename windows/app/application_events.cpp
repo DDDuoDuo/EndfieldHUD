@@ -166,7 +166,7 @@ bool Application::Impl::onPointer(const PointerEvent&e){
         // intentional ReleaseCapture sends this notification. Preserve its
         // hover; cancel only unfinished ownership lost to another action.
         if(session->navigationPointerActive()||session->pressed()){
-            session->setInputEnabled(false,at);if(focused&&session->phase()==core::VisibilityPhase::visible)session->setInputEnabled(true,at);
+            session->setInputEnabled(false,at);if(!closing&&session->phase()==core::VisibilityPhase::visible)session->setInputEnabled(true,at);
         }
     }
     else return false;refresh(at);return true;
@@ -201,6 +201,7 @@ bool Application::Impl::onBeforeKeyTranslation(const NativeMessage&m){
 bool Application::Impl::onKey(const KeyEvent&e){
     auto stage=probe.measure(LiveProbe::key);
     if(ready&&projectionShown()){if(projectionHandoff.acceptsInput()){bool handled{};(void)projectionCall("key",[&]{handled=projection->key(e,now());});if(handled)automationChanged();refresh(now());}return true;}
+    if(!focused)return false;
     if(ready){
         using C=ModuleRegistry::Chain;
         // Esc during a press on an Arrange on HUD tile, before both key chains.
@@ -217,7 +218,7 @@ void Application::Impl::onFocus(bool value){
     if(!production())std::cout<<"Preview focus: "<<value<<std::endl;focused=value;
     if(projectionShown()){if(!value)(void)projectionCall("focus",[&]{projection->cancelInteraction(now());});if(ready)refresh(now());return;}
     registry.forEach([&](ModuleOwner&o){o.focus(value,now());},"focus");
-    if(ready){const auto time=now();if(!focused){environment.pointer.reset();session->pointerMove({},time);session->setInputEnabled(false,time);}else if(session->phase()==core::VisibilityPhase::visible)session->setInputEnabled(true,time);refresh(time);}
+    if(ready){const auto time=now();if(!focused){environment.pointer.reset();session->pointerMove({},time);}refresh(time);}
 }
 
 void Application::Impl::onApplicationActive(bool active){
@@ -399,7 +400,7 @@ void Application::Impl::transitionDeadlineExpired(double time){
         if(session->phase()!=core::VisibilityPhase::concealed)session->conceal(time);
         host.setFrameDemand(demand(time));finishConcealment(time);
     }else if(lifecycleOpening&&!closing&&lifecycle.phase()==core::SystemOverlayPhase::opening){
-        if(session->phase()!=core::VisibilityPhase::visible){session->showStable(time,0x5eed);if(focused)session->setInputEnabled(true,time);}
+        if(session->phase()!=core::VisibilityPhase::visible){session->showStable(time,0x5eed);session->setInputEnabled(true,time);}
         finishOpening(time);if(!stopping)refresh(now());
     }
 }

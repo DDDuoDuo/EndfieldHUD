@@ -2455,7 +2455,7 @@ void Application::Impl::publishNative(){
 // the bound appearance and the chrome. Null when nothing is shown.
 const WatchSessionFrame* Application::Impl::poseShell(double time){
     const WatchSessionFrame*sample=nullptr;{auto stage=probe.measure(LiveProbe::sourcePose);sample=session->sample(time);}if(!sample)return nullptr;
-    if(focused&&sample->visibility.phase==core::VisibilityPhase::visible&&!session->inputEnabled())session->setInputEnabled(true,time);
+    if(!closing&&sample->visibility.phase==core::VisibilityPhase::visible&&!session->inputEnabled())session->setInputEnabled(true,time);
     // Scrolling rebinds the navigation's source buttons: their UI Automation
     // names follow once a client asked (one integer compare per frame otherwise).
     if(automation){const auto bindings=session->stats().bindingChanges;if(bindings!=navigationBindingChanges){navigationBindingChanges=bindings;automationChanged();refreshAutomation();}}
