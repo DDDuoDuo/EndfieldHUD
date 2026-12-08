@@ -201,6 +201,19 @@ void run(const std::filesystem::path& shader) {
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {720, 30}, 10.6);
         check(!panel.editor()->confirm().hovered(), "Hover leaves it over the bar");
     }
+    // Only a press on the bar's window drags the bar: one on the strip's window
+    // outside its controls (the value bubbles' room above them) does nothing.
+    {
+        const auto fixedStrip = *panel.stripRect();
+        const auto bar = panel.windowRect();
+        const c::Point room{fixedStrip.x + fixedStrip.width / 2, fixedStrip.y + 1};
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::down, room, 10.7);
+        const bool dragging = panel.editor()->dragging();
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {room.x + 40, room.y + 60}, 10.75);
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::up, {room.x + 40, room.y + 60}, 10.8);
+        check(!dragging && panel.windowRect() == bar && *panel.stripRect() == fixedStrip,
+              "A press on the strip's window outside its controls never drags the bar");
+    }
     // Position-only drags move only the bar window without re-rendering either
     // window, at most once per display refresh; the strip stays fixed in place.
     panel.advance(10.9);

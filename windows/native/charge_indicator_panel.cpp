@@ -219,7 +219,8 @@ struct ChargeIndicatorPanel::Impl {
         } depth(self->procedureDepth);
         try {
             switch (message) {
-            case WM_MOUSEACTIVATE: return self->state.editingPosition() ? MA_ACTIVATE : MA_NOACTIVATE;
+            // The strip never activates, so Esc and Return stay with the bar (Mac d7e98098).
+            case WM_MOUSEACTIVATE: return hwnd != self->stripWindow && self->state.editingPosition() ? MA_ACTIVATE : MA_NOACTIVATE;
             case WM_NCHITTEST: return self->state.editingPosition() ? HTCLIENT : HTTRANSPARENT;
             case WM_LBUTTONDOWN: case WM_MOUSEMOVE: case WM_LBUTTONUP: {
                 POINT p{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
@@ -357,7 +358,7 @@ struct ChargeIndicatorPanel::Impl {
         const auto& r = *layout->strip;
         const int x = static_cast<int>(std::lround(r.x)), y = static_cast<int>(std::lround(r.y));
         const int w = std::max(1, static_cast<int>(std::lround(r.width))), h = std::max(1, static_cast<int>(std::lround(r.height)));
-        const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
+        const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
         // Owned by the bar window so the strip always stays above the bar in Z-order.
         stripWindow = CreateWindowExW(style, stripWindowClassName, L"EndfieldHUD", WS_POPUP, x, y, w, h,
                                       window, nullptr, GetModuleHandleW(nullptr), this);
@@ -598,9 +599,8 @@ struct ChargeIndicatorPanel::Impl {
         SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         editingStyle = editing;
         if (editing && !options.hiddenForTests) {
-            const HWND focusTarget = stripWindow ? stripWindow : window;
-            SetForegroundWindow(focusTarget);
-            SetFocus(focusTarget);
+            SetForegroundWindow(window);
+            SetFocus(window);
         }
         if (automation) automation->changed();
     }
@@ -806,7 +806,6 @@ struct ChargeIndicatorPanel::Impl {
         if (!options.hiddenForTests) {
             ShowWindow(stripWindow, SW_SHOWNOACTIVATE);
             SetWindowPos(stripWindow, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            if (editingStyle) { SetForegroundWindow(stripWindow); SetFocus(stripWindow); }
         }
         stripShown = true;
         if (automation) automation->changed();
@@ -966,8 +965,11 @@ struct ChargeIndicatorPanel::Impl {
     }
     // PositionCanvas.mouseDown / mouseDragged / mouseUp and the controller's
     // editorPointer* handlers: the strip's controls take presses on the strip,
-    // any other press drags the bar (design::PlacementDrag), clamped by the
-    // state on the display under the pointer.
+    // a press on the bar's window drags the bar (design::PlacementDrag),
+    // clamped by the state on the display under the pointer, and a press on the
+    // strip's window outside its controls (the value bubbles' room) does
+    // nothing (Mac d7e98098). The strip's window lies above the bar's, so a
+    // press inside its rectangle is one on the strip's window.
     bool input(PointerKind kind, core::Point screen) {
         if (!state.editingPosition() || !editor) return false;
         auto& e = *editor; // a decision retires the editor; it stays alive meanwhile
@@ -977,6 +979,7 @@ struct ChargeIndicatorPanel::Impl {
         case PointerKind::down: {
             const auto from = state.anchor();
             if (!from) return false;
+            if (layout && layout->strip && layout->strip->contains(screen) && !e.stripContains(local, root)) return true;
             pointerPressed = true;
             pendingDragMove = false;
             pendingSliderScreen.reset();
