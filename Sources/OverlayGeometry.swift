@@ -124,9 +124,9 @@ enum OverlayGeometry {
     /// the bar, `editorStripGap` below the bar's `editorReach`, or above it
     /// when only that fits, and kept inside `screen`
     /// (`HUDPlacementEditor.frame`). The editor keeps this frame until it
-    /// closes, or until its display goes, or its usable area or backing scale
-    /// changes (`editorStripNeedsPlacing`), so no Size from that anchor moves
-    /// the bar under the strip
+    /// closes, or until its display goes, its usable area or backing scale
+    /// changes, or the bar's own display goes (`editorStripNeedsPlacing`), so
+    /// no Size from that anchor moves the bar under the strip
     static func editorStripFrame(size: CGSize, anchor: NSPoint, screen: NSRect) -> NSRect {
         let reach = editorReach(anchor: anchor, screen: screen)
         let bar = NSRect(x: anchor.x, y: reach.lowerBound, width: 0, height: reach.upperBound - reach.lowerBound)
@@ -139,12 +139,18 @@ enum OverlayGeometry {
     /// Whether the displays as they are now (`screens`) place the editor
     /// strip again (`editorStripFrame`, beside the bar on the bar's display):
     /// when the display it was placed against (`placed`, as it was then) is
-    /// gone, or its usable area or backing scale is not what it was. Any
-    /// other change, on that display or another, keeps the strip where it is.
-    /// The frames are compared exactly, as AppKit reports the same frame for
-    /// a display that did not change
-    static func editorStripNeedsPlacing(placedOn placed: OverlayScreen, screens: [OverlayScreen]) -> Bool {
-        guard let now = screens.first(where: { $0.id == placed.id }) else { return true }
+    /// gone, or its usable area or backing scale is not what it was, or when
+    /// the bar's own display from before this change (`barScreenID`) is gone,
+    /// as the bar then falls back onto another display and can land under
+    /// the strip. Any other change keeps the strip where it is: a new usable
+    /// area or backing scale on any other display, the bar's included, and
+    /// the bar dragged onto another display, which is there. The frames are
+    /// compared exactly, as AppKit reports the same frame for a display that
+    /// did not change
+    static func editorStripNeedsPlacing(placedOn placed: OverlayScreen, barWasOn barScreenID: UInt32,
+                                        screens: [OverlayScreen]) -> Bool {
+        guard screens.contains(where: { $0.id == barScreenID }),
+              let now = screens.first(where: { $0.id == placed.id }) else { return true }
         return now.visibleFrame != placed.visibleFrame || now.backingScaleFactor != placed.backingScaleFactor
     }
 

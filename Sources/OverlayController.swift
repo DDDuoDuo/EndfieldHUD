@@ -12,6 +12,9 @@ final class OverlayController: NSObject {
     private var configuration = AppConfiguration.defaults
     // The bar editor's drafts: nothing is saved until Confirm.
     private var draftAnchor: NSPoint?
+    /// The bar's display while editing: set as the editor opens and by a drag
+    /// of the bar; a display change that takes it away moves the bar onto
+    /// another one (`reposition`)
     private var draftScreenID: UInt32?
     private var draftScale: Double = 1
     private var draftLength: Double?
@@ -24,7 +27,10 @@ final class OverlayController: NSObject {
     /// (`makeEditorStrip`): made as the editor opens and let go as it closes
     private var editorStrip: (panel: PositionPanel, canvas: PositionCanvas)?
     /// The display the strip was placed against, as it was then: its usable
-    /// area and backing scale (`placeEditorStrip`)
+    /// area and backing scale (`placeEditorStrip`). A display change places
+    /// the strip again when this display is gone or has a new usable area or
+    /// backing scale, or when the bar's display from before the change
+    /// (`draftScreenID`, read before `reposition` moves the draft) is gone
     private var stripScreen: OverlayScreen?
     private static let editorSizeID = "chargeBar.size", editorLengthID = "chargeBar.length"
     private var presentationCompleted = false
@@ -581,6 +587,9 @@ final class OverlayController: NSObject {
             return
         }
         guard let screen = selectedScreen() else { return }
+        // The bar's display before this change, read before the draft moves
+        // to `screen` (another display when that one is gone)
+        let barScreenID = draftScreenID
         let anchor: NSPoint
         if isEditingPosition, let draft = draftAnchor {
             anchor = OverlayGeometry.editorAnchor(draft: draft, moved: draftMoved, configuration: barConfiguration,
@@ -592,11 +601,14 @@ final class OverlayController: NSObject {
             anchor = OverlayGeometry.anchor(configuration: configuration, screen: screen.visibleFrame, editing: false)
         }
         layout(anchor: anchor, screen: screen.visibleFrame)
-        // The strip stays where it was placed; only its display going, or a
-        // new usable area or backing scale there, places it again, beside the
-        // bar, by the same rule
-        if isEditingPosition, let placed = stripScreen,
-           OverlayGeometry.editorStripNeedsPlacing(placedOn: placed, screens: availableScreens()) {
+        // The strip stays where it was placed; only its display going, a new
+        // usable area or backing scale there, or the bar's display going (the
+        // bar falls back onto `screen`, maybe under the strip) places it
+        // again, beside the bar, by the same rule. A drag of the bar onto
+        // another display leaves `draftScreenID` on a display that is there,
+        // so it never counts as gone
+        if isEditingPosition, let placed = stripScreen, let barScreenID,
+           OverlayGeometry.editorStripNeedsPlacing(placedOn: placed, barWasOn: barScreenID, screens: availableScreens()) {
             placeEditorStrip()
         }
     }
@@ -653,8 +665,8 @@ final class OverlayController: NSObject {
         indicator.setStage(.compact, animated: false)
         reposition()
         // The strip stays there, at this size, until the editor closes (or
-        // its display goes, or its usable area or backing scale changes,
-        // `reposition`)
+        // its display goes, its usable area or backing scale changes, or the
+        // bar's display goes, `reposition`)
         placeEditorStrip()
         strip.canvas.editor?.show()
         NSApp.activate(ignoringOtherApps: true)
@@ -1476,10 +1488,11 @@ final class OverlayController: NSObject {
 
     /// Places the strip beside the bar where it is now, on the bar's display
     /// (`OverlayGeometry.editorStripFrame`): when the editor opens, and again
-    /// only when the strip's display goes, or its usable area or backing
-    /// scale changes (`reposition`, `OverlayGeometry.editorStripNeedsPlacing`).
-    /// A drag, Size, Length or the bar moving to another display never moves
-    /// or resizes it
+    /// only when the strip's display goes, its usable area or backing scale
+    /// changes, or the bar's display goes and the bar falls back onto another
+    /// one (`reposition`, `OverlayGeometry.editorStripNeedsPlacing`). A drag
+    /// of the bar (onto another display too), Size or Length never moves or
+    /// resizes it
     private func placeEditorStrip() {
         guard let strip = editorStrip, let editor = strip.canvas.editor, let anchor = draftAnchor,
               let screen = selectedScreen() else { return }
