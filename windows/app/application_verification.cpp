@@ -536,28 +536,30 @@ int Application::Impl::runIdleTrace(){
     const auto activateApplication=[&](bool active){SendMessageW(static_cast<HWND>(host.hwnd()),WM_ACTIVATEAPP,active?TRUE:FALSE,0);};
     const auto holdCheck=[&](bool value,const char*why){need(value,why);};
     bool iconPressed{};unsigned pressQueries{};std::function<void()>duringPress,inMenu;
+    unsigned menuOpens{},focusReturns{};
     const auto withTray=[&](const std::function<void()>&body){need(!tray,"The idle trace has no tray of its own");
-        const auto reset=[&]{tray.reset();iconPressed=false;duringPress={};inMenu={};};
+        const auto reset=[&]{tray.reset();iconPressed=false;duringPress={};inMenu={};menuOpens=0;focusReturns=0;};
         tray=std::make_unique<gpu::TrayController>(static_cast<HWND>(host.hwnd()),trayMessage,RegisterWindowMessageW(L"TaskbarCreated"),gpu::TrayPlatform{
             [](DWORD,NOTIFYICONDATAW&){return true;},[](HWND,int,UINT,UINT){return true;},[](HWND,int){},
-            [&](HWND,POINT,const std::vector<gpu::TrayMenuItem>&){if(inMenu)inMenu();return gpu::TrayAction::none;},[]{return DWORD{};},[](HWND){return false;},
+            [&](HWND,POINT,const std::vector<gpu::TrayMenuItem>&){++menuOpens;if(inMenu)inMenu();return gpu::TrayAction::none;},[]{return DWORD{};},
+            [&](HWND){++focusReturns;return false;},
             [&](HWND){++pressQueries;if(duringPress)duringPress();return iconPressed;}});
         try{need(tray->start(LoadIconW(nullptr,IDI_APPLICATION),L"Idle trace"),"The trace's tray starts");tray->setMenu({{gpu::TrayAction::openOverlay,L"Open overlay"}});body();}
         catch(...){reset();throw;}
         reset();};
-    // The icon's menu (NIN_SELECT): its owner takes the foreground when
-    // Windows lets it (granted), then its modal loop dispatches this
-    // thread's messages, never the host's pump, until the menu is dismissed
-    // after the given seconds or the HUD's close starts. True when the close
-    // started inside it.
-    const auto openTrayMenu=[&](bool granted,double seconds){bool closedInMenu{};
+    // The icon's menu (WM_CONTEXTMENU right click, or NIN_KEYSELECT keyboard):
+    // its owner takes the foreground when Windows lets it (granted), then its
+    // modal loop dispatches this thread's messages, never the host's pump,
+    // until the menu is dismissed after the given seconds or the HUD's close
+    // starts. True when the close started inside it.
+    const auto openTrayMenu=[&](bool granted,double seconds,UINT event=WM_CONTEXTMENU){bool closedInMenu{};
         inMenu=[&]{if(granted)activateApplication(true);const auto until=clock()+seconds;MSG message{};
             while(opened()&&clock()<until){
                 if(!PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){(void)MsgWaitForMultipleObjectsEx(0,nullptr,10,QS_ALLINPUT,MWMO_INPUTAVAILABLE);continue;}
                 if(message.message==WM_QUIT){PostQuitMessage(static_cast<int>(message.wParam));break;}
                 TranslateMessage(&message);DispatchMessageW(&message);}
             closedInMenu=!opened();};
-        (void)onAppMessage(NativeMessage{host.hwnd(),trayMessage,0,MAKELPARAM(NIN_SELECT,1)});inMenu={};return closedInMenu;};
+        (void)onAppMessage(NativeMessage{host.hwnd(),trayMessage,0,MAKELPARAM(event,1)});inMenu={};return closedInMenu;};
     withTray([&]{iconPressed=true;openHUD();
     {activateApplication(false);const auto at=clock();
      holdCheck(!applicationActive&&!closeForFocusLoss(at)&&opened()&&trayFocusLossAt==at+trayPressGrace,"A press on the tray icon over the open HUD waits for its menu instead of closing it");
@@ -602,6 +604,24 @@ int Application::Impl::runIdleTrace(){
      holdCheck(!closeForFocusLoss(clock())&&pressQueries==queries&&opened()&&!trayFocusLossAt,"With Close when focus lost off the tray is not asked about a press and nothing waits");
      pump(trayPressGrace+.3,{});holdCheck(opened(),"With Close when focus lost off nothing closes after a press on the tray icon");
      activateApplication(true);configuration.set("closeOnFocusLost",true);configurationPending=true;applyConfiguration(clock());}
+    // Keyboard select (NIN_KEYSELECT) still opens the tray menu.
+    {const auto menus=menuOpens;activateApplication(false);holdCheck(!closeForFocusLoss(clock())&&trayFocusLossAt.has_value(),"A keyboard tray activation waits for its menu");
+     holdCheck(!openTrayMenu(true,.1,NIN_KEYSELECT)&&menuOpens==menus+1&&opened()&&applicationActive&&!trayFocusLossAt,"Keyboard select (NIN_KEYSELECT) keeps the tray menu");
+     pump(.2,{});holdCheck(opened(),"Nothing closes after keyboard select menu");}
+    // Left click (NIN_SELECT) over the open HUD skips trayFocusLossAt, opens no
+    // menu, and toggles the HUD closed; a second left click while closed opens
+    // it without returning focus or tripping Close when focus lost.
+    {const auto menus=menuOpens,returns=focusReturns;activateApplication(false);
+     holdCheck(!closeForFocusLoss(clock())&&trayFocusLossAt.has_value(),"Mouse-down on the tray icon arms the press wait before NIN_SELECT");
+     (void)onAppMessage(NativeMessage{host.hwnd(),trayMessage,0,MAKELPARAM(NIN_SELECT,1)});
+     holdCheck(menuOpens==menus&&focusReturns==returns&&!trayFocusLossAt&&(lifecycle.phase()==P::closing||closed()),
+         "Left click (NIN_SELECT) over the open HUD skips the press wait, opens no menu, and toggles the HUD closed");
+     host.setFrameDemand(demand(clock()));host.invalidate();pump(closingTransitionBound+1,closed);need(closed(),"Left click closed the HUD");
+     (void)onAppMessage(NativeMessage{host.hwnd(),trayMessage,0,MAKELPARAM(NIN_SELECT,1)});
+     holdCheck(menuOpens==menus&&focusReturns==returns&&!trayFocusLossAt&&lifecycle.phase()==P::opening,
+         "Left click (NIN_SELECT) while closed opens the HUD without opening the menu or returning focus");
+     activateApplication(true);host.setFrameDemand(demand(clock()));pump(10,opened);need(opened(),"Left click opened the HUD");
+     pump(.3,{});holdCheck(opened()&&!trayFocusLossAt,"The left-click opened HUD stays open with Close when focus lost on");}
     // A deactivation that is no press on the icon closes the HUD at once.
     {iconPressed=false;activateApplication(false);
      holdCheck(closeForFocusLoss(clock())&&!trayFocusLossAt&&(lifecycle.phase()==P::closing||closed()),"A deactivation that is no press on the tray icon closes the HUD at once");
@@ -3386,7 +3406,40 @@ int Application::Impl::runHiddenVerification(){
                  overOpenHUD(gpu::TrayAction::workMode,core::Module::workMode,"Work Mode over the open HUD selects Work Mode and the HUD keeps the foreground");
                  overOpenHUD(gpu::TrayAction::checkUpdates,core::Module::about,"Check for Updates over the open HUD selects About and the HUD keeps the foreground");
                  perform(lifecycle.selectModule(core::Module::notes),t);t=run(t,.5);
-                 need(lifecycle.phase()==core::SystemOverlayPhase::open&&notes->selected()==core::Module::notes,"The HUD is back on Notes after the items over it");}
+                 need(lifecycle.phase()==core::SystemOverlayPhase::open&&notes->selected()==core::Module::notes,"The HUD is back on Notes after the items over it");
+                 // Left click (NIN_SELECT) toggles the HUD directly through
+                 // onAppMessage (skipping trayFocusLossAt and never opening the
+                 // menu or calling returnFocus); right click (WM_CONTEXTMENU)
+                 // and keyboard select (NIN_KEYSELECT) keep the menu.
+                 {
+                     unsigned menus{},returns{};
+                     struct TrayGuard{
+                         std::unique_ptr<gpu::TrayController>& slot;
+                         std::unique_ptr<gpu::TrayController> prior;
+                         std::optional<double>& waitSlot;
+                         std::optional<double> priorWait;
+                         ~TrayGuard(){slot=std::move(prior);waitSlot=priorWait;}
+                     } guard{tray,std::move(tray),trayFocusLossAt,trayFocusLossAt};
+                     tray=std::make_unique<gpu::TrayController>(static_cast<HWND>(host.hwnd()),trayMessage,RegisterWindowMessageW(L"TaskbarCreated"),gpu::TrayPlatform{
+                         [](DWORD,NOTIFYICONDATAW&){return true;},[](HWND,int,UINT,UINT){return true;},[](HWND,int){},
+                         [&](HWND,POINT,const std::vector<gpu::TrayMenuItem>&){++menus;return gpu::TrayAction::none;},
+                         []{return DWORD{};},[&](HWND){++returns;return false;},[](HWND){return true;}});
+                     need(tray->start(LoadIconW(nullptr,IDI_APPLICATION),L"Coverage tray"),"Coverage tray starts");
+                     tray->setMenu({{gpu::TrayAction::openOverlay,L"Open overlay"}});
+                     trayFocusLossAt=t+trayPressGrace;
+                     (void)onAppMessage(NativeMessage{host.hwnd(),trayMessage,0,MAKELPARAM(NIN_SELECT,1)});
+                     trayCheck(menus==0&&returns==0&&!trayFocusLossAt&&lifecycle.phase()==core::SystemOverlayPhase::closing&&closing,
+                         "Left click (NIN_SELECT) over the open HUD skips trayFocusLossAt, opens no menu, and toggles the HUD closed");
+                     t=run(t,1.2);need(lifecycle.phase()==core::SystemOverlayPhase::closed,"Left click closed the HUD");
+                     (void)onAppMessage(NativeMessage{host.hwnd(),trayMessage,0,MAKELPARAM(NIN_SELECT,1)});
+                     trayCheck(menus==0&&returns==0&&!trayFocusLossAt&&lifecycle.phase()==core::SystemOverlayPhase::opening&&hudShowing(),
+                         "Left click (NIN_SELECT) while closed opens the HUD without opening the menu or returning focus");
+                     t=run(t,1.2);need(lifecycle.phase()==core::SystemOverlayPhase::open&&notes->selected()==core::Module::notes,"Left click reopened the HUD on Notes");
+                     (void)onAppMessage(NativeMessage{host.hwnd(),trayMessage,0,MAKELPARAM(WM_CONTEXTMENU,1)});
+                     (void)onAppMessage(NativeMessage{host.hwnd(),trayMessage,0,MAKELPARAM(NIN_KEYSELECT,1)});
+                     trayCheck(menus==2&&returns==2&&lifecycle.phase()==core::SystemOverlayPhase::open&&notes->selected()==core::Module::notes,
+                         "Right click (WM_CONTEXTMENU) and keyboard select (NIN_KEYSELECT) keep the tray menu");
+                 }}
                 // Pointer, wheel and drop input while visible and unfocused (Mac
                 // non-activating panel parity; hotkey summon without foreground or
                 // drag from File Explorer): keys still require keyboard focus.

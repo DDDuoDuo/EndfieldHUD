@@ -444,7 +444,8 @@ struct Application::Impl {
     // The HUD is opening or open (not hidden, not closing): an activation
     // shows it (trayAction, forwardedActivation).
     bool hudShowing() const noexcept;
-    // After a tray menu item's trayAction (never the summon hotkey): the
+    // After a tray menu item's trayAction (never the summon hotkey or a
+    // left-click toggle on the tray icon, which open no menu): the
     // HUD it left not showing (Preview Charging over a hidden or closing
     // HUD or during Projection, an opening a closing HUD ignores, an action
     // Projection defers) takes no foreground, so the tray hands it back

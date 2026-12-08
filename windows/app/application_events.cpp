@@ -583,15 +583,23 @@ std::optional<std::intptr_t> Application::Impl::onAppMessage(const NativeMessage
     // as long as the menu stays up. A window timer, which the loop
     // dispatches, ends the wait at the same time.
     const auto window=static_cast<HWND>(host.hwnd());
-    const bool trayMenuTimed=ready&&tray&&m.message==trayMessage&&trayFocusLossAt&&
+    const bool trayMenuTimed=ready&&tray&&tray->opensMenu(m.message,m.wParam,m.lParam)&&trayFocusLossAt&&
         SetTimer(window,trayPressTimer,static_cast<UINT>(std::ceil(std::max(0.,*trayFocusLossAt-hostTime(OverlayHost::clockNow()))*1000)),nullptr)!=0;
     bool trayHandled{};
     try{trayHandled=ready&&tray&&tray->message(m.message,m.wParam,m.lParam);}catch(...){if(trayMenuTimed)KillTimer(window,trayPressTimer);throw;}
     if(trayMenuTimed)KillTimer(window,trayPressTimer);
     if(trayHandled){
         if(const auto action=tray->takeAction()){
-            const bool hotkey=m.message==WM_HOTKEY;const auto time=now();
-            if(!(hotkey&&lastHookSummon&&time-*lastHookSummon<.3))trayAction(*action,hotkey,time);
+            const bool hotkey=m.message==WM_HOTKEY;
+            const bool fromMenu=tray->actionFromMenu();
+            const bool toggle=hotkey||tray->actionToggles();
+            // A left click on the tray icon toggles the HUD (the second click
+            // of a double click opens it) without opening a menu: skip any
+            // press-for-menu wait and keep the foreground the Shell granted
+            // on NIN_SELECT.
+            if(!fromMenu&&trayFocusLossAt){trayFocusLossAt.reset();scheduleDeadline();}
+            const auto time=now();
+            if(!(hotkey&&lastHookSummon&&time-*lastHookSummon<.3))trayAction(*action,toggle,time);
             // A menu item whose action left the HUD not showing (Preview
             // Charging, which does nothing during Projection or over a
             // closing HUD, an opening a closing HUD ignores, an action
@@ -601,8 +609,9 @@ std::optional<std::intptr_t> Application::Impl::onAppMessage(const NativeMessage
             // notification area, as after a dismissed menu. An item that
             // showed the HUD keeps it, as does one chosen over the open HUD
             // a press on the icon left open (closeForFocusLoss): trayAction
-            // shows it again.
-            if(tray&&trayReturnsFocus(hotkey))tray->returnFocus();
+            // shows it again. Never after the hotkey or a left-click toggle,
+            // which open no menu.
+            if(tray&&trayReturnsFocus(!fromMenu))tray->returnFocus();
         }
         return 0;
     }

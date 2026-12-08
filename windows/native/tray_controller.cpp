@@ -55,7 +55,8 @@ TrayPlatform nativeTrayPlatform(){return {
         DWORD front{},shell{};const auto foreground=GetForegroundWindow();const auto taskbar=FindWindowW(L"Shell_TrayWnd",nullptr);
         if(!foreground||!taskbar||!GetWindowThreadProcessId(foreground,&front)||!GetWindowThreadProcessId(taskbar,&shell)||front!=shell)return false;
         NOTIFYICONIDENTIFIER id{};id.cbSize=sizeof(id);id.hWnd=owner;id.uID=iconID;RECT icon{};POINT cursor{};
-        return SUCCEEDED(Shell_NotifyIconGetRect(&id,&icon))&&GetCursorPos(&cursor)&&PtInRect(&icon,cursor);}};}
+        return SUCCEEDED(Shell_NotifyIconGetRect(&id,&icon))&&GetCursorPos(&cursor)&&PtInRect(&icon,cursor);},
+    []{return GetTickCount64();}};}
 TrayController::TrayController(HWND owner,UINT callback,UINT taskbarCreated,TrayPlatform platform):owner_(owner),thread_(GetCurrentThreadId()),callback_(callback),taskbarCreated_(taskbarCreated),platform_(std::move(platform)){
     need(owner&&IsWindow(owner)&&GetWindowThreadProcessId(owner,nullptr)==thread_,"Tray needs its existing owner-thread window");
     need(callback>=WM_APP&&callback<=0xbfff&&taskbarCreated>=0xc000&&taskbarCreated<=0xffff,"Tray needs dedicated native message IDs");
@@ -77,12 +78,29 @@ bool TrayController::setHotkey(std::optional<TrayHotkey>key){onThread();need(run
     const int id=hotkeyID_==firstHotkey?secondHotkey:firstHotkey;
     if(!platform_.registerHotkey(owner_,id,key->modifiers|MOD_NOREPEAT,key->key)){error_=platform_.lastError();return false;}
     if(hotkey_)platform_.unregisterHotkey(owner_,hotkeyID_);hotkey_=key;hotkeyID_=id;error_=0;return true;}
+bool TrayController::opensMenu(UINT message,WPARAM w,LPARAM l)const noexcept{
+    if(!running_||!installed_||menuOpen_||action_||menu_.empty()||message!=callback_)return false;
+    const auto event=version4_?LOWORD(l):static_cast<UINT>(l);
+    const auto id=version4_?HIWORD(l):static_cast<UINT>(w);
+    if(id!=iconID)return false;
+    return version4_?(event==WM_CONTEXTMENU||event==NIN_KEYSELECT):event==WM_RBUTTONUP;
+}
 bool TrayController::message(UINT message,WPARAM w,LPARAM l){onThread();if(!running_)return false;
     if(message==taskbarCreated_){installed_=false;version4_=false;install();return true;}
-    if(message==WM_HOTKEY){if(!hotkey_||static_cast<int>(w)!=hotkeyID_||LOWORD(l)!=hotkey_->modifiers||HIWORD(l)!=hotkey_->key)return false;action_=TrayAction::openOverlay;return true;}
+    if(message==WM_HOTKEY){if(!hotkey_||static_cast<int>(w)!=hotkeyID_||LOWORD(l)!=hotkey_->modifiers||HIWORD(l)!=hotkey_->key)return false;action_=TrayAction::openOverlay;actionFromMenu_=false;actionToggles_=true;return true;}
     if(message!=callback_)return false;const auto event=version4_?LOWORD(l):static_cast<UINT>(l);const auto id=version4_?HIWORD(l):static_cast<UINT>(w);if(id!=iconID||!installed_)return true;
-    if(menuOpen_||action_||menu_.empty())return true;
-    if(event!=WM_CONTEXTMENU&&event!=NIN_SELECT&&event!=NIN_KEYSELECT&&(!(!version4_&&(event==WM_RBUTTONUP||event==WM_LBUTTONUP))))return true;
+    if(menuOpen_||action_)return true;
+    // Left click toggles the HUD directly without opening the menu (takes the
+    // foreground grant from NIN_SELECT); right click and keyboard select keep
+    // the menu.
+    if(version4_?event==NIN_SELECT:event==WM_LBUTTONUP){
+        // Windows reports both clicks of a double click: the second opens
+        // instead of toggling, so it never closes the HUD the first opened.
+        bool second{};
+        if(platform_.clickTime){const auto at=platform_.clickTime();second=lastClick_&&at-*lastClick_<=GetDoubleClickTime();lastClick_=second?std::nullopt:std::optional<ULONGLONG>(at);}
+        action_=TrayAction::openOverlay;actionFromMenu_=false;actionToggles_=!second;return true;}
+    if(menu_.empty())return true;
+    if(version4_?(event!=WM_CONTEXTMENU&&event!=NIN_KEYSELECT):event!=WM_RBUTTONUP)return true;
     POINT point{GET_X_LPARAM(w),GET_Y_LPARAM(w)};if(!version4_||(point.x==-1&&point.y==-1))GetCursorPos(&point);
     menuOpen_=true;TrayAction choice{};try{const auto items=menu_;choice=platform_.menu(menuOwner_?menuOwner_:owner_,point,items);}catch(...){menuOpen_=false;throw;}menuOpen_=false;
     if(!running_)return true;
@@ -92,12 +110,12 @@ bool TrayController::message(UINT message,WPARAM w,LPARAM l){onThread();if(!runn
     // menu item's action runs once the menu has closed: NIM_SETFOCUS here
     // would hand the foreground to the notification area as the action
     // shows the HUD, and Close when focus lost would close it.
-    if(chosen){action_=choice;return true;}
+    if(chosen){action_=choice;actionFromMenu_=true;actionToggles_=false;return true;}
     returnFocus();return true;}
 void TrayController::returnFocus(){onThread();if(!running_)return;
     if(platform_.returnFocus(owner_)||!running_)return;
     auto value=data();platform_.notify(NIM_SETFOCUS,value);}
 std::optional<TrayAction>TrayController::takeAction()noexcept{return std::exchange(action_,{});}
-void TrayController::stop()noexcept{if(!running_)return;running_=false;try{if(hotkey_)platform_.unregisterHotkey(owner_,hotkeyID_);if(installed_){auto value=data();platform_.notify(NIM_DELETE,value);}}catch(...){}installed_=false;version4_=false;hotkey_.reset();hotkeyID_=0;action_.reset();icon_=nullptr;}
+void TrayController::stop()noexcept{if(!running_)return;running_=false;try{if(hotkey_)platform_.unregisterHotkey(owner_,hotkeyID_);if(installed_){auto value=data();platform_.notify(NIM_DELETE,value);}}catch(...){}installed_=false;version4_=false;hotkey_.reset();hotkeyID_=0;action_.reset();actionFromMenu_=false;actionToggles_=false;lastClick_.reset();icon_=nullptr;}
 }
 #endif

@@ -35,6 +35,9 @@ struct TrayPlatform {
     // cursor is on the icon's rectangle. A press on the HUD itself activates
     // our own process, never the taskbar's.
     std::function<bool(HWND)>iconPressed;
+    // Milliseconds of a left click on the icon, for telling a double click
+    // (GetTickCount64 in production). None: every click is a single click.
+    std::function<ULONGLONG()>clickTime;
 };
 TrayPlatform nativeTrayPlatform();
 // Borrows the persistent shell HWND and HICON; creates no timer or worker,
@@ -59,7 +62,17 @@ public:
     // with a keyboard hook or repeated retries.
     bool setHotkey(std::optional<TrayHotkey>);
     bool message(UINT,WPARAM,LPARAM);
+    // Whether this notification opens the native popup menu (right click or
+    // keyboard select; never a left-click toggle).
+    bool opensMenu(UINT,WPARAM,LPARAM)const noexcept;
     std::optional<TrayAction>takeAction()noexcept;
+    // Whether the last queued/taken action came from the tray menu (false for
+    // the summon hotkey and a left click on the tray icon).
+    bool actionFromMenu()const noexcept{return actionFromMenu_;}
+    // Whether that action toggles the HUD (the summon hotkey and a single left
+    // click) instead of opening it (a menu item, and the second click of a
+    // double click, which keeps the HUD the first click opened).
+    bool actionToggles()const noexcept{return actionToggles_;}
     // After a menu that leaves no HUD to take the foreground (one dismissed
     // without a choice, or a chosen action that left the HUD not showing:
     // Application::Impl::trayReturnsFocus): a shown HUD window (the HUD,
@@ -83,7 +96,8 @@ private:
     TrayPlatform platform_;HICON icon_{};std::wstring tooltip_;
     std::vector<TrayMenuItem>menu_;std::optional<TrayAction>action_;
     std::optional<TrayHotkey>hotkey_;int hotkeyID_{};
-    bool running_{},installed_{},version4_{},menuOpen_{},iconDirty_{};DWORD error_{};
+    bool running_{},installed_{},version4_{},menuOpen_{},iconDirty_{},actionFromMenu_{},actionToggles_{};DWORD error_{};
+    std::optional<ULONGLONG>lastClick_;
     void onThread()const;bool install();NOTIFYICONDATAW data()const;
 };
 }

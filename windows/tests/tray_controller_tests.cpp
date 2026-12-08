@@ -18,6 +18,7 @@ struct Fake {
     // iconPressed: the answer, a stand-in for messages Explorer sends while
     // the icon's rectangle is asked, and the windows it was asked for.
     bool pressed{};std::function<void()>duringPress;std::vector<HWND>pressQueries;
+    ULONGLONG clickAt{}; // the time of each left click on the icon
     TrayPlatform platform(){return {
         [this](DWORD kind,NOTIFYICONDATAW&v){notices.push_back(kind);data.push_back(v);return !shellFails&&!(legacy&&kind==NIM_SETVERSION);},
         [this](HWND,int id,UINT modifiers,UINT key){++registrations;if(registrationFails)return false;check(!keys.contains(id),"Hotkey replacement never overwrites a registered ID");keys.emplace(id,TrayHotkey{modifiers,key});return true;},
@@ -25,7 +26,8 @@ struct Fake {
         [this](HWND owner,POINT p,const std::vector<TrayMenuItem>&){++menus;anchor=p;menuOwner=owner;if(inMenu)inMenu();return choice;},
         []{return DWORD(ERROR_HOTKEY_ALREADY_REGISTERED);},
         [this](HWND owner){returns.push_back(owner);returnedAt=notices.size();return focusTaken;},
-        [this](HWND owner){pressQueries.push_back(owner);if(duringPress)duringPress();return pressed;}};}
+        [this](HWND owner){pressQueries.push_back(owner);if(duringPress)duringPress();return pressed;},
+        [this]{return clickAt;}};}
 };
 void run(){
     constexpr UINT callback=WM_APP+210;const auto explorer=RegisterWindowMessageW(L"EndfieldHUD.Isolated.Tray.Restart");
@@ -50,12 +52,24 @@ void run(){
     check(fake.keys.begin()->second.modifiers==(MOD_CONTROL|MOD_NOREPEAT),"Key repeat is disabled by public hotkey API");
     check(tray.setHotkey(original)&&fake.registrations==1,"Unchanged shortcut is a no-op");fake.registrationFails=true;
     check(!tray.setHotkey(TrayHotkey{MOD_CONTROL,'H'})&&tray.hotkey()==original&&fake.keys.contains(first),"Conflicting replacement retains working shortcut");fake.registrationFails=false;
-    SendMessageW(hwnd,WM_HOTKEY,first,MAKELPARAM(MOD_CONTROL,VK_OEM_3));check(tray.takeAction()==TrayAction::openOverlay,"Hidden owner receives the exact registered hotkey");
+    SendMessageW(hwnd,WM_HOTKEY,first,MAKELPARAM(MOD_CONTROL,VK_OEM_3));check(tray.takeAction()==TrayAction::openOverlay&&!tray.actionFromMenu()&&tray.actionToggles(),"Hidden owner receives the exact registered hotkey");
     SendMessageW(hwnd,WM_HOTKEY,first,MAKELPARAM(MOD_ALT,VK_OEM_3));check(!tray.takeAction(),"Unrelated hotkey parameters are ignored");
     check(tray.setHotkey(TrayHotkey{MOD_ALT,'H'})&&fake.keys.size()==1&&!fake.keys.contains(first),"Successful replacement retires previous registration");
+    // Left click (NIN_SELECT) toggles the HUD directly without opening the menu
+    // or sending NIM_SETFOCUS; right click and keyboard select open the menu.
+    {const auto notices=fake.notices.size();const auto menus=fake.menus;
+     check(!tray.opensMenu(callback,MAKELPARAM(1,1),MAKELPARAM(NIN_SELECT,1)),"Left click (NIN_SELECT) does not open the menu");
+     check(tray.opensMenu(callback,MAKELPARAM(1,1),MAKELPARAM(WM_CONTEXTMENU,1))&&tray.opensMenu(callback,MAKELPARAM(1,1),MAKELPARAM(NIN_KEYSELECT,1)),"Right click and keyboard select open the menu");
+     SendMessageW(hwnd,callback,MAKELPARAM(1,1),MAKELPARAM(NIN_SELECT,1));
+     check(fake.menus==menus&&fake.returns.empty()&&fake.notices.size()==notices&&tray.takeAction()==TrayAction::openOverlay&&!tray.actionFromMenu()&&tray.actionToggles(),"Left click (NIN_SELECT) sets openOverlay toggle directly without opening a menu or returning focus");
+     // Both clicks of a double click arrive as NIN_SELECT: the second opens
+     // instead of toggling; a click after the double-click time toggles again.
+     const auto click=[&](ULONGLONG after){fake.clickAt+=after;SendMessageW(hwnd,callback,MAKELPARAM(1,1),MAKELPARAM(NIN_SELECT,1));const auto action=tray.takeAction();return action==TrayAction::openOverlay&&!tray.actionFromMenu()?std::optional<bool>(tray.actionToggles()):std::nullopt;};
+     const auto first=click(GetDoubleClickTime()+1),second=click(GetDoubleClickTime()/2),third=click(GetDoubleClickTime()/2),late=click(GetDoubleClickTime()+1);
+     check(first==true&&second==false&&third==true&&late==true&&fake.menus==menus,"The second click of a double click opens instead of toggling; later clicks toggle again");}
     fake.choice=TrayAction::quit;fake.inMenu=[&]{tray.message(callback,MAKELPARAM(5,6),MAKELPARAM(NIN_SELECT,1));};
     {const auto notices=fake.notices.size();SendMessageW(hwnd,callback,MAKELPARAM(-123,90),MAKELPARAM(WM_CONTEXTMENU,1));
-     check(fake.menus==1&&fake.anchor.x==-123&&fake.anchor.y==90&&tray.takeAction()==TrayAction::quit,"Version4 context coordinates preserve negative monitors; nested notifications cannot open another menu");
+     check(fake.menus==1&&fake.anchor.x==-123&&fake.anchor.y==90&&tray.takeAction()==TrayAction::quit&&tray.actionFromMenu()&&!tray.actionToggles(),"Version4 context coordinates preserve negative monitors; nested notifications cannot open another menu");
      // As on the Mac, nothing takes the foreground after a chosen item:
      // NIM_SETFOCUS would hand it to the notification area as the action
      // shows the HUD, and Close when focus lost would close it.
@@ -71,7 +85,7 @@ void run(){
      // Alt+F4 on the menu's owner (WM_SYSCOMMAND SC_CLOSE, then WM_CLOSE)
      // keeps it, so the next menu still has its owner.
      SendMessageW(owner,WM_SYSCOMMAND,SC_CLOSE,0);SendMessageW(owner,WM_CLOSE,0,0);
-     fake.inMenu={};fake.choice=TrayAction::none;fake.menuOwner={};SendMessageW(hwnd,callback,MAKELPARAM(1,1),MAKELPARAM(NIN_SELECT,1));
+     fake.inMenu={};fake.choice=TrayAction::none;fake.menuOwner={};SendMessageW(hwnd,callback,MAKELPARAM(1,1),MAKELPARAM(WM_CONTEXTMENU,1));
      check(IsWindow(owner)&&fake.menus==2&&fake.menuOwner==owner&&!tray.takeAction(),"Closing the menu's owner leaves it in place for the next menu");
      // A dismissed menu hands the foreground back to the HUD window (shown
      // only); the notification area gets its focus back only when no shown
@@ -79,16 +93,21 @@ void run(){
      check(fake.returns==std::vector<HWND>{hwnd}&&fake.returnedAt+1==fake.notices.size()&&fake.notices.back()==NIM_SETFOCUS,"A dismissed menu that no shown HUD took the foreground back from sends NIM_SETFOCUS last");
      // A shown HUD that takes the foreground back keeps it: NIM_SETFOCUS
      // would give it to the notification area and close the HUD.
-     {fake.focusTaken=true;const auto notices=fake.notices.size();SendMessageW(hwnd,callback,MAKELPARAM(1,1),MAKELPARAM(NIN_SELECT,1));fake.focusTaken=false;
+     {fake.focusTaken=true;const auto notices=fake.notices.size();SendMessageW(hwnd,callback,MAKELPARAM(1,1),MAKELPARAM(WM_CONTEXTMENU,1));fake.focusTaken=false;
       check(fake.menus==3&&!tray.takeAction()&&fake.returns==std::vector<HWND>{hwnd,hwnd}&&fake.notices.size()==notices,"A dismissed menu whose shown HUD takes the foreground back sends no NIM_SETFOCUS");}
      {const auto foreground=GetForegroundWindow();
       check(!nativeTrayPlatform().returnFocus(hwnd)&&!IsWindowVisible(hwnd)&&GetForegroundWindow()==foreground,"A hidden HUD window never takes the foreground back and the foreground stays");}
      HWND scoped{};{Fake other;TrayController scopedTray(hwnd,callback+1,explorer,other.platform());check(scopedTray.start(icon,L"Scoped"),"A second tray starts");
-        scopedTray.setMenu({{TrayAction::quit,L"Quit"}});scopedTray.message(callback+1,MAKELPARAM(1,1),MAKELPARAM(NIN_SELECT,1));scoped=other.menuOwner;
-        check(other.menus==1&&scoped&&IsWindow(scoped)&&scoped!=owner&&scoped!=hwnd,"Each tray creates its own menu owner");}
+        scopedTray.setMenu({{TrayAction::quit,L"Quit"}});scopedTray.message(callback+1,MAKELPARAM(1,1),MAKELPARAM(WM_CONTEXTMENU,1));scoped=other.menuOwner;
+        check(other.menus==1&&scoped&&IsWindow(scoped)&&scoped!=owner&&scoped!=hwnd,"Each tray creates its own menu owner");
+        // Left click works even with an empty menu and never opens the menu.
+        scopedTray.setMenu({});scopedTray.message(callback+1,MAKELPARAM(1,1),MAKELPARAM(NIN_SELECT,1));
+        check(other.menus==1&&scopedTray.takeAction()==TrayAction::openOverlay&&!scopedTray.actionFromMenu(),"Left click toggles even without menu items");}
      check(!IsWindow(scoped)&&IsWindow(owner),"The menu owner is destroyed with its tray");}fake.inMenu={};fake.choice=TrayAction::checkUpdates;
     SendMessageW(hwnd,callback,MAKELPARAM(2,3),MAKELPARAM(NIN_KEYSELECT,1));
-    check(!tray.takeAction()&&fake.returns.size()==3&&fake.returnedAt+1==fake.notices.size()&&fake.notices.back()==NIM_SETFOCUS,"Disabled menu actions cannot dispatch; the menu counts as dismissed");
+    check(fake.menus==4&&!tray.takeAction()&&fake.returns.size()==3&&fake.returnedAt+1==fake.notices.size()&&fake.notices.back()==NIM_SETFOCUS,"Keyboard select keeps the menu; disabled menu actions cannot dispatch and count as dismissed");
+    fake.choice=TrayAction::quit;SendMessageW(hwnd,callback,MAKELPARAM(2,3),MAKELPARAM(NIN_KEYSELECT,1));
+    check(fake.menus==5&&tray.takeAction()==TrayAction::quit&&tray.actionFromMenu(),"Keyboard select (NIN_KEYSELECT) dispatches enabled menu items");
     // The same hand-back on its own (TrayController::returnFocus).
     {const auto notices=fake.notices.size();tray.returnFocus();
      check(fake.returns.size()==4&&fake.notices.size()==notices+1&&fake.notices.back()==NIM_SETFOCUS,"With no shown HUD to take the foreground, the notification area gets its focus back");
@@ -142,7 +161,7 @@ void run(){
          bool early{};shell.choice=choice;shell.inMenu=[&]{early=hudTray.takeAction().has_value();};const auto notices=shell.notices.size();
          // The click on the icon (Explorer), then the menu's owner, take the foreground.
          SendMessageW(hudWindow,WM_ACTIVATEAPP,FALSE,0);
-         shell.focusTaken=hud.stats().visible;SendMessageW(hudWindow,WM_ACTIVATEAPP,TRUE,0);SendMessageW(hudWindow,callback+2,MAKELPARAM(1,1),MAKELPARAM(NIN_SELECT,1));
+         shell.focusTaken=hud.stats().visible;SendMessageW(hudWindow,WM_ACTIVATEAPP,TRUE,0);SendMessageW(hudWindow,callback+2,MAKELPARAM(1,1),MAKELPARAM(WM_CONTEXTMENU,1));
          const auto action=hudTray.takeAction();
          // Preview Charging does nothing (Application::Impl::trayAction): over
          // the open HUD that HUD is shown again, otherwise it leaves the HUD hidden.
@@ -210,11 +229,28 @@ void run(){
      {const auto [action,notices]=menu(TrayAction::previewCharging);
       check(action==TrayAction::previewCharging&&!hud.stats().visible&&shell.returns==std::vector<HWND>{hudWindow}&&shell.notices.size()==notices+1&&shell.notices.back()==NIM_SETFOCUS,
           "Preview Charging leaves the HUD hidden and then returns the notification area's focus");}
+     // Left click (NIN_SELECT) on the stand-in HUD toggles open/closed directly
+     // without opening a menu or sending NIM_SETFOCUS.
+     {const auto menus=shell.menus;const auto notices=shell.notices.size();shell.returns.clear();
+      SendMessageW(hudWindow,callback+2,MAKELPARAM(1,1),MAKELPARAM(NIN_SELECT,1));
+      const auto openAction=hudTray.takeAction();
+      check(openAction==TrayAction::openOverlay&&!hudTray.actionFromMenu()&&shell.menus==menus&&shell.returns.empty()&&shell.notices.size()==notices,
+          "Left click on a closed HUD produces a direct toggle without menu or NIM_SETFOCUS");
+      open=true;hud.show(true);
+      SendMessageW(hudWindow,callback+2,MAKELPARAM(1,1),MAKELPARAM(NIN_SELECT,1));
+      const auto closeAction=hudTray.takeAction();
+      check(closeAction==TrayAction::openOverlay&&!hudTray.actionFromMenu()&&shell.menus==menus&&shell.returns.empty()&&shell.notices.size()==notices,
+          "Left click on an open HUD produces a direct toggle without menu or NIM_SETFOCUS");
+      open=false;hud.hide();}
      hudTray.stop();hudRoute=nullptr;hud.destroy();}
     tray.stop();const auto stopped=fake.notices.size();tray.stop();tray.returnFocus();check(fake.notices.size()==stopped&&fake.notices.back()==NIM_DELETE&&!tray.message(explorer,0,0),"Stop removes icon once and ignores queued lifecycle messages and focus hand-backs");
     {fake.pressed=true;const auto queries=fake.pressQueries.size();check(!tray.iconPressed()&&fake.pressQueries.size()==queries,"A stopped tray's icon is never pressed and the shell is not asked");fake.pressed=false;}
-    fake.legacy=true;check(tray.start(icon,L"Legacy"),"Version negotiation failure retains legacy icon");fake.choice=TrayAction::openOverlay;
-    tray.message(callback,1,WM_LBUTTONUP);check(tray.takeAction()==TrayAction::openOverlay,"Legacy icon callback remains usable");tray.stop();route=nullptr;host.destroy();
+    fake.legacy=true;check(tray.start(icon,L"Legacy"),"Version negotiation failure retains legacy icon");fake.choice=TrayAction::quit;
+    {const auto menus=fake.menus;
+     check(!tray.opensMenu(callback,1,WM_LBUTTONUP)&&tray.opensMenu(callback,1,WM_RBUTTONUP),"Legacy tray opens menu on right click only, not left click");
+     tray.message(callback,1,WM_LBUTTONUP);check(fake.menus==menus&&tray.takeAction()==TrayAction::openOverlay&&!tray.actionFromMenu(),"Legacy left click toggles HUD without opening menu");
+     tray.message(callback,1,WM_RBUTTONUP);check(fake.menus==menus+1&&tray.takeAction()==TrayAction::quit&&tray.actionFromMenu(),"Legacy right click opens menu");}
+    tray.stop();route=nullptr;host.destroy();
 }
 }
 int main(){try{run();std::cout<<"Tray lifecycle: "<<checks<<" checks passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
