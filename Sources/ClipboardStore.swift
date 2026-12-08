@@ -84,7 +84,7 @@ final class ClipboardStore {
         "com.typeit4me.clipping"
     ]
 
-    init(capacity: Int = 10) { self.capacity = max(1, capacity) }
+    init(capacity: Int = AppConfiguration.defaults.clipboardHistorySize.rawValue) { self.capacity = max(1, capacity) }
 
     @discardableResult func observe(_ callback: @escaping () -> Void) -> UUID {
         requireMainThread()
@@ -93,18 +93,15 @@ final class ClipboardStore {
 
     func removeObserver(_ id: UUID) { requireMainThread(); observers.removeValue(forKey: id) }
 
-    @discardableResult func setCapacity(_ value: Int) -> Bool {
+    /// The Clipboard header's history size applies at once: the oldest unpinned records beyond it go, and pinned
+    /// records always stay, so the history can hold more than the size until some are unpinned
+    func setCapacity(_ value: Int) {
         requireMainThread()
-        guard value > 0 else {
-            setStatus(L10n.text("Keep at least one clipboard item", "请至少保留一个剪贴板项目")); return false
-        }
-        guard items.filter(\.isPinned).count <= value else {
-            setStatus(L10n.text("Unpin some items before reducing the cache size", "请先取消固定部分项目，再缩小缓存容量")); return false
-        }
-        guard value != capacity else { return true }
+        precondition(value > 0, "The clipboard history keeps at least one record")
+        guard value != capacity else { return }
         capacity = value
         while items.count > capacity, let index = items.lastIndex(where: { !$0.isPinned }) { items.remove(at: index) }
-        statusMessage = nil; notify(); return true
+        statusMessage = nil; notify()
     }
 
     @discardableResult func togglePin(id: UUID) -> Bool {
@@ -150,8 +147,12 @@ final class ClipboardStore {
             var bytes = next.reduce(item.payload.byteCount) { $0 + $1.payload.byteCount }
             while next.count >= capacity || bytes > Self.maximumRetainedBytes {
                 guard let index = next.lastIndex(where: { !$0.isPinned }) else {
-                    setStatus(L10n.text("The cache is full of pinned items. Unpin or remove an item to capture more",
-                                        "缓存已被固定项目占满，请取消固定或移除项目后继续记录"))
+                    // Only pinned records are left. When more are pinned than the size, one unpin is not enough
+                    setStatus(next.count > capacity
+                              ? L10n.text("More records are pinned than the history keeps. Unpin some or choose a larger size",
+                                          "固定的记录多于记录条数，请取消固定部分记录或选择更大的条数")
+                              : L10n.text("The cache is full of pinned items. Unpin or remove an item to capture more",
+                                          "缓存已被固定项目占满，请取消固定或移除项目后继续记录"))
                     return false
                 }
                 bytes -= next[index].payload.byteCount

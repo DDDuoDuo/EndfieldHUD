@@ -196,6 +196,13 @@ extension LocalizationCatalog {
         R("COPY", "复制", "複製", "コピー", "복사"),
         R("Clear clipboard history?", "清空剪贴板记录？", "清空剪貼簿記錄？", "クリップボードの履歴を消去しますか？", "클립보드 기록을 비울까요?"),
         R("{0} records", "{0} 条记录", "{0} 筆記錄", "{0}件の記録", "기록 {0}개"),
+        // The header's history size picker (its value is "{0} records")
+        R("Clipboard history size", "剪贴板记录条数", "剪貼簿記錄筆數", "クリップボード履歴の件数", "클립보드 기록 개수"),
+        // A copy is skipped while more records are pinned than that size (one unpin is not enough there)
+        R("More records are pinned than the history keeps. Unpin some or choose a larger size",
+          "固定的记录多于记录条数，请取消固定部分记录或选择更大的条数", "固定的記錄多於記錄筆數，請取消固定部分記錄或選擇更大的筆數",
+          "固定済みの記録が履歴の件数を超えています。一部の固定を解除するか、より多い件数を選択してください",
+          "고정된 기록이 기록 개수보다 많습니다. 일부 기록의 고정을 해제하거나 더 큰 개수를 선택하세요"),
         R("{0} records / {1} pinned kept", "{0} 条记录 / 保留 {1} 条固定记录", "{0} 筆記錄 / 保留 {1} 筆固定記錄",
           "{0}件の記録 / 固定済み{1}件は保持", "기록 {0}개 / 고정 항목 {1}개 유지"),
         R("Copied", "已复制到剪贴板", "已複製到剪貼簿", "クリップボードにコピーしました", "클립보드에 복사됨"),

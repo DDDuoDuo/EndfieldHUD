@@ -3,7 +3,8 @@ import QuartzCore
 
 /// Clipboard (spec §3.8): the session's clipboard history as list cards under
 /// type filter tabs. Capturing and restoring belong to ClipboardWatcher and
-/// ClipboardStore; this canvas presents, copies, pins and removes records.
+/// ClipboardStore; this canvas presents, copies, pins and removes records, and
+/// its header picks how many the history keeps (the host saves the choice).
 /// Pinned records lead the list (in capture order among themselves) and are
 /// never deleted one by one; Clear and the store's limits keep them too.
 final class ClipboardCanvas: HUDDesignCanvas {
@@ -31,6 +32,8 @@ final class ClipboardCanvas: HUDDesignCanvas {
 
     /// Restores a record to the clipboard; false when it could not be copied.
     var onCopy: ((UUID) -> Bool)?
+    /// The header's history size picker chose another size: the host saves it, which sets the store's size
+    var onChooseHistorySize: ((HUDClipboardHistorySize) -> Void)?
     private let store: ClipboardStore
     private var observer: UUID?
     private(set) var filter: Filter = .all
@@ -127,8 +130,13 @@ final class ClipboardCanvas: HUDDesignCanvas {
         clear.place(at: .zero)
         clear.isEnabled = records.contains { !$0.isPinned }
         clear.onActivate = { [weak self] in self?.confirmClear() }
+        // How many records the history keeps, as Storage picks its disk: kept by every Restore
+        let size = HUDDropdown(id: "clipboard.size", label: L10n.text("Clipboard history size", "剪贴板记录条数"),
+                               value: Self.sizeTitle(store.capacity), size: .small, env: env)
+        size.onActivate = { [weak self, weak size] in if let size { self?.openSizeMenu(size) } }
         header.configure(crumbs: ["CLIPBOARD"], code: "MOD-03", title: HUDModuleTitle("Clipboard", "剪贴板缓存"),
-                         counter: HUDFormat.pad2(records.count) + "/" + HUDFormat.pad2(store.capacity), showsBack: false, actions: [clear])
+                         counter: HUDFormat.pad2(records.count) + "/" + HUDFormat.pad2(store.capacity), showsBack: false,
+                         actions: [size, clear])
 
         let tabs = HUDTabs(id: "clipboard.filter", titles: Filter.allCases.map { ($0.title, nil) }, selectedIndex: filter.rawValue,
                            width: HUDMetric.box.width, env: env)
@@ -220,6 +228,20 @@ final class ClipboardCanvas: HUDDesignCanvas {
             focusedID = rest.isEmpty ? nil : rest[min(index, rest.count - 1)].id
         }
         store.remove(id: id)
+    }
+
+    private static func sizeTitle(_ records: Int) -> String { L10n.text("\(records) records", "\(records) 条记录") }
+
+    private func openSizeMenu(_ anchor: HUDDropdown) {
+        if isMenuOpen { closeMenu(); return }
+        let items = HUDClipboardHistorySize.allCases.map {
+            HUDMenu.Item(id: String($0.rawValue), title: Self.sizeTitle($0.rawValue), selected: $0.rawValue == store.capacity)
+        }
+        openMenu(id: "clipboard.size", items: items, anchor: anchor) { [weak self] item in
+            guard let self, let size = Int(item.id).flatMap(HUDClipboardHistorySize.init(rawValue:)),
+                  size.rawValue != self.store.capacity else { return }
+            self.onChooseHistorySize?(size)
+        }
     }
 
     private func confirmClear() {

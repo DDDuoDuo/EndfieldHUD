@@ -444,6 +444,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             eventLog.record(kind: .clipboardCopied, metadata: kind.map { ["kind": $0] } ?? [:])
             return true
         }
+        // Saved with the other settings; AppDelegate then sets the store's size, and the page follows the store
+        clipboardCanvas.onChooseHistorySize = { [weak settings] size in settings?.update { $0.clipboardHistorySize = size } }
         shelfCanvas.onItemsAdded = { names in
             for name in names { eventLog.record(kind: .shelfAdded, metadata: ["filename": name]) }
         }

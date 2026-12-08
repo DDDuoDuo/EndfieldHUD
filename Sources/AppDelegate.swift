@@ -235,6 +235,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         monitor.start()
         overlay.activity.start()
+        // The Clipboard header's history size, set while the history is still empty
+        overlay.clipboard.store.setCapacity(store.configuration.clipboardHistorySize.rawValue)
         overlay.clipboard.start()
         if args.contains("--ui-test") && args.contains("--clipboard-fixture") {
             ClipboardDiagnostics.seed(overlay.clipboard)
@@ -434,6 +436,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let value = snapshot { updateMenu(value) }
         }
         if previous.applicationIcon != configuration.applicationIcon { updateApplicationIcon() }
+        // A smaller clipboard history size drops the oldest unpinned records at once
+        overlay.clipboard.store.setCapacity(configuration.clipboardHistorySize.rawValue)
         if previous.summonHotkeyEnabled != configuration.summonHotkeyEnabled, !suspended { startSummonShortcut() }
         if !overlay.isSystemOverlayActive { HUDRuntimeAppearance.configuration = configuration }
         guard !suspended else { return }

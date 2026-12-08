@@ -61,6 +61,12 @@ enum HUDLowPowerMode: String, CaseIterable {
     }
 }
 
+/// Clipboard > history size, the picker in the module's header: how many records the session's clipboard history keeps.
+/// Pinned records always stay, so the history can hold more than this until some are unpinned
+enum HUDClipboardHistorySize: Int, CaseIterable {
+    case ten = 10, twentyFive = 25, fifty = 50, hundred = 100
+}
+
 /// Coordinates describe the overlay center within the screen's available area.
 /// Screen identity is optional so a saved position survives display changes.
 struct OverlayPosition: Equatable {
@@ -134,6 +140,8 @@ struct AppConfiguration: Equatable {
     var summonShortcut: SummonShortcut = .default
     /// Off: the summon shortcut no longer opens the HUD (checklist 6).
     var summonHotkeyEnabled = true
+    /// The Clipboard header's history size. Every Restore keeps it, so none deletes clipboard history
+    var clipboardHistorySize: HUDClipboardHistorySize = .ten
     /// Redacts private content while recording or streaming (spec §3.26).
     var recordingMode = false
     /// Display > Boot log: a short terminal sequence as the HUD opens, daily by default (spec §3.28)
@@ -256,7 +264,10 @@ enum HUDSettingsScope: CaseIterable {
 
     /// Kept by every scope: the hotkey has its own Restore on the Hotkeys page,
     /// and the device popup has no setting to show.
-    static let unscopedFields = [Field(\.summonShortcut), Field(\.summonHotkeyEnabled), Field(\.devicePopupEnabled)]
+    /// The clipboard history size is the Clipboard header's own choice, which no Restore takes back, so none deletes
+    /// clipboard history
+    static let unscopedFields = [Field(\.summonShortcut), Field(\.summonHotkeyEnabled), Field(\.devicePopupEnabled),
+                                 Field(\.clipboardHistorySize)]
 }
 
 extension AppConfiguration {
@@ -383,6 +394,8 @@ final class ConfigurationStore {
                 try? JSONDecoder().decode(SummonShortcut.self, from: $0)
             } ?? .default,
             summonHotkeyEnabled: Self.bool(defaults, "summonHotkeyEnabled", fallback: true),
+            clipboardHistorySize: (defaults.object(forKey: "clipboardHistorySize") as? Int).flatMap(HUDClipboardHistorySize.init(rawValue:))
+                ?? AppConfiguration.defaults.clipboardHistorySize,
             recordingMode: Self.bool(defaults, "recordingMode", fallback: false),
             bootLog: Self.bool(defaults, "dailyBootLog", fallback: true) ? .daily : .off,
             facilityAlerts: Self.bool(defaults, "facilityAlerts", fallback: true),
@@ -446,6 +459,7 @@ final class ConfigurationStore {
         defaults.set(ReleaseFallback.alertMetric(next.alertMetric).rawValue, forKey: "alertMetric")
         defaults.set(try? JSONEncoder().encode(next.summonShortcut), forKey: "summonShortcut")
         defaults.set(next.summonHotkeyEnabled, forKey: "summonHotkeyEnabled")
+        defaults.set(next.clipboardHistorySize.rawValue, forKey: "clipboardHistorySize")
         defaults.set(next.recordingMode, forKey: "recordingMode")
         defaults.set(ReleaseFallback.bootLog(next.bootLog) == .daily, forKey: "dailyBootLog")
         defaults.set(next.facilityAlerts, forKey: "facilityAlerts")
