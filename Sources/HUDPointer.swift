@@ -70,7 +70,7 @@ struct HUDPointerArt {
         return HUDPointerArt(image: bitmap, hotspotPixels: CGPoint(x: hotspotX, y: hotspotY))
     }
 
-    /// The user-supplied PRTS pointer, bundled byte for byte beside its manifest. Scaled
+    /// HYPERGRYPH's PRTS cursor, bundled byte for byte beside its manifest. Scaled
     /// once by the manifest's draw scale (the owner allowed 2 to 3 times the Endfield
     /// pointer), then drawn at that pixel size as Endfield is; never tinted
     static func prts() throws -> HUDPointerArt { try prtsResult.get() }

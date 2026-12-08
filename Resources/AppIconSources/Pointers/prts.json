@@ -1,5 +1,5 @@
 {
-  "description": "User-supplied PRTS pointer picture (PRTS_cursorV4/normal.png), bundled byte for byte, so the supplied and bundled SHA-256 are the same: a white angular arrow pointing up-left with a soft shadow. Original artwork belongs to its respective rights holders. The app never tints it",
+  "description": "HYPERGRYPH's PRTS cursor artwork (PRTS_cursorV4/normal.png), bundled byte for byte as supplied, so the supplied and bundled SHA-256 are the same: a white angular arrow pointing up-left with a soft shadow. The artwork belongs to HYPERGRYPH and is excluded from EndfieldHUD's license. The app never tints it",
   "png_sha256": "b7314e455cea460922ecb2e8907e75ad51802bb66ae495a50b0d665a73a4ff7c",
   "width": 181,
   "height": 143,

@@ -14,7 +14,7 @@ EndfieldHUD's Swift app and desktop renderer are independently implemented. No s
 
 *Arknights*, *Arknights: Endfield*, character portraits, faction logos, branding and extracted game resources belong to HYPERGRYPH and their respective owners. This project is not affiliated with or endorsed by them.
 
-The app includes selected Watch scene resources and translated shader programs, UI icons, the Endfield cursor, Photo Mode stickers and filters, the Terra nation emblems, OEM's built-in map images and marker icons, and the original *OrbiPom! MERGE!* rules and artwork. Game audio is not bundled. These materials are excluded from EndfieldHUD's license.
+The app includes selected Watch scene resources and translated shader programs, UI icons, the Endfield and PRTS cursors, Photo Mode stickers and filters, the Terra nation emblems, OEM's built-in map images and marker icons, and the original *OrbiPom! MERGE!* rules and artwork. Game audio is not bundled. These materials are excluded from EndfieldHUD's license.
 
 Asset sources and checksums are recorded in the resource manifests:
 
@@ -25,7 +25,7 @@ Asset sources and checksums are recorded in the resource manifests:
 - [OrbiPom rules and artwork](Resources/OrbiPom/provenance.json).
 - [Open Endfield Map snapshot](Resources/OEM/SOURCES.json) and [OEM type names](Resources/OEM/OEMTypeNames-SOURCES.json), from OEM's data channel and Atlos
 - [Center logo presets](Resources/AppIconSources/CenterLogos/SOURCE.json). The Windows build ships byte-identical copies in `windows/resources/center-logos`.
-- PRTS pointer ([Resources/AppIconSources/Pointers/prts.json](Resources/AppIconSources/Pointers/prts.json)): a user-supplied picture, bundled byte for byte; the original artwork belongs to its respective rights holders
+- PRTS pointer ([Resources/AppIconSources/Pointers/prts.json](Resources/AppIconSources/Pointers/prts.json)): HYPERGRYPH's PRTS cursor artwork, bundled byte for byte as supplied
 
 User-supplied portraits, logos and reference recordings retain their owners' rights. The wiki's page-content license does not relicense the game artwork.
 
