@@ -10,21 +10,22 @@ battery monitor, and reads no power source, user data, clipboard or account."""
 import hashlib, json, pathlib, sys
 
 PINS = {
-    'Sources/ChargeIndicatorView.swift': '31d772b26d6b3c9f9a7794a5c9a551cb0f90b4b3395a4e1f4ae487a0fc5cff96',
+    'Sources/ChargeIndicatorView.swift': '73d6ce78ee60009070e8efc802fa227c8be4da78cbeff6afa208c748eccf0c84',
     'Sources/HUDChargeBadge.swift': '255bf189221a71518e6897878028bd82933cff4de0ca32f4860e22d1b763105f',
-    'Sources/HUDChargeMetric.swift': 'd109b0d207a3683640b303c086197c547de1c61cf287c6fd652b903d3b1c361b',
-    'Sources/DisplayPolicy.swift': 'aa63099edba5da95dcfd77f31d9b3eef604d3434b609742f7233b32caf7c27eb',
-    'Sources/OverlayGeometry.swift': '7ab3b71b7a78f891c239b01277e763d14775768640c168657373c07188493880',
+    'Sources/HUDChargeMetric.swift': 'c839c7450719c597b3bff34650406f0eafe129aa07f92c8ba569e259e1200c57',
+    'Sources/DisplayPolicy.swift': '141b7757b3428203f2ce0d12981d9aa9ecb9c9ff18c667c599dbea1d37c20dfe',
+    'Sources/OverlayGeometry.swift': 'dc65c008999b6b629c4b5215d890ebb16323498cd1c08d3c9922a9be4f6b0b56',
     'Sources/DeviceBatteryProvider.swift': '0514115fcb7947d8f4bfa32ca905ba260bf2ea9b1876364ec64e691c5c8bbfe4',
-    'Sources/SystemEventRecorder.swift': '4d5851f6767c463a5eda7ed1b44d29a6793e05313a7149a45230bc020f77b672',
-    'Sources/AppDelegate.swift': 'ec0b2f1ece7bcf7b47e55a39720afe19e80f1baf9cd83d6ccf51d442ab115774',
-    'Sources/Models.swift': '38e1f2f9724d7f615b327bfc44c842a0de70249987f4c80ce897aa4dc7906d0a',
+    'Sources/SystemEventRecorder.swift': '2f26929cbe0b194d358565eb19e74265bea59974c587a88acf11fbe8b8144594',
+    'Sources/AppDelegate.swift': 'd0c05038d3781712199bc70dc006b493fe9769420f0888d40fb920c1f790b349',
+    'Sources/Models.swift': '6e3c7203525d21209b2aa320ee796443d7915a5b517d35ca13e58d99c87a3072',
     'Sources/HUDDeploymentFlicker.swift': 'e70a01035068f06ed4b82baf814e86450d49d8db8073cfef5a03532ac010f0b2',
     'Sources/BatteryMonitor.swift': '14780312feeaf1e979234063c26a11f975a03153c922c22206f23a087a06793d',
     'Sources/BatteryCapacity.swift': 'c3721960e2f2178d94d23f019866a4358f6a7e27a3199c0ce7b2094b030ec9e4',
-    'Sources/OverlayController.swift': '12de208b4e44a5115e9dc26cf869034d7f1fd2288452526aa721956728ad650c',
-    'Sources/SystemHUDView.swift': '92f713a0b8cd4ccf26bdce7ea0df3617fcbb02141596f685c2b7ff4128983b49',
-    'Sources/HUDPlacementEditor.swift': '73ac4a52ff2f5038b81a83dbfd7f929196e597c528d299f30219ba7ecd9a9031',
+    'Sources/OverlayController.swift': 'dd1671e9ebec95be7f77f9c14fb9ab4538f49e0b904d1fbd34b5c53770bd11aa',
+    'Sources/SystemHUDView.swift': '91d12f1c0a9ba3c7f6ea164313dd491fddab391f6dabb2d7ea09d297c8da8aa1',
+    'Sources/HUDDesignMotion.swift': '06da9fe1989d3d42f5fa5b4491e2a0decce82253b1726baea8250eefe3201725',
+    'Sources/HUDPlacementEditor.swift': '2822ed9bcd92f1b64538a653d008cedb19d67850517fb92ace0b525acd4d6b3c',
 }
 
 
@@ -94,6 +95,7 @@ def extract(root, out):
     hud = (root / 'Sources/SystemHUDView.swift').read_text()
     geometry = (root / 'Sources/OverlayGeometry.swift').read_text()
     editor = (root / 'Sources/HUDPlacementEditor.swift').read_text()
+    motion = (root / 'Sources/HUDDesignMotion.swift').read_text()
 
     normalization = between(models, '        let raw = accentHex.trimmingCharacters', '        result.hudScale = Self.clamp(')
     fixture = '''import AppKit
@@ -119,10 +121,17 @@ struct AppConfiguration: Equatable {
     }
 ''' + block(models, '    static func clamp<Value: BinaryFloatingPoint>') + '\n' + block(models, '    var accentColor: NSColor') + '''
 }
-// OverlayGeometry.editorStripSize reads the strip's bubble clearance; the
-// strip itself (the design library) is not compiled here.
+// OverlayGeometry.editorStripSize reads the strip's bubble clearance and
+// editorStripFrame its placement maths (frame, verbatim); the strip itself
+// (the design library) is not compiled here.
 enum HUDPlacementEditor {
     ''' + line(editor, 'static let bubbleClearance: CGFloat') + '''
+''' + block(editor, '    static func frame(size: CGSize, beside target: CGRect, within bounds: CGRect, gap: CGFloat) -> CGRect') + '''
+}
+// ChargeIndicatorView clears its animations through the design library's
+// HUDMotion; only that function is compiled here, verbatim.
+enum HUDMotion {
+''' + block(motion, '    static func removeAnimations(in layer: CALayer)') + '''
 }
 enum RecorderKind: String { case powerConnected, powerDisconnected, batteryStateChanged }
 final class RecorderLog { var rows: [[String: Any]] = []
@@ -136,6 +145,7 @@ final class BatteryRecorderFixture {
 final class OverlayStub {
     var log: [String] = []
     var isVisible = false, isPersistent = false, isEditingPosition = false
+    var macHasBattery = false
     var isSystemOverlayActive = false, isProjectionActive = false
     let eventRecorder = BatteryRecorderFixture()
     static func describe(_ s: BatterySnapshot) -> String {
@@ -163,8 +173,10 @@ final class AppDelegateBatteryFixture {
     var snapshot: BatterySnapshot?
     var presentedSnapshot: BatterySnapshot?
     var previewSnapshot: BatterySnapshot?
-''' + '\n'.join(block(delegate, marker).replace('@objc ', '', 1).replace('private ', '', 1) for marker in [
+''' + block(delegate, '    private var macHasBattery = false {').replace('private ', '', 1) + '\n' \
+        + '\n'.join(block(delegate, marker).replace('@objc ', '', 1).replace('private ', '', 1) for marker in [
         '    private func receive(_ next: BatterySnapshot)', '    private func presentLatestSnapshot()',
+        '    private func displayAction(for value: BatterySnapshot, previous: BatterySnapshot?,',
         '    private func apply(_ action: DisplayAction)', '    private func updateMenu(_ value: BatterySnapshot)',
         '    private var previewValue: BatterySnapshot', '    @objc private func preview(_ sender: Any?)']) + '\n' \
         + between(delegate, '    private static let demoSnapshot = BatterySnapshot(', '    private func editPosition()').replace('private ', '', 1) + '''
@@ -195,11 +207,11 @@ final class AppDelegateBatteryFixture {
         'positionEditorLayout': block(overlay, '    private func layout(anchor: NSPoint, screen: NSRect)'),
         'positionEditorChanged': block(overlay, '    private func editorChanged(_ id: String, value: Double, final: Bool)'),
         'positionConfirm': block(overlay, '    private func confirmPosition()'),
-        'positionKeys': line(overlay, 'root.onKey = { [weak self] keyCode in self?.root.editor?.key(keyCode) ?? false }'),
+        'positionKeys': line(overlay, 'root.onKey = { [weak self] keyCode in self?.editorStrip?.canvas.editor?.key(keyCode) ?? false }'),
         'editorStripScale': line(geometry, 'static let editorStripScale: CGFloat'),
         'dismissalClamp': line(overlay, 'requestedDuration = duration.isFinite ? min(60, max(1, duration)) : 5'),
-        'panelLevel': line(overlay, 'panel.level = .statusBar'),
-        'panelBehavior': line(overlay, 'panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]'),
+        'panelLevel': line(overlay, 'static let overlayLevel = NSWindow.Level.statusBar'),
+        'panelBehavior': line(overlay, 'collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]'),
     }
     pins = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in PINS}
     (out / 'provenance.json').write_text(json.dumps({'sources': pins, 'sourceModified': False, 'liveHUDConstructed': False,

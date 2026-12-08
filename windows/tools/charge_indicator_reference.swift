@@ -11,7 +11,8 @@ import QuartzCore
 // Animation clock is frozen (speed 0) inside a never-ordered window, so every
 // presentation sample is deterministic. No HUD, controller, power source,
 // account or user data is touched.
-enum HUDRuntimeAppearance { static var reduceMotion = false }
+// receive feeds Low Power's On battery (AppDelegate.receive), which the charge views do not read
+enum HUDRuntimeAppearance { static var reduceMotion = false; static func receive(_ reading: BatterySnapshot, macHasBattery: Bool) {} }
 // HUDColor.apply (HUDDesignTokens.swift) drops cached artwork; the charge views draw none.
 enum HUDArtwork { static func releaseCachedImages() {} }
 // L10n is the unchanged Sources/Localization.swift (with its catalogs): the
@@ -411,17 +412,21 @@ let telemetries: [(String, SystemActivitySnapshot?)] = [
         }}
         result["flicker"] = flicker
 
-        // F. DisplayPolicy over baselines, transitions and both modes.
-        var policy: [[String: Any]] = []
+        // F. DisplayPolicy over baselines, transitions and both modes. "policy" is the Battery reading's table, as
+        // before the reading took part (Mac a5e8ddf0); "policyMetrics" repeats it for every reading.
+        var policy: [[String: Any]] = [], policyMetrics: [[String: Any]] = []
         let previousCases: [(String, BatterySnapshot?)] = [("nil", nil)] + snapshots.map { ($0.0, Optional($0.1)) }
+        for metric in HUDChargeMetric.allCases {
         for mode in DisplayMode.allCases { for (name, snapshot) in snapshots { for (previousName, previous) in previousCases {
-            let action = DisplayPolicy.action(for: snapshot, previous: previous, mode: mode)
+            let action = DisplayPolicy.action(for: snapshot, previous: previous, mode: mode, metric: metric)
             let label: String
             switch action { case .hide: label = "hide"; case .showPersistent: label = "showPersistent"
             case .showTransient: label = "showTransient"; case .keepCurrent: label = "keepCurrent" }
-            policy.append(["mode": mode.rawValue, "snapshot": name, "previous": previousName, "action": label])
-        }}}
+            if metric == .battery { policy.append(["mode": mode.rawValue, "snapshot": name, "previous": previousName, "action": label]) }
+            policyMetrics.append(["metric": metric.rawValue, "mode": mode.rawValue, "snapshot": name, "previous": previousName, "action": label])
+        }}}}
         result["policy"] = policy
+        result["policyMetrics"] = policyMetrics
 
         // G. Overlay geometry in source (bottom-left origin) desktop points.
         var geometry: [[String: Any]] = []
@@ -446,7 +451,7 @@ let telemetries: [(String, SystemActivitySnapshot?)] = [
             }}
         }}}
         for screen in screens + [NSRect(x: 10, y: 10, width: 0, height: 100)] { for point in points.prefix(3) {
-            let p = OverlayGeometry.normalizedPosition(anchor: point, screen: OverlayScreen(id: 9, visibleFrame: screen))
+            let p = OverlayGeometry.normalizedPosition(anchor: point, screen: OverlayScreen(id: 9, visibleFrame: screen, backingScaleFactor: 1))
             geometry.append(["kind": "normalize", "screen": rect(screen), "point": [Double(point.x), Double(point.y)],
                              "screenID": optional(p.screenID), "position": [p.x, p.y]])
         }}

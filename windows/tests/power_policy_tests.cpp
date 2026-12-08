@@ -4,6 +4,8 @@
 // battery bodies against an inert overlay stand-in). Synthetic values only.
 #include "modules/charge_overlay.hpp"
 #include "modules/power_policy.hpp"
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <functional>
@@ -74,40 +76,23 @@ struct Fixture {
 };
 
 void policy(const Fixture& f) {
+    // DisplayPolicy for every reading (Mac a5e8ddf0, "policyMetrics"): without
+    // a battery reading, Always shows the non-Battery readings and hides Battery.
+    constexpr std::array allMetrics{ChargeMetric::battery, ChargeMetric::ram, ChargeMetric::cpu, ChargeMetric::network, ChargeMetric::disk, ChargeMetric::gpu};
     unsigned compared{};
-    for (const auto& row : f.root["policy"].array()) {
+    for (const auto& row : f.root["policyMetrics"].array()) {
+        const auto metric = std::find_if(allMetrics.begin(), allMetrics.end(), [&](ChargeMetric m) { return chargeMetricKey(m) == row["metric"].string(); });
+        check(metric != allMetrics.end(), "Known source reading " + row["metric"].string());
         std::optional<BatteryReading> previous;
         if (row["previous"].string() != "nil") previous = f.snapshot(row["previous"].string());
         // Mac 1.3.0 DisplayMode.never hides every case; Windows' presenter hides before the policy (neverMode).
         const auto action = row["mode"].string() == "never" ? ChargeDisplayAction::hide
-            : chargeDisplayAction(f.snapshot(row["snapshot"].string()), previous, row["mode"].string() == "always", ChargeMetric::battery);
+            : chargeDisplayAction(f.snapshot(row["snapshot"].string()), previous, row["mode"].string() == "always", *metric);
         check(chargeDisplayActionKey(action) == row["action"].string(),
-              "DisplayPolicy " + row["mode"].string() + " " + row["previous"].string() + " -> " + row["snapshot"].string());
+              "DisplayPolicy " + row["metric"].string() + " " + row["mode"].string() + " " + row["previous"].string() + " -> " + row["snapshot"].string());
         ++compared;
     }
-    check(compared == 3 * 7 * 8, "All source display-policy cases compared (always, power changes, never)");
-    // Mac a5e8ddf0: DisplayPolicy reading dimension across all six metrics.
-    // While no battery reading is in, Always shows for non-Battery readings and
-    // hides for Battery; Power changes still needs a current battery reading.
-    constexpr std::array allMetrics{ChargeMetric::battery, ChargeMetric::ram, ChargeMetric::cpu, ChargeMetric::network, ChargeMetric::disk, ChargeMetric::gpu};
-    const BatteryReading absent;
-    const auto& battery = f.snapshot("battery19");
-    const auto& plugged = f.snapshot("connected49");
-    for (const auto metric : allMetrics) {
-        const auto expectedAlwaysNoBattery = chargeMetricRequiresTelemetry(metric) ? ChargeDisplayAction::showPersistent : ChargeDisplayAction::hide;
-        for (const std::optional<BatteryReading>& prev : std::array<std::optional<BatteryReading>, 3>{std::nullopt, absent, battery}) {
-            check(chargeDisplayAction(absent, prev, true, metric) == expectedAlwaysNoBattery,
-                  "Always without a battery shows non-Battery readings and hides Battery");
-            check(chargeDisplayAction(absent, prev, false, metric) == ChargeDisplayAction::hide,
-                  "Power changes without a battery always hides regardless of reading");
-            check(chargeDisplayAction(battery, prev, true, metric) == ChargeDisplayAction::showPersistent,
-                  "Always with a battery shows every reading");
-        }
-        check(chargeDisplayAction(plugged, battery, false, metric) == ChargeDisplayAction::showTransient &&
-              chargeDisplayAction(battery, battery, false, metric) == ChargeDisplayAction::keepCurrent &&
-              chargeDisplayAction(battery, std::nullopt, false, metric) == ChargeDisplayAction::hide,
-              "Power changes with a battery is unchanged for every reading");
-    }
+    check(compared == 6 * 3 * 7 * 8, "All source display-policy cases compared (six readings; always, power changes, never)");
 }
 
 // The fixture is in source bottom-left desktop points. y' = -y maps it to the

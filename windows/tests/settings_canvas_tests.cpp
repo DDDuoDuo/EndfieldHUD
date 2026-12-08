@@ -175,13 +175,17 @@ void replay(const Json& data, const Json& manifest) {
     // The Mac 1.3.1 Settings pages not ported yet: their recorded differences
     // are listed but do not fail until the item named here lands, and each
     // must still differ, so a page that comes to match is taken off the list.
-    // Display main-page states include Level HUD (Mac 229da501) and the Boot log /
-    // Low Power visual mode dropdowns (Mac 413338c3) added after the pinned
-    // settings-source.json oracle; regenerate the oracle on the Mac and clear
-    // this list once updated.
+    // The oracle comes from the Mac OEM branch at cbdc64c0. Display's main
+    // page and its menus wait for Pointer with Click point X and Y (44, Mac
+    // 59413264) and TODO note text size (17, Mac 0e14a7f9); System's pages for
+    // Open the HUD at launch (69, Mac 28b619af); Modules and the Open on menu
+    // also for the OEM module, which Windows gets after the owner tests the
+    // Mac build.
     const std::set<std::string> pendingPages{
         "display/main", "display/main.bottom", "display/menu.theme", "display/menu.clockStyle",
-        "display/menu.centerLogo", "display/menu.openModule", "display/main.back", "display/main.restored"
+        "display/menu.centerLogo", "display/menu.openModule", "display/main.back", "display/main.restored",
+        "system/main", "system/main.atDefaults", "system/main.restored", "system/menu.language", "system/menu.screen",
+        "display/modules", "display/modules.changed"
     };
     const std::set<std::string> pendingIconTitles;
     std::set<std::string> pendingMatched;
