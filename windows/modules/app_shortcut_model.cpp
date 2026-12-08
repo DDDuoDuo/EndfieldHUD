@@ -47,6 +47,10 @@ void locator(const J& j) {
             need(ehud::data::validWindowsFilePath(target["path"].string()));
             need(!target.contains("appUserModelID"));
         }
+        if (target.contains("argumentsKey")) {
+            need(target["argumentsKey"].isString());
+            text(target["argumentsKey"].string(), 32768);
+        }
     } else {
         need(j["bookmark"].isString() && opaqueBookmark(j["bookmark"].string()) &&
              j["securityScoped"].isBool());

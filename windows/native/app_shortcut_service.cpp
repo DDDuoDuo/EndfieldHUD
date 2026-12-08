@@ -46,9 +46,23 @@ void resolved(const AppShortcutResolved&r){
         if(r.selection.kind==AppShortcutSelectionKind::packagedApp)need(r.selection.value==r.appUserModelID&&r.arguments.empty());
     }
 }
+std::string argumentsKey(std::string_view value){
+    std::size_t begin=0,end=value.size();
+    while(begin<end&&(value[begin]==' '||value[begin]=='\t'||value[begin]=='\r'||value[begin]=='\n'))++begin;
+    while(end>begin&&(value[end-1]==' '||value[end-1]=='\t'||value[end-1]=='\r'||value[end-1]=='\n'))--end;
+    return std::string(value.substr(begin,end-begin));
+}
+std::string targetArguments(const J&target){
+    if(target.contains("argumentsKey"))return target["argumentsKey"].isString()?argumentsKey(target["argumentsKey"].string()):std::string{};
+    if(target.contains("launch")&&target["launch"].isObject()){
+        const auto&launch=target["launch"];
+        if(launch.contains("arguments")&&launch["arguments"].isString())return argumentsKey(launch["arguments"].string());
+    }
+    return {};
+}
 J locator(const AppShortcutResolved&r){resolved(r);J::Object target{{"schemaVersion",1},{"applicationKey",r.applicationKey}};
     if(r.selection.kind==AppShortcutSelectionKind::packagedApp){target["kind"]="packagedApp";target["appUserModelID"]=r.selection.value;}
-    else{target["kind"]=suffix(r.selection.value)==".lnk"?"shellLink":"executable";target["path"]=r.selection.value;target["selectedFileKey"]=r.selectedFileKey;}
+    else{const bool link=suffix(r.selection.value)==".lnk";target["kind"]=link?"shellLink":"executable";target["path"]=r.selection.value;target["selectedFileKey"]=r.selectedFileKey;if(link)target["argumentsKey"]=argumentsKey(r.arguments);}
     if(!r.resolvedApplicationKey.empty())target["resolvedApplicationKey"]=r.resolvedApplicationKey;
     J::Object launch{{"kind",r.launchKind==AppShortcutLaunchKind::executable?"executable":r.launchKind==AppShortcutLaunchKind::shellLink?"shellLink":"packagedApp"},{"arguments",r.arguments},{"runAsUser",r.runAsUser}};
     if(r.launchKind==AppShortcutLaunchKind::executable){launch["path"]=r.executablePath;launch["workingDirectory"]=r.workingDirectory;}
@@ -82,7 +96,8 @@ bool NativeAppShortcutService::sameTarget(const J&a,const J&b)noexcept{
         const auto same=[](const J&a,const J&b){return a.isString()&&b.isString()&&!a.string().empty()&&a==b;};
         if(same(x["applicationKey"],y["applicationKey"]))return true;
         const auto&rx=x.contains("resolvedApplicationKey")?x["resolvedApplicationKey"]:x["applicationKey"];
-        const auto&ry=y.contains("resolvedApplicationKey")?y["resolvedApplicationKey"]:y["applicationKey"];return same(rx,ry);
+        const auto&ry=y.contains("resolvedApplicationKey")?y["resolvedApplicationKey"]:y["applicationKey"];
+        return same(rx,ry)&&targetArguments(x)==targetArguments(y);
     }catch(...){return false;}
 }
 struct NativeAppShortcutPicker::Impl {

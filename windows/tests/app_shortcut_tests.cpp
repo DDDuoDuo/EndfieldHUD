@@ -77,6 +77,27 @@ void edits(const J& oracle, const m::ShortcutTextRules& rules) {
         {"kind", "packagedApp"}, {"appUserModelID", "Synthetic.Package!App"}, {"applicationKey", "Synthetic.Package!App"}}}};
     m::saveShortcutDraft(file, packaged, packaged, "Packaged", "original", {}, id(3), 800, rules, same);
     check(file.items.back().native(), "Explicit packaged app identity can be retained without file path forgery");
+    // Shell links keep their arguments key (NativeAppShortcutService tells two
+    // links to one program apart by it); records saved before it still load.
+    auto linkTarget = [](std::string key, std::string path, std::optional<std::string> args) {
+        J::Object wt{{"kind", "shellLink"}, {"path", std::move(path)}, {"applicationKey", std::move(key)}, {"resolvedApplicationKey", "path:c:\\games\\launcher.exe"}};
+        if (args) wt["argumentsKey"] = *args;
+        return J::Object{{"referencePlatform", "windows"}, {"windowsTarget", std::move(wt)}};
+    };
+    m::ShortcutFile links;
+    m::ShortcutCandidate endfield{"Endfield", {}, linkTarget("path:c:\\links\\endfield.lnk", R"(C:\Links\Endfield.lnk)", "--game=endfield")};
+    m::ShortcutCandidate legacy{"Legacy", {}, linkTarget("path:c:\\links\\legacy.lnk", R"(C:\Links\Legacy.lnk)", std::nullopt)};
+    m::saveShortcutDraft(links, endfield, endfield, "Endfield", "original", {}, id(11), 901, rules, same);
+    m::saveShortcutDraft(links, legacy, legacy, "Legacy", "original", {}, id(12), 902, rules, same);
+    const auto decodedLinks = m::decodeShortcuts(m::encodeShortcuts(links, rules), rules);
+    check(decodedLinks.items.size() == 2 && decodedLinks.items[0].locator["windowsTarget"]["argumentsKey"] == J("--game=endfield") &&
+          !decodedLinks.items[1].locator["windowsTarget"].contains("argumentsKey"),
+          "A shell link's arguments key round-trips and a record without one still loads");
+    auto badArgs = m::encodeShortcuts(links, rules);
+    auto badItems = badArgs["items"].array();
+    badItems[0]["windowsTarget"]["argumentsKey"] = 42;
+    badArgs["items"] = std::move(badItems);
+    rejects(m::ShortcutErrorCode::invalidRecord, [&] { (void)m::decodeShortcuts(badArgs, rules); }, "Non-string argumentsKey is rejected");
 }
 // AppShortcutStore.move(id:to:) (Mac eebdf4c): a clamped index, one change,
 // none for the same slot or an unknown shortcut.

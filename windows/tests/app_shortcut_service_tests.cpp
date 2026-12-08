@@ -54,8 +54,37 @@ void service(){OS os;n::NativeAppShortcutService service(os.operations());const 
     rejects([&]{m::saveShortcutDraft(model,updated,updated,"Duplicate","original",{},"12345678-1234-4234-8234-123456789ABD",2,rules,n::NativeAppShortcutService::sameTarget);},"Existing same-path shortcut still deduplicates after update");
 }
 void linksAndPackages(){OS os;os.value.selection.value="C:\\Start Menu\\工具.lnk";os.value.applicationKey="path:c:\\start menu\\工具.lnk";os.value.resolvedApplicationKey="path:c:\\apps\\中文应用.exe";os.value.launchKind=n::AppShortcutLaunchKind::shellLink;os.value.executablePath.clear();os.value.arguments="--profile \"中文\"";os.value.workingDirectory="C:\\Apps";os.value.runAsUser=true;
-    n::NativeAppShortcutService service(os.operations());const auto selected=service.inspect(os.value.selection);check(selected.locator["windowsTarget"]["kind"]==J("shellLink"),"Selected shell link remains its own Windows reference");
-    OS executable;n::NativeAppShortcutService direct(executable.operations());check(n::NativeAppShortcutService::sameTarget(selected.locator,direct.inspect(executable.value.selection).locator),"Known recorded target supports executable/link duplicate detection");
+    n::NativeAppShortcutService service(os.operations());const auto selected=service.inspect(os.value.selection);check(selected.locator["windowsTarget"]["kind"]==J("shellLink")&&selected.locator["windowsTarget"]["argumentsKey"]==J("--profile \"中文\""),"Selected shell link remains its own Windows reference with its arguments key");
+    OS executable;n::NativeAppShortcutService direct(executable.operations());const auto bareExe=direct.inspect(executable.value.selection);
+    check(!n::NativeAppShortcutService::sameTarget(selected.locator,bareExe.locator),"Shell link with arguments is distinct from bare executable");
+    OS plainLinkOs=os;plainLinkOs.value.selection.value="C:\\Start Menu\\直接启动.lnk";plainLinkOs.value.applicationKey="path:c:\\start menu\\直接启动.lnk";plainLinkOs.value.arguments.clear();
+    const auto plainLink=n::NativeAppShortcutService(plainLinkOs.operations()).inspect(plainLinkOs.value.selection);
+    check(plainLink.locator["windowsTarget"]["argumentsKey"]==J("")&&n::NativeAppShortcutService::sameTarget(plainLink.locator,bareExe.locator),"An .exe and a .lnk with no arguments to it are duplicates");
+    OS secondGameOs=os;secondGameOs.value.selection.value="C:\\Start Menu\\另一款.lnk";secondGameOs.value.applicationKey="path:c:\\start menu\\另一款.lnk";secondGameOs.value.arguments="--game=arknights";
+    const auto secondGame=n::NativeAppShortcutService(secondGameOs.operations()).inspect(secondGameOs.value.selection);
+    check(!n::NativeAppShortcutService::sameTarget(selected.locator,secondGame.locator),"Two .lnk to one program with different arguments are distinct targets");
+    OS duplicateArgsOs=os;duplicateArgsOs.value.selection.value="C:\\Desktop\\工具副本.lnk";duplicateArgsOs.value.applicationKey="path:c:\\desktop\\工具副本.lnk";duplicateArgsOs.value.arguments="  --profile \"中文\"  ";
+    const auto duplicateArgs=n::NativeAppShortcutService(duplicateArgsOs.operations()).inspect(duplicateArgsOs.value.selection);
+    check(n::NativeAppShortcutService::sameTarget(selected.locator,duplicateArgs.locator),"Two .lnk to one program with matching arguments deduplicate");
+    {
+        const auto rules=n::nativeShortcutTextRules();m::ShortcutFile model;
+        (void)m::saveShortcutDraft(model,bareExe,bareExe,"Launcher","original",{},"12345678-1234-4234-8234-123456789001",1,rules,n::NativeAppShortcutService::sameTarget);
+        (void)m::saveShortcutDraft(model,selected,selected,"Endfield","original",{},"12345678-1234-4234-8234-123456789002",2,rules,n::NativeAppShortcutService::sameTarget);
+        (void)m::saveShortcutDraft(model,secondGame,secondGame,"Arknights","original",{},"12345678-1234-4234-8234-123456789003",3,rules,n::NativeAppShortcutService::sameTarget);
+        check(model.items.size()==3,"Model accepts launcher .exe plus two .lnk shortcuts with different arguments");
+        rejects([&]{m::saveShortcutDraft(model,selected,selected,"Endfield Again","original",{},"12345678-1234-4234-8234-123456789004",4,rules,n::NativeAppShortcutService::sameTarget);},"The same .lnk twice is a duplicate");
+        rejects([&]{m::saveShortcutDraft(model,plainLink,plainLink,"Plain Link","original",{},"12345678-1234-4234-8234-123456789005",5,rules,n::NativeAppShortcutService::sameTarget);},"A no-argument .lnk duplicates its already saved .exe");
+        // Old saved record without argumentsKey still loads and uses launch.arguments if present.
+        auto legacyArchive=m::encodeShortcuts(model,rules);
+        auto items=legacyArchive["items"].array();
+        items[1]["windowsTarget"].erase("argumentsKey");
+        items[2]["windowsTarget"].erase("argumentsKey");items[2]["windowsTarget"].erase("launch");
+        legacyArchive["items"]=std::move(items);
+        const auto loaded=m::decodeShortcuts(legacyArchive,rules);
+        check(loaded.items.size()==3&&!loaded.items[1].locator["windowsTarget"].contains("argumentsKey"),"Old shellLink records without argumentsKey load cleanly");
+        check(!n::NativeAppShortcutService::sameTarget(loaded.items[1].locator,bareExe.locator)&&n::NativeAppShortcutService::sameTarget(loaded.items[1].locator,selected.locator),"Old shellLink record without argumentsKey preserves argument identity via launch.arguments");
+        check(n::NativeAppShortcutService::sameTarget(loaded.items[2].locator,bareExe.locator),"Old shellLink record with neither argumentsKey nor launch treats arguments as empty");
+    }
     auto saved=record(selected);os.value.arguments="--profile \"更新\"";os.value.workingDirectory="C:\\Apps\\Version2";os.value.resolvedApplicationKey="path:c:\\apps\\version2\\app.exe";os.value.selectedFileKey="file:10:300";
     const auto current=service.reinspect(saved.locator);check(n::NativeAppShortcutService::sameTarget(selected.locator,current.locator),"Installer-updated link at the selected path does not require reselection");
     service.launch(saved);check(os.lastLaunch.launchKind==n::AppShortcutLaunchKind::shellLink&&os.lastLaunch.selection.value==saved.locator["windowsTarget"]["path"].string()&&os.lastLaunch.arguments==os.value.arguments,"Launch hands the selected link and fresh metadata to the Windows boundary");
@@ -128,8 +157,15 @@ void nativeFixtures(){hr(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));struc
     check(service.inspect({n::AppShortcutSelectionKind::file,utf8Path(described)}).name=="Synthetic \xF0\x9F\x8E\xB5 Player","A synthetic FileDescription names the executable");
     std::string fallback;try{fallback=service.inspect({n::AppShortcutSelectionKind::file,utf8Path(unpaired)}).name;}catch(const std::exception&){fallback="threw";}
     check(fallback=="坏描述","A FileDescription with an unpaired surrogate falls back to the file name instead of failing inspection");
-    const auto app=service.inspect({n::AppShortcutSelectionKind::file,utf8Path(exe)});check(app.name=="中文程序","Real Win32 inspector preserves Unicode filename when no version resource exists");const auto shortcut=service.inspect({n::AppShortcutSelectionKind::file,utf8Path(link)});check(n::NativeAppShortcutService::sameTarget(app.locator,shortcut.locator),"Real ShellLink metadata targets the same owned application");
-    check(shortcut.locator["windowsTarget"]["launch"]["arguments"]==J("--profile 中文"),"Real ShellLink reader preserves authored Unicode arguments");
+    const auto app=service.inspect({n::AppShortcutSelectionKind::file,utf8Path(exe)});check(app.name=="中文程序","Real Win32 inspector preserves Unicode filename when no version resource exists");const auto shortcut=service.inspect({n::AppShortcutSelectionKind::file,utf8Path(link)});check(!n::NativeAppShortcutService::sameTarget(app.locator,shortcut.locator),"Real ShellLink with arguments is distinct from bare executable");
+    check(shortcut.locator["windowsTarget"]["argumentsKey"]==J("--profile 中文")&&shortcut.locator["windowsTarget"]["launch"]["arguments"]==J("--profile 中文"),"Real ShellLink reader preserves authored Unicode arguments");
+    const auto secondLink=temp.path/L"另一应用.lnk",plainLink=temp.path/L"无参链接.lnk";
+    shellLink(secondLink,exe,L"--game=arknights");shellLink(plainLink,exe,L"");
+    const auto secondShortcut=service.inspect({n::AppShortcutSelectionKind::file,utf8Path(secondLink)});
+    const auto plainShortcut=service.inspect({n::AppShortcutSelectionKind::file,utf8Path(plainLink)});
+    check(!n::NativeAppShortcutService::sameTarget(shortcut.locator,secondShortcut.locator),"Two real .lnk to one executable with different arguments are distinct");
+    check(n::NativeAppShortcutService::sameTarget(app.locator,plainShortcut.locator),"Real executable and no-argument .lnk to it are duplicates");
+    check(n::NativeAppShortcutService::sameTarget(shortcut.locator,shortcut.locator),"The same real .lnk matches itself");
     stub(replacement);check(MoveFileExW(replacement.c_str(),exe.c_str(),MOVEFILE_REPLACE_EXISTING)!=FALSE,"Owned update replaces executable at the same saved path");const auto updated=service.reinspect(app.locator);check(n::NativeAppShortcutService::sameTarget(app.locator,updated.locator),"Real binary file replacement does not invalidate saved application path");
     service.launch(record(app));check(launches==1&&last.selection.value==updated.locator["windowsTarget"]["path"].string(),"Real reinspection hands the updated selected path to injected launch only");
     shellLink(link,exe,L"--profile 已更新");service.launch(record(shortcut));check(launches==2&&last.launchKind==n::AppShortcutLaunchKind::shellLink&&last.arguments=="--profile 已更新","Updated real link remains launchable through normal selected-link handoff");
@@ -154,7 +190,7 @@ void nativeFixtures(){hr(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));struc
     const auto directoryShortcut=inspected(oddDirectory);
     check(directoryShortcut&&directoryShortcut->name=="坏目录","A .lnk whose working directory holds an unpaired surrogate is kept, named by its file");
     const auto&directoryLaunch=directoryShortcut->locator["windowsTarget"]["launch"];
-    check(directoryLaunch["workingDirectory"]==J("")&&directoryLaunch["arguments"]==J("--profile 中文")&&n::NativeAppShortcutService::sameTarget(app.locator,directoryShortcut->locator),"Its unreadable working directory is dropped, its arguments and target are kept");
+    check(directoryLaunch["workingDirectory"]==J("")&&directoryLaunch["arguments"]==J("--profile 中文")&&!n::NativeAppShortcutService::sameTarget(app.locator,directoryShortcut->locator)&&n::NativeAppShortcutService::sameTarget(shortcut.locator,directoryShortcut->locator),"Its unreadable working directory is dropped, its arguments and target are kept");
     check(service.reinspect(directoryShortcut->locator).name=="坏目录","The saved link verifies again on launch");
     const auto oddTarget=temp.path/(L"坏目标"+lone+L".exe"),oddTargetLink=temp.path/L"坏目标链接.lnk";stub(oddTarget);shellLink(oddTargetLink,oddTarget,L"");
     std::optional<m::ShortcutCandidate>targetShortcut;try{targetShortcut=service.inspect({n::AppShortcutSelectionKind::file,utf8Path(oddTargetLink)});}catch(const std::exception&){}
