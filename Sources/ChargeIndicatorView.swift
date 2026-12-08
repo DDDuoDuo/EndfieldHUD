@@ -415,10 +415,8 @@ final class ChargeIndicatorView: NSView {
             ])
             self.ringProgress.strokeEnd = CGFloat(reading.progress ?? 0)
         }
-        let state = snapshot.isCharging ? L10n.text("Charging", "正在充电")
-            : snapshot.isPluggedIn ? L10n.text("Power connected", "已连接电源")
-            : L10n.text("On battery", "使用电池")
-        setAccessibilityLabel("EndfieldHUD, \(reading.accessibilityValue), \(state)" + (preview ? L10n.text(", Preview", "，预览") : ""))
+        setAccessibilityLabel("EndfieldHUD, \(reading.accessibilityValue), \(snapshot.powerStateTitle)"
+                              + (preview ? L10n.text(", Preview", "，预览") : ""))
         updateColors(for: stage)
     }
 

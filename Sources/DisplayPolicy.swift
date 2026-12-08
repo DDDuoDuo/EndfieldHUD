@@ -17,13 +17,18 @@ enum DisplayAction: Equatable {
 }
 
 enum DisplayPolicy {
+    /// `metric` is the bar's reading. While no battery reading is in (a Mac
+    /// without a battery, or a laptop whose report drops out), Always shows
+    /// the bar only for a reading the Mac can still give
     static func action(
         for snapshot: BatterySnapshot,
         previous: BatterySnapshot?,
-        mode: DisplayMode
+        mode: DisplayMode,
+        metric: HUDChargeMetric
     ) -> DisplayAction {
-        guard snapshot.hasBattery, mode != .never else { return .hide }
-        if mode == .always { return .showPersistent }
+        guard mode != .never else { return .hide }
+        if mode == .always { return snapshot.hasBattery || metric.requiresTelemetry ? .showPersistent : .hide }
+        guard snapshot.hasBattery else { return .hide }
 
         // Starting the app must not manufacture a power-connection event.
         // Use the same baseline when changing display modes.

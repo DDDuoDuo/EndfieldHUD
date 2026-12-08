@@ -28,6 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var documentTerminationSucceeded = true
     private var terminationReplyPending = false
     private var snapshot: BatterySnapshot?
+    /// This Mac has a battery: a reading this session carried one. A laptop
+    /// whose report later drops out stays a battery Mac; a desktop never becomes one
+    private var macHasBattery = false {
+        didSet { overlay.macHasBattery = macHasBattery }
+    }
     private var presentedSnapshot: BatterySnapshot?
     private var previewSnapshot: BatterySnapshot?
     private var appliedConfiguration = AppConfiguration.defaults
@@ -348,6 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func receive(_ next: BatterySnapshot) {
         overlay.eventRecorder.receiveBattery(next)
+        if next.hasBattery && !macHasBattery { macHasBattery = true }
         snapshot = next
         updateMenu(next)
         guard !suspended else { return }
@@ -375,7 +381,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         previewSnapshot = nil
         overlay.update(snapshot: next, configuration: hudSettings.configuration)
-        apply(DisplayPolicy.action(for: next, previous: previous, mode: store.configuration.displayMode))
+        apply(displayAction(for: next, previous: previous, configuration: store.configuration))
+    }
+
+    private func displayAction(for value: BatterySnapshot, previous: BatterySnapshot?,
+                               configuration: AppConfiguration) -> DisplayAction {
+        DisplayPolicy.action(for: value, previous: previous, mode: configuration.displayMode, metric: configuration.alertMetric)
     }
 
     private func apply(_ action: DisplayAction) {
@@ -411,12 +422,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             overlay.update(snapshot: previewValue, configuration: configuration, preview: true)
             return
         }
-        if configuration.displayMode != previous.displayMode || configuration.batteryAlertsEnabled != previous.batteryAlertsEnabled {
+        // While no battery reading is in, the reading decides whether Always shows the bar
+        var earlierReading = configuration
+        earlierReading.alertMetric = previous.alertMetric
+        let action = displayAction(for: value, previous: nil, configuration: configuration)
+        if configuration.displayMode != previous.displayMode || configuration.batteryAlertsEnabled != previous.batteryAlertsEnabled
+            || action != displayAction(for: value, previous: nil, configuration: earlierReading) {
             previewSnapshot = nil
             presentedSnapshot = value
             overlay.update(snapshot: value, configuration: configuration)
             overlay.hide(animated: false)
-            apply(DisplayPolicy.action(for: value, previous: nil, mode: configuration.displayMode))
+            apply(action)
         } else {
             let preview = overlay.isVisible ? previewSnapshot : nil
             overlay.update(snapshot: preview ?? value, configuration: configuration, preview: preview != nil)
@@ -597,8 +613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateMenu(_ value: BatterySnapshot) {
         let percent = value.percentage.map { "\($0)%" } ?? L10n.text("Unknown charge", "电量未知")
-        let state = value.isCharging ? L10n.text("Charging", "正在充电") : (value.isPluggedIn ? L10n.text("Power connected", "已连接电源") : L10n.text("On battery", "使用电池"))
-        let description = value.hasBattery ? "\(percent) — \(state)" : L10n.text("No internal battery — preview available", "无内置电池，可预览效果")
+        let description = value.hasBattery ? "\(percent) — \(value.powerStateTitle)" : L10n.text("No internal battery — preview available", "无内置电池，可预览效果")
         batteryMenuItem.title = description
         statusItem?.button?.toolTip = "EndfieldHUD — \(description)"
     }
@@ -630,8 +645,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func preview(_ sender: Any?) {
         guard !terminating, !suspended, !overlay.isEditingPosition, !overlay.isSystemOverlayActive else { return }
-        let value = previewValue
-        let persistent = store.configuration.displayMode == .always && snapshot?.hasBattery == true
+        let live = snapshot ?? .unavailable
+        // A bar that Always keeps replays with the live reading, so a desktop's
+        // CPU bar is not swapped for the charging demo
+        let persistent = store.configuration.batteryAlertsEnabled
+            && displayAction(for: live, previous: nil, configuration: store.configuration) == .showPersistent
+        let value = persistent ? live : previewValue
         previewSnapshot = persistent ? nil : value
         overlay.update(snapshot: value, configuration: store.configuration, preview: !persistent)
         overlay.show(persistent: persistent, duration: store.configuration.displayDuration, replay: true)
@@ -1264,6 +1283,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configuration.displayDuration = 1
         store.update(configuration)
         let demo = Self.demoSnapshot
+        // First, while no reading has carried a battery: on a Mac without one,
+        // Always shows the bar for CPU and keeps it hidden for the Battery reading
+        var desktop = configuration
+        desktop.displayMode = .always
+        desktop.alertMetric = .cpu
+        store.update(desktop)
+        appliedConfiguration = desktop
+        receive(.unavailable)
+        precondition(!macHasBattery && overlay.isVisible && overlay.isPersistent,
+                     "Always with CPU shows the bar on a Mac without a battery")
+        preview(nil)
+        precondition(overlay.isPersistent && previewSnapshot == nil, "Preview replays the live CPU bar, not the charging demo")
+        var batteryReading = desktop
+        batteryReading.alertMetric = .battery
+        store.update(batteryReading)
+        configurationChanged(batteryReading)
+        precondition(!overlay.isVisible, "Always with the Battery reading stays hidden on a Mac without a battery")
+        store.update(configuration)
+        appliedConfiguration = configuration
+        snapshot = nil
+        presentedSnapshot = nil
         overlay.update(snapshot: demo, configuration: .defaults, preview: true)
         overlay.show(persistent: false, duration: 1)
         precondition(overlay.isVisible)
@@ -1327,7 +1367,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     precondition(overlay.isVisible, "Battery updates must not cut a stop-charging popup short")
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5 + ChargeIndicatorView.exitDuration + 0.3) { [self] in
                         precondition(!overlay.isVisible, "A stop-charging popup must still expire")
-                        print("PASS: charging-stop display and timeout, preview retention, position commit/discard, overlay timeout, reconnection race, persistent display, monitor restart, suspended charging and multi-reason wake")
+                        // A laptop whose battery reading drops out keeps Always's CPU bar
+                        var always = store.configuration
+                        always.displayMode = .always
+                        always.alertMetric = .cpu
+                        store.update(always)
+                        appliedConfiguration = always
+                        receive(unplugged)
+                        precondition(macHasBattery && overlay.isVisible && overlay.isPersistent, "Always shows the bar on a laptop")
+                        receive(.unavailable)
+                        precondition(overlay.isVisible && overlay.isPersistent, "A laptop whose battery reading drops out keeps the CPU bar")
+                        overlay.hide(animated: false)
+                        print("PASS: charging-stop display and timeout, preview retention, position commit/discard, overlay timeout, reconnection race, persistent display, monitor restart, suspended charging, multi-reason wake, the bar on a Mac without a battery and a laptop's dropped reading")
                         NSApp.terminate(nil)
                     }
                 }

@@ -536,6 +536,9 @@ extension LocalizationCatalog {
         R("Confirm", "确认", "確認", "確定", "확인"),
         // Display > Battery alert: the "ESC / hotkey / click outside to close" line
         R("Close hint", "关闭提示", "關閉提示", "閉じるヒント", "닫기 안내"),
+        // Display > Battery alert: the hint when Always meets the Battery reading on a Mac without a battery
+        R("Choose another reading to show the bar", "请选择其他显示数据以显示电池条", "請選擇其他顯示資料以顯示電池條",
+          "バーを表示するには別の表示データを選んでください", "막대를 표시하려면 다른 표시 데이터를 선택하세요"),
         // Display: Level HUD, right after Perspective intensity
         R("Level HUD", "界面回正", "介面回正", "HUDの傾きを補正", "HUD 기울기 보정"),
         // Display: Pointer, then its click point, right after Center logo

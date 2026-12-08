@@ -194,8 +194,7 @@ final class BatteryCanvas: HUDDesignCanvas {
         let labels = [L10n.text("Source", "电源"), L10n.text("Capacity", "容量"), L10n.text("Cycles", "循环次数"),
                       L10n.text("Condition", "状态"), L10n.text("Temperature", "温度"), L10n.text("Bar reading", "电池条读数")]
         var values: [(String, String?)] = []
-        let external = !s.hasBattery || s.isPluggedIn
-        values.append((external ? L10n.text("External", "外接电源") : L10n.text("Battery", "电池"), s.adapterWatts.map { "\($0) W" }))
+        values.append((s.runsOnBattery ? L10n.text("Battery", "电池") : L10n.text("External", "外接电源"), s.adapterWatts.map { "\($0) W" }))
         if let capacity = s.capacity {
             values.append(capacity.unit == .milliampHours
                 ? (HUDFormat.grouped(capacity.current), "/ " + HUDFormat.grouped(capacity.maximum) + " mAh")

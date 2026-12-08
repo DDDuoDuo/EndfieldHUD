@@ -12,6 +12,9 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     var onChoosePointer: (() -> Void)?
     var onPointerSelection: (() -> Void)?
     var onCaptureChanged: ((Bool) -> Void)?
+    /// A battery reading has come in this session (AppDelegate's macHasBattery),
+    /// so a laptop whose reading drops out is never told it has no battery
+    var macHasBattery = false
     /// Display > HUD elements > Edit position and size: the HUD places its title,
     /// Sanity gauge and alert tags by drag, with a Cancel / Confirm strip.
     var onEditOverlay: (() -> Void)?
@@ -771,8 +774,9 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
             guard let self else { return }
             let items = HUDChargeMetric.allCases.map { HUDMenu.Item(id: $0.rawValue, title: $0.title, selected: $0 == self.config.alertMetric) }
             self.openMenu(id: "metric", items: items, anchor: anchor) { item in
-                guard let value = HUDChargeMetric(rawValue: item.id) else { return }
+                guard let value = HUDChargeMetric(rawValue: item.id), value != self.config.alertMetric else { return }
                 self.controller.update { $0.alertMetric = value }
+                self.hintNoBattery()
             }
         }
         binders.append { [weak self, weak reading] in guard let self else { return }; reading?.setValue(self.config.alertMetric.title) }
@@ -787,6 +791,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
                 // an "alerts off" saved by the former System toggle (or v1.2.0).
                 self.controller.update { $0.displayMode = value; $0.batteryAlertsEnabled = true }
                 if value == .never { self.toast(icon: .eye, "Bar hidden", "不再自动显示") }
+                self.hintNoBattery()
             }
         }
         binders.append { [weak self, weak method] in guard let self else { return }; method?.setValue(self.methodTitle(self.shownDisplayMode)) }
@@ -818,6 +823,16 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
 
     /// Alerts switched off (the former System toggle, also in v1.2.0) read as Don't display.
     private var shownDisplayMode: DisplayMode { config.batteryAlertsEnabled ? config.displayMode : .never }
+
+    /// On a Mac without a battery the policy hides Always's bar for the Battery
+    /// reading: a pick that lands there gets a toast saying what to change
+    private func hintNoBattery() {
+        guard !macHasBattery, shownDisplayMode == .always,
+              DisplayPolicy.action(for: .unavailable, previous: nil, mode: .always, metric: config.alertMetric) == .hide
+        else { return }
+        toast(icon: .warn, "No battery", "未检测到电池",
+              detail: L10n.text("Choose another reading to show the bar", "请选择其他显示数据以显示电池条"))
+    }
 
     // MARK: Center logo and Pointer (icon grids; each field shows the picture in use)
 

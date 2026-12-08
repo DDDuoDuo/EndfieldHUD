@@ -19,6 +19,18 @@ enum HUDChargeMetric: String, Codable, CaseIterable {
     }
 }
 
+/// The one power-state rule of the floating bar, the menu bar item and the
+/// Power screen: only a battery reading off its adapter runs on battery, so a
+/// Mac without a battery reading counts as on external power
+extension BatterySnapshot {
+    var runsOnBattery: Bool { hasBattery && !isPluggedIn }
+
+    var powerStateTitle: String {
+        isCharging ? L10n.text("Charging", "正在充电")
+            : runsOnBattery ? L10n.text("On battery", "使用电池") : L10n.text("Power connected", "已连接电源")
+    }
+}
+
 /// A pure projection of an existing sample. It never reads hardware, schedules
 /// work or substitutes the Mac's battery percentage for a different metric.
 struct HUDChargeMetricReading: Equatable {

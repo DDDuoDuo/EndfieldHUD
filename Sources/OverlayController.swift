@@ -205,6 +205,10 @@ final class OverlayController: NSObject {
     var workFocusNeedsAccessibilityPermission = false {
         didSet { systemView?.workFocusNeedsAccessibilityPermission = workFocusNeedsAccessibilityPermission }
     }
+    /// The application's macHasBattery, for Display settings' no-battery hint
+    var macHasBattery = false {
+        didSet { systemView?.macHasBattery = macHasBattery }
+    }
     var isPresentingFocusSystemControls: (() -> Bool)?
     var onRequestFocusAccess: (() -> Void)?
     /// The map's briefing plays: macOS Focus waits for its hand-over (D81).
@@ -947,6 +951,7 @@ final class OverlayController: NSObject {
             }
             view.workFocusStatusMessage = workFocusStatusMessage
             view.workFocusNeedsAccessibilityPermission = workFocusNeedsAccessibilityPermission
+            view.macHasBattery = macHasBattery
             view.onRequestFocusAccess = { [weak self] in
                 guard let self else { return }
                 self.afterSystemClose = self.onRequestFocusAccess

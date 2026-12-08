@@ -128,6 +128,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
     var workFocusStatusMessage: String? { didSet { updateFocusStatus() } }
     var workFocusNeedsAccessibilityPermission = false { didSet { updateFocusStatus() } }
+    /// A battery reading has come in this session: Display settings' no-battery hint stays off
+    var macHasBattery = false { didSet { settingsCanvases.values.forEach { $0.macHasBattery = macHasBattery } } }
     var onRequestFocusAccess: (() -> Void)?
     /// The map's briefing holds macOS Focus back until its hand-over (D81).
     var onSystemFocusHold: ((Bool) -> Void)?
@@ -2422,6 +2424,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                 let settings = HUDSettingsCanvas(module: module, controller: settingsController, context: designContext)
                 settings.onEditOverlay = { [weak self] in self?.beginOverlayPlacement() }
                 settings.onArrangeModules = { [weak self] in self?.setModuleArrangement($0) }
+                settings.macHasBattery = macHasBattery
                 settingsCanvases[module] = settings
                 register(design: settings)
             }
