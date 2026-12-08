@@ -1368,6 +1368,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 overlay.beginPositionEditing(snapshot: demo, configuration: .defaults)
                 overlay.confirmEditedPosition()
                 precondition(committed != nil && !overlay.isEditingPosition && !overlay.isVisible)
+                // The bar editor's strip opens beside the bar in a panel of its own
+                // and stays there, at its size, while the bar is dragged onto it and
+                // Size and Length run end to end; the bar's panel holds the bar
+                // alone, and Esc on the bar's panel still cancels
+                var stripCancelled = false
+                overlay.onPositionEditFinished = { stripCancelled = $0 == nil }
+                overlay.beginPositionEditing(snapshot: demo, configuration: .defaults)
+                guard let openedStrip = overlay.positionStripFrameForVerification else {
+                    preconditionFailure("The bar editor's strip opens in its own panel")
+                }
+                let openedBar = overlay.positionBarFrameForVerification
+                precondition(overlay.positionPanelHoldsBarAloneForVerification && overlay.positionStripOnTopForVerification,
+                             "The bar's panel holds the bar alone, and the strip's panel shows above it without the keys")
+                overlay.dragPositionBarForVerification(to: NSPoint(x: openedStrip.midX, y: openedStrip.midY))
+                overlay.dragPositionSliderForVerification(0)
+                overlay.dragPositionSliderForVerification(1)
+                let movedBar = overlay.positionBarFrameForVerification
+                precondition(overlay.isEditingPosition && movedBar.midY != openedBar.midY && movedBar.width > openedBar.width,
+                             "The bar moved onto the strip and grew with Size and Length")
+                precondition(overlay.positionStripFrameForVerification == openedStrip && overlay.positionPanelHoldsBarAloneForVerification
+                             && overlay.positionStripOnTopForVerification,
+                             "The strip keeps its place and size over the moved bar, and the bar's panel still holds the bar alone")
+                // Only the bar's panel drags the bar: a press on the strip's
+                // panel above the strip, where the value bubble shows, does not
+                overlay.dragPositionStripMarginForVerification(to: NSPoint(x: openedStrip.minX, y: openedStrip.minY))
+                precondition(overlay.positionBarFrameForVerification == movedBar && overlay.isEditingPosition,
+                             "A press on the strip's panel outside the strip leaves the bar where it is")
+                overlay.pressPositionKeyForVerification(53)
+                precondition(stripCancelled && !overlay.isEditingPosition && !overlay.isVisible
+                             && overlay.positionStripFrameForVerification == nil,
+                             "Esc still cancels, and the strip goes with the bar")
                 overlay.onPositionEditFinished = nil
                 receive(unplugged)
                 preview(nil)
@@ -1397,7 +1428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         receive(.unavailable)
                         precondition(overlay.isVisible && overlay.isPersistent, "A laptop whose battery reading drops out keeps the CPU bar")
                         overlay.hide(animated: false)
-                        print("PASS: charging-stop display and timeout, preview retention, position commit/discard, overlay timeout, reconnection race, persistent display, monitor restart, suspended charging, multi-reason wake, the bar on a Mac without a battery and a laptop's dropped reading")
+                        print("PASS: charging-stop display and timeout, preview retention, position commit/discard, the bar editor's strip staying where it opened, overlay timeout, reconnection race, persistent display, monitor restart, suspended charging, multi-reason wake, the bar on a Mac without a battery and a laptop's dropped reading")
                         NSApp.terminate(nil)
                     }
                 }

@@ -20,8 +20,11 @@ final class OverlayController: NSObject {
     /// The Length slider's value as last shown; a press that leaves it there
     /// keeps a classic (nil) bar classic.
     private var shownLength: Double?
-    /// The strip's screen frame, held still while one of its sliders has the pointer.
-    private var editorStripFrame: NSRect?
+    /// The editor's strip, in a panel of its own above the bar's
+    /// (`makeEditorStrip`): made as the editor opens and let go as it closes
+    private var editorStrip: (panel: PositionPanel, canvas: PositionCanvas)?
+    /// The display the strip was placed on (`placeEditorStrip`)
+    private var stripScreenID: UInt32?
     private static let editorSizeID = "chargeBar.size", editorLengthID = "chargeBar.length"
     private var presentationCompleted = false
     private var requestedDuration: Double = 5
@@ -408,8 +411,7 @@ final class OverlayController: NSObject {
         eventLog = log
         eventRecorder = SystemEventRecorder(log: log)
         let size = ChargeIndicatorView.canvasSize
-        panel = PositionPanel(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel = PositionPanel(overlayOf: size, level: PositionPanel.overlayLevel)
         root = PositionCanvas(frame: NSRect(origin: .zero, size: size))
         indicator = ChargeIndicatorView(frame: NSRect(origin: .zero, size: size))
         super.init()
@@ -429,30 +431,11 @@ final class OverlayController: NSObject {
             guard let self else { return }
             self.eventRecorder.receiveWork(self.workMode.snapshot)
         }
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        panel.ignoresMouseEvents = true
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
-        panel.animationBehavior = .none
-        panel.isMovable = false
-        panel.isMovableByWindowBackground = false
         panel.onResignKey = { [weak self] in self?.closeSystemOverlayForFocusLoss() }
         root.addSubview(indicator)
         panel.contentView = root
-        root.onMouseDown = { [weak self] event in self?.editorPointerDown(event) }
-        root.onMouseDragged = { [weak self] event in self?.editorPointerDragged(event) }
-        root.onMouseUp = { [weak self] event in self?.editorPointerUp(event) }
-        root.onKey = { [weak self] keyCode in self?.root.editor?.key(keyCode) ?? false }
-        // System Theme: the strip's pills bake their colours, so a new
-        // palette rebuilds the strip (the drafts live here).
-        root.onAppearanceChange = { [weak self] in
-            guard let self, self.isEditingPosition, HUDRuntimeAppearance.applyPalette() else { return }
-            self.installPositionEditor(); self.reposition()
-        }
+        forwardEditorPointer(from: root)
+        root.onKey = { [weak self] keyCode in self?.editorStrip?.canvas.editor?.key(keyCode) ?? false }
     }
 
     deinit {
@@ -608,6 +591,11 @@ final class OverlayController: NSObject {
             anchor = OverlayGeometry.anchor(configuration: configuration, screen: screen.visibleFrame, editing: false)
         }
         layout(anchor: anchor, screen: screen.visibleFrame)
+        // The strip stays where it opened; only a display that leaves under
+        // it places it again, beside the bar, by the same rule
+        if isEditingPosition, let id = stripScreenID, !availableScreens().contains(where: { $0.id == id }) {
+            placeEditorStrip()
+        }
     }
 
     /// The configuration the bar draws with: the editor's Size and Length
@@ -625,8 +613,9 @@ final class OverlayController: NSObject {
         return OverlayGeometry.barWidth(length: bar.chargeBarLength, screen: screen, scale: bar.scale)
     }
 
-    /// The strip flips above the bar near the bottom edge, so the editor no
-    /// longer reserves room below it (`editing: false`).
+    /// The strip is placed once as the editor opens, above the bar when the
+    /// bar is by the bottom edge, so the bar keeps no room below it
+    /// (`editing: false`)
     private func clampedDraftAnchor(_ point: NSPoint, on screen: OverlayScreen) -> NSPoint {
         OverlayGeometry.clampedAnchor(point, configuration: barConfiguration, screen: screen.visibleFrame, editing: false)
     }
@@ -653,13 +642,22 @@ final class OverlayController: NSObject {
         panel.allowsKey = true
         panel.ignoresMouseEvents = false
         root.editing = true
+        let strip = makeEditorStrip()
+        editorStrip = strip
+        strip.canvas.editing = true
+        strip.panel.ignoresMouseEvents = false
         installPositionEditor()
         indicator.setStage(.compact, animated: false)
         reposition()
-        root.editor?.show()
+        // Once: the strip stays there, at this size, until the editor closes
+        // (or its display goes away, `reposition`)
+        placeEditorStrip()
+        strip.canvas.editor?.show()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        strip.panel.orderFrontRegardless()
         panel.makeFirstResponder(root)
+        strip.canvas.announceStrip()
         reconcileChargeMetricTelemetry()
         if CommandLine.arguments.contains("--ui-test"), let anchor = draftAnchor {
             let desktopTop = NSScreen.screens.first?.frame.maxY ?? 0
@@ -673,6 +671,82 @@ final class OverlayController: NSObject {
     }
 
     func confirmEditedPosition() { confirmPosition() }
+
+    // The bar editor, for --smoke-test
+
+    /// The strip's panel frame while the editor shows it
+    var positionStripFrameForVerification: NSRect? {
+        guard isEditingPosition, let strip = editorStrip, strip.panel.isVisible else { return nil }
+        return strip.panel.frame
+    }
+    /// The bar's canvas on the display, before its panel is cut at the display's sides
+    var positionBarFrameForVerification: NSRect { panel.convertToScreen(root.convert(indicator.frame, to: nil)) }
+    /// Whether the bar's panel is the bar's canvas alone (`OverlayGeometry.panelFrame`), within a point
+    var positionPanelHoldsBarAloneForVerification: Bool {
+        guard let screen = selectedScreen() else { return false }
+        let bar = OverlayGeometry.panelFrame(bar: positionBarFrameForVerification, screen: screen.visibleFrame)
+        return panel.frame.insetBy(dx: -1, dy: -1).contains(bar) && bar.insetBy(dx: -1, dy: -1).contains(panel.frame)
+    }
+    /// Whether a press at the strip's centre reaches the strip's panel, and
+    /// the keys stay with the bar's
+    var positionStripOnTopForVerification: Bool {
+        guard let strip = editorStrip, strip.panel.isVisible else { return false }
+        let centre = NSPoint(x: strip.panel.frame.midX, y: strip.panel.frame.midY)
+        return NSWindow.windowNumber(at: centre, belowWindowWithWindowNumber: 0) == strip.panel.windowNumber
+            && !strip.panel.isKeyWindow && panel.firstResponder === root
+    }
+    /// Drags the bar's centre to `point` (screen) through the bar's panel
+    func dragPositionBarForVerification(to point: NSPoint) {
+        precondition(Self.isDiagnosticRun && isEditingPosition)
+        guard let anchor = draftAnchor else { return }
+        for (type, location) in [(NSEvent.EventType.leftMouseDown, anchor), (.leftMouseDragged, point), (.leftMouseUp, point)] {
+            sendEditorPointerForVerification(type, at: location, to: root)
+        }
+    }
+    /// Drags the strip's slider `index` (0 Size, 1 Length) from its start to
+    /// past its end through the strip's panel: its least, then its most
+    func dragPositionSliderForVerification(_ index: Int) {
+        precondition(Self.isDiagnosticRun && isEditingPosition)
+        guard let strip = editorStrip, let editor = strip.canvas.editor, let layer = strip.canvas.layer,
+              editor.sliders.indices.contains(index) else { return }
+        let slider = editor.sliders[index].layer
+        let start = layer.convert(CGPoint(x: 0, y: HUDSlider.height / 2), from: slider)
+        let end = layer.convert(CGPoint(x: slider.bounds.maxX, y: HUDSlider.height / 2), from: slider)
+        for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+            sendEditorPointerForVerification(type, at: strip.panel.convertPoint(toScreen: strip.canvas.convert(point, to: nil)),
+                                             to: strip.canvas)
+        }
+    }
+    /// Drags from the strip's panel above the strip, in the value bubble's
+    /// room, to `point` (screen)
+    func dragPositionStripMarginForVerification(to point: NSPoint) {
+        precondition(Self.isDiagnosticRun && isEditingPosition)
+        guard let strip = editorStrip else { return }
+        let margin = NSPoint(x: strip.panel.frame.midX,
+                             y: strip.panel.frame.maxY - HUDPlacementEditor.bubbleClearance * OverlayGeometry.editorStripScale / 2)
+        for (type, location) in [(NSEvent.EventType.leftMouseDown, margin), (.leftMouseDragged, point), (.leftMouseUp, point)] {
+            sendEditorPointerForVerification(type, at: location, to: strip.canvas)
+        }
+    }
+    /// A key for the bar's panel's first responder, as from the keyboard (53 Esc, 36 Return)
+    func pressPositionKeyForVerification(_ keyCode: UInt16) {
+        precondition(Self.isDiagnosticRun && isEditingPosition)
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                           isARepeat: false, keyCode: keyCode) else { return }
+        panel.firstResponder?.keyDown(with: event)
+    }
+    private func sendEditorPointerForVerification(_ type: NSEvent.EventType, at point: NSPoint, to canvas: PositionCanvas) {
+        guard let window = canvas.window,
+              let event = NSEvent.mouseEvent(with: type, location: window.convertPoint(fromScreen: point), modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+        switch type {
+        case .leftMouseDown: canvas.mouseDown(with: event)
+        case .leftMouseDragged: canvas.mouseDragged(with: event)
+        default: canvas.mouseUp(with: event)
+        }
+    }
 
     /// One serialized handoff. Neither surface is retained visibly behind the
     /// other, and the existing HUD entrance/exit remains the source of timing.
@@ -1331,13 +1405,23 @@ final class OverlayController: NSObject {
         guard isEditingPosition else { return }
         isEditingPosition = false
         root.editing = false
-        root.install(nil)
         panel.allowsKey = false
         panel.ignoresMouseEvents = true
+        // The strip's panel goes with the bar's, emptied, and is let go: no
+        // strip, VoiceOver stand-in, hover or panel is left after the editor
+        if let strip = editorStrip {
+            strip.canvas.install(nil)
+            strip.canvas.editing = false
+            strip.panel.orderOut(nil)
+            editorStrip = nil
+            // Released on the next turn, so the Cancel or Confirm press (or
+            // VoiceOver's) that ended the editor finishes on a live panel
+            DispatchQueue.main.async { withExtendedLifetime(strip) {} }
+        }
+        stripScreenID = nil
         draftAnchor = nil
         draftScreenID = nil
         shownLength = nil
-        editorStripFrame = nil
         hide(animated: false)
         // Drop the drafts' Size and Length; a confirmed layout arrives as configuration.
         indicator.set(snapshot: latestBatterySnapshot, configuration: configuration)
@@ -1351,30 +1435,70 @@ final class OverlayController: NSObject {
     /// The strip: Size (the bar's scale, as the former Settings row) and
     /// Length (a share of this display's usable width), then Cancel and Confirm.
     private func installPositionEditor() {
+        // The strip's canvas keeps its env at its own display's backing scale
+        // (`placeEditorStrip`, `PositionCanvas.setRenderScale`)
+        guard let canvas = editorStrip?.canvas else { return }
         let size = HUDPlacementEditor.Slider(id: Self.editorSizeID, title: L10n.text("Size", "大小"), value: draftScale * 100,
                                              range: HUDSlider.Range(minimum: OverlayGeometry.scaleRange.lowerBound * 100,
                                                                     maximum: OverlayGeometry.scaleRange.upperBound * 100, step: 1),
                                              format: .percent)
         let length = HUDPlacementEditor.Slider(id: Self.editorLengthID, title: L10n.text("Length", "长度"), value: 100,
                                                range: HUDSlider.Range(minimum: 0, maximum: 100, step: 1), format: .percent)
-        root.env.renderScale = panel.backingScaleFactor
-        let editor = HUDPlacementEditor(id: "chargeBar", sliders: [size, length], env: root.env)
+        let editor = HUDPlacementEditor(id: "chargeBar", sliders: [size, length], env: canvas.env)
         editor.onChange = { [weak self] id, value, final in self?.editorChanged(id, value: value, final: final) }
         editor.onDecision = { [weak self] decision in
             if decision == .confirm { self?.confirmPosition() } else { self?.discardPosition() }
         }
-        root.install(editor)
+        canvas.install(editor)
+    }
+
+    /// The strip's panel: one level above the bar's, so a press on the bar
+    /// never orders the bar over it, and never key, so the keys (Esc, Return)
+    /// stay with the bar's panel and a press on the strip never takes the
+    /// focus from it
+    private func makeEditorStrip() -> (panel: PositionPanel, canvas: PositionCanvas) {
+        let stripPanel = PositionPanel(overlayOf: .zero, level: PositionPanel.stripLevel)
+        let canvas = PositionCanvas(frame: .zero)
+        stripPanel.contentView = canvas
+        forwardEditorPointer(from: canvas)
+        // System Theme: the strip's pills bake their colours, so a new
+        // palette rebuilds the strip (the drafts live here)
+        canvas.onAppearanceChange = { [weak self] in
+            guard let self, self.isEditingPosition, HUDRuntimeAppearance.applyPalette() else { return }
+            self.installPositionEditor(); self.reposition()
+        }
+        return (stripPanel, canvas)
+    }
+
+    /// Places the strip beside the bar where it is now, on the bar's display
+    /// (`OverlayGeometry.editorStripFrame`): when the editor opens, and again
+    /// only when the strip's display goes away (`reposition`). A drag, Size,
+    /// Length or the bar moving to another display never moves or resizes it
+    private func placeEditorStrip() {
+        guard let strip = editorStrip, let editor = strip.canvas.editor, let anchor = draftAnchor,
+              let screen = selectedScreen() else { return }
+        let frame = OverlayGeometry.editorStripFrame(size: editor.size, anchor: anchor, screen: screen.visibleFrame)
+        stripScreenID = screen.id
+        // Drawn for its display before it shows there
+        if let display = NSScreen.screens.first(where: { HUDDisplayPolicy.displayID(for: $0) == screen.id }) {
+            strip.canvas.setRenderScale(display.backingScaleFactor)
+        }
+        strip.panel.setFrame(frame, display: false)
+        strip.canvas.frame = NSRect(origin: .zero, size: frame.size)
+        strip.canvas.updateAccessibility()
     }
 
     /// The Length slider's range follows the display and Size (200 pt minimum).
     private func syncLengthSlider(screen: NSRect) {
-        guard let editor = root.editor else { return }
+        guard let canvas = editorStrip?.canvas, let editor = canvas.editor else { return }
         let range = OverlayGeometry.lengthRange(screen: screen, scale: barConfiguration.scale)
         let minimum = min(100, (range.lowerBound * 100).rounded(.up))
         let slider = HUDSlider.Range(minimum: minimum, maximum: 100, step: 1)
         let value = slider.clamp(OverlayGeometry.length(of: barConfiguration, screen: screen) * 100)
         editor.setRange(slider, value: value, for: Self.editorLengthID)
         shownLength = value
+        // VoiceOver reads the strip's new Size and Length values
+        canvas.updateAccessibility()
     }
 
     private func editorChanged(_ id: String, value: Double, final: Bool) {
@@ -1388,10 +1512,33 @@ final class OverlayController: NSObject {
         reposition()
     }
 
+    /// Both panels' canvases send their presses here
+    private func forwardEditorPointer(from canvas: PositionCanvas) {
+        canvas.onMouseDown = { [weak self] event in self?.editorPointerDown(event) }
+        canvas.onMouseDragged = { [weak self] event in self?.editorPointerDragged(event) }
+        canvas.onMouseUp = { [weak self] event in self?.editorPointerUp(event) }
+    }
+
+    /// The pointer on the display and in the strip's canvas, whichever panel
+    /// took the press: the strip works in its own canvas, so a press on the
+    /// bar's panel lands outside it and drags the bar
+    private func editorPointer(_ event: NSEvent) -> (strip: CGPoint, screen: NSPoint)? {
+        guard let window = event.window, let strip = editorStrip else { return nil }
+        let screen = window.convertPoint(toScreen: event.locationInWindow)
+        return (strip.canvas.convert(strip.panel.convertPoint(fromScreen: screen), from: nil), screen)
+    }
+
     private func editorPointerDown(_ event: NSEvent) {
-        guard isEditingPosition, let editor = root.editor, let layer = root.layer, let anchor = draftAnchor else { return }
-        editor.pointerDown(at: root.convert(event.locationInWindow, from: nil), in: layer,
-                           pointer: panel.convertPoint(toScreen: event.locationInWindow), anchor: anchor)
+        guard isEditingPosition, let canvas = editorStrip?.canvas, let editor = canvas.editor, let layer = canvas.layer,
+              let anchor = draftAnchor, let pointer = editorPointer(event) else { return }
+        // A press on the strip's panel gives the keys back to the bar's
+        // panel, as a press on the bar does
+        if event.window !== panel, !panel.isKeyWindow { panel.makeKey() }
+        // Only the bar's panel drags the bar: the strip's panel can sit on
+        // another display, so a press there outside the strip (the value
+        // bubble's room above it) does nothing more
+        guard event.window === panel || editor.stripContains(pointer.strip, in: layer) else { return }
+        editor.pointerDown(at: pointer.strip, in: layer, pointer: pointer.screen, anchor: anchor)
         if editor.isDragging, CommandLine.arguments.contains("--ui-test") {
             print("Position drag began")
             fflush(stdout)
@@ -1399,10 +1546,10 @@ final class OverlayController: NSObject {
     }
 
     private func editorPointerDragged(_ event: NSEvent) {
-        guard isEditingPosition, let editor = root.editor, let layer = root.layer else { return }
-        let mouse = panel.convertPoint(toScreen: event.locationInWindow)
-        guard let proposed = editor.pointerDragged(to: root.convert(event.locationInWindow, from: nil), in: layer,
-                                                   pointer: mouse) else { return }
+        guard isEditingPosition, let canvas = editorStrip?.canvas, let editor = canvas.editor, let layer = canvas.layer,
+              let pointer = editorPointer(event),
+              let proposed = editor.pointerDragged(to: pointer.strip, in: layer, pointer: pointer.screen) else { return }
+        let mouse = pointer.screen
         let screens = availableScreens()
         let target = screens.first(where: { $0.visibleFrame.contains(mouse) })
             ?? screens.first(where: { $0.id == draftScreenID }) ?? screens.first
@@ -1417,11 +1564,9 @@ final class OverlayController: NSObject {
     }
 
     private func editorPointerUp(_ event: NSEvent) {
-        guard let editor = root.editor, let layer = root.layer else { return }
-        let released = editor.isAdjusting
-        editor.pointerUp(at: root.convert(event.locationInWindow, from: nil), in: layer)
-        // The strip, held still under a slider, settles beside the bar again.
-        if released, isEditingPosition { editorStripFrame = nil; reposition() }
+        guard let canvas = editorStrip?.canvas, let editor = canvas.editor, let layer = canvas.layer,
+              let pointer = editorPointer(event) else { return }
+        editor.pointerUp(at: pointer.strip, in: layer)
     }
 
     private func availableScreens() -> [OverlayScreen] {
@@ -1439,8 +1584,9 @@ final class OverlayController: NSObject {
         return screens.first(where: { CGDisplayIsBuiltin($0.id) != 0 }) ?? screens.first
     }
 
-    /// The panel holds the bar's canvas, centred on the anchor; while editing
-    /// it also holds the strip beside the bar (`HUDPlacementEditor.frame`).
+    /// The panel holds the bar's canvas alone, centred on the anchor and cut
+    /// at the display's sides (`OverlayGeometry.panelFrame`); the editor's
+    /// strip has a panel of its own (`placeEditorStrip`)
     private func layout(anchor: NSPoint, screen: NSRect) {
         let bar = barConfiguration
         let scale = CGFloat(bar.scale)
@@ -1449,60 +1595,59 @@ final class OverlayController: NSObject {
         let canvas = NSSize(width: OverlayGeometry.canvasWidth(barWidth: width), height: ChargeIndicatorView.canvasSize.height)
         let barFrame = NSRect(x: anchor.x - canvas.width * scale / 2, y: anchor.y - canvas.height * scale / 2,
                               width: canvas.width * scale, height: canvas.height * scale)
-        var frame = OverlayGeometry.panelFrame(bar: barFrame, screen: screen)
-        var strip: NSRect?
-        if isEditingPosition, let editor = root.editor {
-            if let held = editorStripFrame, editor.isAdjusting { strip = held } else {
-                // Spaced for the largest Size, so a Size change never moves
-                // the strip vertically or slides the bar under it; y-down for
-                // the shared placement rule.
-                let reach = OverlayGeometry.editorReach(anchor: anchor, screen: screen)
-                let body = NSRect(x: anchor.x - width * scale / 2, y: reach.lowerBound,
-                                  width: width * scale, height: reach.upperBound - reach.lowerBound)
-                func flipped(_ rect: NSRect) -> NSRect { NSRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height) }
-                let size = OverlayGeometry.editorStripSize(editor.size)
-                strip = flipped(HUDPlacementEditor.frame(size: size, beside: flipped(body), within: flipped(screen), gap: 10))
-            }
-            editorStripFrame = strip
-            frame = frame.union(strip!)
-        }
+        let frame = OverlayGeometry.panelFrame(bar: barFrame, screen: screen)
         panel.setFrame(frame, display: false)
         root.frame = NSRect(origin: .zero, size: frame.size)
         indicator.frame = NSRect(x: barFrame.minX - frame.minX, y: frame.maxY - barFrame.maxY,
                                  width: barFrame.width, height: barFrame.height)
         indicator.bounds = NSRect(origin: .zero, size: canvas)
-        if let strip, let editor = root.editor {
-            // The host scales the strip (OverlayGeometry.editorStripScale); the
-            // strip keeps its own size and the bubble's room in host points.
-            HUDMotion.perform {
-                root.editorHost.bounds = NSRect(x: 0, y: 0, width: editor.size.width,
-                                                height: editor.size.height + HUDPlacementEditor.bubbleClearance)
-                root.editorHost.position = NSPoint(x: strip.minX - frame.minX, y: frame.maxY - strip.maxY)
-                editor.layer.frame = NSRect(x: 0, y: HUDPlacementEditor.bubbleClearance,
-                                            width: editor.size.width, height: editor.size.height)
-            }
-            root.updateAccessibility()
-        }
     }
 }
 
 private final class PositionPanel: NSPanel {
+    /// The shared panel's level (the alert and the HUD), and the bar editor's
+    /// strip one above it, so a press on the bar never orders it over the strip
+    static let overlayLevel = NSWindow.Level.statusBar
+    static let stripLevel = NSWindow.Level(rawValue: overlayLevel.rawValue + 1)
     var allowsKey = false
     var onResignKey: (() -> Void)?
+
+    /// A borderless, non-activating, clear panel without a shadow, on every
+    /// Space, that ignores the mouse until its host turns it on
+    convenience init(overlayOf size: NSSize, level: NSWindow.Level) {
+        self.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
+                  backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        self.level = level
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        ignoresMouseEvents = true
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        animationBehavior = .none
+        isMovable = false
+        isMovableByWindowBackground = false
+    }
     override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
     override func resignKey() { super.resignKey(); onResignKey?() }
 }
 
-/// The alert panel's content. While editing it hosts the bar editor's strip
-/// (HUDPlacementEditor) in its layer: pointer, hover, keys and VoiceOver
-/// stand-ins for the strip; any other press drags the bar.
+/// The content of the alert's panel and of the bar editor's strip panel.
+/// While editing, both send their presses to the controller, which hands them
+/// to the strip (HUDPlacementEditor): a press on the strip goes to its
+/// controls, a press on the bar's panel drags the bar, and a press on the
+/// strip's panel outside the strip only gives the keys back to the bar's
+/// panel, as every press on the strip's panel does. The bar's canvas takes
+/// the keys; the strip's canvas hosts the strip in its layer, with its
+/// hover, backing scale, appearance and VoiceOver stand-ins
 private final class PositionCanvas: NSView, HUDControlFeedbackHost {
     var editing = false
     let env = HUDDesignEnvironment()
     private(set) var editor: HUDPlacementEditor?
-    /// Holds the strip at OverlayGeometry.editorStripScale; anchored at its
-    /// top left (the view is flipped), placed by the controller's layout.
+    /// Holds the strip at OverlayGeometry.editorStripScale, at the canvas's
+    /// top left (the view is flipped): the canvas is the strip's room
     let editorHost = CALayer()
     private var standIns: HUDAccessibilityStandIns?
     private var tracking: NSTrackingArea?
@@ -1535,6 +1680,13 @@ private final class PositionCanvas: NSView, HUDControlFeedbackHost {
                     editorHost.transform = CATransform3DMakeScale(scale, scale, 1)
                     layer.addSublayer(editorHost)
                 }
+                // The host scales the strip; the strip keeps its own size and
+                // the bubble's room in host points
+                editorHost.bounds = NSRect(x: 0, y: 0, width: next.size.width,
+                                           height: next.size.height + HUDPlacementEditor.bubbleClearance)
+                editorHost.position = .zero
+                next.layer.frame = NSRect(x: 0, y: HUDPlacementEditor.bubbleClearance,
+                                          width: next.size.width, height: next.size.height)
                 editorHost.addSublayer(next.layer)
             }
             // Its buffers follow the shrink, as a Display > HUD elements size does.
@@ -1555,6 +1707,14 @@ private final class PositionCanvas: NSView, HUDControlFeedbackHost {
         standIns.update(editor.accessibilityItems(in: layer))
     }
 
+    /// Points VoiceOver at the strip's controls (its stand-ins) as the strip
+    /// shows: its panel never takes the keys, so VoiceOver starts on the
+    /// bar's panel, which holds only the bar
+    func announceStrip() {
+        guard let window, let controls = accessibilityChildren(), !controls.isEmpty else { return }
+        NSAccessibility.post(element: window, notification: .layoutChanged, userInfo: [.uiElements: controls])
+    }
+
     func refreshControlHighlights() {
         guard let editor, let layer else { return }
         editor.updateHighlights(in: layer, point: pointer)
@@ -1566,7 +1726,11 @@ private final class PositionCanvas: NSView, HUDControlFeedbackHost {
     }
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        let scale = window?.backingScaleFactor ?? 2
+        setRenderScale(window?.backingScaleFactor ?? 2)
+    }
+    /// Draws the strip at a display's backing `scale`: its window's, or the
+    /// display the controller places it on before it shows
+    func setRenderScale(_ scale: CGFloat) {
         guard scale != env.renderScale else { return }
         env.renderScale = scale
         if let editor { env.applyScale(to: editor.layer, magnification: OverlayGeometry.editorStripScale) }

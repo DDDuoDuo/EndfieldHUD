@@ -7,11 +7,13 @@ import QuartzCore
 /// pills (HUDConfirmBand, HUDPill) with HUDSlider rows, so it reads as the
 /// same family as every other confirmation.
 ///
-/// Reuse: the battery bar editor (OverlayController) hosts it in the alert's
-/// own panel, with Size and Length rows. Placing the HUD's own overlays (the
-/// title, the Sanity gauge, the alert tags) is meant to host the same strip
-/// on the HUD canvas: add `layer` to that canvas, forward its pointer events
-/// (or add `controls` to its HUDInteractionRouter), and position it with
+/// Reuse: the battery bar editor (OverlayController) hosts it in a panel of
+/// its own above the alert's, with Size and Length rows, placed once beside
+/// the bar as the editor opens (`OverlayGeometry.editorStripFrame`). Placing
+/// the HUD's own overlays (the title, the Sanity gauge, the alert tags) is
+/// meant to host the same strip on the HUD canvas: add `layer` to that
+/// canvas, forward its pointer events (or add `controls` to its
+/// HUDInteractionRouter), and position it with
 /// `frame(size:beside:within:gap:)`. The host owns what is being placed and
 /// its clamping; this type owns the strip, its controls, the key mapping, the
 /// strip's placement next to the target and the drag maths.

@@ -76,7 +76,8 @@ enum OverlayGeometry {
 
     /// `canvasWidth` is the bar's canvas in its own points (300 for the classic
     /// bar). `editing` keeps the 1.3.0 two-button editor's room below the bar;
-    /// the Mac editor's strip flips above the bar instead and passes false.
+    /// the Mac editor's strip has a panel of its own, placed once when the
+    /// editor opens (`editorStripFrame`), and passes false
     static func clampedAnchor(_ point: NSPoint, screen: NSRect, scale: Double,
                               canvasWidth: CGFloat = ChargeIndicatorView.canvasSize.width, editing: Bool) -> NSPoint {
         let factor = factor(scale)
@@ -103,12 +104,32 @@ enum OverlayGeometry {
     /// The heights the visible bar (38 pt tall before Size) can cover while
     /// the editor's Size slider moves from `anchor`, up to the largest Size,
     /// including the shift when that Size's margins clamp the anchor by an
-    /// edge. The editor strip keeps clear of it.
+    /// edge. The editor strip, placed when the editor opens, keeps clear of it
     static func editorReach(anchor: NSPoint, screen: NSRect) -> ClosedRange<CGFloat> {
         let largest = scaleRange.upperBound
         let reach = 19 * factor(largest)
         let clamped = clampedAnchor(anchor, screen: screen, scale: largest, editing: false).y
         return (min(anchor.y, clamped) - reach)...(max(anchor.y, clamped) + reach)
+    }
+
+    /// The room between the bar's reach and the editor strip
+    static let editorStripGap: CGFloat = 10
+
+    /// Where the editor strip goes on the display (screen points, y up) for a
+    /// bar centred on `anchor` as the editor opens: its room
+    /// (`editorStripSize` of the strip's `size`) centred under the bar,
+    /// `editorStripGap` below the bar's `editorReach`, or above it when only
+    /// that fits, and kept inside `screen` (`HUDPlacementEditor.frame`). The
+    /// editor keeps this frame until it closes, or until its display goes away
+    /// (`OverlayController.placeEditorStrip`), so no Size from that anchor
+    /// moves the bar under the strip
+    static func editorStripFrame(size: CGSize, anchor: NSPoint, screen: NSRect) -> NSRect {
+        let reach = editorReach(anchor: anchor, screen: screen)
+        let bar = NSRect(x: anchor.x, y: reach.lowerBound, width: 0, height: reach.upperBound - reach.lowerBound)
+        // HUDPlacementEditor.frame works y down
+        func flipped(_ rect: NSRect) -> NSRect { NSRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height) }
+        return flipped(HUDPlacementEditor.frame(size: editorStripSize(size), beside: flipped(bar), within: flipped(screen),
+                                                gap: editorStripGap))
     }
 
     static func anchor(configuration: AppConfiguration, screen: NSRect, editing: Bool) -> NSPoint {
