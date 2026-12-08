@@ -94,6 +94,10 @@ struct SystemOverlayEffect {
     Kind kind{};
     std::int64_t token{};
     Module module{Module::map};
+    // Kind::open only: true when an app-requested module (Settings, About,
+    // Check for Updates, Projection return, Add App) started the opening;
+    // false for user-started opens (hotkey, tray Open/Work Mode, relaunch).
+    bool requested{};
     bool operator==(const SystemOverlayEffect&) const = default;
 };
 // Bounded, allocation-free effect list for one lifecycle event.

@@ -30,7 +30,7 @@ private func configurationRow(_ c: AppConfiguration) -> [String: Any] {
      "applicationIcon": c.applicationIcon.rawValue, "alertMetric": c.alertMetric.rawValue, "displayMode": c.displayMode.rawValue,
      "batteryAlertsEnabled": c.batteryAlertsEnabled, "displayDuration": c.displayDuration, "placement": c.placement.rawValue,
      "scale": c.scale, "ambientAnimation": c.ambientAnimation, "reduceMotion": c.reduceMotion,
-     "lowPowerVisualMode": c.lowPowerVisualMode, "recordingMode": c.recordingMode, "dailyBootLog": c.dailyBootLog,
+     "lowPowerVisualMode": c.lowPowerVisualMode.rawValue, "recordingMode": c.recordingMode, "bootLog": c.bootLog.rawValue,
      "facilityAlerts": c.facilityAlerts, "summonHotkeyEnabled": c.summonHotkeyEnabled,
      "hudModuleOrder": c.moduleLayout.order.map(\.rawValue), "hudHiddenModules": c.moduleLayout.order.filter { c.moduleLayout.isHidden($0) }.map(\.rawValue)]
 }

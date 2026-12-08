@@ -57,6 +57,7 @@ public:
     c::Module selected{c::Module::clipboard};
     std::optional<c::SystemOverlayPhase> phase;
     bool visible{};
+    bool openRequested{};
     a::ClientMetrics metrics_{width, height, 96, 1, width, height};
     unsigned frames{}, settingsUpdates{};
     std::vector<c::Module> chosen;
@@ -74,6 +75,7 @@ public:
     c::Module selectedModule() const noexcept override { return selected; }
     c::SystemOverlayPhase overlayPhase() const noexcept override { return phase.value_or(visible ? c::SystemOverlayPhase::open : c::SystemOverlayPhase::closed); }
     bool overlayVisible() const noexcept override { return visible; }
+    bool overlayOpenRequested() const noexcept override { return openRequested; }
     bool focused() const noexcept override { return true; }
     const a::ClientMetrics& metrics() const noexcept override { return metrics_; }
     gpu::Renderer& renderer() noexcept override { return renderer_; }
@@ -428,7 +430,47 @@ void run(const std::filesystem::path& shader) {
     host.visible = true; host.phase = c::SystemOverlayPhase::open;
     overlay.setOverlayVisible(true, 152); owner->setOverlayVisible(true, 152);
     check(!owner->playsBootLogOnOpen() && host.configuration.dailyBootLogLastDay() == "2026-10-25", "Reduce Motion never plays or consumes the log");
-    frame(152.1);
+    // --- Boot log modes: Off, Every open (user vs requested, marks today) -------
+    {
+        host.look.reduceMotion = false;
+        overlay.setAppearance(host.look, 152.01); owner->setAppearance(host.look, 152.01);
+        host.visible = false;
+        (void)owner->hostEvent({K::overlayConcealed, 0}, 152.02);
+        // Off: never plays or consumes a fresh day.
+        host.configuration.setBootLog(ehud::data::BootLogMode::off);
+        host.openRequested = false; host.visible = true; host.phase = c::SystemOverlayPhase::opening;
+        overlay.setOverlayVisible(true, 152.03); owner->setOverlayVisible(true, 152.03);
+        check(!owner->playsBootLogOnOpen() && host.configuration.dailyBootLogLastDay() == "2026-10-25", "Boot log Off never plays or marks today");
+        host.visible = false; (void)owner->hostEvent({K::overlayConcealed, 0}, 152.04);
+        // Every open + app-requested open: skips and leaves today unmarked.
+        host.configuration.setBootLog(ehud::data::BootLogMode::everyOpen);
+        host.openRequested = true; host.visible = true; host.phase = c::SystemOverlayPhase::opening;
+        overlay.setOverlayVisible(true, 152.05); owner->setOverlayVisible(true, 152.05);
+        check(!owner->playsBootLogOnOpen() && host.configuration.dailyBootLogLastDay() == "2026-10-25", "Every open skips app-requested opens and does not mark today");
+        host.visible = false; (void)owner->hostEvent({K::overlayConcealed, 0}, 152.06);
+        // Every open + user-started open: plays every time and marks today.
+        host.openRequested = false; host.visible = true; host.phase = c::SystemOverlayPhase::opening;
+        overlay.setOverlayVisible(true, 152.07); owner->setOverlayVisible(true, 152.07);
+        check(owner->playsBootLogOnOpen() && host.configuration.dailyBootLogLastDay() == "2026-10-26", "Every open plays on user-started open and marks today");
+        host.visible = false; (void)owner->hostEvent({K::overlayConcealed, 0}, 152.08);
+        // Second user-started open the same day: still plays under Every open.
+        host.visible = true; host.phase = c::SystemOverlayPhase::opening;
+        overlay.setOverlayVisible(true, 152.09); owner->setOverlayVisible(true, 152.09);
+        check(owner->playsBootLogOnOpen(), "Every open replays on another user-started open the same day");
+        host.visible = false; (void)owner->hostEvent({K::overlayConcealed, 0}, 152.10);
+        // Switching back to Daily waits for tomorrow because Every open marked today.
+        host.configuration.setBootLog(ehud::data::BootLogMode::daily);
+        host.visible = true; host.phase = c::SystemOverlayPhase::opening;
+        overlay.setOverlayVisible(true, 152.11); owner->setOverlayVisible(true, 152.11);
+        check(!owner->playsBootLogOnOpen(), "Switching from Every open to Daily waits for tomorrow");
+        host.visible = false; (void)owner->hostEvent({K::overlayConcealed, 0}, 152.12);
+        // Restore Reduce Motion state for the banner close check below.
+        host.look.reduceMotion = true;
+        overlay.setAppearance(host.look, 152.13); owner->setAppearance(host.look, 152.13);
+        host.visible = true; host.phase = c::SystemOverlayPhase::open;
+        overlay.setOverlayVisible(true, 152.14); owner->setOverlayVisible(true, 152.14);
+    }
+    frame(152.15);
     alertsOn(false, 152.2); alertsOn(true, 152.3);
     check(owner->banner().isShowing(), "A fresh alert shows its banner");
     host.phase = c::SystemOverlayPhase::closing;

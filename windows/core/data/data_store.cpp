@@ -236,6 +236,8 @@ Settings saved(Settings value,const CharacterPrefix& characters) {
     if(value.fields.contains("chargeBarLength")) value.setChargeBarLength(value.chargeBarLength());
     if(!std::as_const(value.fields)["showsCloseHint"].isBool()) value.set("showsCloseHint",value.showsCloseHint());
     if(!std::as_const(value.fields)["levelHUD"].isBool()) value.set("levelHUD",value.levelHUD());
+    if(value.fields.contains("bootLogExtension")) value.setBootLog(value.bootLog());
+    if(value.fields.contains("lowPowerVisualModeExtension")) value.setLowPowerVisualMode(value.lowPowerVisualMode());
     // HUDOverlayLayout.save: written normalized with its text cut to 24
     // Characters, removed at the defaults (an undecodable layout read as the
     // defaults, so it is removed too).
@@ -271,6 +273,34 @@ std::optional<std::string> canonicalUUID(std::string_view value) {
 std::string_view knownOr(std::string_view value,std::span<const std::string_view> choices) noexcept {
     const auto found=std::find(choices.begin(),choices.end(),value);
     return found==choices.end()?choices.front():*found;
+}
+std::string_view bootLogModeKey(BootLogMode mode) noexcept {
+    switch(mode) {
+    case BootLogMode::off: return "off";
+    case BootLogMode::daily: return "daily";
+    case BootLogMode::everyOpen: return "everyOpen";
+    }
+    return "daily";
+}
+std::optional<BootLogMode> bootLogModeFromKey(std::string_view key) noexcept {
+    if(key=="off") return BootLogMode::off;
+    if(key=="daily") return BootLogMode::daily;
+    if(key=="everyOpen") return BootLogMode::everyOpen;
+    return std::nullopt;
+}
+std::string_view lowPowerModeKey(LowPowerMode mode) noexcept {
+    switch(mode) {
+    case LowPowerMode::off: return "off";
+    case LowPowerMode::on: return "on";
+    case LowPowerMode::onBattery: return "onBattery";
+    }
+    return "off";
+}
+std::optional<LowPowerMode> lowPowerModeFromKey(std::string_view key) noexcept {
+    if(key=="off") return LowPowerMode::off;
+    if(key=="on") return LowPowerMode::on;
+    if(key=="onBattery") return LowPowerMode::onBattery;
+    return std::nullopt;
 }
 double foundationNow() {return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count()-978307200.0;}
 // "displayMode" and "alertMetric" are open string choices (validateSettings
@@ -326,6 +356,8 @@ bool sameSetting(std::string_view key,const Settings& a,const Settings& b) {
     if(key=="hudModuleOrder"||key=="hudHiddenModules") return a.moduleLayout()==b.moduleLayout();
     if(key=="chargeBarLength") return a.chargeBarLength()==b.chargeBarLength();
     if(key=="applicationIcon") return a.applicationIcon()==b.applicationIcon();
+    if(key=="dailyBootLog"||key=="bootLogExtension") return a.bootLog()==b.bootLog();
+    if(key=="lowPowerVisualMode"||key=="lowPowerVisualModeExtension") return a.lowPowerVisualMode()==b.lowPowerVisualMode();
     return typedSetting(key,a)==typedSetting(key,b);
 }
 }
@@ -347,7 +379,29 @@ bool Settings::isDefault(Scope scope) const {
 }
 bool Settings::summonHotkeyEnabled() const {return flag(fields,"summonHotkeyEnabled",true);}
 bool Settings::recordingMode() const {return flag(fields,"recordingMode",false);}
-bool Settings::dailyBootLog() const {return flag(fields,"dailyBootLog",true);}
+bool Settings::dailyBootLog() const {return bootLog()!=BootLogMode::off;}
+BootLogMode Settings::bootLog() const {
+    const bool enabled=flag(fields,"dailyBootLog",true);
+    if(!enabled) return BootLogMode::off;
+    const auto& ext=fields["bootLogExtension"];
+    return ext.isString()&&ext.string()=="everyOpen"?BootLogMode::everyOpen:BootLogMode::daily;
+}
+void Settings::setBootLog(BootLogMode mode) {
+    set("dailyBootLog",mode!=BootLogMode::off);
+    if(mode==BootLogMode::everyOpen) set("bootLogExtension","everyOpen");
+    else fields.erase("bootLogExtension");
+}
+LowPowerMode Settings::lowPowerVisualMode() const {
+    const bool enabled=flag(fields,"lowPowerVisualMode",false);
+    if(enabled) return LowPowerMode::on;
+    const auto& ext=fields["lowPowerVisualModeExtension"];
+    return ext.isString()&&ext.string()=="onBattery"?LowPowerMode::onBattery:LowPowerMode::off;
+}
+void Settings::setLowPowerVisualMode(LowPowerMode mode) {
+    set("lowPowerVisualMode",mode==LowPowerMode::on);
+    if(mode==LowPowerMode::onBattery) set("lowPowerVisualModeExtension","onBattery");
+    else fields.erase("lowPowerVisualModeExtension");
+}
 bool Settings::facilityAlerts() const {return flag(fields,"facilityAlerts",true);}
 bool Settings::showsCloseHint() const {return flag(fields,"showsCloseHint",true);}
 bool Settings::levelHUD() const {return flag(fields,"levelHUD",false);}

@@ -3145,6 +3145,44 @@ int Application::Impl::runHiddenVerification(){
                     }
                     hostCheck(dragChecked,"Dragging a Settings slider applies only the changed keys each frame without a full applyConfiguration");
                     hostCheck(releaseChecked,"Releasing a Settings slider runs full applyConfiguration once, and non-slider updates keep full apply");
+                    // Display > Boot log (Off / Daily / Every open) and Low Power visual mode
+                    // (Off / On / On battery), Mac 413338c3: both rows are dropdowns; choosing
+                    // On battery applies live power changes to settings, backdropState,
+                    // moduleAppearance and frame demand at once, and ignores a no-battery
+                    // dropout once a battery has been seen.
+                    {
+                        const auto savedBoot=configuration.bootLog();
+                        const auto savedLowPower=configuration.lowPowerVisualMode();
+                        const auto savedBattery=batteryReading;
+                        const bool openedBoot=display.performAccessibilityAction("bootLog",time)&&display.menuOpen();
+                        const bool pickedEvery=openedBoot&&display.performAccessibilityAction("bootLog:everyOpen",time)&&
+                            configuration.bootLog()==ehud::data::BootLogMode::everyOpen&&
+                            std::as_const(configuration).fields["bootLogExtension"]==Json("everyOpen")&&configuration.boolean("dailyBootLog");
+                        hostCheck(pickedEvery,"Display > Boot log dropdown picks Every open and persists dailyBootLog + bootLogExtension");
+                        modules::BatteryReading plugged=savedBattery;plugged.present=true;plugged.pluggedIn=true;plugged.charging=true;
+                        (void)updateBattery(plugged,time);
+                        const bool openedLow=display.performAccessibilityAction("lowPower",time)&&display.menuOpen();
+                        const bool pickedBattery=openedLow&&display.performAccessibilityAction("lowPower:onBattery",time)&&
+                            configuration.lowPowerVisualMode()==ehud::data::LowPowerMode::onBattery&&
+                            std::as_const(configuration).fields["lowPowerVisualModeExtension"]==Json("onBattery")&&!configuration.boolean("lowPowerVisualMode");
+                        present(time+.05,true);time+=.1;
+                        hostCheck(pickedBattery&&!settings.lowPower&&!moduleAppearance.lowPower&&!backdropState.lowPower,
+                            "Display > Low Power visual mode picks On battery; while plugged in Low Power stays off");
+                        modules::BatteryReading discharging=plugged;discharging.pluggedIn=false;discharging.charging=false;
+                        (void)updateBattery(discharging,time);
+                        const bool onBattery=settings.lowPower&&moduleAppearance.lowPower&&backdropState.lowPower&&session->demand(time).lowPower;
+                        modules::BatteryReading dropout;dropout.present=false;dropout.pluggedIn=true;
+                        (void)updateBattery(dropout,time+.05);
+                        const bool keptOnDropout=settings.lowPower&&moduleAppearance.lowPower&&backdropState.lowPower;
+                        (void)updateBattery(plugged,time+.1);
+                        const bool offPlugged=!settings.lowPower&&!moduleAppearance.lowPower&&!backdropState.lowPower&&!session->demand(time+.1).lowPower;
+                        hostCheck(onBattery&&keptOnDropout&&offPlugged,
+                            "On battery reacts immediately to unplugging, holds across a no-battery dropout, and turns off when plugged back in");
+                        (void)updateBattery(savedBattery,time+.12);
+                        auto restore=settingsUI->controller().committed();
+                        restore.setBootLog(savedBoot);restore.setLowPowerVisualMode(savedLowPower);
+                        settingsUI->controller().update(std::move(restore),time+.15);present(time+.15,true);time+=.2;
+                    }
                 }
                 // The clock section scrolls with a Windows mouse wheel too (the Mac
                 // reads the horizontal swipe), and a style change pushes the inner

@@ -158,7 +158,7 @@ enum class SettingsScope : std::uint8_t { system, display, hudElements };
 // the key (the hotkey has its own Restore; the others are not settings rows).
 // A key not listed here (another build's) is never reset either.
 struct ScopedSetting { std::string_view key; std::optional<SettingsScope> scope; };
-inline constexpr std::array<ScopedSetting, 51> scopedSettings{{
+inline constexpr std::array<ScopedSetting, 53> scopedSettings{{
     // System, plus the Windows display choice beside the Mac one.
     {"language", SettingsScope::system}, {"launchAtLogin", SettingsScope::system}, {"closeOnFocusLost", SettingsScope::system},
     {"openOnActiveDisplay", SettingsScope::system}, {"hudDisplayUUID", SettingsScope::system}, {"hudDisplayName", SettingsScope::system},
@@ -169,7 +169,8 @@ inline constexpr std::array<ScopedSetting, 51> scopedSettings{{
     {"blurAmount", SettingsScope::display}, {"theme", SettingsScope::display}, {"clockFormat", SettingsScope::display},
     {"clockStyle", SettingsScope::display}, {"centerLogo", SettingsScope::display}, {"centerLogoRevision", SettingsScope::display},
     {"accentHex", SettingsScope::display}, {"ambientAnimation", SettingsScope::display}, {"reduceMotion", SettingsScope::display},
-    {"lowPowerVisualMode", SettingsScope::display}, {"recordingMode", SettingsScope::display}, {"dailyBootLog", SettingsScope::display},
+    {"lowPowerVisualMode", SettingsScope::display}, {"lowPowerVisualModeExtension", SettingsScope::display}, {"recordingMode", SettingsScope::display},
+    {"dailyBootLog", SettingsScope::display}, {"bootLogExtension", SettingsScope::display},
     {"showsCloseHint", SettingsScope::display},
     // App / menu bar icon
     {"applicationIcon", SettingsScope::display},
@@ -203,6 +204,19 @@ struct SettingsChoices {
     static constexpr std::array<std::string_view, 3> displayModes{"whenChargingStarts", "always", "never"};
 };
 std::string_view knownOr(std::string_view value, std::span<const std::string_view> choices) noexcept;
+
+// Display > Boot log and Low Power visual mode (Sources/Models.swift,
+// Mac 413338c3): persisted through the existing Booleans ("dailyBootLog",
+// "lowPowerVisualMode") plus extension keys ("bootLogExtension" = "everyOpen",
+// "lowPowerVisualModeExtension" = "onBattery") written only for the new
+// choices and read back only while the Boolean still holds its fallback value,
+// so a change made in an older build wins.
+enum class BootLogMode : std::uint8_t { off, daily, everyOpen };
+enum class LowPowerMode : std::uint8_t { off, on, onBattery };
+std::string_view bootLogModeKey(BootLogMode) noexcept;
+std::optional<BootLogMode> bootLogModeFromKey(std::string_view) noexcept;
+std::string_view lowPowerModeKey(LowPowerMode) noexcept;
+std::optional<LowPowerMode> lowPowerModeFromKey(std::string_view) noexcept;
 
 // One preference record (the Mac AppConfiguration keys plus additive Windows
 // keys). String choices such as displayMode/alertMetric are not closed sets:
@@ -246,6 +260,10 @@ struct Settings {
     bool summonHotkeyEnabled() const;
     bool recordingMode() const;
     bool dailyBootLog() const;
+    BootLogMode bootLog() const;
+    void setBootLog(BootLogMode);
+    LowPowerMode lowPowerVisualMode() const;
+    void setLowPowerVisualMode(LowPowerMode);
     bool facilityAlerts() const;
     std::optional<std::string> dailyBootLogLastDay() const;
     // OverlayController.consumeDailyBootLog (OverlayController.swift:1079-1087)

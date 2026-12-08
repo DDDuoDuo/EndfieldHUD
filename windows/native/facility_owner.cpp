@@ -232,15 +232,24 @@ struct FacilityOwner::Impl {
         concealed = on;
         if (stage.concealCentre) stage.concealCentre(on);
     }
-    // OverlayController.consumeDailyBootLog (:1079-1088): off, Reduce Motion
-    // or a diagnostic run -> false; otherwise today's first opening consumes
-    // the local day (even if the log is then skipped).
+    // OverlayController.consumeBootLog (Mac 413338c3): off, Reduce Motion or a
+    // diagnostic run -> false; Daily consumes today on the first opening; Every
+    // open plays on user-started openings only (never app-requested page opens)
+    // and marks today so switching back to Daily waits for tomorrow.
     bool consumeDailyBootLog() {
-        if (options.diagnostic || !host.settings().dailyBootLog() || context.env().reduceMotion || !options.sources.localDate) return false;
+        if (options.diagnostic || context.env().reduceMotion || !options.sources.localDate) return false;
+        const auto mode = host.settings().bootLog();
+        if (mode == ehud::data::BootLogMode::off) return false;
+        if (mode == ehud::data::BootLogMode::everyOpen && host.overlayOpenRequested()) return false;
         const auto today = b::bootLogDay(options.sources.localDate());
-        bool played{};
-        if (!host.updateSettings([&](ehud::data::Settings& s) { played = s.consumeDailyBootLog(today); })) return false;
-        return played;
+        if (mode == ehud::data::BootLogMode::daily) {
+            bool played{};
+            if (!host.updateSettings([&](ehud::data::Settings& s) { played = s.consumeDailyBootLog(today); })) return false;
+            return played;
+        }
+        if (host.settings().dailyBootLogLastDay() != today)
+            (void)host.updateSettings([&](ehud::data::Settings& s) { (void)s.consumeDailyBootLog(today); });
+        return true;
     }
     // hudDidBecomeInteractive (:3037-3048).
     void becameInteractive() {

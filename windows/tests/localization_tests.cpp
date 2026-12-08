@@ -25,9 +25,10 @@ int main(){try{
     check(!renderTranslation("{999999999999999999999999999}",args),"Reject overflowing placeholder index");
     check(renderTranslation("{x} {01}",args)==std::nullopt,"Missing zero index stays an error");
     check(renderTranslation("{x} {} {-1}",{})=="{x} {} {-1}","Non-numeric braces remain literal");
-    // Mac 1.3.2 (5bca47c) + Level HUD (229da501) + desktop bar hint (a5e8ddf0): 819 core + 488 redesign rows (LocalizationCatalog.swift + LocalizationCatalogRedesign.swift); no
+    // Mac 1.3.2 (5bca47c) + Level HUD (229da501) + desktop bar hint (a5e8ddf0) + Boot log / Low Power choices (413338c3):
+    // 819 core + 491 redesign rows (LocalizationCatalog.swift + LocalizationCatalogRedesign.swift); no
     // Windows-kept v1.2.0 pair is left (tools/localization_windows_kept.json). Adding a kept row changes this count.
-    const auto catalog=translationCatalog();check(catalog.size()==1307,"Full pinned five-language catalog");
+    const auto catalog=translationCatalog();check(catalog.size()==1310,"Full pinned five-language catalog");
     using Row=std::array<std::string_view,5>;
     const auto five=[&](const Row&r,const char*why){const auto*e=translationEntry(r[0],r[1]);check(e&&e->traditionalChinese==r[2]&&e->japanese==r[3]&&e->korean==r[4],why);};
     for(const auto&r:std::array<Row,6>{{
@@ -39,17 +40,23 @@ int main(){try{
         {"Delete this document?","删除此文档？","刪除此文件？","この文書を削除しますか？","이 문서를 삭제할까요?"}}})five(r,"Redesign pair in all five languages");
     five({"Level HUD","界面回正","介面回正","HUDの傾きを補正","HUD 기울기 보정"},"Level HUD in all five languages");
     five({"Choose another reading to show the bar","请选择其他显示数据以显示电池条","請選擇其他顯示資料以顯示電池條","バーを表示するには別の表示データを選んでください","막대를 표시하려면 다른 표시 데이터를 선택하세요"},"No-battery bar hint in all five languages");
+    five({"Boot log","启动日志","啟動日誌","起動ログ","부팅 로그"},"Boot log in all five languages");
+    five({"Daily","每日","每日","毎日","매일"},"Daily in all five languages");
+    five({"Every open","每次打开","每次開啟","開くたび","열 때마다"},"Every open in all five languages");
+    five({"On battery","使用电池时","使用電池時","バッテリー駆動時","배터리 사용 시"},"On battery choice in all five languages");
+    check(!translationEntry("Daily boot log","每日启动日志"),"Retired Daily boot log row is gone");
     const std::array<std::string_view,1>item{"A"};
     check(localized("Shelf cleared, {0} items","暂存架已清空，共 {0} 项",Language::japanese,item)=="シェルフを消去（A件）"&&
         localized("Clock style {0}","时钟样式 {0}",Language::korean,item)=="시계 스타일 A","Redesign placeholders render once");
     // Same English as a core pair, different Simplified Chinese (LocalizationCatalogRedesign.swift): both rows stay
     // and each resolves by its own pair, never by English alone.
-    for(const auto&[english,redesign,redesignHant,core,coreHant]:std::array<Row,13>{{
+    for(const auto&[english,redesign,redesignHant,core,coreHant]:std::array<Row,14>{{
         {"System","系统设置","系統設定","系统","系統"},{"Check","检查","檢查","勾选","勾選"},{"Up to date","已是最新","已是最新","已是最新版本","已是最新版本"},
         {"Battery","电池状态","電池狀態","电池","電池"},{"Temperature","温度","溫度","色温","色溫"},{"Copied","已复制到剪贴板","已複製到剪貼簿","已复制","已複製"},
         {"Power connected","电源已连接","電源已連接","已连接电源","已連接電源"},{"Battery unavailable","电池不可用","電池無法使用","电量不可用","電量不可用"},
         {"Levels","等级","等級","色阶","色階"},{"Reading","阅读","閱讀","显示数据","顯示資料"},{"Projection","投影已打开","投影已開啟","投影","投影"},
-        {"Clear all","全部清除","全部清除","清空","清空"},{"Storage","存储空间","儲存空間","存储","儲存"}}}){
+        {"Clear all","全部清除","全部清除","清空","清空"},{"Storage","存储空间","儲存空間","存储","儲存"},
+        {"On battery","使用电池时","使用電池時","使用电池","使用電池"}}}){
         const auto*a=translationEntry(english,redesign);const auto*b=translationEntry(english,core);
         check(a&&b&&a!=b&&a->traditionalChinese==redesignHant&&b->traditionalChinese==coreHant,"Shared English keeps both contextual pairs");
     }

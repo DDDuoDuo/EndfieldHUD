@@ -82,7 +82,8 @@ void content() {
     check(b::bootLogDay({2026, 3, 7, 0, 0}) == "2026-03-07", "day key");
     check(b::bootLogDayNumber(1970, 1, 1) == 0 && b::bootLogDayNumber(2000, 3, 1) == 11017 && b::bootLogDayNumber(2026, 10, 23) - b::bootLogDayNumber(2026, 9, 30) == 23, "day numbers");
     auto settings = ehud::data::Settings::defaults();
-    check(settings.dailyBootLog() && settings.consumeDailyBootLog("2026-03-07") && !settings.consumeDailyBootLog("2026-03-07") && settings.consumeDailyBootLog("2026-03-08"),
+    check(settings.bootLog() == ehud::data::BootLogMode::daily && settings.dailyBootLog() &&
+          settings.consumeDailyBootLog("2026-03-07") && !settings.consumeDailyBootLog("2026-03-07") && settings.consumeDailyBootLog("2026-03-08"),
         "the first open of each day consumes it");
 }
 

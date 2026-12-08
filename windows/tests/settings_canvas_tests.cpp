@@ -175,9 +175,10 @@ void replay(const Json& data, const Json& manifest) {
     // The Mac 1.3.1 Settings pages not ported yet: their recorded differences
     // are listed but do not fail until the item named here lands, and each
     // must still differ, so a page that comes to match is taken off the list.
-    // Display main-page states include the new Level HUD row (Mac 229da501)
-    // added after the pinned settings-source.json oracle; regenerate the oracle
-    // on the Mac and clear this list once updated.
+    // Display main-page states include Level HUD (Mac 229da501) and the Boot log /
+    // Low Power visual mode dropdowns (Mac 413338c3) added after the pinned
+    // settings-source.json oracle; regenerate the oracle on the Mac and clear
+    // this list once updated.
     const std::set<std::string> pendingPages{
         "display/main", "display/main.bottom", "display/menu.theme", "display/menu.clockStyle",
         "display/menu.centerLogo", "display/menu.openModule", "display/main.back", "display/main.restored"
@@ -1066,6 +1067,56 @@ void contracts() {
         check(w[M::display].section() == "battery", "Battery alert is kept when Display is left");
         { const auto back = w[M::display].page().back; back(); }
         check(w[M::display].section() == "main" && w[M::display].page().scrollAreas()[0]->offset() == 0, "Its Back lands on Display at the top");
+        // --- Display > Low Power visual mode & Boot log dropdowns (Mac 413338c3) ---
+        check(dynamic_cast<d::Dropdown*>(&w.control(M::display, "lowPower")) != nullptr &&
+              accessibilityValue(M::display, "lowPower") == "Off", "Low Power visual mode is a dropdown defaulting to Off");
+        check(dynamic_cast<d::Dropdown*>(&w.control(M::display, "bootLog")) != nullptr &&
+              w.control(M::display, "bootLog").label == "Boot log" &&
+              accessibilityValue(M::display, "bootLog") == "Daily", "Boot log is a dropdown defaulting to Daily");
+        w.activate(M::display, "lowPower");
+        check(w[M::display].menuOpen(), "Low Power menu opens");
+        {
+            std::vector<d::AccessibilityItem> items; w[M::display].accessibilityItems(items);
+            std::vector<std::string> labels;
+            for (const auto& i : items) if (i.role == d::AccessibilityRole::menuItem) labels.push_back(i.label);
+            check(labels == std::vector<std::string>{"Off", "On", "On battery"}, "Low Power menu lists Off, On, On battery");
+        }
+        check(w[M::display].performAccessibilityAction("lowPower:onBattery", w.now) &&
+              committed().lowPowerVisualMode() == ehud::data::LowPowerMode::onBattery &&
+              !committed().boolean("lowPowerVisualMode") &&
+              committed().fields["lowPowerVisualModeExtension"] == Json("onBattery") &&
+              accessibilityValue(M::display, "lowPower") == "On battery", "Picking On battery persists the extension and updates the field");
+        w.activate(M::display, "lowPower");
+        check(w[M::display].performAccessibilityAction("lowPower:on", w.now) &&
+              committed().lowPowerVisualMode() == ehud::data::LowPowerMode::on &&
+              committed().boolean("lowPowerVisualMode") &&
+              !committed().fields.contains("lowPowerVisualModeExtension") &&
+              accessibilityValue(M::display, "lowPower") == "On", "Picking On sets the Bool and removes the extension");
+        w.activate(M::display, "bootLog");
+        check(w[M::display].menuOpen(), "Boot log menu opens");
+        {
+            std::vector<d::AccessibilityItem> items; w[M::display].accessibilityItems(items);
+            std::vector<std::string> labels;
+            for (const auto& i : items) if (i.role == d::AccessibilityRole::menuItem) labels.push_back(i.label);
+            check(labels == std::vector<std::string>{"Off", "Daily", "Every open"}, "Boot log menu lists Off, Daily, Every open");
+        }
+        check(w[M::display].performAccessibilityAction("bootLog:everyOpen", w.now) &&
+              committed().bootLog() == ehud::data::BootLogMode::everyOpen &&
+              committed().boolean("dailyBootLog") &&
+              committed().fields["bootLogExtension"] == Json("everyOpen") &&
+              accessibilityValue(M::display, "bootLog") == "Every open", "Picking Every open persists the extension and updates the field");
+        w.activate(M::display, "lowPower");
+        check(w[M::display].performAccessibilityAction("lowPower:onBattery", w.now), "Switch back to On battery before Restore");
+        w.activate(M::display, "displayRestore");
+        check(overlay.decide(d::ConfirmState::Decision::confirm) &&
+              committed().lowPowerVisualMode() == ehud::data::LowPowerMode::off &&
+              !committed().fields.contains("lowPowerVisualModeExtension") &&
+              committed().bootLog() == ehud::data::BootLogMode::daily &&
+              !committed().fields.contains("bootLogExtension") &&
+              accessibilityValue(M::display, "lowPower") == "Off" &&
+              accessibilityValue(M::display, "bootLog") == "Daily",
+              "Display Restore resets Low Power to Off and Boot log to Daily and clears both extension keys");
+        w.clear();
         leave(M::display);
     }
     w.clear();

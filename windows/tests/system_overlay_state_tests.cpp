@@ -508,6 +508,57 @@ void shelfDrag() {
         const auto ended = life.endShelfDrag(false);
         check(ended.size() == 2 && ended[0].kind == K::shelfClose && ended[1].kind == K::terminate, "The drag's end closes the hidden HUD, then terminates");
     }
+    {   // Boot log: Every open plays on user-started opens only (requested == false),
+        // never on app-requested page opens (requested == true), and a refused
+        // requested open clears initialModuleRequest (Mac 413338c3).
+        core::SystemOverlayLifecycle life;
+        const auto openEffect = [](const core::SystemOverlayEffects& effects) -> std::optional<core::SystemOverlayEffect> {
+            for (const auto& e : effects) if (e.kind == K::open) return e;
+            return std::nullopt;
+        };
+        const auto closeBack = [&] {
+            (void)life.didOpen(life.generation());
+            (void)life.close();
+            (void)life.didClose(life.generation());
+        };
+        auto first = openEffect(life.launch({}, false));
+        check(first && !first->requested, "First-run launch is user-started");
+        closeBack();
+        auto hotkey = openEffect(life.toggle());
+        check(hotkey && !hotkey->requested, "Summon hotkey toggle is user-started");
+        closeBack();
+        auto trayOpen = openEffect(life.openOverlay());
+        check(trayOpen && !trayOpen->requested, "Tray Open overlay is user-started");
+        closeBack();
+        auto relaunch = openEffect(life.reopen());
+        check(relaunch && !relaunch->requested, "Second-launch reopen is user-started");
+        closeBack();
+        auto workMode = openEffect(life.openWorkMode(10));
+        check(workMode && !workMode->requested, "Tray Work Mode is user-started");
+        closeBack();
+        for (const auto mod : {core::Module::system, core::Module::about, core::Module::addApp}) {
+            auto req = openEffect(life.openSettingsModule(mod));
+            check(req && req->requested && req->module == mod, "App-requested page open marks requested=true");
+            closeBack();
+        }
+        auto ret = openEffect(life.returnFromProjection());
+        check(ret && ret->requested, "Return from Projection marks requested=true");
+        closeBack();
+        // Refused open clears initialModuleRequest so the next user open stays user-started.
+        life.setAppLaunchInFlight(true);
+        check(life.openSettingsModule(core::Module::about).empty() && !life.initialModuleRequest(),
+              "A refused Settings/About open clears initialModuleRequest");
+        life.setAppLaunchInFlight(false);
+        auto afterRefusal = openEffect(life.toggle());
+        check(afterRefusal && !afterRefusal->requested && afterRefusal->module != core::Module::about,
+              "After a refused open, the next user open is user-started and keeps its normal module");
+        closeBack();
+        core::SystemOverlayLifecycle settingsLaunch;
+        core::SystemOverlayStartup startup; startup.settings = true;
+        auto launchSettings = openEffect(settingsLaunch.launch(startup, true));
+        check(launchSettings && launchSettings->requested && launchSettings->module == core::Module::system,
+              "Launch with --settings marks requested=true");
+    }
 }
 } // namespace
 

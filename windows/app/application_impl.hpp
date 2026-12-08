@@ -265,6 +265,7 @@ struct Application::Impl {
         core::Module selectedModule() const noexcept override;
         core::SystemOverlayPhase overlayPhase() const noexcept override;
         bool overlayVisible() const noexcept override;
+        bool overlayOpenRequested() const noexcept override;
         bool focused() const noexcept override;
         const ClientMetrics& metrics() const noexcept override;
         std::optional<core::Module> hoveredModule() const noexcept override;
@@ -763,6 +764,9 @@ struct Application::Impl {
     void constructBattery();
     bool updateBattery(const modules::BatteryReading&,double time);
     void noteBattery(bool present);
+    bool effectiveLowPower() const;
+    void receivePowerReading(const modules::BatteryReading&, double time);
+    void applyLowPower(double time);
     void constructWorkMode();
     void constructVolume();
     gpu::VolumeQueuedIconProvider* constructVolumeIcons(gpu::VolumeQueuedIconProvider::Extractor);
@@ -880,6 +884,10 @@ struct Application::Impl {
     modules::BatteryReading batteryReading;
     // AppDelegate.macHasBattery: a battery reading has arrived this session.
     bool sessionHasBattery{};
+    // Display > Low Power visual mode ("On battery") with the dropout rule.
+    modules::LowPowerState lowPowerState;
+    // True when the current open was app-requested (Boot log: Every open).
+    bool lastOpenRequested{};
     std::unique_ptr<tools::SettingsPreview> settingsUI;
     std::unique_ptr<tools::StorageService> storage;
     std::unique_ptr<tools::ActivityService> activity;

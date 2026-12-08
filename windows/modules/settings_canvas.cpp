@@ -42,7 +42,6 @@ bool flag(const Settings& s, std::string_view key) {
     if (key == overlayShowsSanity) return s.overlayLayout().showsSanity;
     if (key == "summonHotkeyEnabled") return s.summonHotkeyEnabled();
     if (key == "recordingMode") return s.recordingMode();
-    if (key == "dailyBootLog") return s.dailyBootLog();
     if (key == "facilityAlerts") return s.facilityAlerts();
     if (key == "showsCloseHint") return s.showsCloseHint();
     if (key == "levelHUD") return s.levelHUD();
@@ -736,12 +735,44 @@ void SettingsCanvas::buildDisplay(d::Page& page) {
     rows.push_back(&toggleRow("closeHint", text("Close hint", "关闭提示"), "showsCloseHint", page));
     rows.push_back(&toggleRow("ambient", text("Ambient animation", "持续环境动画"), "ambientAnimation", page));
     rows.push_back(&toggleRow("motion", text("Reduce Motion", "减少动态效果"), "reduceMotion", page));
-    rows.push_back(&toggleRow("lowPower", text("Low Power visual mode", "低功耗视觉模式"), "lowPowerVisualMode", page));
+    auto& lowPower = dropdown(page, "lowPower", text("Low Power visual mode", "低功耗视觉模式"), lowPowerTitle(c.lowPowerVisualMode()), std::nullopt, [this](const d::Dropdown& anchor) {
+        using M = ehud::data::LowPowerMode;
+        constexpr std::array modes{M::off, M::on, M::onBattery};
+        std::vector<d::Menu::Item> items;
+        const auto current = config().lowPowerVisualMode();
+        for (const auto mode : modes) {
+            auto item = menuItem(std::string(ehud::data::lowPowerModeKey(mode)), lowPowerTitle(mode));
+            item.selected = mode == current;
+            items.push_back(std::move(item));
+        }
+        openMenu("lowPower", std::move(items), anchor, std::nullopt, [this](const d::Menu::Item& item) {
+            if (const auto chosen = ehud::data::lowPowerModeFromKey(item.id))
+                update([&](Settings& s) { s.setLowPowerVisualMode(*chosen); });
+        });
+    });
+    binders_.push_back([this, &lowPower] { lowPower.setValue(lowPowerTitle(config().lowPowerVisualMode())); });
+    rows.push_back(&row("lowPower", text("Low Power visual mode", "低功耗视觉模式"), lowPower, page));
     rows.push_back(&toggleRow("recording", text("Recording mode", "录制模式"), "recordingMode", page, {}, [this](bool on) {
         if (on) toast(d::Icon::rec, "Recording mode on", "私密内容已隐藏");
         else toast(d::Icon::eye, "Recording mode off", "私密内容已恢复");
     }));
-    rows.push_back(&toggleRow("bootLog", text("Daily boot log", "每日启动日志"), "dailyBootLog", page));
+    auto& bootLog = dropdown(page, "bootLog", text("Boot log", "启动日志"), bootLogTitle(c.bootLog()), std::nullopt, [this](const d::Dropdown& anchor) {
+        using M = ehud::data::BootLogMode;
+        constexpr std::array modes{M::off, M::daily, M::everyOpen};
+        std::vector<d::Menu::Item> items;
+        const auto current = config().bootLog();
+        for (const auto mode : modes) {
+            auto item = menuItem(std::string(ehud::data::bootLogModeKey(mode)), bootLogTitle(mode));
+            item.selected = mode == current;
+            items.push_back(std::move(item));
+        }
+        openMenu("bootLog", std::move(items), anchor, std::nullopt, [this](const d::Menu::Item& item) {
+            if (const auto chosen = ehud::data::bootLogModeFromKey(item.id))
+                update([&](Settings& s) { s.setBootLog(*chosen); });
+        });
+    });
+    binders_.push_back([this, &bootLog] { bootLog.setValue(bootLogTitle(config().bootLog())); });
+    rows.push_back(&row("bootLog", text("Boot log", "启动日志"), bootLog, page));
     rows.push_back(&restoreRow(Settings::Scope::display, page));
     scroll.setContentHeight(stack(rows, scroll.content(), page, 0, d::metric::boxWidth - 10));
     page.restoreOffset(scroll);
@@ -1457,6 +1488,22 @@ std::string SettingsCanvas::metricTitle(std::string_view value) const {
     if (value == "disk") return text("Disk", "磁盘");
     if (value == "gpu") return "GPU";
     return text("Battery", "电池");
+}
+std::string SettingsCanvas::lowPowerTitle(ehud::data::LowPowerMode mode) const {
+    switch (mode) {
+    case ehud::data::LowPowerMode::off: return text("Off", "关");
+    case ehud::data::LowPowerMode::on: return text("On", "开");
+    case ehud::data::LowPowerMode::onBattery: return text("On battery", "使用电池时");
+    }
+    return text("Off", "关");
+}
+std::string SettingsCanvas::bootLogTitle(ehud::data::BootLogMode mode) const {
+    switch (mode) {
+    case ehud::data::BootLogMode::off: return text("Off", "关");
+    case ehud::data::BootLogMode::daily: return text("Daily", "每日");
+    case ehud::data::BootLogMode::everyOpen: return text("Every open", "每次打开");
+    }
+    return text("Daily", "每日");
 }
 // HUDCenterLogo.title (HUDCenterLogo.swift:9-16): the presets read their app icons' titles.
 std::string SettingsCanvas::logoTitle(std::string_view value) const {

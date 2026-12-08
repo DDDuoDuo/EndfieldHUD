@@ -1,4 +1,5 @@
 #pragma once
+#include "core/data/data_store.hpp"
 #include "core/data/json.hpp"
 #include "core/localization.hpp"
 #include "core/scene.hpp"
@@ -31,6 +32,25 @@ std::string_view chargeDisplayActionKey(ChargeDisplayAction) noexcept;
 // power presents transiently; everything else keeps the current presentation.
 ChargeDisplayAction chargeDisplayAction(const BatteryReading& snapshot, const std::optional<BatteryReading>& previous,
                                         bool alwaysMode, ChargeMetric metric) noexcept;
+
+// Display > Low Power visual mode (HUDRuntimeAppearance / LowPowerMode, Mac
+// 413338c3): Off -> false, On -> true, On battery -> batteryRunsOnBattery
+// (present && !pluggedIn; false on a PC without a battery).
+bool effectiveLowPower(ehud::data::LowPowerMode mode, const std::optional<BatteryReading>& battery) noexcept;
+
+// Session power tracker for Low Power visual mode ("On battery"): follows
+// battery readings and ignores a later no-battery reading once a battery has
+// been seen this session so the last real power state stays.
+class LowPowerState final {
+public:
+    void receive(const BatteryReading& reading) noexcept;
+    bool hasBattery() const noexcept { return hasBattery_; }
+    const std::optional<BatteryReading>& battery() const noexcept { return battery_; }
+    bool active(ehud::data::LowPowerMode mode) const noexcept { return effectiveLowPower(mode, battery_); }
+private:
+    bool hasBattery_{};
+    std::optional<BatteryReading> battery_;
+};
 
 // Saved "displayMode" values: the Mac's DisplayMode raw values
 // ("whenChargingStarts" = Power changes, "always") and the Windows-only

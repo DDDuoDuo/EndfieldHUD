@@ -1020,6 +1020,7 @@ const ModuleAppearance& Application::Impl::AreaHost::appearance()const noexcept{
 core::Module Application::Impl::AreaHost::selectedModule()const noexcept{return impl_.notes?impl_.notes->selected():impl_.lifecycle.lastModule();}
 core::SystemOverlayPhase Application::Impl::AreaHost::overlayPhase()const noexcept{return impl_.lifecycle.phase();}
 bool Application::Impl::AreaHost::overlayVisible()const noexcept{return impl_.session&&impl_.session->phase()!=core::VisibilityPhase::concealed;}
+bool Application::Impl::AreaHost::overlayOpenRequested()const noexcept{return impl_.lastOpenRequested||impl_.lifecycle.shelfDragActive();}
 bool Application::Impl::AreaHost::focused()const noexcept{return impl_.focused;}
 const ClientMetrics& Application::Impl::AreaHost::metrics()const noexcept{return impl_.metrics;}
 double Application::Impl::AreaHost::contentScale()const noexcept{return impl_.contentScale;}
@@ -1370,10 +1371,10 @@ void Application::Impl::constructServices(){
             need(PostMessageW(window,clipboardChangedMessage,serviceGeneration,0)!=FALSE,"Post Clipboard revision");clipboardRefreshQueued=true;}
         // With the Power area its merged reading (battery-class mWh pair) feeds
         // the Power page through the published page sink instead.
-        if(event==gpu::ServiceChange::battery&&systemServices){const auto&b=systemServices->battery();if(b.available)noteBattery(b.present==true);bool changed{};if(!powerArea()&&battery)changed=updateBattery(gpu::batteryReadingFromSnapshot(b),now());if(changed&&ready)host.invalidate();recordBattery();updateTrayMenu();}
+        if(event==gpu::ServiceChange::battery&&systemServices){const auto&b=systemServices->battery();if(b.available)receivePowerReading(gpu::batteryReadingFromSnapshot(b),now());bool changed{};if(!powerArea()&&battery)changed=updateBattery(gpu::batteryReadingFromSnapshot(b),now());if(changed&&ready)host.invalidate();recordBattery();updateTrayMenu();}
     },false,args.nativeClipboard?utility.get():nullptr,[&]{gpu::SystemServicesOptions o;if(args.nativeClipboard)o.clipboardOrigin=gpu::windowsClipboardOrigin;return o;}());
     need(SUCCEEDED(status),"Cannot start explicit Windows service preview");
-    if(systemServices->battery().available)noteBattery(systemServices->battery().present==true);
+    if(systemServices->battery().available)receivePowerReading(gpu::batteryReadingFromSnapshot(systemServices->battery()),now());
     // ClipboardStore.statusMessage per capture status (none while an image
     // validates) and SystemHUDView clipboardCanvas.onCopy: Event Log
     // clipboardCopied {kind} after a successful copy-back.
@@ -1580,10 +1581,32 @@ void Application::Impl::noteBattery(bool present){
     sessionHasBattery=true;
     if(settingsUI)settingsUI->setHasBattery(true);
 }
+bool Application::Impl::effectiveLowPower()const{
+    return lowPowerState.active(configuration.lowPowerVisualMode());
+}
+void Application::Impl::receivePowerReading(const modules::BatteryReading&reading,double time){
+    noteBattery(reading.present);
+    const bool before=effectiveLowPower();
+    lowPowerState.receive(reading);
+    if(effectiveLowPower()==before||!ready||stopping)return;
+    applyLowPower(time);
+}
+void Application::Impl::applyLowPower(double time){
+    time=hostTime(time);
+    const bool low=effectiveLowPower();
+    if(settings.lowPower==low&&moduleAppearance.lowPower==low&&backdropState.lowPower==low)return;
+    settings.lowPower=low;
+    session->setSettings(settings,time);
+    backdropState.lowPower=low;
+    if(visibleMode()&&backdrop.stats().initialized)updateBackdrop(time);
+    moduleAppearance.lowPower=low;
+    registry.forEach([&](ModuleOwner&o){o.setAppearance(moduleAppearance,hostTime(time));},"appearance");
+    refresh(time);
+}
 // BatteryCanvas.update(snapshot:configuration:): the reading and the alert
 // metric of the applied record (HUDChargeMetric); true when the page changed.
 bool Application::Impl::updateBattery(const modules::BatteryReading&reading,double time){
-    noteBattery(reading.present);
+    receivePowerReading(reading,time);
     if(!battery)return false;batteryReading=reading;bool changed{};
     isolate(batteryModuleOwner,"battery",[&]{const auto before=battery->contentRevision();
         battery->update(reading,modules::ChargeAlertSettings::fromSettings(std::as_const(configuration).fields).metric,hostTime(time));changed=battery->contentRevision()!=before;});
@@ -1992,7 +2015,7 @@ void Application::Impl::perform(const core::SystemOverlayEffects&effects,double 
     using K=core::SystemOverlayEffect::Kind;
     for(const auto&e:effects){time=hostTime(time);
         switch(e.kind){
-        case K::open:lifecycleOpening=e.token;lifecycleClosing.reset();trayFocusLossAt.reset();transitionDeadline=time+openingTransitionBound;openPresentation(e.module,time);break;
+        case K::open:lastOpenRequested=e.requested;lifecycleOpening=e.token;lifecycleClosing.reset();trayFocusLossAt.reset();transitionDeadline=time+openingTransitionBound;openPresentation(e.module,time);break;
         case K::close:lifecycleClosing=e.token;lifecycleOpening.reset();
             // At the request, before the close runs (a Reduce Motion close finishes inside it).
             if(lifecycleTraced()&&memoryTrace->closes<8)recordMemory("close-"+std::to_string(++memoryTrace->closes),false);
@@ -2375,7 +2398,7 @@ void Application::Impl::applyConfiguration(double time){
     // reduce-motion setting (Windows: "Animation effects" off,
     // SPI_GETCLIENTAREAANIMATION), re-read on WM_SETTINGCHANGE; never saved.
     if(visibleMode()){BOOL animations=TRUE;if(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0))systemAnimationsOff=animations==FALSE;}
-    settings={configuration.boolean("reduceMotion")||systemAnimationsOff,configuration.boolean("ambientAnimation"),configuration.boolean("lowPowerVisualMode"),configuration.appliedParallaxIntensity(),configuration.appliedPerspectiveIntensity(),configuration.number("hudScale"),{configuration.number("hudOffsetX"),configuration.number("hudOffsetY")},configuration.levelHUD()};
+    settings={configuration.boolean("reduceMotion")||systemAnimationsOff,configuration.boolean("ambientAnimation"),effectiveLowPower(),configuration.appliedParallaxIntensity(),configuration.appliedPerspectiveIntensity(),configuration.number("hudScale"),{configuration.number("hudOffsetX"),configuration.number("hudOffsetY")},configuration.levelHUD()};
     session->setSettings(settings,time);
     // A HUD scale, offset or Reduce Motion change while closed: the next opening's density (cached per layout).
     if(session->phase()==core::VisibilityPhase::concealed)holdDesignDensity();
@@ -2387,7 +2410,7 @@ void Application::Impl::applyConfiguration(double time){
     if(configuration.string("theme")=="system"){DWORD light=0,size=sizeof(light);if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&light,&size)==ERROR_SUCCESS)watchAppearance.dark=light==0;}
     const auto hex=configuration.string("accentHex");for(unsigned n=0;n<3;++n)watchAppearance.accentSRGB[n]=std::stoul(hex.substr(n*2,2),nullptr,16)/255.;
     const auto a=watchAppearance.accentSRGB;const auto effective=watchAppearance.dark?a:source::sourceBlackBlend(a,.35);const std::array<double,4>accent{effective[0],effective[1],effective[2],1};
-    backdropState.dark=watchAppearance.dark;backdropState.blurAmount=configuration.number("blurAmount");backdropState.backgroundDarkness=configuration.number("backgroundDarkness");
+    backdropState.dark=watchAppearance.dark;backdropState.blurAmount=configuration.number("blurAmount");backdropState.backgroundDarkness=configuration.number("backgroundDarkness");backdropState.lowPower=settings.lowPower;
     // Display > Modules (HUDModuleLayout): order and hidden set, re-read once
     // per applied record (ApplicationHost::moduleLayout, the navigation).
     if(auto layout=configuration.moduleLayout();layout!=moduleLayout){moduleLayout=std::move(layout);++moduleLayoutRevision;}

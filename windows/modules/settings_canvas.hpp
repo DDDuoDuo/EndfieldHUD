@@ -217,6 +217,7 @@ private:
     void setLink(design::IconButton&,const std::string& url);
     std::string languageTitle(std::string_view)const;std::string themeTitle(std::string_view)const;std::string methodTitle(std::string_view)const;
     std::string placementTitle(std::string_view)const;std::string clockStyleTitle(std::string_view)const;std::string metricTitle(std::string_view)const;
+    std::string lowPowerTitle(ehud::data::LowPowerMode)const;std::string bootLogTitle(ehud::data::BootLogMode)const;
     std::string logoTitle(std::string_view)const;std::string displaySelectionTitle()const;std::string iconTitle(std::string_view id,const std::string& english)const;
 };
 }

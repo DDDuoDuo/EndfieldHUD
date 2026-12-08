@@ -39,10 +39,11 @@
 // (never consumed: Storage and other owners see it too) and reads at once.
 // Thermal: none (gap D4).
 //
-// Daily boot log (SHELL-24, SHELL-78): when the HUD opens, today's first
-// opening (local yyyy-MM-dd, Settings::consumeDailyBootLog through
-// ApplicationHost::updateSettings) with Daily boot log on, Reduce Motion off
-// and outside diagnostic runs (hidden coverage, development previews and
+// Boot log (SHELL-24, SHELL-78; Display > Boot log, Mac 413338c3): when the
+// HUD opens, under Daily today's first opening (local yyyy-MM-dd,
+// Settings::consumeDailyBootLog through ApplicationHost::updateSettings) and
+// under Every open each opening the user starts (it marks the day too), with
+// Reduce Motion off and outside diagnostic runs (hidden coverage, development previews and
 // isolated --data-root gate runs) defers the deploy entrance and conceals
 // the centre (modules::boot::BootLogStage, filled by the host); once the
 // opening finished the log plays, any click or key skips it, and at its end

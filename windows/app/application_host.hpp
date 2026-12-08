@@ -75,6 +75,10 @@ public:
     virtual core::Module selectedModule() const noexcept = 0;
     virtual core::SystemOverlayPhase overlayPhase() const noexcept = 0;  // production lifecycle phase
     virtual bool overlayVisible() const noexcept = 0;                    // HUD presented or animating (not concealed)
+    // True when the current open was app-requested (Settings, About, Check for
+    // Updates, return from bar editor / Projection, Add App, or a Shelf drag
+    // restore) rather than user-started (Boot log: Every open skips requested).
+    virtual bool overlayOpenRequested() const noexcept { return false; }
     virtual bool focused() const noexcept = 0;
     virtual const ClientMetrics& metrics() const noexcept = 0;
     // The HUD module whose source navigation entry is under the pointer

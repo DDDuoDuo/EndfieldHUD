@@ -118,12 +118,13 @@ void SystemOverlayLifecycle::perform(SystemOverlayAction action, SystemOverlayEf
     case SystemOverlayAction::Kind::open: {
         // HUDOverlayLayout.initialModule(request:configuration:last:); then the
         // request is consumed by this presentation only.
+        const bool requested = initialModuleRequest_.has_value();
         const auto chosen = openModule_ ? openModule_() : std::nullopt;
         const auto initial = initialModuleRequest_ ? *initialModuleRequest_ : restorable(chosen.value_or(lastSystemModule_));
         view_ = initial;
         interaction_ = false;
         initialModuleRequest_.reset();
-        out.push({Kind::open, action.token, initial});
+        out.push({Kind::open, action.token, initial, requested});
         return;
     }
     case SystemOverlayAction::Kind::close:
@@ -138,8 +139,8 @@ Module SystemOverlayLifecycle::restorable(Module module) const {
 bool SystemOverlayLifecycle::overlayToggle(SystemOverlayEffects& out) {
     // OverlayController.toggleSystemOverlay. Projection return is handled by
     // the Windows owner before it reaches this policy.
-    if (quitRequested_ || editingPosition_ || appLaunchInFlight_) return false;
-    if (shelfDragActive()) { closeAfterShelfDrag_ = true; return true; }
+    if (quitRequested_ || editingPosition_ || appLaunchInFlight_) { initialModuleRequest_.reset(); return false; }
+    if (shelfDragActive()) { initialModuleRequest_.reset(); closeAfterShelfDrag_ = true; return true; }
     perform(state_.toggle(), out);
     return true;
 }
@@ -158,7 +159,8 @@ void SystemOverlayLifecycle::settingsModule(Module module, SystemOverlayEffects&
     if (state_.phase() == SystemOverlayPhase::open) { select(module, out); return; }
     if (state_.phase() != SystemOverlayPhase::closed) return;
     initialModuleRequest_ = module;
-    (void)appToggle(out);
+    // A refused opening leaves no request behind for a later one (Mac 413338c3).
+    if (!appToggle(out)) initialModuleRequest_.reset();
 }
 void SystemOverlayLifecycle::closeOverlay(bool interruptOpening, SystemOverlayEffects& out) {
     // closeSystemOverlay: the native drag owns its source until it ends,

@@ -894,6 +894,40 @@ void editing() {
         check(growing.center.x == ChargeIndicatorMetrics::canvasWidthFor(720) / 2, "The entrance plays at the saved Length's width");
     }
 }
+
+void lowPowerVisualMode(const Fixture& f) {
+    using M = ehud::data::LowPowerMode;
+    const BatteryReading absent;
+    const auto& discharging = f.snapshot("battery19");
+    const auto& plugged = f.snapshot("connected49");
+    // Pure effectiveLowPower rule: Off -> false, On -> true, On battery -> runsOnBattery.
+    check(!effectiveLowPower(M::off, discharging) && !effectiveLowPower(M::off, std::nullopt), "Off is always inactive");
+    check(effectiveLowPower(M::on, plugged) && effectiveLowPower(M::on, absent) && effectiveLowPower(M::on, std::nullopt), "On is always active");
+    check(!effectiveLowPower(M::onBattery, std::nullopt) && !effectiveLowPower(M::onBattery, absent) &&
+          !effectiveLowPower(M::onBattery, plugged) && effectiveLowPower(M::onBattery, discharging),
+          "On battery activates only when a battery is present and unplugged");
+    // Desktop without a battery: On battery acts as Off.
+    LowPowerState desktop;
+    check(!desktop.hasBattery() && !desktop.active(M::onBattery) && !desktop.active(M::off) && desktop.active(M::on),
+          "Before any reading, On battery is off");
+    desktop.receive(absent);
+    check(!desktop.hasBattery() && !desktop.active(M::onBattery) && desktop.active(M::on),
+          "On a desktop with no battery, On battery stays off");
+    // Laptop with battery: follows plugged / unplugged and ignores a later no-battery dropout.
+    LowPowerState laptop;
+    laptop.receive(plugged);
+    check(laptop.hasBattery() && !laptop.active(M::onBattery), "Plugged-in laptop keeps On battery off");
+    laptop.receive(absent);
+    check(laptop.hasBattery() && !laptop.active(M::onBattery) && laptop.battery() == plugged,
+          "Dropout while plugged in keeps the plugged-in power state");
+    laptop.receive(discharging);
+    check(laptop.active(M::onBattery), "Unplugging activates On battery immediately");
+    laptop.receive(absent);
+    check(laptop.active(M::onBattery) && laptop.battery() == discharging,
+          "Dropout while on battery keeps Low Power active until a real battery reading arrives");
+    laptop.receive(plugged);
+    check(!laptop.active(M::onBattery), "Plugging back in turns On battery off");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -915,6 +949,7 @@ int main(int argc, char** argv) {
         tray();
         dontDisplay(fixture);
         desktopWithoutBattery(fixture);
+        lowPowerVisualMode(fixture);
         overlay();
         editing();
         std::cout << "Power policy: " << checks << " original-source checks passed\n";

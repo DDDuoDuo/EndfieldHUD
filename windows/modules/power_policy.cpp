@@ -32,6 +32,19 @@ ChargeDisplayAction chargeDisplayAction(const BatteryReading& snapshot, const st
     return previous->pluggedIn != snapshot.pluggedIn ? ChargeDisplayAction::showTransient : ChargeDisplayAction::keepCurrent;
 }
 
+bool effectiveLowPower(ehud::data::LowPowerMode mode, const std::optional<BatteryReading>& battery) noexcept {
+    switch (mode) {
+    case ehud::data::LowPowerMode::off: return false;
+    case ehud::data::LowPowerMode::on: return true;
+    case ehud::data::LowPowerMode::onBattery: return battery && batteryRunsOnBattery(*battery);
+    }
+    return false;
+}
+void LowPowerState::receive(const BatteryReading& reading) noexcept {
+    if (reading.present) hasBattery_ = true;
+    if (reading.present || !hasBattery_) battery_ = reading;
+}
+
 ChargeAlertSettings ChargeAlertSettings::normalized() const {
     auto result = *this;
     std::string raw;

@@ -478,6 +478,8 @@ void restoreScopes131() {
     auto hiddenModules = written.moduleLayout();hiddenModules.move(hiddenModules.order[0], 1);hiddenModules.setHidden("archive", true);written.setModuleLayout(hiddenModules);
     written.setProjection({0x22A6F2, 30, true, false});
     written.consumeDailyBootLog("2026-11-07");
+    written.setBootLog(BootLogMode::everyOpen);
+    written.setLowPowerVisualMode(LowPowerMode::onBattery);
     written.setBatteryAlertMethod("always");
     for (const auto key : {"windowsDisplayID", "windowsDisplayName", "windowsSummonShortcut", "storageVolume", "orbipom.bestScore.v1"}) written.set(key, "set by name");
     const auto listed = [](std::string_view key) { return std::count_if(scopedSettings.begin(), scopedSettings.end(), [&](const ScopedSetting& s) { return s.key == key; }); };
@@ -501,6 +503,7 @@ void restoreScopes131() {
              {"dailyBootLogLastDay", "2026-11-07"}, {"futurePrivatePreference", 42}})
         everything.set(key, value);
     everything.setChargeBarLength(.7);everything.setProjection({0x22A6F2, 30, true, false});
+    everything.setBootLog(BootLogMode::everyOpen);everything.setLowPowerVisualMode(LowPowerMode::onBattery);
     auto modules = everything.moduleLayout();modules.move(modules.order[0], 1);everything.setModuleLayout(modules);
     auto overlay = everything.overlayLayout();overlay.showsSanity = false;overlay.openModule = "hotkeys";overlay.title = {30, 4, 1.2};everything.setOverlayLayout(overlay);
     for (const auto scope : {S::system, S::display, S::hudElements}) check(!everything.isDefault(scope), "Each scope reports settings to restore");
@@ -528,8 +531,10 @@ void restoreScopes131() {
           elements.restoring(S::display) == display, "HUD elements keeps Open on, Modules and the rest of Display; it is part of Display");
     check(!display.fields.contains("hudOverlayLayout") && !display.fields.contains("chargeBarLength") && display.moduleLayout().isDefault() &&
           !display.fields.contains("hudModuleOrder") && display.applicationIcon() == "endfield" && display.showsCloseHint() && !display.levelHUD() && display.facilityAlerts() &&
+          display.bootLog() == BootLogMode::daily && !display.fields.contains("bootLogExtension") &&
+          display.lowPowerVisualMode() == LowPowerMode::off && !display.fields.contains("lowPowerVisualModeExtension") &&
           display.string("language") == "english" && display.string("windowsDisplayID") == "DISPLAY-B" &&
-          display.fields["customScreenID"].isNull(), "Display resets Open on, Modules, HUD elements, the bar, the icon and the close hint; System stays");
+          display.fields["customScreenID"].isNull(), "Display resets Open on, Modules, HUD elements, the bar, the icon, Boot log, Low Power and the close hint; System stays");
     auto onlyOpenOn = defaults;OverlayLayout chosen;chosen.openModule = "map";onlyOpenOn.setOverlayLayout(chosen);
     check(onlyOpenOn.isDefault(S::hudElements) && !onlyOpenOn.isDefault(S::display), "Open on alone is a Display change, not a HUD elements change");
 
@@ -829,6 +834,79 @@ void settingsVersion131() {
         check(!store.migrateHiddenSanity([] { return true; }), "A later launch never migrates again");
     }
     restoreScopes131();
+    // Display > Boot log (Off / Daily / Every open) and Low Power visual mode
+    // (Off / On / On battery), Mac 413338c3: legacy Booleans plus extension
+    // keys written only for the new choices and read only while the Boolean
+    // holds its fallback value, so an older build's change wins.
+    {
+        const auto defaults = Settings::defaults();
+        check(defaults.bootLog() == BootLogMode::daily && !defaults.fields.contains("bootLogExtension") && defaults.dailyBootLog() &&
+              defaults.lowPowerVisualMode() == LowPowerMode::off && !defaults.fields.contains("lowPowerVisualModeExtension") &&
+              !defaults.boolean("lowPowerVisualMode"),
+              "Defaults: Boot log Daily, Low Power Off, no extension keys");
+        Settings value = defaults;
+        value.setBootLog(BootLogMode::everyOpen);
+        check(value.bootLog() == BootLogMode::everyOpen && value.boolean("dailyBootLog") && value.fields["bootLogExtension"] == Json("everyOpen") &&
+              !value.isDefault(SettingsScope::display), "Every open writes dailyBootLog=true and bootLogExtension");
+        value.setBootLog(BootLogMode::daily);
+        check(value.bootLog() == BootLogMode::daily && value.boolean("dailyBootLog") && !value.fields.contains("bootLogExtension") &&
+              value.isDefault(SettingsScope::display), "Daily clears bootLogExtension");
+        value.setBootLog(BootLogMode::off);
+        check(value.bootLog() == BootLogMode::off && !value.boolean("dailyBootLog") && !value.fields.contains("bootLogExtension") &&
+              !value.isDefault(SettingsScope::display), "Off clears bootLogExtension and sets dailyBootLog=false");
+        value.setLowPowerVisualMode(LowPowerMode::onBattery);
+        check(value.lowPowerVisualMode() == LowPowerMode::onBattery && !value.boolean("lowPowerVisualMode") &&
+              value.fields["lowPowerVisualModeExtension"] == Json("onBattery") && !value.isDefault(SettingsScope::display),
+              "On battery writes lowPowerVisualMode=false and lowPowerVisualModeExtension");
+        value.setLowPowerVisualMode(LowPowerMode::on);
+        check(value.lowPowerVisualMode() == LowPowerMode::on && value.boolean("lowPowerVisualMode") &&
+              !value.fields.contains("lowPowerVisualModeExtension"), "On clears lowPowerVisualModeExtension");
+        value.setLowPowerVisualMode(LowPowerMode::off);
+        check(value.lowPowerVisualMode() == LowPowerMode::off && !value.boolean("lowPowerVisualMode") &&
+              !value.fields.contains("lowPowerVisualModeExtension"), "Off clears lowPowerVisualModeExtension");
+        // Round-trip through SettingsStore.
+        Temporary storeRoot;
+        {
+            SettingsStore store(storeRoot.path);
+            auto next = store.value();
+            next.setBootLog(BootLogMode::everyOpen);
+            next.setLowPowerVisualMode(LowPowerMode::onBattery);
+            check(store.update(next), "Save Every open and On battery");
+        }
+        {
+            const SettingsStore reloaded(storeRoot.path);
+            check(reloaded.value().bootLog() == BootLogMode::everyOpen && reloaded.value().lowPowerVisualMode() == LowPowerMode::onBattery,
+                  "Every open and On battery round-trip through SettingsStore");
+            const auto restored = reloaded.value().restoring(SettingsScope::display);
+            check(restored.bootLog() == BootLogMode::daily && !restored.fields.contains("bootLogExtension") &&
+                  restored.lowPowerVisualMode() == LowPowerMode::off && !restored.fields.contains("lowPowerVisualModeExtension") &&
+                  restored.isDefault(SettingsScope::display), "Display Restore resets both choices and removes their extensions");
+        }
+        // Older build changed the Bool while leaving the extension key behind: older build wins; next save cleans up.
+        writeSettings(Json::Object{{"dailyBootLog", false}, {"bootLogExtension", "everyOpen"},
+                                   {"lowPowerVisualMode", true}, {"lowPowerVisualModeExtension", "onBattery"}});
+        {
+            SettingsStore store(root.path);
+            check(store.value().bootLog() == BootLogMode::off && store.value().lowPowerVisualMode() == LowPowerMode::on &&
+                  settingsFile(root.path)["settings"]["bootLogExtension"] == Json("everyOpen") &&
+                  settingsFile(root.path)["settings"]["lowPowerVisualModeExtension"] == Json("onBattery"),
+                  "An older build's Boolean change wins over a stale extension key, and load writes nothing");
+            auto next = store.value(); next.set("recordingMode", true);
+            check(store.update(next) && !settingsFile(root.path)["settings"].contains("bootLogExtension") &&
+                  !settingsFile(root.path)["settings"].contains("lowPowerVisualModeExtension") &&
+                  store.value().bootLog() == BootLogMode::off && store.value().lowPowerVisualMode() == LowPowerMode::on,
+                  "The next save removes stale extension keys");
+        }
+        // Unknown or wrong-typed extension values fall back to the Boolean and read as defaults.
+        writeSettings(Json::Object{{"dailyBootLog", true}, {"bootLogExtension", "future"},
+                                   {"lowPowerVisualMode", false}, {"lowPowerVisualModeExtension", 7}});
+        {
+            SettingsStore store(root.path);
+            check(store.value().bootLog() == BootLogMode::daily && store.value().lowPowerVisualMode() == LowPowerMode::off &&
+                  store.value().isDefault(SettingsScope::display),
+                  "Unknown or wrong-typed extension values fall back to the Boolean and compare as defaults");
+        }
+    }
 }
 }
 
