@@ -1,8 +1,11 @@
 import AppKit
 
+/// A display the bar can use, as NSScreen reports it: its number, its usable
+/// area (`visibleFrame`, without the menu bar and Dock) and its backing scale
 struct OverlayScreen {
     let id: UInt32
     let visibleFrame: NSRect
+    let backingScaleFactor: CGFloat
 }
 
 /// What the battery bar editor commits: where the bar sits, its Size and its
@@ -76,8 +79,8 @@ enum OverlayGeometry {
 
     /// `canvasWidth` is the bar's canvas in its own points (300 for the classic
     /// bar). `editing` keeps the 1.3.0 two-button editor's room below the bar;
-    /// the Mac editor's strip has a panel of its own, placed once when the
-    /// editor opens (`editorStripFrame`), and passes false
+    /// the Mac editor's strip has a panel of its own, placed when the editor
+    /// opens (`editorStripFrame`), and passes false
     static func clampedAnchor(_ point: NSPoint, screen: NSRect, scale: Double,
                               canvasWidth: CGFloat = ChargeIndicatorView.canvasSize.width, editing: Bool) -> NSPoint {
         let factor = factor(scale)
@@ -116,13 +119,14 @@ enum OverlayGeometry {
     static let editorStripGap: CGFloat = 10
 
     /// Where the editor strip goes on the display (screen points, y up) for a
-    /// bar centred on `anchor` as the editor opens: its room
-    /// (`editorStripSize` of the strip's `size`) centred under the bar,
-    /// `editorStripGap` below the bar's `editorReach`, or above it when only
-    /// that fits, and kept inside `screen` (`HUDPlacementEditor.frame`). The
-    /// editor keeps this frame until it closes, or until its display goes away
-    /// (`OverlayController.placeEditorStrip`), so no Size from that anchor
-    /// moves the bar under the strip
+    /// bar centred on `anchor` as the editor opens, or as the strip is placed
+    /// again: its room (`editorStripSize` of the strip's `size`) centred under
+    /// the bar, `editorStripGap` below the bar's `editorReach`, or above it
+    /// when only that fits, and kept inside `screen`
+    /// (`HUDPlacementEditor.frame`). The editor keeps this frame until it
+    /// closes, or until its display goes, or its usable area or backing scale
+    /// changes (`editorStripNeedsPlacing`), so no Size from that anchor moves
+    /// the bar under the strip
     static func editorStripFrame(size: CGSize, anchor: NSPoint, screen: NSRect) -> NSRect {
         let reach = editorReach(anchor: anchor, screen: screen)
         let bar = NSRect(x: anchor.x, y: reach.lowerBound, width: 0, height: reach.upperBound - reach.lowerBound)
@@ -130,6 +134,18 @@ enum OverlayGeometry {
         func flipped(_ rect: NSRect) -> NSRect { NSRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height) }
         return flipped(HUDPlacementEditor.frame(size: editorStripSize(size), beside: flipped(bar), within: flipped(screen),
                                                 gap: editorStripGap))
+    }
+
+    /// Whether the displays as they are now (`screens`) place the editor
+    /// strip again (`editorStripFrame`, beside the bar on the bar's display):
+    /// when the display it was placed against (`placed`, as it was then) is
+    /// gone, or its usable area or backing scale is not what it was. Any
+    /// other change, on that display or another, keeps the strip where it is.
+    /// The frames are compared exactly, as AppKit reports the same frame for
+    /// a display that did not change
+    static func editorStripNeedsPlacing(placedOn placed: OverlayScreen, screens: [OverlayScreen]) -> Bool {
+        guard let now = screens.first(where: { $0.id == placed.id }) else { return true }
+        return now.visibleFrame != placed.visibleFrame || now.backingScaleFactor != placed.backingScaleFactor
     }
 
     static func anchor(configuration: AppConfiguration, screen: NSRect, editing: Bool) -> NSPoint {
