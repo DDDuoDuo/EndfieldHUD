@@ -68,6 +68,7 @@ public:
     bool requiresFrames(double time) const;
     std::optional<double> nextWakeTime() const;
     bool hasReading() const noexcept;
+    bool hasBattery() const noexcept;
     const modules::BatteryReading& reading() const noexcept;
     bool devicePopupEnabled() const noexcept;
     std::string trayStatus(core::Language) const;

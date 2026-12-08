@@ -601,8 +601,8 @@ void battery() {
     check(text(canvas, "battery.time") == "0:00" && chips(canvas).front() == "GOOD" && value(0).text() == "External 96 W", "Full: 0:00, GOOD, the adapter's watts");
     m::BatteryReading none;
     canvas.update(none, m::ChargeMetric::battery, w.now);
-    check(text(canvas, "battery.numeral.numeral.value") == "\xE2\x80\x94" && chips(canvas) == std::vector<std::string>{"NO BATTERY", "POWER MODE"} && text(canvas, "battery.time") == "\xE2\x80\x94",
-        "No battery: —, NO BATTERY, POWER MODE");
+    check(text(canvas, "battery.numeral.numeral.value") == "\xE2\x80\x94" && chips(canvas) == std::vector<std::string>{"NO BATTERY", "POWER MODE"} && text(canvas, "battery.time") == "\xE2\x80\x94" && value(0).text() == "External",
+        "No battery: —, NO BATTERY, POWER MODE, External source");
     r = {}; r.present = true; r.percentage = 40; r.pluggedIn = true; r.charging = true;
     canvas.update(r, m::ChargeMetric::battery, w.now);
     check(canvas.liveAnimationCount() == 3, "Charging pulses again");

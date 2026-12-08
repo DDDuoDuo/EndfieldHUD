@@ -91,6 +91,10 @@ public:
     void artworkChanged();
     // Opened from the Power screen's battery link.
     void showBatterySettings();
+    // A battery reading has come in this session (Mac HUDSettingsCanvas.macHasBattery),
+    // so a laptop whose reading drops out is never told it has no battery.
+    void setHasBattery(bool value) noexcept { hasBattery_ = value; }
+    bool hasBattery() const noexcept { return hasBattery_; }
     // HUDSettingsInteraction results: the colour wheel (sRGB 0...1), an
     // imported logo revision, an import failure (toast).
     void setCustomColor(std::array<double,3>);
@@ -157,6 +161,7 @@ private:
     design::ScrollArea* modulesScroll_{};
     std::optional<Drag> moduleDrag_;
     bool arranging_{};design::Toggle* arrangeToggle_{};
+    bool hasBattery_{};
     // The order a drag on the HUD previews; the rows follow it until the drop.
     std::optional<std::vector<std::string>> previewedModuleOrder_;
     const ehud::data::Settings& config()const noexcept{return controller_->configuration();}
@@ -184,7 +189,7 @@ private:
     design::RowPlate& overlayTextRow(const std::string& id,const std::string& title,std::string_view placeholder,std::string ehud::data::OverlayLayout::* member,design::Page&);
     void confirmFacilityOff(std::function<void()> commit);void stagePosition(std::optional<double>x,std::optional<double>y,bool final);
     design::RowPlate& paletteRow(design::Page&);
-    void buildBattery(design::Page&);std::string shownDisplayMode()const;
+    void buildBattery(design::Page&);std::string shownDisplayMode()const;void hintNoBattery();
     design::RowPlate& logoRow(design::Page&);void openLogoMenu(const design::Dropdown&);void refreshLogoMenu();
     void buildIcons(design::Page&);void buildHotkeys(design::Page&);
     void buildAbout(design::Page&);void buildCredits(design::Page&);design::Layer& aboutHero(design::Page&);

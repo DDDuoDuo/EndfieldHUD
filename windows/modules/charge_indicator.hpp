@@ -38,6 +38,10 @@ std::optional<BatteryLevelTone> batteryLevelTone(std::optional<unsigned> percent
 // BatterySnapshot.isChargeMode: external power on a battery machine, including
 // charger negotiation, optimized-charging pauses and full charge.
 bool batteryChargeMode(const BatteryReading&) noexcept;
+// BatterySnapshot.runsOnBattery: the one power-state rule of the floating bar,
+// the tray item and the Power screen — only a battery reading off its adapter
+// runs on battery, so a PC without a battery reading counts as on external power.
+bool batteryRunsOnBattery(const BatteryReading&) noexcept;
 
 // One existing activity sample, never read by this model. Bytes are exact
 // physical counts; rates are bytes per second. gpuPercent (Windows) is the

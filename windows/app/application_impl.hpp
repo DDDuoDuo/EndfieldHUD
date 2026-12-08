@@ -761,6 +761,7 @@ struct Application::Impl {
     void constructEventLog();
     void constructBattery();
     bool updateBattery(const modules::BatteryReading&,double time);
+    void noteBattery(bool present);
     void constructWorkMode();
     void constructVolume();
     gpu::VolumeQueuedIconProvider* constructVolumeIcons(gpu::VolumeQueuedIconProvider::Extractor);
@@ -876,6 +877,8 @@ struct Application::Impl {
     // The Battery canvas (Power), owned by batteryModuleOwner (a design owner).
     modules::BatteryCanvas* battery{};
     modules::BatteryReading batteryReading;
+    // AppDelegate.macHasBattery: a battery reading has arrived this session.
+    bool sessionHasBattery{};
     std::unique_ptr<tools::SettingsPreview> settingsUI;
     std::unique_ptr<tools::StorageService> storage;
     std::unique_ptr<tools::ActivityService> activity;

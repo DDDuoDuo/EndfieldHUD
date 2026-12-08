@@ -781,7 +781,7 @@ void Application::Impl::connectAreas(){
     if(auto*apps=appNavigation()){apps->setObserver([this]{navigationDirty=true;if(ready&&!stopping)host.invalidate();});navigationDirty=true;}
     // Mac toggleSystemOverlay/openSettingsModule refuse while the battery
     // position editor is open.
-    if(auto*p=powerArea())p->setEditingObserver([this](bool editing){floatingBarEditing=editing;lifecycle.setEditingPosition(editing);});
+    if(auto*p=powerArea()){p->setEditingObserver([this](bool editing){floatingBarEditing=editing;lifecycle.setEditingPosition(editing);});noteBattery(p->hasBattery());}
     lifecycle.setModuleRestore([this](core::Module last){return restorableModule(last);}); // reopen fallback (B2b)
     // Display > Open on (hudOverlayLayout.openModule; nil: Last opened).
     lifecycle.setOpenModule([this]()->std::optional<core::Module>{const auto chosen=configuration.overlayLayout().openModule;return chosen?core::moduleNamed(*chosen):std::nullopt;});
@@ -1370,9 +1370,10 @@ void Application::Impl::constructServices(){
             need(PostMessageW(window,clipboardChangedMessage,serviceGeneration,0)!=FALSE,"Post Clipboard revision");clipboardRefreshQueued=true;}
         // With the Power area its merged reading (battery-class mWh pair) feeds
         // the Power page through the published page sink instead.
-        if(event==gpu::ServiceChange::battery&&systemServices){bool changed{};if(!powerArea()&&battery)changed=updateBattery(gpu::batteryReadingFromSnapshot(systemServices->battery()),now());if(changed&&ready)host.invalidate();recordBattery();updateTrayMenu();}
+        if(event==gpu::ServiceChange::battery&&systemServices){const auto&b=systemServices->battery();if(b.available)noteBattery(b.present==true);bool changed{};if(!powerArea()&&battery)changed=updateBattery(gpu::batteryReadingFromSnapshot(b),now());if(changed&&ready)host.invalidate();recordBattery();updateTrayMenu();}
     },false,args.nativeClipboard?utility.get():nullptr,[&]{gpu::SystemServicesOptions o;if(args.nativeClipboard)o.clipboardOrigin=gpu::windowsClipboardOrigin;return o;}());
     need(SUCCEEDED(status),"Cannot start explicit Windows service preview");
+    if(systemServices->battery().available)noteBattery(systemServices->battery().present==true);
     // ClipboardStore.statusMessage per capture status (none while an image
     // validates) and SystemHUDView clipboardCanvas.onCopy: Event Log
     // clipboardCopied {kind} after a successful copy-back.
@@ -1574,9 +1575,15 @@ void Application::Impl::constructBattery(){
     batteryModuleOwner->resize(metrics);batteryModuleOwner->setOverlayVisible(session->phase()!=core::VisibilityPhase::concealed,visibleMode()?now():hostTime(args.benchmarkEpoch));
     registerModule(batteryModuleOwner);
 }
+void Application::Impl::noteBattery(bool present){
+    if(!present||sessionHasBattery)return;
+    sessionHasBattery=true;
+    if(settingsUI)settingsUI->setHasBattery(true);
+}
 // BatteryCanvas.update(snapshot:configuration:): the reading and the alert
 // metric of the applied record (HUDChargeMetric); true when the page changed.
 bool Application::Impl::updateBattery(const modules::BatteryReading&reading,double time){
+    noteBattery(reading.present);
     if(!battery)return false;batteryReading=reading;bool changed{};
     isolate(batteryModuleOwner,"battery",[&]{const auto before=battery->contentRevision();
         battery->update(reading,modules::ChargeAlertSettings::fromSettings(std::as_const(configuration).fields).metric,hostTime(time));changed=battery->contentRevision()!=before;});
@@ -1792,6 +1799,7 @@ void Application::Impl::createSettings(const ehud::data::Settings&loaded){
     ModuleRouting routing;routing.pointerCapture=1;routing.pointer=2;routing.wheelCapture=1;routing.wheel=2;routing.keyCapture=1;routing.key=2;routing.pointerPolicy={false,true,false};
     options.owner=designOwnerOptions("settings",routing);
     settingsUI=std::make_unique<tools::SettingsPreview>(rasterizer,designOverlay->context(),std::move(options));
+    settingsUI->setHasBattery(sessionHasBattery);
     refreshUpdateStatus();
     settingsModuleOwner=settingsUI->takeOwner();settingsModuleOwner->resize(metrics);settingsModuleOwner->setOverlayVisible(session->phase()!=core::VisibilityPhase::concealed,visibleMode()?now():hostTime(args.benchmarkEpoch));
     registerModule(settingsModuleOwner);
@@ -1944,13 +1952,11 @@ void Application::Impl::updateTrayMenu(std::optional<double> at){
         auto tip=std::move(powerTip);if(tip.size()>127)tip.resize(127); // NOTIFYICONDATA szTip bound
         if(tip!=trayTooltip&&applicationIcon.handle()){trayTooltip=std::move(tip);(void)tray->updateIcon(static_cast<HICON>(applicationIcon.handle()),trayTooltip);}
     }else if(systemServices&&systemServices->battery().available){
-        const auto&b=systemServices->battery();
-        const auto percent=b.percent?std::to_string(*b.percent)+"%":core::localized("Unknown charge","电量未知",language);
-        const auto state=b.charging.value_or(false)?core::localized("Charging","正在充电",language):b.ac_connected.value_or(false)?core::localized("Power connected","已连接电源",language):core::localized("On battery","使用电池",language);
-        const auto text=b.present.value_or(false)?percent+" — "+state:core::localized("No internal battery — preview available","无内置电池，可预览效果",language);
+        const auto reading=gpu::batteryReadingFromSnapshot(systemServices->battery());
+        const auto text=modules::powerTrayDescription(reading,language);
         menu.push_back({gpu::TrayAction::none,wide(text),false});menu.push_back({gpu::TrayAction::none,{},false,false,true});
         // AppDelegate.updateMenu: "EndfieldHUD — <description>" tooltip.
-        auto tip=L"EndfieldHUD \u2014 "+wide(text);
+        auto tip=wide(modules::powerTrayTooltip(reading,language));
         if(tip!=trayTooltip&&applicationIcon.handle()){trayTooltip=std::move(tip);(void)tray->updateIcon(static_cast<HICON>(applicationIcon.handle()),trayTooltip);}
     }
     auto open=t("Open overlay","打开浮层");if(tray->hotkey())open+=L"\t"+wide(modules::settingsShortcutTitle(modules::settingsShortcut(configuration)));

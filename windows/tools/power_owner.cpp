@@ -143,6 +143,7 @@ void PowerOwner::advance(double time) {
 bool PowerOwner::requiresFrames(double time) const { return impl_->panel.requiresFrames(time); }
 std::optional<double> PowerOwner::nextWakeTime() const { return impl_->panel.nextWakeTime(); }
 bool PowerOwner::hasReading() const noexcept { return impl_->service.hasReading(); }
+bool PowerOwner::hasBattery() const noexcept { return impl_->coordinator.hasBattery(); }
 const m::BatteryReading& PowerOwner::reading() const noexcept { return impl_->service.reading(); }
 bool PowerOwner::devicePopupEnabled() const noexcept { return impl_->settings.devicePopupEnabled; }
 std::string PowerOwner::trayStatus(core::Language language) const { return m::powerTrayDescription(reading(), language); }

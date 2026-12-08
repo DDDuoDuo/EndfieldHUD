@@ -193,6 +193,7 @@ std::optional<BatteryLevelTone> batteryLevelTone(std::optional<unsigned> percent
     return BatteryLevelTone::red;
 }
 bool batteryChargeMode(const BatteryReading& reading) noexcept { return reading.present && reading.pluggedIn; }
+bool batteryRunsOnBattery(const BatteryReading& reading) noexcept { return reading.present && !reading.pluggedIn; }
 
 ChargeMetricReading resolveChargeMetric(ChargeMetric metric, const BatteryReading& battery,
                                         const std::optional<ChargeTelemetry>& telemetry, core::Language language) {
@@ -541,8 +542,8 @@ std::string chargeModeTitle(const BatteryReading& battery, core::Language langua
 }
 std::string chargePowerState(const BatteryReading& battery, core::Language language) {
     return battery.charging ? tr("Charging", "正在充电", language)
-         : battery.pluggedIn ? tr("Power connected", "已连接电源", language)
-                             : tr("On battery", "使用电池", language);
+         : batteryRunsOnBattery(battery) ? tr("On battery", "使用电池", language)
+                                         : tr("Power connected", "已连接电源", language);
 }
 std::string chargeIndicatorAccessibility(const ChargeMetricReading& reading, const BatteryReading& battery, bool preview,
                                          core::Language language) {

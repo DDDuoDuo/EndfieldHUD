@@ -7,7 +7,7 @@
 # tools/settings_preview.* (WIN32), one DesignOwnerCore with four canvases.
 add_library(hud_settings_canvas modules/settings_canvas.cpp)
 target_include_directories(hud_settings_canvas PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(hud_settings_canvas PUBLIC hud_settings hud_design)
+target_link_libraries(hud_settings_canvas PUBLIC hud_settings hud_design PRIVATE hud_charge)
 if(MSVC)
   target_compile_options(hud_settings_canvas PRIVATE /W4 /permissive- /EHsc)
 else()

@@ -62,6 +62,8 @@ public:
     // Latest provider reading merged with the battery-class capacity pair
     // (Power page and tray text). Empty reading: no internal battery/unknown.
     virtual const modules::BatteryReading& reading() const = 0;
+    // A battery reading has arrived this session (AppDelegate.macHasBattery).
+    virtual bool hasBattery() const = 0;
     virtual std::string trayStatus(core::Language) const = 0;
     virtual std::string trayTooltip(core::Language) const = 0;
     virtual std::string previewMenuTitle(core::Language) const = 0;

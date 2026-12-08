@@ -219,6 +219,10 @@ void run(const std::filesystem::path& shader, const std::filesystem::path& resou
         auto restore = settings.controller().committed(); restore.set("parallaxIntensity", 1.); restore.set("blurAmount", .75); settings.controller().update(std::move(restore), 12.78);
     }
     // Display > Modules: the list glyphs come from the packaged appearance templates.
+    check(!display.hasBattery(), "Settings canvases start without a battery reading");
+    settings.setHasBattery(true);
+    check(display.hasBattery() && settings.canvas(core::Module::system).hasBattery(), "SettingsPreview::setHasBattery forwards to every Settings canvas");
+    settings.setHasBattery(false);
     check(display.performAccessibilityAction("modules", 12.79), "Modules opens from Display");
     const auto modulesEntries = frame(core::Module::display, 12.8);
     report("Display > Modules", modulesEntries);

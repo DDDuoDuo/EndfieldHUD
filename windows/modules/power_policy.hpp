@@ -23,12 +23,14 @@
 namespace endfield::modules {
 enum class ChargeDisplayAction : std::uint8_t { hide, showPersistent, showTransient, keepCurrent };
 std::string_view chargeDisplayActionKey(ChargeDisplayAction) noexcept;
-// DisplayPolicy.action: no battery hides; always mode is persistent; no or
-// unavailable previous reading establishes a fresh baseline (hide); a change of
-// external power presents transiently; everything else keeps the current
-// presentation (percentage/charging-diagnostic updates never extend deadlines).
+// DisplayPolicy.action: `metric` is the bar's reading. While no battery
+// reading is in (a PC without a battery, or a laptop whose report drops out),
+// Always shows the bar only for a reading the PC can still give (non-Battery);
+// Power changes still needs a current battery reading. No or unavailable
+// previous reading establishes a fresh baseline (hide); a change of external
+// power presents transiently; everything else keeps the current presentation.
 ChargeDisplayAction chargeDisplayAction(const BatteryReading& snapshot, const std::optional<BatteryReading>& previous,
-                                        bool alwaysMode) noexcept;
+                                        bool alwaysMode, ChargeMetric metric) noexcept;
 
 // Saved "displayMode" values: the Mac's DisplayMode raw values
 // ("whenChargingStarts" = Power changes, "always") and the Windows-only
@@ -265,12 +267,18 @@ public:
     const ChargeAlertSettings& settings() const noexcept { return settings_; }
     bool suspended() const noexcept { return suspensions_ != 0; }
     bool terminating() const noexcept { return terminating_; }
+    // AppDelegate.macHasBattery: a reading this session carried a battery. A
+    // laptop whose report later drops out keeps true; a desktop stays false.
+    bool hasBattery() const noexcept { return hasBattery_; }
 private:
     ChargeAlertPresenter* presenter_;
     ChargeAlertSettings settings_;
     std::optional<BatteryReading> snapshot_, presentedSnapshot_, previewSnapshot_;
     std::uint8_t suspensions_{};
     bool terminating_{};
+    bool hasBattery_{};
+    static ChargeDisplayAction displayAction(const BatteryReading&, const std::optional<BatteryReading>&,
+                                             const ChargeAlertSettings&) noexcept;
     void apply(ChargeDisplayAction, double time);
 };
 } // namespace endfield::modules

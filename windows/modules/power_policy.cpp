@@ -23,9 +23,9 @@ std::string_view chargeDisplayActionKey(ChargeDisplayAction action) noexcept {
     return "hide";
 }
 ChargeDisplayAction chargeDisplayAction(const BatteryReading& snapshot, const std::optional<BatteryReading>& previous,
-                                        bool alwaysMode) noexcept {
+                                        bool alwaysMode, ChargeMetric metric) noexcept {
+    if (alwaysMode) return snapshot.present || chargeMetricRequiresTelemetry(metric) ? ChargeDisplayAction::showPersistent : ChargeDisplayAction::hide;
     if (!snapshot.present) return ChargeDisplayAction::hide;
-    if (alwaysMode) return ChargeDisplayAction::showPersistent;
     // Starting the app, changing modes, or recovering after an unavailable
     // reading establishes a baseline instead of a spurious connection popup.
     if (!previous || !previous->present) return ChargeDisplayAction::hide;
@@ -243,9 +243,7 @@ std::optional<BatteryReading::Capacity> batteryCapacityPercent(std::optional<uns
 std::string powerTrayDescription(const BatteryReading& value, core::Language language) {
     if (!value.present) return tr("No internal battery — preview available", "无内置电池，可预览效果", language);
     const auto percent = value.percentage ? std::to_string(*value.percentage) + "%" : tr("Unknown charge", "电量未知", language);
-    const auto state = value.charging ? tr("Charging", "正在充电", language)
-                     : value.pluggedIn ? tr("Power connected", "已连接电源", language) : tr("On battery", "使用电池", language);
-    return percent + " — " + state;
+    return percent + " — " + chargePowerState(value, language);
 }
 std::string powerTrayTooltip(const BatteryReading& value, core::Language language) {
     return "EndfieldHUD — " + powerTrayDescription(value, language);
@@ -281,9 +279,15 @@ BatteryReading PowerAlertCoordinator::previewValue() const {
     return snapshot_ && snapshot_->present ? *snapshot_ : chargeDemoReading();
 }
 void PowerAlertCoordinator::receive(const BatteryReading& next, double time) {
+    if (next.present) hasBattery_ = true;
     snapshot_ = next;
     if (suspended()) return;
     presentLatestSnapshot(time);
+}
+ChargeDisplayAction PowerAlertCoordinator::displayAction(const BatteryReading& value, const std::optional<BatteryReading>& previous,
+                                                         const ChargeAlertSettings& settings) noexcept {
+    if (settings.neverMode) return ChargeDisplayAction::hide;
+    return chargeDisplayAction(value, previous, settings.alwaysMode, settings.metric);
 }
 void PowerAlertCoordinator::presentLatestSnapshot(double time) {
     if (!snapshot_ || terminating_ || suspended() || presenter_->editingPosition()) return;
@@ -306,7 +310,7 @@ void PowerAlertCoordinator::presentLatestSnapshot(double time) {
     }
     previewSnapshot_.reset();
     presenter_->update(next, false, time);
-    apply(chargeDisplayAction(next, previous, settings_.alwaysMode), time);
+    apply(displayAction(next, previous, settings_), time);
 }
 void PowerAlertCoordinator::apply(ChargeDisplayAction action, double time) {
     if (terminating_) return;
@@ -325,8 +329,11 @@ void PowerAlertCoordinator::apply(ChargeDisplayAction action, double time) {
 }
 void PowerAlertCoordinator::preview(double time) {
     if (terminating_ || suspended() || presenter_->editingPosition() || presenter_->systemOverlayActive()) return;
-    const auto value = previewValue();
-    const bool persistent = settings_.alwaysMode && snapshot_ && snapshot_->present;
+    const auto live = snapshot_.value_or(BatteryReading{});
+    // A bar that Always keeps replays with the live reading, so a desktop's
+    // CPU bar is not swapped for the charging demo.
+    const bool persistent = settings_.alertsEnabled && displayAction(live, std::nullopt, settings_) == ChargeDisplayAction::showPersistent;
+    const auto value = persistent ? live : previewValue();
     if (persistent) previewSnapshot_.reset(); else previewSnapshot_ = value;
     presenter_->update(value, !persistent, time);
     presenter_->show(persistent, settings_.displayDuration, true, time);
@@ -338,13 +345,18 @@ void PowerAlertCoordinator::setSettings(const ChargeAlertSettings& requested, do
     const auto value = snapshot_.value_or(BatteryReading{});
     if (presenter_->systemOverlayActive()) { presenter_->update(value, false, time); return; }
     if (presenter_->editingPosition()) { presenter_->update(previewValue(), true, time); return; }
+    // While no battery reading is in, the reading decides whether Always shows the bar.
+    auto earlierReading = settings_;
+    earlierReading.metric = previous.metric;
+    const auto action = displayAction(value, std::nullopt, settings_);
     if (settings_.alwaysMode != previous.alwaysMode || settings_.neverMode != previous.neverMode ||
-        settings_.alertsEnabled != previous.alertsEnabled) {
+        settings_.alertsEnabled != previous.alertsEnabled ||
+        action != displayAction(value, std::nullopt, earlierReading)) {
         previewSnapshot_.reset();
         presentedSnapshot_ = value;
         presenter_->update(value, false, time);
         presenter_->hide(false, time);
-        apply(chargeDisplayAction(value, std::nullopt, settings_.alwaysMode), time);
+        apply(action, time);
     } else {
         const auto preview = presenter_->visible() ? previewSnapshot_ : std::nullopt;
         presenter_->update(preview.value_or(value), preview.has_value(), time);
@@ -362,7 +374,10 @@ bool PowerAlertCoordinator::resume(PowerSuspension reason, std::optional<Battery
     // Duplicate or unmatched wake notifications must not dismiss a manual preview.
     if (!(suspensions_ & bit)) return false;
     // Read while still suspended, so presentation is applied exactly once.
-    if (fresh) snapshot_ = std::move(fresh);
+    if (fresh) {
+        if (fresh->present) hasBattery_ = true;
+        snapshot_ = std::move(fresh);
+    }
     if (suspensions_ != bit) { suspensions_ &= static_cast<std::uint8_t>(~bit); return false; }
     suspensions_ = 0;
     presentLatestSnapshot(time);

@@ -261,7 +261,16 @@ void trees(const Fixture& f) {
             auto mine = pathNumbers(chargeRippleLayer()["shape"]["path"]), source = pathNumbers(ripple["shape"]["path"]);
             for (std::size_t k = 0; k < mine.size(); ++k) near(mine[k], source[k], 1e-9, label + " ripple path");
         }
-        check(content.accessibility == tree["accessibility"].string(), label + " accessibility label: " + content.accessibility);
+        // The pinned oracle pre-dates Mac a5e8ddf0 (BatterySnapshot.powerStateTitle),
+        // which speaks "Power connected" / "已连接电源" when no battery reading is in.
+        // Once the fixture is regenerated on the Mac, the replacement is a no-op.
+        auto expectedAccessibility = tree["accessibility"].string();
+        if (!reading.present) {
+            for (const auto& [from, to] : {std::pair<std::string_view, std::string_view>{", On battery", ", Power connected"},
+                                           {", 使用电池", ", 已连接电源"}})
+                if (const auto at = expectedAccessibility.find(from); at != std::string::npos) expectedAccessibility.replace(at, from.size(), to);
+        }
+        check(content.accessibility == expectedAccessibility, label + " accessibility label: " + content.accessibility);
         ++compared;
     }
     check(compared >= 150, "All source indicator trees compared");
@@ -537,6 +546,20 @@ void readings(const Fixture& f) {
           chargeModeTitle(unplugged, core::Language::simplifiedChinese) == "电源模式",
           "超充模式 only for a plugged-in battery machine, including a charging pause");
     check(chargeModeTitle(desktop, core::Language::english) == "POWER MODE", "Desktop without a battery never shows CHARGE MODE");
+    // Mac a5e8ddf0: BatterySnapshot.runsOnBattery / powerStateTitle — without a
+    // battery reading the spoken power state is "Power connected", never "On battery".
+    BatteryReading unavailable;
+    check(batteryRunsOnBattery(unplugged) && !batteryRunsOnBattery(plugged) && !batteryRunsOnBattery(desktop) && !batteryRunsOnBattery(unavailable),
+          "Only a present unplugged battery runs on battery");
+    check(chargePowerState(unavailable, core::Language::english) == "Power connected" &&
+          chargePowerState(desktop, core::Language::english) == "Power connected" &&
+          chargePowerState(unavailable, core::Language::simplifiedChinese) == "已连接电源",
+          "No battery reading speaks Power connected, never On battery");
+    ChargeTelemetry cpuSample;
+    cpuSample.cpuPercent = 42;
+    const auto cpuReading = resolveChargeMetric(ChargeMetric::cpu, unavailable, cpuSample, core::Language::english);
+    check(chargeIndicatorAccessibility(cpuReading, unavailable, false, core::Language::english) == "EndfieldHUD, CPU: 42%, Power connected",
+          "Desktop CPU bar accessibility speaks Power connected");
 }
 // Windows addition (no Mac oracle): the GPU reading, saved "gpu", is the CPU
 // reading's layout over the Activity GPU total load.

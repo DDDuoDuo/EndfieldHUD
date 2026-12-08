@@ -189,6 +189,9 @@ void SettingsPreview::showBatterySettings(double time) {
     impl_->context.env().now = std::max(impl_->context.env().now, time);
     canvas(core::Module::display).showBatterySettings();
 }
+void SettingsPreview::setHasBattery(bool value) noexcept {
+    for (auto* c : impl_->canvases) if (c) c->setHasBattery(value);
+}
 void SettingsPreview::refreshViews(double time) {
     impl_->context.env().now = std::max(impl_->context.env().now, time);
     auto& system = canvas(core::Module::system);

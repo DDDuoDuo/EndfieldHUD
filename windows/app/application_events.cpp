@@ -837,7 +837,7 @@ void Application::Impl::resume(Suspension reason,double time){
     if(activityProbe){activityPlan.start(time);activityProbe->update(time);scheduleDeadline();}
     lifecycle.setSuspended(false);
     if(workMode)isolate(workModeModuleOwner,"resume",[&]{workMode->setSuspended(false,hostTime(time));});
-    if(systemServices)systemServices->refresh_battery();recordBattery();updateTrayMenu();
+    if(systemServices){systemServices->refresh_battery();if(systemServices->battery().available)noteBattery(systemServices->battery().present==true);}recordBattery();updateTrayMenu();
     broadcast(HostEvent::Kind::resumed,time,static_cast<std::uint32_t>(reason));
 }
 } // namespace endfield::app

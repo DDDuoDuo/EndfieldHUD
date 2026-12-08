@@ -200,6 +200,51 @@ void run(const std::filesystem::path& shader) {
         owner.receive(snapshot(30, true, true), 61);
         check(!owner.panel().state().visible(), "No alert after termination");
     }
+    // Desktop without a battery (GetSystemPowerStatus BatteryFlag 128 -> present=false):
+    // Always + CPU shows persistently with POWER MODE and spoken "Power connected",
+    // preview replays the live CPU bar instead of the 75% demo, Battery stays hidden;
+    // and a laptop whose battery reading drops out keeps the CPU bar and hasBattery().
+    {
+        t::PowerOwner desktop(executor, raster, {shader, true}, callbacks, [] { return gpu::BatteryDeviceRead{}; });
+        const std::vector<m::ChargeWorkArea> screens{{11, {0, 0, 1440, 900}, 1}};
+        desktop.panel().setScreens(screens, 0);
+        // GetSystemPowerStatus BatteryFlag 128 decodes to available=true, ac_connected=true, present=false, charging=false.
+        gpu::BatterySnapshot noBattery;
+        noBattery.available = true; noBattery.ac_connected = true; noBattery.present = false; noBattery.charging = false;
+        desktop.receive(noBattery, 1);
+        desktop.setSettings(Json::Object{{"displayMode", "always"}, {"alertMetric", "cpu"}}, true, c::Language::english, false, 1);
+        m::ChargeTelemetry cpuSample;
+        cpuSample.cpuPercent = 42;
+        desktop.setTelemetry(cpuSample);
+        desktop.advance(1);
+        check(!desktop.hasBattery() && desktop.panel().state().windowVisible() && desktop.panel().state().persistent() &&
+              !desktop.panel().state().previewContent() && desktop.telemetryDemand(),
+              "Desktop Always + CPU shows persistently and demands telemetry");
+        check(desktop.panel().accessibilityLabel() == "EndfieldHUD, CPU: 42%, Power connected",
+              "Desktop CPU bar speaks Power connected");
+        desktop.preview(2);
+        desktop.advance(2);
+        check(desktop.panel().state().windowVisible() && desktop.panel().state().persistent() &&
+              !desktop.panel().state().previewContent() &&
+              desktop.panel().accessibilityLabel() == "EndfieldHUD, CPU: 42%, Power connected",
+              "Desktop preview replays the live CPU bar, not the 75% charging demo");
+        desktop.setSettings(Json::Object{{"displayMode", "always"}, {"alertMetric", "battery"}}, true, c::Language::english, false, 3);
+        desktop.advance(3);
+        check(!desktop.panel().state().windowVisible() && !desktop.telemetryDemand(),
+              "Desktop Always + Battery hides the bar and releases telemetry demand");
+        // Laptop dropout: once a battery reading arrived, losing it keeps Always + CPU and hasBattery().
+        desktop.setSettings(Json::Object{{"displayMode", "always"}, {"alertMetric", "cpu"}}, true, c::Language::english, false, 4);
+        desktop.receive(snapshot(55, false, false), 4);
+        desktop.advance(4);
+        check(desktop.hasBattery() && desktop.panel().state().windowVisible() && desktop.panel().state().persistent(),
+              "Laptop Always + CPU shows persistently and marks hasBattery");
+        desktop.receive(noBattery, 5);
+        desktop.advance(5);
+        check(desktop.hasBattery() && desktop.panel().state().windowVisible() && desktop.panel().state().persistent() &&
+              desktop.panel().accessibilityLabel() == "EndfieldHUD, CPU: 42%, Power connected",
+              "Dropped battery reading keeps Always + CPU visible, keeps hasBattery, and speaks Power connected");
+        desktop.terminate(6);
+    }
     executor.shutdown();
     check(notified > 0, "Capacity reads completed through the owner notification");
 }

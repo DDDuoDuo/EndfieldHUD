@@ -60,6 +60,8 @@ public:
     void setCustomLogo(std::string revision, double time);
     void showImportError(std::string, double time);
     void showBatterySettings(double time);
+    // AppDelegate.macHasBattery -> SystemHUDView.macHasBattery -> SettingsCanvas.
+    void setHasBattery(bool) noexcept;
     // Host hooks changed (e.g. an area was constructed after Settings).
     void refreshViews(double time);
     std::optional<core::Module> inputModule() const noexcept;

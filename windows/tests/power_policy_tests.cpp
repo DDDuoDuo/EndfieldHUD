@@ -80,12 +80,34 @@ void policy(const Fixture& f) {
         if (row["previous"].string() != "nil") previous = f.snapshot(row["previous"].string());
         // Mac 1.3.0 DisplayMode.never hides every case; Windows' presenter hides before the policy (neverMode).
         const auto action = row["mode"].string() == "never" ? ChargeDisplayAction::hide
-            : chargeDisplayAction(f.snapshot(row["snapshot"].string()), previous, row["mode"].string() == "always");
+            : chargeDisplayAction(f.snapshot(row["snapshot"].string()), previous, row["mode"].string() == "always", ChargeMetric::battery);
         check(chargeDisplayActionKey(action) == row["action"].string(),
               "DisplayPolicy " + row["mode"].string() + " " + row["previous"].string() + " -> " + row["snapshot"].string());
         ++compared;
     }
     check(compared == 3 * 7 * 8, "All source display-policy cases compared (always, power changes, never)");
+    // Mac a5e8ddf0: DisplayPolicy reading dimension across all six metrics.
+    // While no battery reading is in, Always shows for non-Battery readings and
+    // hides for Battery; Power changes still needs a current battery reading.
+    constexpr std::array allMetrics{ChargeMetric::battery, ChargeMetric::ram, ChargeMetric::cpu, ChargeMetric::network, ChargeMetric::disk, ChargeMetric::gpu};
+    const BatteryReading absent;
+    const auto& battery = f.snapshot("battery19");
+    const auto& plugged = f.snapshot("connected49");
+    for (const auto metric : allMetrics) {
+        const auto expectedAlwaysNoBattery = chargeMetricRequiresTelemetry(metric) ? ChargeDisplayAction::showPersistent : ChargeDisplayAction::hide;
+        for (const std::optional<BatteryReading>& prev : std::array<std::optional<BatteryReading>, 3>{std::nullopt, absent, battery}) {
+            check(chargeDisplayAction(absent, prev, true, metric) == expectedAlwaysNoBattery,
+                  "Always without a battery shows non-Battery readings and hides Battery");
+            check(chargeDisplayAction(absent, prev, false, metric) == ChargeDisplayAction::hide,
+                  "Power changes without a battery always hides regardless of reading");
+            check(chargeDisplayAction(battery, prev, true, metric) == ChargeDisplayAction::showPersistent,
+                  "Always with a battery shows every reading");
+        }
+        check(chargeDisplayAction(plugged, battery, false, metric) == ChargeDisplayAction::showTransient &&
+              chargeDisplayAction(battery, battery, false, metric) == ChargeDisplayAction::keepCurrent &&
+              chargeDisplayAction(battery, std::nullopt, false, metric) == ChargeDisplayAction::hide,
+              "Power changes with a battery is unchanged for every reading");
+    }
 }
 
 // The fixture is in source bottom-left desktop points. y' = -y maps it to the
@@ -586,6 +608,114 @@ void dontDisplay(const Fixture& f) {
     check(!state.windowVisible(), "Finishing the edit presents nothing");
 }
 
+// Mac a5e8ddf0: floating bar on a PC without a battery, and a laptop whose
+// battery reading drops out.
+void desktopWithoutBattery(const Fixture& f) {
+    const BatteryReading unavailable;
+    // Desktop: Always + CPU/RAM/GPU/Network/Disk shows persistently; preview
+    // replays the live bar instead of the 75% demo; Battery hides.
+    {
+        RecordingPresenter presenter;
+        ChargeAlertSettings desktop;
+        desktop.alwaysMode = true;
+        desktop.metric = ChargeMetric::cpu;
+        PowerAlertCoordinator coordinator(presenter, desktop);
+        coordinator.receive(unavailable, 0);
+        check(!coordinator.hasBattery() && presenter.isVisible && presenter.isPersistent && !coordinator.previewSnapshot(),
+              "Always with CPU shows the bar on a PC without a battery");
+        auto before = presenter.log.size();
+        coordinator.preview(1);
+        check(presenter.isVisible && presenter.isPersistent && !coordinator.previewSnapshot() &&
+              presenter.log.size() == before + 2 &&
+              presenter.log[before] == "update(" + describe(unavailable) + ",preview=0)" &&
+              presenter.log[before + 1] == "show(persistent=1,duration=3.0,replay=1)",
+              "Preview replays the live CPU bar, not the 75% charging demo");
+        // Switching to another telemetry reading under Always updates in place without hiding.
+        auto gpu = desktop;
+        gpu.metric = ChargeMetric::gpu;
+        before = presenter.log.size();
+        coordinator.setSettings(gpu, 2);
+        check(presenter.isVisible && presenter.isPersistent && presenter.log.size() == before + 1 &&
+              presenter.log[before] == "update(" + describe(unavailable) + ",preview=0)",
+              "Switching CPU -> GPU under Always without a battery updates in place");
+        // Alerts off: preview falls back to transient 75% demo.
+        auto alertsOff = gpu;
+        alertsOff.alertsEnabled = false;
+        coordinator.setSettings(alertsOff, 3);
+        check(!presenter.isVisible, "Alerts off hides the desktop bar");
+        before = presenter.log.size();
+        coordinator.preview(4);
+        check(presenter.isVisible && !presenter.isPersistent && coordinator.previewSnapshot() == chargeDemoReading() &&
+              presenter.log[before] == "update(" + describe(chargeDemoReading()) + ",preview=1)",
+              "Alerts off: preview falls back to the transient 75% charging demo");
+        // Back to Always + GPU, then switching to Battery hides the bar.
+        coordinator.setSettings(gpu, 5);
+        check(presenter.isVisible && presenter.isPersistent && !coordinator.previewSnapshot(),
+              "Switching back to Always + GPU shows the live desktop bar again");
+        auto batteryReading = desktop;
+        batteryReading.metric = ChargeMetric::battery;
+        coordinator.setSettings(batteryReading, 6);
+        check(!presenter.isVisible && !presenter.isPersistent,
+              "Always with the Battery reading stays hidden on a PC without a battery");
+        // Preview under Always + Battery on a desktop shows the 75% demo transiently.
+        before = presenter.log.size();
+        coordinator.preview(7);
+        check(presenter.isVisible && !presenter.isPersistent && coordinator.previewSnapshot() == chargeDemoReading(),
+              "Always + Battery on a desktop: preview shows the transient 75% demo");
+        // Switching back to CPU from Battery under Always reveals the persistent bar.
+        coordinator.setSettings(desktop, 8);
+        check(presenter.isVisible && presenter.isPersistent && !coordinator.previewSnapshot(),
+              "Switching Battery -> CPU under Always shows the bar on a desktop");
+        // Power changes and Don't display stay hidden on a desktop even for CPU.
+        ChargeAlertSettings powerChanges;
+        powerChanges.metric = ChargeMetric::cpu;
+        coordinator.setSettings(powerChanges, 9);
+        coordinator.receive(unavailable, 10);
+        check(!presenter.isVisible, "Power changes with CPU stays hidden on a desktop");
+        ChargeAlertSettings never;
+        never.neverMode = true;
+        never.metric = ChargeMetric::cpu;
+        coordinator.setSettings(never, 11);
+        coordinator.receive(unavailable, 12);
+        check(!presenter.isVisible, "Don't display with CPU stays hidden on a desktop");
+    }
+    // Laptop whose battery reading drops out: keeps Always's CPU bar and stays hasBattery.
+    {
+        RecordingPresenter presenter;
+        ChargeAlertSettings alwaysCpu;
+        alwaysCpu.alwaysMode = true;
+        alwaysCpu.metric = ChargeMetric::cpu;
+        PowerAlertCoordinator coordinator(presenter, alwaysCpu);
+        coordinator.receive(f.snapshot("battery19"), 0);
+        check(coordinator.hasBattery() && presenter.isVisible && presenter.isPersistent,
+              "Always shows the CPU bar on a laptop");
+        coordinator.receive(unavailable, 1);
+        check(coordinator.hasBattery() && presenter.isVisible && presenter.isPersistent,
+              "A laptop whose battery reading drops out keeps the CPU bar and keeps hasBattery");
+        // Switching to Battery while dropped hides the bar, while hasBattery stays true.
+        auto alwaysBattery = alwaysCpu;
+        alwaysBattery.metric = ChargeMetric::battery;
+        coordinator.setSettings(alwaysBattery, 2);
+        check(coordinator.hasBattery() && !presenter.isVisible,
+              "Dropped battery reading hides the Battery bar while hasBattery stays true");
+    }
+    // Over real ChargeOverlayState: desktop Always + RAM/CPU/Network/Disk/GPU
+    // shows persistently and demands telemetry.
+    for (const auto metric : {ChargeMetric::ram, ChargeMetric::cpu, ChargeMetric::network, ChargeMetric::disk, ChargeMetric::gpu}) {
+        ChargeOverlayState state;
+        const std::vector<ChargeWorkArea> screens{{11, {0, 0, 1440, 900}, 1}};
+        state.setScreens(screens, 0);
+        ChargeAlertSettings always;
+        always.alwaysMode = true;
+        always.metric = metric;
+        state.setSettings(always);
+        PowerAlertCoordinator owner(state, always);
+        owner.receive(unavailable, 0);
+        check(state.windowVisible() && state.persistent() && !state.previewContent() && state.telemetryDemand(),
+              "Desktop Always shows non-Battery metric persistently and demands telemetry");
+    }
+}
+
 // OverlayController presentation rules on the explicit clock.
 void overlay() {
     ChargeOverlayState s;
@@ -772,6 +902,7 @@ int main(int argc, char** argv) {
         delegate(fixture);
         tray();
         dontDisplay(fixture);
+        desktopWithoutBattery(fixture);
         overlay();
         editing();
         std::cout << "Power policy: " << checks << " original-source checks passed\n";

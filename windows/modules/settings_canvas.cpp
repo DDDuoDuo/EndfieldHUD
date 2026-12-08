@@ -2,6 +2,7 @@
 #include "modules/settings_canvas.hpp"
 #include "modules/app_shortcut_artwork.hpp"
 #include "modules/module_titles.hpp"
+#include "modules/power_policy.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -903,8 +904,9 @@ void SettingsCanvas::buildBattery(d::Page& page) {
         const auto current = knownOr(stringOr(config(), "alertMetric"), metrics);
         for (const auto id : metrics) { auto item = menuItem(std::string(id), metricTitle(id)); item.selected = id == current; items.push_back(std::move(item)); }
         openMenu("metric", std::move(items), anchor, std::nullopt, [this](const d::Menu::Item& item) {
-            if (std::find(metrics.begin(), metrics.end(), item.id) == metrics.end()) return;
+            if (std::find(metrics.begin(), metrics.end(), item.id) == metrics.end() || item.id == knownOr(stringOr(config(), "alertMetric"), metrics)) return;
             update([&](Settings& s) { s.set("alertMetric", item.id); });
+            hintNoBattery();
         });
     });
     binders_.push_back([this, &reading] { reading.setValue(metricTitle(knownOr(stringOr(config(), "alertMetric"), metrics))); });
@@ -919,6 +921,7 @@ void SettingsCanvas::buildBattery(d::Page& page) {
             // an "alerts off" saved by the former System toggle (or v1.2.0).
             update([&](Settings& s) { s.setBatteryAlertMethod(item.id); });
             if (item.id == "never") toast(d::Icon::eye, "Bar hidden", "不再自动显示");
+            hintNoBattery();
         });
     });
     binders_.push_back([this, &method] { method.setValue(methodTitle(shownDisplayMode())); });
@@ -944,6 +947,15 @@ void SettingsCanvas::buildBattery(d::Page& page) {
 }
 // Alerts switched off (the former System toggle, also in v1.2.0) read as Don't display.
 std::string SettingsCanvas::shownDisplayMode() const { return std::string(knownOr(config().batteryAlertMethod(), methods)); }
+// On a PC without a battery the policy hides Always's bar for the Battery
+// reading: a pick that lands there gets a toast saying what to change.
+void SettingsCanvas::hintNoBattery() {
+    if (hasBattery_ || shownDisplayMode() != chargeDisplayModeAlways) return;
+    const auto metric = chargeMetricFromKey(stringOr(config(), "alertMetric")).value_or(ChargeMetric::battery);
+    if (chargeDisplayAction(BatteryReading{}, std::nullopt, true, metric) != ChargeDisplayAction::hide) return;
+    toast(d::Icon::warn, "No battery", "未检测到电池",
+          text("Choose another reading to show the bar", "请选择其他显示数据以显示电池条"));
+}
 
 // MARK: Center logo (an icon grid; the field shows the logo in use, :617-680)
 d::RowPlate& SettingsCanvas::logoRow(d::Page& page) {

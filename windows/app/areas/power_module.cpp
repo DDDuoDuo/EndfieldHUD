@@ -125,10 +125,12 @@ public:
         appearance_ = host_.appearance();
         const double now = host_.now();
         time_ = now;
-        applySettings(now);
         // AppDelegate startup: the first reading is a baseline (always mode
-        // presents persistently); the HUD is not open yet.
+        // presents persistently); the HUD is not open yet. Observe before
+        // applying saved settings so Always with a non-battery reading starts
+        // with the real battery state instead of an empty reading.
         (void)observe(now);
+        applySettings(now);
         // The badge artwork is rasterized once here, while the HUD is still
         // closed, with the settings and the startup reading both applied.
         constructed_ = true;
@@ -394,6 +396,7 @@ public:
         reschedule();
     }
     const m::BatteryReading& reading() const override { return power_->reading(); }
+    bool hasBattery() const override { return power_->hasBattery(); }
     std::string trayStatus(core::Language language) const override { return power_->trayStatus(resolvedLanguage(language)); }
     std::string trayTooltip(core::Language language) const override { return power_->trayTooltip(resolvedLanguage(language)); }
     std::string previewMenuTitle(core::Language language) const override { return m::powerPreviewMenuTitle(resolvedLanguage(language)); }

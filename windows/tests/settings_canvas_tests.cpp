@@ -708,6 +708,58 @@ void contracts() {
     w.activate(M::display, "method");
     check(w[M::display].performAccessibilityAction("method:always", w.now) && committed().boolean("batteryAlertsEnabled") && committed().string("displayMode") == "always",
         "Any method switches the alerts back on");
+    // Mac a5e8ddf0: Display settings no-battery hint when Always meets Battery.
+    check(toastTitle() == "No battery" && toastCaption() == "Choose another reading to show the bar"
+        && overlay.toastState().current()->icon == d::Icon::warn,
+        "Picking Always with Battery on a PC without a battery toasts a warn hint");
+    w.clear();
+    {
+        const auto savesBefore = w.saved.size();
+        w.activate(M::display, "metric");
+        check(w[M::display].performAccessibilityAction("metric:battery", w.now) && w.saved.size() == savesBefore && !overlay.toastState().current(),
+            "Re-picking the same reading writes nothing and gives no second toast");
+    }
+    w.activate(M::display, "metric");
+    check(w[M::display].performAccessibilityAction("metric:cpu", w.now) && committed().string("alertMetric") == "cpu" && !overlay.toastState().current(),
+        "Picking CPU under Always without a battery gives no toast");
+    w.activate(M::display, "metric");
+    check(w[M::display].performAccessibilityAction("metric:battery", w.now) && committed().string("alertMetric") == "battery"
+        && toastTitle() == "No battery" && toastCaption() == "Choose another reading to show the bar"
+        && overlay.toastState().current()->icon == d::Icon::warn,
+        "Picking Battery under Always without a battery toasts the warn hint");
+    w.clear();
+    // Five-language localization of the no-battery hint.
+    struct HintCase { L lang; std::string_view title, detail; };
+    for (const auto& [lang, expectedTitle, expectedDetail] : std::array<HintCase, 5>{{
+             {L::english, "No battery", "Choose another reading to show the bar"},
+             {L::simplifiedChinese, "未检测到电池", "请选择其他显示数据以显示电池条"},
+             {L::traditionalChinese, "未偵測到電池", "請選擇其他顯示資料以顯示電池條"},
+             {L::japanese, "バッテリーが見つかりません", "バーを表示するには別の表示データを選んでください"},
+             {L::korean, "배터리 감지 안 됨", "막대를 표시하려면 다른 표시 데이터를 선택하세요"}}}) {
+        w.language = lang; w.appearance(); w.controller->setLanguage(lang);
+        w.activate(M::display, "metric"); check(w[M::display].performAccessibilityAction("metric:cpu", w.now), "Switch away from Battery");
+        w.clear();
+        w.activate(M::display, "metric"); check(w[M::display].performAccessibilityAction("metric:battery", w.now), "Switch back to Battery");
+        check(toastTitle() == expectedTitle && toastCaption() == expectedDetail, "No-battery hint localizes in every language");
+        w.clear();
+    }
+    w.language = L::english; w.appearance(); w.controller->setLanguage(L::english);
+    // Picking Always with CPU, or Power changes with Battery, gives no toast.
+    w.activate(M::display, "metric"); check(w[M::display].performAccessibilityAction("metric:cpu", w.now), "Pick CPU");
+    w.activate(M::display, "method"); check(w[M::display].performAccessibilityAction("method:whenChargingStarts", w.now) && !overlay.toastState().current(), "Pick Power changes with CPU");
+    w.activate(M::display, "method"); check(w[M::display].performAccessibilityAction("method:always", w.now) && !overlay.toastState().current(), "Picking Always with CPU gives no toast");
+    w.activate(M::display, "method"); check(w[M::display].performAccessibilityAction("method:whenChargingStarts", w.now), "Pick Power changes");
+    w.activate(M::display, "metric"); check(w[M::display].performAccessibilityAction("metric:battery", w.now) && !overlay.toastState().current(), "Picking Battery under Power changes gives no toast");
+    // Once a battery reading arrived this session (setHasBattery(true)), no toast appears.
+    w[M::display].setHasBattery(true);
+    w.activate(M::display, "method");
+    check(w[M::display].performAccessibilityAction("method:always", w.now) && !overlay.toastState().current(),
+        "With a battery this session, Always + Battery gives no toast");
+    w.activate(M::display, "metric"); check(w[M::display].performAccessibilityAction("metric:cpu", w.now), "Pick CPU with battery");
+    w.activate(M::display, "metric");
+    check(w[M::display].performAccessibilityAction("metric:battery", w.now) && !overlay.toastState().current(),
+        "With a battery this session, picking Battery under Always gives no toast");
+    w[M::display].setHasBattery(false);
     w.activate(M::display, "method");
     check(w[M::display].performAccessibilityAction("method:never", w.now) && committed().string("displayMode") == "never" && toastTitle() == "Bar hidden", "Don't display toasts Bar hidden");
     w.activate(M::display, "metric");

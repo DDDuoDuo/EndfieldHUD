@@ -229,8 +229,7 @@ void BatteryCanvas::applyPlates() {
     const std::array<std::string, 6> labels{text("Source", "电源"), text("Capacity", "容量"), text("Cycles", "循环次数"),
         text("Condition", "状态"), text("Temperature", "温度"), text("Bar reading", "电池条读数")};
     std::array<std::pair<std::string, std::optional<std::string>>, 6> values;
-    const bool external = !s.present || s.pluggedIn;
-    values[0] = {external ? text("External", "外接电源") : text("Battery", "电池"),
+    values[0] = {batteryRunsOnBattery(s) ? text("Battery", "电池") : text("External", "外接电源"),
         s.adapterWatts ? std::optional(std::to_string(*s.adapterWatts) + " W") : std::nullopt};
     // The Mac's absolute pair is mAh; Windows' battery class driver reports
     // mWh, shown the same way with its own unit. A percent pair reads "NN%".
