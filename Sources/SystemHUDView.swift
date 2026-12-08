@@ -425,9 +425,12 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         storageCanvas = StorageCanvas(context: context, controller: storage)
         activityCanvas = ActivityMonitorCanvas(context: context, controller: activity, apps: appActivity)
         eventLogCanvas = EventLogCanvas(context: context, store: eventLog)
+        let todoTextSize = configuration.todoTextSize.pointSize
         switch notesStore {
-        case .success(let store): notesCanvas = NotesCanvas(context: context, store: store, notesSelected: initialModule == .notes)
-        case .failure(let error): notesCanvas = NotesCanvas(context: context, store: nil, error: error.localizedDescription, notesSelected: initialModule == .notes)
+        case .success(let store): notesCanvas = NotesCanvas(context: context, store: store, notesSelected: initialModule == .notes,
+                                                            checklistTextSize: todoTextSize)
+        case .failure(let error): notesCanvas = NotesCanvas(context: context, store: nil, error: error.localizedDescription,
+                                                            notesSelected: initialModule == .notes, checklistTextSize: todoTextSize)
         }
         switch shelfStore {
         case .success(let store): shelfCanvas = FileShelfCanvas(context: context, store: store)
@@ -694,6 +697,11 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         sourceWatch?.desktopUIDRedacted = configuration.recordingMode
         identityCard.uidRedacted = configuration.recordingMode
         if old.language != configuration.language { facilityChanged() }
+        // Display > TODO note text size: an item being edited closes first, then the TODO cards draw at the new size
+        if old.todoTextSize != configuration.todoTextSize {
+            notesInteraction?.finishEditing()
+            notesCanvas.setChecklistTextSize(configuration.todoTextSize.pointSize)
+        }
         headerClock.setFormat(configuration.clockFormat)
         HUDRuntimeAppearance.configuration = configuration
         designContext.refreshPalette()

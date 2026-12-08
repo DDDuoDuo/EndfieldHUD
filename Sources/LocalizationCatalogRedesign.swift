@@ -560,6 +560,8 @@ extension LocalizationCatalog {
         R("Choose custom pointer", "选择自定义指针", "選擇自訂指標", "カスタムポインタを選択", "사용자 지정 포인터 선택"),
         R("Click point X", "点击位置 X", "點擊位置 X", "クリック位置 X", "클릭 지점 X"),
         R("Click point Y", "点击位置 Y", "點擊位置 Y", "クリック位置 Y", "클릭 지점 Y"),
+        // Display: TODO note text size, right after the click point (its choices are the sizes, as numbers)
+        R("TODO note text size", "待办便笺字号", "待辦便箋字級", "チェックリストの文字サイズ", "할 일 메모 글자 크기"),
         R("The pointer could not be saved: ", "无法保存鼠标指针：", "無法儲存滑鼠指標：", "ポインタを保存できませんでした：", "포인터를 저장할 수 없습니다: "),
         R("Choose an image with visible pixels", "请选择有可见内容的图片", "請選擇有可見內容的圖片",
           "見える部分のある画像を選択してください", "보이는 부분이 있는 이미지를 선택하세요"),

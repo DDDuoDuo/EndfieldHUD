@@ -114,9 +114,10 @@ final class NotesCanvas: HUDDesignCanvas, NSTextViewDelegate {
     private var reportedLoadProblem = false
 
     init(context: HUDDesignContext, store: NotesStore?, error: String? = nil, notesSelected: Bool = true,
+         checklistTextSize: CGFloat = AppConfiguration.defaults.todoTextSize.pointSize,
          textLayoutRangeBudget: Int = NotesWorkspace.textLayoutRangeBudget,
          reduceMotion: @escaping () -> Bool = { HUDRuntimeAppearance.reduceMotion }, centre: NotesCentreStore? = nil) {
-        workspace = NotesWorkspace(store: store, error: error, notesSelected: notesSelected,
+        workspace = NotesWorkspace(store: store, error: error, notesSelected: notesSelected, checklistTextSize: checklistTextSize,
                                    textLayoutRangeBudget: textLayoutRangeBudget, reduceMotion: reduceMotion)
         self.centre = centre ?? NotesCentreStore(directory: store?.directoryURL)
         storageError = store == nil ? (error ?? L10n.text("Notes storage is unavailable", "便笺存储不可用")) : nil
@@ -152,6 +153,8 @@ final class NotesCanvas: HUDDesignCanvas, NSTextViewDelegate {
     /// The desktop notes draw in screen points at the window's backing scale.
     func setWorkspaceBackingScale(_ value: CGFloat) { workspace.updateRenderScale(value) }
     func reportImportError(_ error: Error) { workspace.reportImportError(error) }
+    /// Display > TODO note text size, for the desktop TODO cards
+    func setChecklistTextSize(_ size: CGFloat) { workspace.setChecklistTextSize(size) }
 
     override func makeContent(for module: HUDModule, style: HUDModuleContentStyle) -> CALayer {
         workspace.updateAppearance(style: style)

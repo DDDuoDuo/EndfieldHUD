@@ -350,6 +350,8 @@ enum HUDMetric {
     static let rowChamfer: CGFloat = 11
     static let buttonChamfer: CGFloat = 9
     static let sliderLabelColumn: CGFloat = 170
+    /// A settings row's segmented choice (Time format, TODO note text size)
+    static let choiceWidth: CGFloat = 178
     /// A disabled control's opacity (buttons, toggles, sliders, menu items,
     /// segments, a task card whose toggle is off).
     static let disabledOpacity: Float = 0.35

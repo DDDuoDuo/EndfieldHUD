@@ -126,6 +126,8 @@ private final class NotesWrappedText {
 private struct NotesContentGeometry {
     let width: CGFloat
     let kind: NoteKind
+    /// The TODO item size it was measured at (Display > TODO note text size)
+    let checklistTextSize: CGFloat
     let rowOrigins: [CGFloat]
     let rowHeights: [CGFloat]
     let height: CGFloat
@@ -323,11 +325,15 @@ final class NotesWorkspace: NSObject {
     /// The chamfer of the cards' top-right corner (the redesign's plates).
     private let chamfer: CGFloat = 8
     private let headerHeight: CGFloat = 24
+    /// Display > TODO note text size: the TODO cards' items, their editor and the "New item…" placeholder
+    private var checklistTextSize: CGFloat
 
     init(store: NotesStore?, error: String? = nil, notesSelected: Bool = true,
+         checklistTextSize: CGFloat = AppConfiguration.defaults.todoTextSize.pointSize,
          textLayoutRangeBudget: Int = NotesWorkspace.textLayoutRangeBudget,
          reduceMotion: @escaping () -> Bool = { HUDRuntimeAppearance.reduceMotion }) {
         self.reduceMotion = reduceMotion
+        self.checklistTextSize = checklistTextSize
         env = HUDDesignEnvironment(renderScale: 2, reduceMotion: { [gate] in gate.building || reduceMotion() })
         layoutRangeBudget = max(1, textLayoutRangeBudget)
         self.notesSelected = notesSelected
@@ -381,6 +387,15 @@ final class NotesWorkspace: NSObject {
         guard scale != next else { return }
         scale = next; env.renderScale = next
         withoutActions { repaint() }
+    }
+
+    /// The TODO cards shown now draw again at `size`; a hidden one measures its rows again when it is next shown. The
+    /// host ends an item edit first, and `onChange` hands it the rows' new press and VoiceOver areas
+    func setChecklistTextSize(_ size: CGFloat) {
+        guard size != checklistTextSize else { return }
+        checklistTextSize = size
+        withoutActions { for item in notes where item.kind == .todo { render(item) } }
+        onChange?()
     }
 
     /// Cards live independently in the overlay-sized workspace and remain clear
@@ -899,7 +914,7 @@ final class NotesWorkspace: NSObject {
             let full = checklistTextRect(item, geometry: geometry, index: index, offset: offset)
             let editRect = full.intersection(viewport).offsetBy(dx: item.x, dy: item.y)
             request = NotesEditRequest(noteID: item.id, itemID: id, text: item.items[index].text,
-                rect: editRect, fontSize: 11, multiline: false, scrollOffset: max(0, viewport.minY - full.minY))
+                rect: editRect, fontSize: checklistTextSize, multiline: false, scrollOffset: max(0, viewport.minY - full.minY))
         } else {
             guard item.kind == .text else { return }
             request = NotesEditRequest(noteID: item.id, itemID: nil, text: item.text,
@@ -1058,22 +1073,38 @@ final class NotesWorkspace: NSObject {
 
     private func contentGeometry(for item: CanvasNote) -> NotesContentGeometry {
         let width = CGFloat(item.width)
-        if let cached = nodes[item.id]?.geometry, cached.width == width, cached.kind == item.kind { return cached }
+        if let cached = nodes[item.id]?.geometry, cached.width == width, cached.kind == item.kind,
+           cached.checklistTextSize == checklistTextSize { return cached }
         var origins: [CGFloat] = [], heights: [CGFloat] = [], height: CGFloat = 0
         if item.kind == .todo {
             for child in item.items {
                 let layout = wrappedText(child.text, noteID: item.id, itemID: child.id,
-                                         width: max(20, width - 89), fontSize: 11)
+                                         width: max(20, width - 89), fontSize: checklistTextSize)
                 let rowHeight = max(25, layout.height + 8)
                 origins.append(height); heights.append(rowHeight); height += rowHeight
             }
         } else if item.kind == .text {
             height = wrappedText(item.text, noteID: item.id, width: width - 18, fontSize: 12, richText: item.richText).height
         }
-        let geometry = NotesContentGeometry(width: width, kind: item.kind,
+        let geometry = NotesContentGeometry(width: width, kind: item.kind, checklistTextSize: checklistTextSize,
             rowOrigins: origins, rowHeights: heights, height: height)
         nodes[item.id]?.geometry = geometry
         return geometry
+    }
+
+    /// Where a TODO row's check box and its move up, move down and delete buttons take presses, in the card, for the row
+    /// whose top is at `rowTop`. The controls are drawn centred in these rects (makeChecklistControls), so the drawing,
+    /// the pointer and VoiceOver share them, and they stay level with the row's first line at every text size
+    private func checklistControlRect(_ verb: String, cardWidth: CGFloat, rowTop: CGFloat) -> CGRect {
+        // Half of what the first line grew over the default size, rounded down: 0 at 11 pt
+        let standard = NotesTextMetrics.lineHeight(fontSize: AppConfiguration.defaults.todoTextSize.pointSize)
+        let top = rowTop + floor((NotesTextMetrics.lineHeight(fontSize: checklistTextSize) - standard) / 2)
+        switch verb {
+        case "check": return CGRect(x: 5, y: top, width: 21, height: 22)
+        case "up": return CGRect(x: cardWidth - 63, y: top, width: 17, height: 22)
+        case "down": return CGRect(x: cardWidth - 45, y: top, width: 17, height: 22)
+        default: return CGRect(x: cardWidth - 27, y: top, width: 17, height: 22)
+        }
     }
 
     private func checklistTextRect(_ item: CanvasNote, geometry: NotesContentGeometry, index: Int, offset: CGFloat) -> CGRect {
@@ -1121,12 +1152,14 @@ final class NotesWorkspace: NSObject {
                 let child = item.items[index]
                 let y = viewport.minY + geometry.rowOrigins[index] - offset
                 let suffix = ":\(child.id.uuidString)"
-                append(NotesCanvasAction(id: noteAction(item, "check") + suffix, label: child.isChecked ? L10n.text("Uncheck", "取消勾选") + " " + child.text : L10n.text("Check", "勾选") + " " + child.text, rect: CGRect(x: 5, y: y, width: 21, height: 22)))
+                append(NotesCanvasAction(id: noteAction(item, "check") + suffix, label: child.isChecked ? L10n.text("Uncheck", "取消勾选") + " " + child.text : L10n.text("Check", "勾选") + " " + child.text,
+                    rect: checklistControlRect("check", cardWidth: CGFloat(item.width), rowTop: y)))
                 append(NotesCanvasAction(id: noteAction(item, "editItem") + suffix, label: L10n.text("Edit item", "编辑事项") + " " + child.text,
                     rect: checklistTextRect(item, geometry: geometry, index: index, offset: offset)))
-                let controls: [(String, String, CGFloat)] = [("up", L10n.text("Move up", "上移"), 58), ("down", L10n.text("Move down", "下移"), 40), ("remove", L10n.text("Delete item", "删除事项"), 22)]
-                for (verb, label, trailing) in controls {
-                    append(NotesCanvasAction(id: noteAction(item, verb) + suffix, label: label, rect: CGRect(x: CGFloat(item.width) - trailing, y: y, width: 17, height: 22)))
+                let controls: [(String, String)] = [("up", L10n.text("Move up", "上移")), ("down", L10n.text("Move down", "下移")), ("remove", L10n.text("Delete item", "删除事项"))]
+                for (verb, label) in controls {
+                    append(NotesCanvasAction(id: noteAction(item, verb) + suffix, label: label,
+                        rect: checklistControlRect(verb, cardWidth: CGFloat(item.width), rowTop: y)))
                 }
             }
             output.append(NotesCanvasAction(id: noteAction(item, "add"), label: L10n.text("Add item", "添加事项"), rect: CGRect(x: item.x + 5, y: item.y + item.height - 25, width: item.width - 24, height: NotesDesktopPopup.buttonSide)))
@@ -1409,13 +1442,13 @@ final class NotesWorkspace: NSObject {
             row.layer.frame = CGRect(x: 0, y: geometry.rowOrigins[index], width: viewport.width, height: geometry.rowHeights[index])
             let value = child.text.isEmpty ? L10n.text("New item…", "新事项…") : child.text
             let width = max(20, CGFloat(item.width) - 89)
-            let layout = wrappedText(value, noteID: item.id, itemID: child.id, width: width, fontSize: 11)
+            let layout = wrappedText(value, noteID: item.id, itemID: child.id, width: width, fontSize: checklistTextSize)
             let origin = CGPoint(x: 23, y: 3)
             let lines = editing?.noteID == item.id && editing?.itemID == child.id ? 0..<0
                 : layout.visibleLines(from: offset - geometry.rowOrigins[index] - origin.y,
                                       to: offset + viewport.height - geometry.rowOrigins[index] - origin.y)
             updateTextLines(&row.lines, parent: row.layer, layout: layout, visible: lines,
-                origin: origin, width: width, fontSize: 11,
+                origin: origin, width: width, fontSize: checklistTextSize,
                 color: child.isChecked || child.text.isEmpty ? muted : primary,
                 strikethrough: child.isChecked && !child.text.isEmpty)
         }
@@ -1448,17 +1481,23 @@ final class NotesWorkspace: NSObject {
         let child = item.items[index], suffix = ":" + child.id.uuidString
         let check = NotesFormatToggle(id: noteAction(item, "check") + suffix, label: L10n.text("Check", "勾选"), glyph: .check,
                                       isOn: child.isChecked, size: CGSize(width: 14, height: 14), env: env)
-        var controls: [(HUDControl, CGRect)] = [(check, CGRect(x: 3.5, y: 4, width: 14, height: 14))]
-        let moves: [(String, HUDIcon, String, CGFloat, Bool)] = [
-            ("up", .left, L10n.text("Move up", "上移"), 63, index > 0),
-            ("down", .right, L10n.text("Move down", "下移"), 45, index + 1 < item.items.count),
-            ("remove", .x, L10n.text("Delete item", "删除事项"), 27, true)]
-        for (verb, icon, label, trailing, enabled) in moves {
+        // The row's left edge is the viewport's, inside the card
+        let inset = contentViewport(item).minX
+        func centred(_ verb: String, side: CGFloat) -> CGRect {
+            let press = checklistControlRect(verb, cardWidth: CGFloat(item.width), rowTop: 0)
+            return CGRect(x: press.midX - inset - side / 2, y: press.midY - side / 2, width: side, height: side)
+        }
+        var controls: [(HUDControl, CGRect)] = [(check, centred("check", side: 14))]
+        let moves: [(String, HUDIcon, String, Bool)] = [
+            ("up", .left, L10n.text("Move up", "上移"), index > 0),
+            ("down", .right, L10n.text("Move down", "下移"), index + 1 < item.items.count),
+            ("remove", .x, L10n.text("Delete item", "删除事项"), true)]
+        for (verb, icon, label, enabled) in moves {
             let button = HUDIconButton(id: noteAction(item, verb) + suffix, label: label, icon: icon, side: 16, iconSize: verb == "remove" ? 7 : 8, env: env)
             button.isEnabled = enabled
             // The back/forward chevrons, turned to point up and down (as in Settings > Modules).
             if verb != "remove" { HUDMotion.perform { button.layer.setAffineTransform(CGAffineTransform(rotationAngle: .pi / 2)) } }
-            controls.append((button, CGRect(x: CGFloat(item.width) - trailing - 4.5, y: 3, width: 16, height: 16)))
+            controls.append((button, centred(verb, side: 16)))
         }
         HUDMotion.perform {
             for (control, frame) in controls {

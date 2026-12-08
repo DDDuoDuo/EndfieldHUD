@@ -556,16 +556,9 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         }
         binders.append { [weak self, weak theme] in guard let self else { return }; theme?.setValue(self.themeTitle(self.config.theme)) }
         rows.append(row("theme", L10n.text("Theme", "主题"), [theme], page))
-        let formats = HUDClockFormat.allCases
-        let format = HUDSegmentedControl(id: "clockFormat", label: L10n.text("Time format", "时间格式"),
-                                         options: [L10n.text("24-hour", "24 小时制"), L10n.text("12-hour", "12 小时制")],
-                                         selectedIndex: formats.firstIndex(of: c.clockFormat) ?? 0, width: 178, env: env)
-        format.onChange = { [weak self] index in self?.controller.update { $0.clockFormat = formats[index] } }
-        binders.append { [weak self, weak format] in
-            guard let self else { return }; format?.select(formats.firstIndex(of: self.config.clockFormat) ?? 0, notify: false)
-        }
-        page.add(format) // The segments hold their group weakly.
-        rows.append(row("clockFormat", L10n.text("Time format", "时间格式"), [format.layer], page, controls: format.segments))
+        rows.append(choiceRow("clockFormat", L10n.text("Time format", "时间格式"), \.clockFormat,
+                              options: [(.twentyFourHour, L10n.text("24-hour", "24 小时制")), (.twelveHour, L10n.text("12-hour", "12 小时制"))],
+                              page))
         // The style's number and name in full; the menu lists all five.
         let style = dropdown("clockStyle", L10n.text("Clock style", "时钟样式"), clockStyleTitle(c.clockStyle)) { [weak self] anchor in
             guard let self else { return }
@@ -585,6 +578,12 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
                                enabled: customPointer))
         rows.append(percentRow("pointerY", L10n.text("Click point Y", "点击位置 Y"), maximum: 100, \.pointerClickY, page,
                                enabled: customPointer))
+        // The desktop TODO cards' item text, its sizes shown as numbers. VoiceOver reads only the segments, so each size is
+        // spoken with the row's title
+        let todoTitle = L10n.text("TODO note text size", "待办便笺字号")
+        let todoSizes = HUDTodoTextSize.allCases.map { (value: $0, title: String($0.rawValue)) }
+        rows.append(choiceRow("todoTextSize", todoTitle, \.todoTextSize, options: todoSizes,
+                              labels: todoSizes.map { todoTitle + ", " + $0.title }, page))
         rows.append(openModuleRow(page))
         rows.append(modulesRow(page))
         rows.append(navRow("overlay", L10n.text("HUD elements", "界面元素"), page) { [weak self] in self?.go(.overlay, forward: true) })
@@ -1296,6 +1295,23 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         }
         binders.append { [weak self, weak toggle] in guard let self else { return }; toggle?.setOn(self.config[keyPath: key], animated: true) }
         return row(id, title, [toggle.layer], page, controls: [toggle])
+    }
+
+    /// A segmented choice of `options`, each a saved value with its shown title; a press saves it. `labels` are the
+    /// segments' spoken labels when their titles alone do not say what they choose (VoiceOver reads only the segments)
+    private func choiceRow<Value: Equatable>(_ id: String, _ title: String, _ key: WritableKeyPath<AppConfiguration, Value>,
+                                             options: [(value: Value, title: String)], labels: [String]? = nil,
+                                             _ page: HUDDesignPage) -> HUDRowPlate {
+        let values = options.map { $0.value }
+        let choice = HUDSegmentedControl(id: id, label: title, options: options.map { $0.title }, labels: labels,
+                                         selectedIndex: values.firstIndex(of: config[keyPath: key]) ?? 0, width: HUDMetric.choiceWidth, env: env)
+        choice.onChange = { [weak self] index in self?.controller.update { $0[keyPath: key] = values[index] } }
+        binders.append { [weak self, weak choice] in
+            guard let self else { return }; choice?.select(values.firstIndex(of: self.config[keyPath: key]) ?? 0, notify: false)
+        }
+        // The segments hold their group weakly
+        page.add(choice)
+        return row(id, title, [choice.layer], page, controls: choice.segments)
     }
 
     /// `enabled` greys the slider (keeping its value) while it answers false, as Volume's sliders do

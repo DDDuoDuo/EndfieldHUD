@@ -67,6 +67,12 @@ enum HUDClipboardHistorySize: Int, CaseIterable {
     case ten = 10, twentyFive = 25, fifty = 50, hundred = 100
 }
 
+/// Display > TODO note text size: the item text of the desktop TODO cards
+enum HUDTodoTextSize: Int, CaseIterable {
+    case standard = 11, large = 13, larger = 15
+    var pointSize: CGFloat { CGFloat(rawValue) }
+}
+
 /// Coordinates describe the overlay center within the screen's available area.
 /// Screen identity is optional so a saved position survives display changes.
 struct OverlayPosition: Equatable {
@@ -136,6 +142,8 @@ struct AppConfiguration: Equatable {
     var pointerRevision: String? = nil
     var pointerClickX: Double = 0
     var pointerClickY: Double = 0
+    /// Display > TODO note text size, right after the pointer's click point
+    var todoTextSize: HUDTodoTextSize = .standard
     var alertMetric: HUDChargeMetric = .battery
     var summonShortcut: SummonShortcut = .default
     /// Off: the summon shortcut no longer opens the HUD (checklist 6).
@@ -246,6 +254,7 @@ enum HUDSettingsScope: CaseIterable {
                     Field(\.perspectiveIntensity), Field(\.levelHUD), Field(\.backgroundDarkness), Field(\.blurAmount), Field(\.theme),
                     Field(\.clockFormat), Field(\.clockStyle), Field(\.centerLogo), Field(\.centerLogoRevision),
                     Field(\.pointerStyle), Field(\.pointerRevision), Field(\.pointerClickX), Field(\.pointerClickY),
+                    Field(\.todoTextSize),
                     Field(\.accentHex), Field(\.ambientAnimation), Field(\.reduceMotion), Field(\.lowPowerVisualMode),
                     Field(\.recordingMode), Field(\.bootLog), Field(\.showsCloseHint),
                     // App / menu bar icon
@@ -389,6 +398,8 @@ final class ConfigurationStore {
             pointerRevision: defaults.string(forKey: "pointerRevision"),
             pointerClickX: Self.double(defaults, "pointerClickX", fallback: AppConfiguration.defaults.pointerClickX),
             pointerClickY: Self.double(defaults, "pointerClickY", fallback: AppConfiguration.defaults.pointerClickY),
+            todoTextSize: (defaults.object(forKey: "todoTextSize") as? Int).flatMap(HUDTodoTextSize.init(rawValue:))
+                ?? AppConfiguration.defaults.todoTextSize,
             alertMetric: defaults.string(forKey: "alertMetric").flatMap(HUDChargeMetric.init(rawValue:)) ?? .battery,
             summonShortcut: defaults.data(forKey: "summonShortcut").flatMap {
                 try? JSONDecoder().decode(SummonShortcut.self, from: $0)
@@ -456,6 +467,7 @@ final class ConfigurationStore {
         defaults.set(next.pointerRevision, forKey: "pointerRevision")
         defaults.set(next.pointerClickX, forKey: "pointerClickX")
         defaults.set(next.pointerClickY, forKey: "pointerClickY")
+        defaults.set(next.todoTextSize.rawValue, forKey: "todoTextSize")
         defaults.set(ReleaseFallback.alertMetric(next.alertMetric).rawValue, forKey: "alertMetric")
         defaults.set(try? JSONEncoder().encode(next.summonShortcut), forKey: "summonShortcut")
         defaults.set(next.summonHotkeyEnabled, forKey: "summonHotkeyEnabled")
