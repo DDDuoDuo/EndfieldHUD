@@ -27,6 +27,7 @@ namespace d = modules::design;
 using Json = ehud::data::Json;
 using Matrix = core::Matrix4;
 constexpr wchar_t windowClassName[] = L"EndfieldHUDChargeAlertPanel";
+constexpr wchar_t stripWindowClassName[] = L"EndfieldHUDChargeEditorStrip";
 // A UI Automation press, posted to this panel's own window (never the HUD's).
 constexpr UINT invokeMessage = WM_APP + 0x0C41;
 constexpr UINT_PTR dragMoveTimer = 1;
@@ -146,16 +147,24 @@ struct ChargeIndicatorPanel::Impl {
     std::optional<std::uint64_t> failedGeneration;
     // Created on the first WM_GETOBJECT for the window's UIA root.
     std::unique_ptr<ChargeAlertAutomation> automation;
-    // The bar editor's strip (PositionCanvas.editor): its own design
-    // environment (the alert's theme, accent and language), the strip and its
-    // scene at 0.7. An editor that finished waits in `retired` until the
-    // scene holds none of its layers (parked, or synced to the next editor).
+    // The bar editor's strip (PositionCanvas.editor): its own small fixed
+    // window, design environment (the alert's theme, accent, language and
+    // opening monitor DPI), the strip and its scene at 0.7. An editor that
+    // finished waits in `retired` until the scene holds none of its layers.
     NativeDesignTextMeasurer measurer;
     d::Environment env;
     std::unique_ptr<d::PlacementEditor> editor;
     std::vector<std::unique_ptr<d::PlacementEditor>> retired;
     NativeDesignScene strip;
+    LayerComposition stripComposition;
+    Renderer stripRenderer;
+    HWND stripWindow{};
+    std::optional<core::Rect> stripWindowRect;
     const d::Layer* stripTree{}; // the tree the strip scene last synced
+    bool stripInitialized{}, stripPublished{}, stripShown{}, stripDirty{}, stripAnimatedLastFrame{};
+    std::uint32_t stripTargetWidth{}, stripTargetHeight{};
+    std::uint64_t stripContentRevision{};
+    std::vector<LayerCompositionEntry> stripEntries;
     bool pointerPressed{}, tracking{};
     bool pendingDragMove{}, dragTimerArmed{};
     std::optional<core::Point> pendingSliderScreen;
@@ -166,6 +175,7 @@ struct ChargeIndicatorPanel::Impl {
     std::vector<PendingAction> pending;
     // Residency counters (creations, parks, device recoveries).
     std::uint64_t creations{}, parks{}, recoveries{}, postponements{}, renders{}, positionMoves{}, resizes{};
+    std::uint64_t stripRenders{}, stripMoves{}, stripResizes{};
     double creationMilliseconds{}, firstFrameMilliseconds{}, postponedMilliseconds{};
     // The state was visible on the previous frame: the next frame continues
     // a presentation instead of starting one.
@@ -189,6 +199,7 @@ struct ChargeIndicatorPanel::Impl {
         env.text.magnification = m::chargeEditorStripScale;
         env.characters = nativeCharacterRules();
         entries.reserve(64);
+        stripEntries.reserve(64);
     }
     ~Impl() { destroy(); }
 
@@ -215,11 +226,18 @@ struct ChargeIndicatorPanel::Impl {
                 ClientToScreen(hwnd, &p);
                 const core::Point screen{static_cast<double>(p.x), static_cast<double>(p.y)};
                 if (message == WM_LBUTTONDOWN) { SetCapture(hwnd); self->input(PointerKind::down, screen); }
-                else if (message == WM_MOUSEMOVE) { self->trackLeave(hwnd); self->input(PointerKind::move, screen); }
-                else { self->input(PointerKind::up, screen); if (GetCapture() == hwnd) ReleaseCapture(); }
+                else if (message == WM_MOUSEMOVE) {
+                    if (hwnd == self->stripWindow) self->trackLeave(hwnd);
+                    self->input(PointerKind::move, screen);
+                } else {
+                    self->input(PointerKind::up, screen);
+                    if (IsWindow(hwnd) && GetCapture() == hwnd) ReleaseCapture();
+                }
                 return 0;
             }
-            case WM_MOUSELEAVE: self->tracking = false; self->hover(std::nullopt); return 0;
+            case WM_MOUSELEAVE:
+                if (hwnd == self->stripWindow) { self->tracking = false; self->hover(std::nullopt); }
+                return 0;
             case WM_CAPTURECHANGED: self->input(PointerKind::cancel, {}); return 0;
             case WM_TIMER:
                 if (wparam == dragMoveTimer) {
@@ -244,7 +262,7 @@ struct ChargeIndicatorPanel::Impl {
                 if (self->state.editingPosition()) self->discard();
                 return 0;
             case WM_DISPLAYCHANGE: case WM_DPICHANGED:
-                self->screensChanged();
+                if (hwnd == self->window) self->screensChanged();
                 return 0;
             case WM_GETOBJECT:
                 // Only the panel's current window (not one being created or closed).
@@ -254,7 +272,7 @@ struct ChargeIndicatorPanel::Impl {
                 self->automationActions(static_cast<std::uint64_t>(lparam));
                 return 0;
             case WM_SETTINGCHANGE:
-                if (wparam == SPI_SETWORKAREA) self->screensChanged();
+                if (hwnd == self->window && wparam == SPI_SETWORKAREA) self->screensChanged();
                 break;
             default: break;
             }
@@ -324,6 +342,70 @@ struct ChargeIndicatorPanel::Impl {
         creationMilliseconds = 1000.0 * (clockSeconds() - start);
         ++creations;
     }
+    void ensureStripWindow() {
+        if (stripWindow || !window || !layout || !layout->strip) return;
+        static const ATOM atom = [] {
+            WNDCLASSEXW c{};
+            c.cbSize = sizeof c;
+            c.lpfnWndProc = procedure;
+            c.hInstance = GetModuleHandleW(nullptr);
+            c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            c.lpszClassName = stripWindowClassName;
+            return RegisterClassExW(&c);
+        }();
+        if (!atom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) throw std::runtime_error("Register charge editor strip window class");
+        const auto& r = *layout->strip;
+        const int x = static_cast<int>(std::lround(r.x)), y = static_cast<int>(std::lround(r.y));
+        const int w = std::max(1, static_cast<int>(std::lround(r.width))), h = std::max(1, static_cast<int>(std::lround(r.height)));
+        const DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
+        // Owned by the bar window so the strip always stays above the bar in Z-order.
+        stripWindow = CreateWindowExW(style, stripWindowClassName, L"EndfieldHUD", WS_POPUP, x, y, w, h,
+                                      window, nullptr, GetModuleHandleW(nullptr), this);
+        if (!stripWindow) throw std::runtime_error("Create charge editor strip window");
+        RendererOptions rendererOptions;
+        rendererOptions.shaderPath = options.shader;
+        preferThreadFreeDevice(rendererOptions);
+        if (options.hiddenForTests) {
+            rendererOptions.driver = options.hardwareForProbe ? Driver::hardware : Driver::warpForTests;
+            rendererOptions.target = RenderTarget::offscreenForTests;
+        }
+        try {
+            stripRenderer.initialize(stripWindow, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), rendererOptions);
+        } catch (...) {
+            destroyStripWindow();
+            throw;
+        }
+        stripWindowRect = r;
+        stripTargetWidth = static_cast<std::uint32_t>(w);
+        stripTargetHeight = static_cast<std::uint32_t>(h);
+        stripInitialized = true;
+        stripPublished = false;
+        stripShown = false;
+        stripDirty = true;
+        stripAnimatedLastFrame = false;
+        stripContentRevision = 0;
+    }
+    void destroyStripWindow() noexcept {
+        if (stripInitialized) {
+            try { stripComposition.detach(stripRenderer); } catch (...) {}
+            (void)strip.park(stripRenderer);
+        }
+        if (!strip.holdsArtwork()) stripTree = nullptr;
+        stripRenderer.reset();
+        stripWindowRect.reset();
+        stripTargetWidth = stripTargetHeight = 0;
+        stripInitialized = false;
+        stripPublished = false;
+        stripShown = false;
+        stripDirty = false;
+        stripAnimatedLastFrame = false;
+        stripContentRevision = 0;
+        tracking = false;
+        if (!stripWindow) return;
+        const HWND closing = std::exchange(stripWindow, nullptr);
+        SetWindowLongPtrW(closing, GWLP_USERDATA, 0);
+        DestroyWindow(closing);
+    }
     // UIA clients go with the window; messages arriving while it is
     // destroyed no longer reach this panel.
     void closeWindow() noexcept {
@@ -341,14 +423,13 @@ struct ChargeIndicatorPanel::Impl {
     }
     void destroy() noexcept {
         if (automation) { automation->disconnect(); automation.reset(); }
+        destroyStripWindow();
         if (initialized) {
             // Each step on its own: a lost or reset renderer may refuse one,
             // and the scenes still mark everything for reinstallation.
             try { composition.detach(renderer); } catch (...) {}
             (void)scene.release(renderer);
-            (void)strip.park(renderer);
         }
-        if (!strip.holdsArtwork()) stripTree = nullptr;
         renderer.reset();
         targetWidth = targetHeight = 0;
         initialized = false;
@@ -361,6 +442,7 @@ struct ChargeIndicatorPanel::Impl {
         const auto screen = state.selectedScreen();
         return screen ? screen->pixelsPerPoint : 1;
     }
+    double stripUnit() const noexcept { return state.stripPixelsPerPoint(); }
     void content() {
         const double density = state.barSettings().scale * unit();
         ChargeIndicatorSceneContent key;
@@ -410,12 +492,6 @@ struct ChargeIndicatorPanel::Impl {
         if (!same(a.indicator.width, b.indicator.width) || !same(a.indicator.height, b.indicator.height)) return false;
         if (!same(a.indicator.x - a.window.x, b.indicator.x - b.window.x) ||
             !same(a.indicator.y - a.window.y, b.indicator.y - b.window.y)) return false;
-        if (a.strip.has_value() != b.strip.has_value()) return false;
-        if (a.strip) {
-            if (!same(a.strip->width, b.strip->width) || !same(a.strip->height, b.strip->height)) return false;
-            if (!same(a.strip->x - a.window.x, b.strip->x - b.window.x) ||
-                !same(a.strip->y - a.window.y, b.strip->y - b.window.y)) return false;
-        }
         return true;
     }
     std::pair<std::uint32_t, std::uint32_t> desiredTargetSize(const m::ChargePanelLayout& current) const noexcept {
@@ -425,15 +501,9 @@ struct ChargeIndicatorPanel::Impl {
         const auto screen = state.selectedScreen();
         if (!screen) return {w, h};
         const double ppp = std::isfinite(screen->pixelsPerPoint) && screen->pixelsPerPoint > 0 ? screen->pixelsPerPoint : 1.0;
-        const auto stripSize = m::chargeEditorStripSize(editor->size(), ppp);
         const double maxScale = m::ChargeIndicatorMetrics::maximumScale;
-        const double minScale = m::ChargeIndicatorMetrics::minimumScale;
-        const double maxW = std::max({screen->bounds.width, stripSize.width, current.window.width});
-        const double maxIndicatorHalfH = 0.5 * m::ChargeIndicatorMetrics::canvasHeight * maxScale * ppp;
-        const double maxAnchorShift = 30.0 * (maxScale - minScale) * ppp;
-        const double maxReachHalf = 19.0 * maxScale * ppp;
-        const double stripGap = 10.0 * ppp;
-        const double maxH = std::max(current.window.height, maxIndicatorHalfH + maxAnchorShift + maxReachHalf + stripGap + stripSize.height);
+        const double maxW = std::max(screen->bounds.width, current.window.width);
+        const double maxH = std::max(current.window.height, m::ChargeIndicatorMetrics::canvasHeight * maxScale * ppp);
         return {std::max<std::uint32_t>(w, static_cast<std::uint32_t>(std::max(1.0, std::ceil(maxW)))),
                 std::max<std::uint32_t>(h, static_cast<std::uint32_t>(std::max(1.0, std::ceil(maxH))))};
     }
@@ -471,6 +541,35 @@ struct ChargeIndicatorPanel::Impl {
         }
         if (targetChanged) resizeTarget(desiredW, desiredH);
     }
+    void positionStripWindow() {
+        if (!stripWindow || !layout || !layout->strip) return;
+        const auto& r = *layout->strip;
+        const int x = static_cast<int>(std::lround(r.x)), y = static_cast<int>(std::lround(r.y));
+        const int w = std::max(1, static_cast<int>(std::lround(r.width))), h = std::max(1, static_cast<int>(std::lround(r.height)));
+        const bool sizeChanged = !stripWindowRect ||
+                                 std::max(1, static_cast<int>(std::lround(stripWindowRect->width))) != w ||
+                                 std::max(1, static_cast<int>(std::lround(stripWindowRect->height))) != h;
+        const bool moved = !stripWindowRect ||
+                           std::lround(stripWindowRect->x) != x || std::lround(stripWindowRect->y) != y;
+        if (!sizeChanged && !moved) return;
+        stripWindowRect = r;
+        UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if (!sizeChanged) flags |= SWP_NOSIZE;
+        SetWindowPos(stripWindow, HWND_TOPMOST, x, y, w, h, flags);
+        ++stripMoves;
+        if (stripInitialized && (static_cast<std::uint32_t>(w) != stripTargetWidth || static_cast<std::uint32_t>(h) != stripTargetHeight)) {
+            stripRenderer.resize(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
+            stripTargetWidth = static_cast<std::uint32_t>(w);
+            stripTargetHeight = static_cast<std::uint32_t>(h);
+            ++stripResizes;
+        }
+        stripDirty = true;
+    }
+    bool stripNeedsFrame() const noexcept {
+        if (!editor || !state.editingPosition() || !layout || !layout->strip) return false;
+        return !stripWindow || !stripShown || stripDirty || editor->contentRevision() != stripContentRevision ||
+               stripAnimating(time) || stripAnimatedLastFrame;
+    }
     void applyPendingSlider() {
         const auto screen = std::exchange(pendingSliderScreen, std::nullopt);
         killDragTimer();
@@ -479,7 +578,6 @@ struct ChargeIndicatorPanel::Impl {
         const auto& root = e.layer();
         const auto local = toStrip(*screen).value_or(core::Point{-1e9, -1e9});
         (void)e.pointerDragged(local, root, *screen);
-        dirty = true;
         frame(time);
     }
     void applyDragPosition() {
@@ -487,7 +585,7 @@ struct ChargeIndicatorPanel::Impl {
         killDragTimer();
         positionWindow();
         if (!window || !shown || dirty || contentDirty || state.contentRevision() != contentRevision ||
-            state.requiresFrames(time) || stripAnimating(time) || animatedLastFrame) {
+            state.requiresFrames(time) || animatedLastFrame || stripNeedsFrame()) {
             frame(time);
         }
     }
@@ -499,17 +597,21 @@ struct ChargeIndicatorPanel::Impl {
         SetWindowLongPtrW(window, GWL_EXSTYLE, static_cast<LONG_PTR>(style));
         SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         editingStyle = editing;
-        if (editing && !options.hiddenForTests) { SetForegroundWindow(window); SetFocus(window); }
+        if (editing && !options.hiddenForTests) {
+            const HWND focusTarget = stripWindow ? stripWindow : window;
+            SetForegroundWindow(focusTarget);
+            SetFocus(focusTarget);
+        }
         if (automation) automation->changed();
     }
     // --- The bar editor's strip ---------------------------------------------------
-    // The strip's environment: the alert's theme, accent and language, the
-    // monitor's density with the strip's 0.7 as magnification.
+    // The strip's environment: the alert's theme, accent and language, at the
+    // opening monitor's density with the strip's 0.7 as magnification.
     void syncEnvironment() {
         env.now = std::max(env.now, time);
         env.language = appearance.language;
         env.text.uiRegion = core::regionFor(appearance.language, preferredSystemRegion());
-        env.text.boxScale = unit();
+        env.text.boxScale = stripUnit();
         env.reduceMotion = state.reduceMotion();
         (void)env.palette.apply(state.settings().accentHex, !appearance.dark);
     }
@@ -533,7 +635,8 @@ struct ChargeIndicatorPanel::Impl {
         applyLengthSlider();
         if (entrance) editor->show(env.clock());
         pointerPressed = false;
-        dirty = true;
+        stripDirty = true;
+        if (entrance) dirty = true;
         if (automation) automation->changed();
     }
     // syncLengthSlider: the range follows the display and Size.
@@ -541,7 +644,7 @@ struct ChargeIndicatorPanel::Impl {
         if (!editor) return;
         if (const auto slider = state.lengthSlider()) editor->setRange(slider->range(), slider->value, lengthID);
     }
-    // editorChanged: Size and Length are drafts; the bar and the strip follow.
+    // editorChanged: Size and Length are drafts; the bar follows while the strip stays fixed.
     void editorChanged(const std::string& id, double value) {
         if (!state.editingPosition()) return;
         if (id == sizeID) state.setDraftScale(value / 100);
@@ -551,7 +654,9 @@ struct ChargeIndicatorPanel::Impl {
         if (automation) automation->changed();
     }
     void finishEditor() {
+        destroyStripWindow();
         if (editor) { editor->cancelPointer(); retired.push_back(std::move(editor)); }
+        collectEditors();
         pointerPressed = false;
         pendingDragMove = false;
         pendingSliderScreen.reset();
@@ -571,24 +676,18 @@ struct ChargeIndicatorPanel::Impl {
         if (stripTree && (!editor || stripTree != &editor->layer())) return; // the scene still holds a retired tree
         retired.clear();
     }
-    // The strip's origin in the window (pixels): the host keeps the bubble's
-    // room above it, everything scaled by 0.7 at the monitor's density.
-    std::optional<core::Point> stripOrigin() const {
-        if (!layout || !layout->strip) return std::nullopt;
-        const double k = m::chargeEditorStripScale * unit();
-        return core::Point{layout->strip->x - layout->window.x, layout->strip->y - layout->window.y + d::PlacementEditor::bubbleClearance * k};
-    }
     std::optional<core::Point> toStrip(core::Point screen) const {
-        const auto origin = stripOrigin();
-        if (!origin) return std::nullopt;
-        const double k = m::chargeEditorStripScale * unit();
-        return core::Point{(screen.x - layout->window.x - origin->x) / k, (screen.y - layout->window.y - origin->y) / k};
+        if (!layout || !layout->strip) return std::nullopt;
+        const double k = m::chargeEditorStripScale * stripUnit();
+        return core::Point{(screen.x - layout->strip->x) / k,
+                           (screen.y - layout->strip->y) / k - d::PlacementEditor::bubbleClearance};
     }
     std::optional<core::Rect> stripToScreen(core::Rect r) const {
-        const auto origin = stripOrigin();
-        if (!origin) return std::nullopt;
-        const double k = m::chargeEditorStripScale * unit();
-        return core::Rect{layout->window.x + origin->x + r.x * k, layout->window.y + origin->y + r.y * k, r.width * k, r.height * k};
+        if (!layout || !layout->strip) return std::nullopt;
+        const double k = m::chargeEditorStripScale * stripUnit();
+        return core::Rect{layout->strip->x + r.x * k,
+                          layout->strip->y + (d::PlacementEditor::bubbleClearance + r.y) * k,
+                          r.width * k, r.height * k};
     }
     bool stripAnimating(double now) const { return editor && stripTree == &editor->layer() && strip.requiresFrames(now); }
     // --- UI Automation ----------------------------------------------------------
@@ -620,9 +719,10 @@ struct ChargeIndicatorPanel::Impl {
         indicator.offscreen = !visible;
         out.push_back(std::move(indicator));
         if (editor && state.editingPosition()) {
+            const bool stripVisible = stripShown && stripWindow && IsWindowVisible(stripWindow);
             std::vector<d::AccessibilityItem> items;
             editor->accessibilityItems(editor->layer(), items);
-            for (auto& node : native::automationNodes(items)) { node.offscreen = node.offscreen || !visible; out.push_back(std::move(node)); }
+            for (auto& node : native::automationNodes(items)) { node.offscreen = node.offscreen || !stripVisible; out.push_back(std::move(node)); }
         }
         return out;
     }
@@ -645,7 +745,7 @@ struct ChargeIndicatorPanel::Impl {
             if (action.value) target.adjust(action.id, *action.value);
             else target.perform(action.id);
         }
-        if (state.editingPosition()) { dirty = true; frame(time); }
+        if (state.editingPosition()) frame(time);
         if (automation) automation->changed();
     }
     void render() {
@@ -661,42 +761,55 @@ struct ChargeIndicatorPanel::Impl {
         scene.place(placement);
         entries.clear();
         entries.push_back({&anchor, scene.draws()});
-        // The strip above the bar's canvas (editorHost.zPosition 10), scaled
-        // by 0.7 at the monitor's density.
-        const auto origin = stripOrigin();
-        bool stripEntries{}, stripContent{};
-        if (editor && origin) {
-            syncEnvironment();
-            const double k = m::chargeEditorStripScale * unitScale;
-            // A content event of the strip (a new generation, an updated
-            // surface) changes its scenes: the composition takes them anew.
-            stripContent = strip.syncContent(editor->layer(), env.text, editor->contentRevision(),
-                                             d::layerContentsScale(unitScale, m::chargeEditorStripScale), time);
-            stripTree = &editor->layer();
-            collectEditors();
-            strip.updatePose({Matrix::translation(origin->x, origin->y) * Matrix::scale(k, k), 1.f, time, {}, {}});
-            for (const auto& entry : strip.entries()) entries.push_back(entry);
-            stripEntries = true;
-        }
-        // Resources (content events only), then numeric presentation.
         scene.upload(renderer);
-        const bool stripChanged = stripEntries && strip.uploadAnimations(renderer);
-        if (stripChanged) { entries.resize(1); for (const auto& entry : strip.entries()) entries.push_back(entry); }
         const auto camW = targetWidth ? targetWidth : static_cast<std::uint32_t>(std::max(1L, std::lround(w.width)));
         const auto camH = targetHeight ? targetHeight : static_cast<std::uint32_t>(std::max(1L, std::lround(w.height)));
         renderer.setCamera(layerViewportProjection(camW, camH));
-        if (!published || stripContent || stripChanged || !composition.supplementalBindingsMatch(entries)) {
+        if (!published || !composition.supplementalBindingsMatch(entries)) {
             composition.setEntries(renderer, entries);
             published = true;
         }
         composition.present(renderer);
         renderer.draw(!options.hiddenForTests);
         ++renders;
-        (void)strip.collectRetired(renderer);
-        // The edit finished: the strip's artwork goes with the published list
-        // that held it.
-        if (!stripEntries && stripTree && strip.park(renderer)) { stripTree = nullptr; collectEditors(); }
         dirty = false;
+    }
+    void renderStrip() {
+        if (!stripWindow || !stripInitialized || !editor || !layout || !layout->strip) return;
+        syncEnvironment();
+        const double unitScale = stripUnit();
+        const double k = m::chargeEditorStripScale * unitScale;
+        const bool stripContent = strip.syncContent(editor->layer(), env.text, editor->contentRevision(),
+                                                    d::layerContentsScale(unitScale, m::chargeEditorStripScale), time);
+        stripTree = &editor->layer();
+        collectEditors();
+        strip.updatePose({Matrix::translation(0, d::PlacementEditor::bubbleClearance * k) * Matrix::scale(k, k), 1.f, time, {}, {}});
+        stripEntries.assign(strip.entries().begin(), strip.entries().end());
+        const bool stripChanged = strip.uploadAnimations(stripRenderer);
+        if (stripChanged) stripEntries.assign(strip.entries().begin(), strip.entries().end());
+        const auto camW = stripTargetWidth ? stripTargetWidth : static_cast<std::uint32_t>(std::max(1L, std::lround(layout->strip->width)));
+        const auto camH = stripTargetHeight ? stripTargetHeight : static_cast<std::uint32_t>(std::max(1L, std::lround(layout->strip->height)));
+        stripRenderer.setCamera(layerViewportProjection(camW, camH));
+        if (!stripPublished || stripContent || stripChanged || !stripComposition.supplementalBindingsMatch(stripEntries)) {
+            stripComposition.setEntries(stripRenderer, stripEntries);
+            stripPublished = true;
+        }
+        stripComposition.present(stripRenderer);
+        stripRenderer.draw(!options.hiddenForTests);
+        ++stripRenders;
+        (void)strip.collectRetired(stripRenderer);
+        stripContentRevision = editor->contentRevision();
+        stripDirty = false;
+    }
+    void showStrip() {
+        if (stripShown || !stripWindow) return;
+        if (!options.hiddenForTests) {
+            ShowWindow(stripWindow, SW_SHOWNOACTIVATE);
+            SetWindowPos(stripWindow, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (editingStyle) { SetForegroundWindow(stripWindow); SetFocus(stripWindow); }
+        }
+        stripShown = true;
+        if (automation) automation->changed();
     }
     void show() {
         if (shown || !window) return;
@@ -735,7 +848,6 @@ struct ChargeIndicatorPanel::Impl {
             if (editor && state.editingPosition()) {
                 const auto local = toStrip(*latest).value_or(core::Point{-1e9, -1e9});
                 (void)editor->pointerDragged(local, editor->layer(), *latest);
-                dirty = true;
             }
         }
         if (contentDirty || state.contentRevision() != contentRevision) {
@@ -764,8 +876,8 @@ struct ChargeIndicatorPanel::Impl {
             setEditingStyle(state.editingPosition());
             if (titled != label) { SetWindowTextW(window, wide(label).c_str()); titled = label; } // UIA name
             // One more frame after an animation settles presents the exact final pose.
-            const bool animating = state.requiresFrames(time) || stripAnimating(time);
-            if (dirty || animating || animatedLastFrame || !shown) {
+            const bool barAnimating = state.requiresFrames(time);
+            if (dirty || barAnimating || animatedLastFrame || !shown) {
                 try { render(); }
                 catch (const std::exception& error) {
                     // A device lost while the window waited (driver update,
@@ -778,8 +890,31 @@ struct ChargeIndicatorPanel::Impl {
                     continue;
                 }
             }
-            animatedLastFrame = animating;
+            animatedLastFrame = barAnimating;
             show();
+            if (editor && state.editingPosition() && layout && layout->strip) {
+                for (unsigned stripAttempt = 0;; ++stripAttempt) {
+                    if (!stripWindow) {
+                        try { ensureStripWindow(); }
+                        catch (const std::exception& error) { failure = error.what(); destroyStripWindow(); break; }
+                    }
+                    positionStripWindow();
+                    const bool stripContentChanged = editor->contentRevision() != stripContentRevision;
+                    const bool stripAnim = stripAnimating(time);
+                    if (stripDirty || stripContentChanged || stripAnim || stripAnimatedLastFrame || !stripShown) {
+                        try { renderStrip(); }
+                        catch (const std::exception& error) {
+                            destroyStripWindow();
+                            if (stripAttempt) { failure = error.what(); break; }
+                            ++recoveries;
+                            continue;
+                        }
+                    }
+                    stripAnimatedLastFrame = stripAnim;
+                    showStrip();
+                    break;
+                }
+            }
             if (starting) started(begin);
             return;
         }
@@ -827,8 +962,7 @@ struct ChargeIndicatorPanel::Impl {
         if (!editor || !state.editingPosition() || pointerPressed) return;
         const auto local = screen ? toStrip(*screen) : std::nullopt;
         editor->updateHighlights(editor->layer(), local);
-        dirty = true;
-        frame(time);
+        if (stripNeedsFrame()) frame(time);
     }
     // PositionCanvas.mouseDown / mouseDragged / mouseUp and the controller's
     // editorPointer* handlers: the strip's controls take presses on the strip,
@@ -849,14 +983,16 @@ struct ChargeIndicatorPanel::Impl {
             lastMoveAt.reset();
             killDragTimer();
             e.pointerDown(local, root, screen, *from);
-            // A strip slider holds the pointer: the strip stays where it is.
-            state.setStripAdjusting(e.adjusting());
             if (e.dragging()) return true;
             if (e.adjusting()) lastMoveAt = dragClock();
             break;
         }
         case PointerKind::move:
-            if (!pointerPressed) { e.updateHighlights(root, local); break; }
+            if (!pointerPressed) {
+                e.updateHighlights(root, local);
+                if (stripNeedsFrame()) frame(time);
+                return true;
+            }
             if (e.adjusting()) {
                 const double now = dragClock();
                 if (lastMoveAt && now - *lastMoveAt < refreshPeriod) {
@@ -899,8 +1035,6 @@ struct ChargeIndicatorPanel::Impl {
             }
             pendingSliderScreen.reset();
             e.pointerUp(local, root);
-            // The strip, held still under a slider, settles beside the bar again.
-            state.setStripAdjusting(false);
             if (wasDragging) {
                 if (pendingDragMove) applyDragPosition();
                 lastMoveAt.reset();
@@ -921,11 +1055,11 @@ struct ChargeIndicatorPanel::Impl {
             killDragTimer();
             e.cancelPointer();
             e.updateHighlights(root, std::nullopt);
-            state.setStripAdjusting(false);
             break;
         }
-        dirty = true;
-        frame(time);
+        if (state.editingPosition() && (dirty || contentDirty || state.contentRevision() != contentRevision || stripNeedsFrame())) {
+            frame(time);
+        }
         return true;
     }
     // Esc cancels and Return / keypad Enter confirm through the strip's confirm state.
@@ -1027,6 +1161,7 @@ bool ChargeIndicatorPanel::key(unsigned virtualKey, double time) {
     return impl_->keyDown(virtualKey);
 }
 void* ChargeIndicatorPanel::window() const noexcept { return impl_->window; }
+void* ChargeIndicatorPanel::stripWindow() const noexcept { return impl_->stripWindow; }
 bool ChargeIndicatorPanel::windowVisible() const noexcept { return impl_->window && IsWindowVisible(impl_->window); }
 core::Rect ChargeIndicatorPanel::windowRect() const noexcept { return impl_->layout ? impl_->layout->window : core::Rect{}; }
 std::string ChargeIndicatorPanel::accessibilityLabel() const { return impl_->label; }
@@ -1064,6 +1199,7 @@ ChargePanelResidency ChargeIndicatorPanel::residency() const noexcept {
     ChargePanelResidency r;
     r.window = i.window != nullptr;
     r.device = i.initialized;
+    r.stripWindow = i.stripWindow != nullptr;
     if (i.initialized) {
         try {
             const auto stats = i.renderer.stats();
@@ -1088,6 +1224,9 @@ ChargePanelResidency ChargeIndicatorPanel::residency() const noexcept {
     r.renders = i.renders;
     r.positionMoves = i.positionMoves;
     r.resizes = i.resizes;
+    r.stripRenders = i.stripRenders;
+    r.stripMoves = i.stripMoves;
+    r.stripResizes = i.stripResizes;
     r.lastCreationMilliseconds = i.creationMilliseconds;
     r.lastFirstFrameMilliseconds = i.firstFrameMilliseconds;
     r.lastPostponedMilliseconds = i.postponedMilliseconds;
@@ -1101,6 +1240,10 @@ std::string ChargeIndicatorPanel::lastFailure() const { return impl_->failure; }
 Readback ChargeIndicatorPanel::readbackForTests() {
     if (!impl_->options.hiddenForTests || !impl_->initialized) throw std::logic_error("Readback is a hidden-test facility");
     return impl_->renderer.readback();
+}
+Readback ChargeIndicatorPanel::stripReadbackForTests() {
+    if (!impl_->options.hiddenForTests || !impl_->stripInitialized) throw std::logic_error("Strip readback is a hidden-test facility");
+    return impl_->stripRenderer.readback();
 }
 void ChargeIndicatorPanel::shutdown() noexcept { impl_->destroy(); }
 } // namespace endfield::native

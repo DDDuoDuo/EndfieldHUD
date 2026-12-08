@@ -131,6 +131,11 @@ void ChargeOverlayState::setScreens(std::span<const ChargeWorkArea> screens, std
     // OverlayController.reposition while editing: keep the draft on a
     // connected screen, where Confirm puts it on that display's usable area.
     syncDraft();
+    // The editor strip moves only when its display is gone (Mac: re-placed
+    // for the bar where it is now).
+    if (editing_ && fixedStrip_ && stripScreenID_ &&
+        std::none_of(screens_.begin(), screens_.end(), [&](const ChargeWorkArea& s) { return s.id == *stripScreenID_; }))
+        placeStrip();
 }
 void ChargeOverlayState::syncDraft() noexcept {
     if (!editing_ || !draftAnchor_) return;
@@ -166,14 +171,11 @@ std::optional<ChargePanelLayout> ChargeOverlayState::layout() const {
     const auto bar = barSettings();
     const double ppp = screen->pixelsPerPoint;
     const double width = chargeBarWidth(bar.length, screen->bounds, bar.scale, ppp);
-    std::optional<core::Rect> strip;
-    if (editing_ && stripPoints_) {
-        // Spaced for the largest Size, so a Size change never moves the strip
-        // vertically or slides the bar under it; held while a slider is held.
-        if (adjusting_ && heldStrip_) strip = heldStrip_;
-        else strip = chargeEditorStripFrame(*point, bar.scale, width, chargeEditorStripSize(*stripPoints_, ppp), screen->bounds, ppp);
-    }
-    return chargePanelLayout(*point, bar.scale, width, screen->bounds, ppp, strip);
+    // The bar window holds only the bar; while editing, the strip lives in its
+    // own fixed window placed once when the editor opens.
+    auto result = chargePanelLayout(*point, bar.scale, width, screen->bounds, ppp, std::nullopt);
+    if (editing_ && fixedStrip_) result.strip = fixedStrip_;
+    return result;
 }
 std::optional<ChargePanelLayout> ChargeOverlayState::place(double time) {
     auto next = layout();
@@ -199,24 +201,57 @@ bool ChargeOverlayState::beginPositionEditing(const BatteryReading& previewValue
     draftAnchor_ = chargeAnchor(settings_, screen.bounds, false, screen.pixelsPerPoint);
     draftScale_ = settings_.scale;
     draftLength_ = settings_.length;
-    moved_ = adjusting_ = false;
-    heldStrip_.reset();
+    moved_ = false;
+    fixedStrip_.reset();
+    stripScreenBounds_ = screen.bounds;
+    stripPixelsPerPoint_ = std::isfinite(screen.pixelsPerPoint) && screen.pixelsPerPoint > 0 ? screen.pixelsPerPoint : 1.0;
     editing_ = visible_ = persistent_ = completed_ = window_ = true;
     timeline_.setStage(ChargeStage::compact, false, time);
     syncDraft();
     return true;
 }
+// The strip's one placement: beside the bar where it is now, on its display,
+// spaced for the largest Size (chargeEditorStripFrame).
+void ChargeOverlayState::placeStrip() noexcept {
+    fixedStrip_.reset();
+    stripScreenID_.reset();
+    if (!editing_ || !stripPoints_) return;
+    const auto screen = selectedScreen();
+    const auto point = anchor();
+    if (!screen || !point) return;
+    const auto bar = barSettings();
+    const double ppp = std::isfinite(screen->pixelsPerPoint) && screen->pixelsPerPoint > 0 ? screen->pixelsPerPoint : 1.0;
+    const double width = chargeBarWidth(bar.length, screen->bounds, bar.scale, ppp);
+    stripPixelsPerPoint_ = ppp;
+    stripScreenBounds_ = screen->bounds;
+    stripScreenID_ = screen->id;
+    fixedStrip_ = chargeEditorStripFrame(*point, bar.scale, width, chargeEditorStripSize(*stripPoints_, ppp), screen->bounds, ppp);
+}
 void ChargeOverlayState::setEditorStrip(std::optional<design::Size> stripPoints) noexcept {
     stripPoints_ = stripPoints;
-    heldStrip_.reset();
-}
-void ChargeOverlayState::setStripAdjusting(bool adjusting) noexcept {
-    if (adjusting && !adjusting_) {
-        const auto current = layout();
-        heldStrip_ = current ? current->strip : std::nullopt;
+    if (!stripPoints_) {
+        fixedStrip_.reset();
+        return;
     }
-    adjusting_ = adjusting;
-    if (!adjusting) heldStrip_.reset();
+    if (!editing_) return;
+    if (!fixedStrip_) {
+        placeStrip();
+        return;
+    }
+    // Rebuilt mid-edit (e.g. theme or language change): stay at the fixed spot
+    // on the opening monitor, keeping the centre if the strip width changed.
+    const auto size = chargeEditorStripSize(*stripPoints_, stripPixelsPerPoint_);
+    if (std::abs(size.width - fixedStrip_->width) <= 1e-9 && std::abs(size.height - fixedStrip_->height) <= 1e-9) return;
+    double x = fixedStrip_->x + (fixedStrip_->width - size.width) / 2;
+    double y = fixedStrip_->y + (fixedStrip_->height - size.height) / 2;
+    if (stripScreenBounds_) {
+        const auto& b = *stripScreenBounds_;
+        if (size.width <= b.width) x = std::clamp(x, b.x, b.x + b.width - size.width);
+        else x = b.x + (b.width - size.width) / 2;
+        if (size.height <= b.height) y = std::clamp(y, b.y, b.y + b.height - size.height);
+        else y = b.y + (b.height - size.height) / 2;
+    }
+    fixedStrip_ = core::Rect{x, y, size.width, size.height};
 }
 // editorChanged: Size is a fraction of 100 %; Length a share of the display.
 void ChargeOverlayState::setDraftScale(double scale) {
@@ -259,10 +294,13 @@ void ChargeOverlayState::finishEditing(double time) {
     draftAnchor_.reset();
     draftScreen_.reset();
     draftLength_.reset();
-    moved_ = adjusting_ = false;
+    moved_ = false;
     lengthSlider_.reset();
     stripPoints_.reset();
-    heldStrip_.reset();
+    fixedStrip_.reset();
+    stripScreenBounds_.reset();
+    stripScreenID_.reset();
+    stripPixelsPerPoint_ = 1;
     hide(false, time);
     // The drafts' Size and Length are dropped; a confirmed layout arrives as settings.
     ++contentRevision_;

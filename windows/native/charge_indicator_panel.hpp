@@ -20,14 +20,16 @@ struct IRawElementProviderFragmentRoot;
 // window is shown only while the alert is visible and renders only while it
 // animates; position editing makes it input-capable until the edit finishes.
 //
-// The bar editor (OverlayController's PositionCanvas): the window also holds
-// the design library's place-and-confirm strip (design::PlacementEditor with
-// the Size and Length sliders and the Cancel and Confirm pills) beside the
-// bar, drawn at 0.7 (modules::chargeEditorStripScale) through its own design
-// scene, whose text and layers raster for that size (the magnification).
-// Presses on the strip go to its controls, any other press drags the bar;
-// hover lights the strip's controls; Esc cancels and Return confirms. Size
-// and Length are drafts until Confirm. The strip's layers exist only while
+// The bar editor (OverlayController's PositionCanvas): while editing, the
+// design library's place-and-confirm strip (design::PlacementEditor with the
+// Size and Length sliders and the Cancel and Confirm pills) lives in its own
+// small fixed window placed once for the bar at the moment the editor opens,
+// drawn at 0.7 (modules::chargeEditorStripScale) through its own design scene.
+// Dragging the bar or changing Size and Length moves and resizes only the bar
+// window; the strip stays in place until the editor closes. Presses on the
+// strip go to its controls, any other press drags the bar; hover lights the
+// strip's controls; Esc cancels and Return confirms. Size and Length are
+// drafts until Confirm. The strip's window and layers exist only while
 // editing; the pills have no tool tips.
 //
 // Accessibility (Mac: ChargeIndicatorView is a static text with its label;
@@ -73,12 +75,13 @@ struct ChargePanelOptions {
 };
 // What the alert keeps resident (counters for tests and the probe).
 struct ChargePanelResidency {
-    bool window{}, device{}, embeddedShaders{};
+    bool window{}, device{}, embeddedShaders{}, stripWindow{};
     std::size_t gpuBytes{};    // textures and meshes installed in the panel's renderer
     std::size_t targetBytes{}; // swap chain (or offscreen) output plus the linear composition target, from its size
     std::size_t cpuBytes{};    // CPU pixels still held: the scene's uninstalled textures
     std::uint64_t creations{}, parks{}, recoveries{}, postponements{};
     std::uint64_t renders{}, positionMoves{}, resizes{};
+    std::uint64_t stripRenders{}, stripMoves{}, stripResizes{};
     double lastCreationMilliseconds{};   // window + device + programs of the last creation
     double lastFirstFrameMilliseconds{}; // the last presentation's first frame (raster, creation, render)
     double lastPostponedMilliseconds{};  // how far that presentation was postponed
@@ -136,8 +139,9 @@ public:
     bool pointer(PointerKind, core::Point screen, double time);
     bool key(unsigned virtualKey, double time);
     void* window() const noexcept;
+    void* stripWindow() const noexcept;       // the editor strip's own window while editing
     bool windowVisible() const noexcept;      // ShowWindow state (false in hidden tests)
-    core::Rect windowRect() const noexcept;   // last positioned rectangle, pixels
+    core::Rect windowRect() const noexcept;   // last positioned bar rectangle, pixels
     std::string accessibilityLabel() const;
     // The editor's strip while editing (none otherwise): its controls, values
     // and layers, for hidden tests and the coverage harness.
@@ -172,6 +176,7 @@ public:
     std::string lastFailure() const;
     // Test readback of the last rendered frame (hidden tests only).
     Readback readbackForTests();
+    Readback stripReadbackForTests();
     // Releases the window, device and textures (terminate/suspend).
     void shutdown() noexcept;
 private:

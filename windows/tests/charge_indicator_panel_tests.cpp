@@ -134,18 +134,21 @@ void run(const std::filesystem::path& shader) {
         check(std::abs(stripRect.width - size.width * .7) < 1e-9 && std::abs(stripRect.height - (size.height + 8) * .7) < 1e-9 &&
               std::abs(stripRect.y - (48 + 19 * 1.6 + 10)) < 1e-9 && std::abs(stripRect.x + stripRect.width / 2 - 720) < 1e-9,
               "The strip is drawn at 0.7 with its bubble room, 10 points below the reach of the largest Size, centred on the bar");
-        const auto editor = panel.windowRect();
-        check(editor.y == -12 && std::abs(editor.x - stripRect.x) < 1e-9 && std::abs(editor.y + editor.height - (stripRect.y + stripRect.height)) < 1e-9,
-              "The window holds the bar's canvas and the strip (no room reserved below the bar)");
+        const auto barRect = panel.windowRect();
+        check(barRect.x == 570 && barRect.y == -12 && barRect.width == 300 && barRect.height == 84,
+              "The bar window holds only the bar's canvas (no room reserved below the bar)");
+        check(panel.stripWindow() && panel.stripWindow() != panel.window() && panel.residency().stripWindow,
+              "The editor strip lives in its own small window");
         // The confirm bar's entrance: the band wipes open, the rows and pills slide in.
         check(panel.requiresFrames(10.1), "The strip's entrance asks for frames");
         for (double t = 10; t < 10.8; t += 1.0 / 60) panel.advance(t);
         check(!panel.requiresFrames(10.8), "The settled strip asks for no frames");
         image = panel.readbackForTests();
-        const auto at = [&](c::Point local) { const auto p = *panel.stripToScreen(local); return pixel(image, p.x - editor.x, p.y - editor.y); };
+        const auto stripImage = panel.stripReadbackForTests();
+        const auto at = [&](c::Point local) { const auto p = *panel.stripToScreen(local); return pixel(stripImage, p.x - stripRect.x, p.y - stripRect.y); };
         const auto confirmFrame = strip->confirm().layer().frame();
         check(at({size.width / 2, 4})[3] > 200 && at({confirmFrame.x + confirmFrame.width / 2, confirmFrame.y + confirmFrame.height / 2})[3] > 200 &&
-              pixel(image, 720 - editor.x, 30 - editor.y)[3] > 200, "The band, the Confirm pill and the bar are painted");
+              pixel(image, 720 - barRect.x, 30 - barRect.y)[3] > 200, "The band, the Confirm pill and the bar are painted in their windows");
     }
     // Accessibility of the editor (OverlayController: ChargeIndicatorView is a
     // static text; HUDAccessibilityStandIns list the strip's sliders and pills).
@@ -198,47 +201,56 @@ void run(const std::filesystem::path& shader) {
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {720, 30}, 10.6);
         check(!panel.editor()->confirm().hovered(), "Hover leaves it over the bar");
     }
-    // Position-only drags move the window without re-rendering, at most once per display refresh.
+    // Position-only drags move only the bar window without re-rendering either
+    // window, at most once per display refresh; the strip stays fixed in place.
     panel.advance(10.9);
     panel.advance(10.95);
     {
+        const auto fixedStrip = *panel.stripRect();
         const auto before = panel.residency();
         check(panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::down, {720, 30}, 11.0) && panel.editor()->dragging(), "Drag begins on the bar");
-        // Moving off the top clamp adjusts the strip offset inside the window (renders once);
-        // subsequent open-area drag moves change only the window origin.
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {740, 120}, 11.0);
         const auto afterFirst = panel.residency();
-        check(afterFirst.positionMoves == before.positionMoves + 1, "First drag move repositions the window immediately");
+        check(afterFirst.positionMoves == before.positionMoves + 1 && afterFirst.renders == before.renders &&
+              afterFirst.stripRenders == before.stripRenders && afterFirst.stripMoves == before.stripMoves &&
+              afterFirst.stripResizes == before.stripResizes && *panel.stripRect() == fixedStrip,
+              "First drag move repositions only the bar window without redrawing or moving the strip");
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {755, 145}, 11.004);
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {770, 165}, 11.008);
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {780, 180}, 11.012);
         const auto midRefresh = panel.residency();
-        check(midRefresh.positionMoves == afterFirst.positionMoves && midRefresh.renders == afterFirst.renders && panel.windowRect().x == 740 - 378,
+        check(midRefresh.positionMoves == afterFirst.positionMoves && midRefresh.renders == afterFirst.renders &&
+              midRefresh.stripRenders == before.stripRenders && panel.windowRect().x == 740 - 378 && *panel.stripRect() == fixedStrip,
               "Sub-refresh drag moves are throttled without extra SetWindowPos or render calls");
         check(panel.nextWakeTime() && std::abs(*panel.nextWakeTime() - (11.0 + 1.0 / 60.0)) < 1e-6,
               "A throttled drag move schedules a wake on the next display refresh");
         // Next refresh applies the latest position without re-rendering.
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {790, 195}, 11.020);
         const auto secondRefresh = panel.residency();
-        check(secondRefresh.positionMoves == afterFirst.positionMoves + 1 && secondRefresh.renders == afterFirst.renders && panel.windowRect().x == 790 - 378,
-              "A position-only drag move on the next refresh repositions once without re-rendering");
+        check(secondRefresh.positionMoves == afterFirst.positionMoves + 1 && secondRefresh.renders == afterFirst.renders &&
+              secondRefresh.stripRenders == before.stripRenders && panel.windowRect().x == 790 - 378 && *panel.stripRect() == fixedStrip,
+              "A position-only drag move on the next refresh repositions once without re-rendering bar or strip");
         // Another refresh step also moves without re-rendering.
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {810, 215}, 11.040);
         const auto thirdRefresh = panel.residency();
-        check(thirdRefresh.positionMoves == secondRefresh.positionMoves + 1 && thirdRefresh.renders == afterFirst.renders && panel.windowRect().x == 810 - 378,
-              "Subsequent position-only drag moves continue moving without re-rendering");
+        check(thirdRefresh.positionMoves == secondRefresh.positionMoves + 1 && thirdRefresh.renders == afterFirst.renders &&
+              thirdRefresh.stripRenders == before.stripRenders && panel.windowRect().x == 810 - 378 && *panel.stripRect() == fixedStrip,
+              "Subsequent position-only drag moves continue moving without re-rendering bar or strip");
         // A final sub-refresh move flushes on pointer up to the exact target, still without re-rendering.
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {820, 230}, 11.044);
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::up, {820, 230}, 11.045);
         const auto afterUp = panel.residency();
-        check(afterUp.positionMoves == thirdRefresh.positionMoves + 1 && afterUp.renders == afterFirst.renders,
-              "Pointer release flushes a throttled position-only drag move without re-rendering");
+        check(afterUp.positionMoves == thirdRefresh.positionMoves + 1 && afterUp.renders == afterFirst.renders &&
+              afterUp.stripRenders == before.stripRenders && afterUp.stripMoves == before.stripMoves &&
+              afterUp.stripResizes == before.stripResizes && *panel.stripRect() == fixedStrip,
+              "Pointer release flushes a throttled position-only drag move without redrawing or moving the strip");
         check(panel.windowRect().x == 820 - 378 && panel.windowRect().y == 188 && state.draftMoved(), "Window follows the dragged anchor");
     }
     check(panel.key(VK_RETURN, 12) && finished.size() == 1 && finished[0] && finished[0]->position && finished[0]->position->screenID == 11u &&
           std::abs(finished[0]->position->x - 820.0 / 1440) < 1e-12 && std::abs(finished[0]->position->y - 670.0 / 900) < 1e-12 &&
           finished[0]->scale == 1 && finished[0]->length == 0.5, "Return confirms the dragged position with Size and Length");
-    check(!state.editingPosition() && !state.windowVisible() && !panel.editor(), "Confirm closes the editor and its strip");
+    check(!state.editingPosition() && !state.windowVisible() && !panel.editor() && !panel.stripWindow() && !panel.residency().stripWindow,
+          "Confirm closes the editor and destroys the strip window");
     check(panel.automationChildren() == 1, "Closing the editor withdraws the strip's peers (" + std::to_string(panel.automationChildren()) + " listed)");
     check(textProperty(confirmPeer, UIA_NamePropertyId).empty() && textProperty(indicator, UIA_NamePropertyId) == wideText(panel.accessibilityLabel()),
           "A withdrawn peer answers nothing; the indicator keeps its label");
@@ -265,35 +277,63 @@ void run(const std::filesystem::path& shader) {
     panel.advance(17.3);
     check(!panel.editor() && finished.size() == 4 && panel.automationChildren() == 1 && !panel.key(VK_RETURN, 17.4),
           "A host cancellation withdraws the strip without a callback");
-    // A Size slider press: the bar follows the draft while the strip holds
-    // still, then settles; a pushed configuration keeps the drafts.
+    // A Size slider press and bar Size/Length/monitor changes: the bar window
+    // resizes and moves alone while the strip stays fixed at one place; a
+    // pushed configuration keeps the drafts.
     check(panel.beginPositionEditing(m::chargeDemoReading(), 17.5), "Editor opens for Size");
+    for (double t = 17.5; t < 18.2; t += 1.0 / 60) panel.advance(t);
     {
         const auto before = *panel.stripRect();
+        const auto resBefore = panel.residency();
+        // Size and Length changes on the bar never move, resize or redraw the strip.
+        state.setDraftScale(1.4);
+        panel.advance(18.25);
+        state.setDraftLength(60);
+        panel.advance(18.30);
+        state.setDraftScale(1.0);
+        panel.advance(18.35);
+        const auto resAfterDrafts = panel.residency();
+        check(*panel.stripRect() == before && resAfterDrafts.renders > resBefore.renders &&
+              resAfterDrafts.stripRenders == resBefore.stripRenders && resAfterDrafts.stripMoves == resBefore.stripMoves &&
+              resAfterDrafts.stripResizes == resBefore.stripResizes,
+              "Bar Size and Length changes never move, resize or redraw the strip");
+        // Dragging the bar to the second monitor keeps the strip fixed on the opening monitor.
+        const auto barAnchor = *state.anchor();
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::down, barAnchor, 18.4);
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, {2000, 300}, 18.45);
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::up, {2000, 300}, 18.5);
+        const auto resCrossMonitor = panel.residency();
+        check(state.selectedScreen()->id == 22 && *panel.stripRect() == before &&
+              resCrossMonitor.stripMoves == resBefore.stripMoves && resCrossMonitor.stripResizes == resBefore.stripResizes,
+              "Dragging the bar to another monitor keeps the strip fixed on the monitor where it opened");
+        // Dragging back to monitor 1 and pressing the Size slider keeps the strip fixed through down and up.
         const auto& slider = panel.editor()->sliders()[0]->layer();
         const auto left = *panel.stripToScreen({slider.frame().x + 1, slider.frame().y + 15});
-        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::down, left, 17.6);
-        check(state.stripAdjusting() && state.barSettings().scale < 0.7 && *panel.stripRect() == before && panel.windowRect().width == before.width,
-              "Pressing Size shrinks the bar under a still strip");
-        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::up, left, 17.7);
-        check(!state.stripAdjusting() && state.barSettings().scale < 0.7, "Release keeps the draft and settles the strip");
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::down, left, 18.6);
+        check(state.barSettings().scale < 0.7 && *panel.stripRect() == before &&
+              panel.residency().stripMoves == resBefore.stripMoves && panel.residency().stripResizes == resBefore.stripResizes,
+              "Pressing Size shrinks the bar under a fixed strip");
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::up, left, 18.7);
+        check(state.barSettings().scale < 0.7 && *panel.stripRect() == before &&
+              panel.residency().stripMoves == resBefore.stripMoves && panel.residency().stripResizes == resBefore.stripResizes,
+              "Release keeps the draft and leaves the strip fixed");
         auto pushed = state.settings();
         pushed.scale = 1.5; pushed.length = 0.9;
         state.setSettings(pushed);
-        panel.advance(17.8);
-        check(state.barSettings().scale < 0.7 && !state.barSettings().length && *panel.editor()->value("chargeBar.size") < 70,
+        panel.advance(18.8);
+        check(state.barSettings().scale < 0.7 && state.barSettings().length == 0.6 && *panel.editor()->value("chargeBar.size") < 70,
               "A configuration pushed during editing does not overwrite the drafts");
         pushed.scale = 1; pushed.length.reset();
         state.setSettings(pushed);
-        check(panel.key(VK_ESCAPE, 17.9) && finished.size() == 5 && !finished[4], "Escape drops the drafts");
+        check(panel.key(VK_ESCAPE, 18.9) && finished.size() == 5 && !finished[4], "Escape drops the drafts");
     }
     // A UI Automation press runs the pill's action from the window procedure,
     // in the current language; a press queued for a finished edit is dropped.
-    check(panel.beginPositionEditing(m::chargeDemoReading(), 18) && panel.automationChildren() == 5, "The editor relists its strip");
+    check(panel.beginPositionEditing(m::chargeDemoReading(), 19.0) && panel.automationChildren() == 5, "The editor relists its strip");
     auto chinese = appearance;
     chinese.language = c::Language::simplifiedChinese;
     panel.setAppearance(chinese);
-    panel.advance(18.1);
+    panel.advance(19.1);
     {
         ComPtr<IRawElementProviderFragmentRoot> root;
         ComPtr<IRawElementProviderFragment> fragment, last;
@@ -305,15 +345,15 @@ void run(const std::filesystem::path& shader) {
         check(pumpInvokes(panel) == 1 && finished.size() == 6 && finished[5] && !state.editingPosition() && panel.automationChildren() == 1,
               "The posted press confirms like the pill");
         check(invoke->Invoke() == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE), "The withdrawn pill refuses presses");
-        check(panel.beginPositionEditing(m::chargeDemoReading(), 19), "Editor opens for a stale press");
+        check(panel.beginPositionEditing(m::chargeDemoReading(), 20.0), "Editor opens for a stale press");
         ComPtr<IRawElementProviderFragment> cancelNode;
         ComPtr<IInvokeProvider> cancel;
         check(SUCCEEDED(fragment->Navigate(NavigateDirection_LastChild, &last)) && SUCCEEDED(last->Navigate(NavigateDirection_PreviousSibling, &cancelNode)) &&
               SUCCEEDED(cancelNode.As(&cancel)) && cancel->Invoke() == S_OK, "Cancel is pressed");
-        check(panel.key(VK_ESCAPE, 19.1) && finished.size() == 7 && !finished[6], "Escape finishes the edit before the press runs");
-        check(panel.beginPositionEditing(m::chargeDemoReading(), 19.2) && pumpInvokes(panel) == 1 && state.editingPosition() && finished.size() == 7,
+        check(panel.key(VK_ESCAPE, 20.1) && finished.size() == 7 && !finished[6], "Escape finishes the edit before the press runs");
+        check(panel.beginPositionEditing(m::chargeDemoReading(), 20.2) && pumpInvokes(panel) == 1 && state.editingPosition() && finished.size() == 7,
               "The stale press does not touch the next edit");
-        check(panel.key(VK_ESCAPE, 19.3) && finished.size() == 8, "Escape discards the next edit");
+        check(panel.key(VK_ESCAPE, 20.3) && finished.size() == 8, "Escape discards the next edit");
     }
     check(panel.residency().recoveries == 0, "No editor frame needed a device recovery");
     panel.setAppearance(appearance);
@@ -501,6 +541,7 @@ void sliderDragMeasurement(const std::filesystem::path& shader) {
     for (double t = 4; t < 4.8; t += 1.0 / 60) panel.advance(t);
     const auto afterOpen = panel.residency();
 
+    const auto fixedStrip = *panel.stripRect();
     auto sweepSlider = [&](std::size_t index, double startTime, double stepSeconds, bool subRefresh, const char* label) {
         const auto& slider = panel.editor()->sliders()[index]->layer();
         const auto frame = slider.frame();
@@ -519,19 +560,28 @@ void sliderDragMeasurement(const std::filesystem::path& shader) {
         const auto afterMoves = panel.residency();
         if (subRefresh) {
             check(panel.nextWakeTime().has_value(), std::string(label) + ": throttled slider move schedules next-refresh wake");
-            check(afterMoves.renders - before.renders == 1, std::string(label) + ": 20 sub-refresh slider moves render at most once per refresh");
+            check(afterMoves.renders - before.renders == 1, std::string(label) + ": 20 sub-refresh slider moves render bar at most once per refresh");
+            check(afterMoves.stripRenders - before.stripRenders <= 1, std::string(label) + ": 20 sub-refresh slider moves render strip at most once per refresh");
         } else {
-            check(afterMoves.renders - before.renders == 20, std::string(label) + ": 20 slider moves across refreshes render once per refresh");
+            check(afterMoves.renders - before.renders >= 10 && afterMoves.renders - before.renders <= 20,
+                  std::string(label) + ": 20 slider moves across refreshes render at most once per refresh (only when value changes)");
         }
         check(afterMoves.resizes - before.resizes == 0, std::string(label) + ": slider moves never resize the swap chain");
+        check(*panel.stripRect() == fixedStrip && afterMoves.stripMoves == before.stripMoves && afterMoves.stripResizes == before.stripResizes,
+              std::string(label) + ": strip stays fixed without moving or resizing");
         panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::up, atFrac(0.9), t + 0.001);
         const auto afterUp = panel.residency();
-        check(afterUp.resizes - afterMoves.resizes == 0, std::string(label) + ": pointer up does not resize the swap chain");
+        check(afterUp.resizes - afterMoves.resizes == 0 && *panel.stripRect() == fixedStrip &&
+              afterUp.stripMoves == before.stripMoves && afterUp.stripResizes == before.stripResizes,
+              std::string(label) + ": pointer up does not resize the swap chain or move the strip");
         if (index == 0) check(state.barSettings().scale > 1.4, std::string(label) + ": final Size draft is applied on release");
         else check(state.barSettings().length && *state.barSettings().length > 0.8, std::string(label) + ": final Length draft is applied on release");
         std::cout << label << ": moves(resizes=" << (afterMoves.resizes - before.resizes)
                   << ", renders=" << (afterMoves.renders - before.renders)
                   << ", positionMoves=" << (afterMoves.positionMoves - before.positionMoves)
+                  << ", stripRenders=" << (afterMoves.stripRenders - before.stripRenders)
+                  << ", stripMoves=" << (afterMoves.stripMoves - before.stripMoves)
+                  << ", stripResizes=" << (afterMoves.stripResizes - before.stripResizes)
                   << ") up(resizes=" << (afterUp.resizes - afterMoves.resizes)
                   << ", renders=" << (afterUp.renders - afterMoves.renders) << ")\n";
         return t + 0.1;

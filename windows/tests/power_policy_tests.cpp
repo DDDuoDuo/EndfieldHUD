@@ -806,8 +806,8 @@ void editing() {
     check(s.layout() && !s.layout()->strip, "No strip until the panel installs one");
     s.setEditorStrip(design::Size{554, 112});
     const auto first = *s.layout();
-    check(first.strip && std::abs(first.strip->y - (anchor.y + 19 * 1.6 * 2 + 20)) < 1e-9 && first.window.y == first.indicator.y &&
-          first.window.y + first.window.height == first.strip->y + first.strip->height, "The strip sits below the bar inside the panel");
+    check(first.strip && std::abs(first.strip->y - (anchor.y + 19 * 1.6 * 2 + 20)) < 1e-9 && first.window == first.indicator,
+          "The strip sits below the bar at its fixed place while the bar keeps its own window");
     s.setDraftScale(1.6);
     const auto larger = *s.layout();
     check(s.barSettings().scale == 1.6 && larger.strip->y == first.strip->y && larger.indicator.width == 300 * 1.6 * 2,
@@ -848,8 +848,8 @@ void editing() {
     check(!s.editingPosition() && !s.windowVisible(), "Discard closes without a position");
     s.setSystemOverlayActive(true);
     check(!s.beginPositionEditing(demo, 8) && !s.editingPosition(), "The HUD must close before editing");
-    // Held still while a strip slider has the pointer, then settles: a bar at
-    // the left edge moves right as Size grows, and the strip follows on release.
+    // The strip is placed once when the editor opens and stays fixed there
+    // through Size/Length changes, position drags, and cross-monitor drags.
     {
         ChargeOverlayState t;
         auto left = settings;
@@ -859,11 +859,23 @@ void editing() {
         check(t.beginPositionEditing(demo, 1), "Editing at the left edge");
         t.setEditorStrip(design::Size{554, 112});
         const auto before = *t.layout()->strip;
-        t.setStripAdjusting(true);
         t.setDraftScale(1.6);
-        check(t.stripAdjusting() && *t.layout()->strip == before && t.layout()->indicator.x == 0, "The strip holds still while its slider is dragged");
-        t.setStripAdjusting(false);
-        check(t.layout()->strip->x > before.x && t.layout()->strip->y == before.y, "On release the strip settles beside the bar");
+        check(*t.layout()->strip == before && t.layout()->indicator.x == 0, "The strip stays fixed when Size grows at the left edge");
+        check(t.setDraftLength(50) && *t.layout()->strip == before, "The strip stays fixed when Length changes");
+        (void)t.moveDraft({1200, 400}, {1200, 400});
+        check(*t.layout()->strip == before, "The strip stays fixed when the bar is dragged on the same monitor");
+        check(t.moveDraft({3500, 500}, {3500, 500}) && t.selectedScreen()->id == 22 && *t.layout()->strip == before && t.stripPixelsPerPoint() == 2,
+              "Dragging the bar to another monitor keeps the strip fixed on the monitor where it opened");
+        // Only the loss of its display moves the strip: beside the bar, on the bar's display.
+        t.setScreens(screens, 0);
+        check(*t.layout()->strip == before, "A display change that keeps the strip's display leaves it in place");
+        const std::vector<ChargeWorkArea> barOnly{screens[1]};
+        t.setScreens(barOnly, 0);
+        const auto moved = *t.layout()->strip;
+        check(moved != before && moved.x >= barOnly[0].bounds.x && moved.y >= barOnly[0].bounds.y && t.stripPixelsPerPoint() == barOnly[0].pixelsPerPoint,
+              "Unplugging the strip's display places it again beside the bar on the bar's display");
+        t.setDraftScale(1.2);
+        check(*t.layout()->strip == moved, "Once placed again it stays fixed");
     }
     // OverlayController.show: reposition() before the entrance, so a saved
     // Length is the bar's width before the circle starts to grow.

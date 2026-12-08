@@ -90,8 +90,8 @@ public:
     std::optional<ChargeWorkArea> selectedScreen() const;
     std::optional<core::Point> anchor() const;
     // OverlayController.layout: the bar's canvas centred on the anchor, cut
-    // at the display's sides, plus the editor's strip while editing (held
-    // still while one of its sliders has the pointer).
+    // at the display's sides (its own window), plus the editor strip's fixed
+    // screen rect while editing (placed once when the editor opens).
     std::optional<ChargePanelLayout> layout() const;
     // layout(), and the timeline takes its bar width (ChargeIndicatorView.
     // setBarWidth, redrawn in place). The panel calls it when it positions.
@@ -106,12 +106,13 @@ public:
     // Confirm; a settings change meanwhile does not overwrite the drafts.
     bool beginPositionEditing(const BatteryReading& previewValue, double time);
     // The strip's size in strip points (design::PlacementEditor::size; none
-    // without a strip). It is drawn at chargeEditorStripScale.
+    // without a strip). Placed once when the editor opens for the bar at that
+    // moment, at chargeEditorStripScale on that display, and kept fixed there
+    // until the editor closes (a language/theme rebuild keeps its centre).
     void setEditorStrip(std::optional<design::Size> stripPoints) noexcept;
-    // A strip slider holds the pointer: the strip stays where it is (also
-    // when Size moves the bar) until it is released, then settles.
-    void setStripAdjusting(bool) noexcept;
-    bool stripAdjusting() const noexcept { return adjusting_; }
+    // The DPI scale of the display where the editor strip opened (unchanged
+    // if the bar is dragged to another monitor).
+    double stripPixelsPerPoint() const noexcept { return stripPixelsPerPoint_; }
     // The Size slider (a fraction) and the Length slider (its percentage).
     // A Length report equal to the value the slider showed changes nothing
     // (chargeDraftLength) and returns false.
@@ -148,10 +149,14 @@ private:
     std::optional<std::uint32_t> draftScreen_;
     double draftScale_{1};
     std::optional<double> draftLength_;
-    bool moved_{}, adjusting_{};
+    bool moved_{};
     std::optional<ChargeLengthSlider> lengthSlider_;
     std::optional<design::Size> stripPoints_;
-    std::optional<core::Rect> heldStrip_;
+    std::optional<core::Rect> fixedStrip_;
+    std::optional<core::Rect> stripScreenBounds_;
+    std::optional<std::uint32_t> stripScreenID_;
+    double stripPixelsPerPoint_{1};
+    void placeStrip() noexcept;
     void scheduleDismissal(std::uint64_t token, double time);
     void finishEditing(double time);
     // OverlayController.reposition while editing: the draft where Confirm

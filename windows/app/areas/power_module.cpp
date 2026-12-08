@@ -1075,10 +1075,10 @@ void PowerArea::alertAutomation(app::ModuleCoverage& step, bool inspect) {
         // The coverage window is never shown, so its peers are offscreen; the
         // panel reports their frames in screen pixels.
         const auto nodes = panel.automationNodes();
-        const auto r = panel.windowRect();
-        check(nodes.size() == 5 && nodes[4].rect.width > 0 && nodes[4].rect.x >= r.x && nodes[4].rect.y > r.y &&
-              nodes[4].rect.x + nodes[4].rect.width <= r.x + r.width + 1e-9 && nodes[4].rect.y + nodes[4].rect.height <= r.y + r.height + 1e-9,
-              "Power area: the Confirm pill is framed inside the editor window");
+        const auto strip = panel.stripRect();
+        check(nodes.size() == 5 && strip && nodes[4].rect.width > 0 && nodes[4].rect.x >= strip->x && nodes[4].rect.y > strip->y &&
+              nodes[4].rect.x + nodes[4].rect.width <= strip->x + strip->width + 1e-9 && nodes[4].rect.y + nodes[4].rect.height <= strip->y + strip->height + 1e-9,
+              "Power area: the Confirm pill is framed inside the editor strip window");
         ComPtr<IRangeValueProvider> length;
         check(SUCCEEDED(children[2].As(&length)) && length->SetValue(50) == S_OK && panel.state().barSettings().length == std::nullopt,
               "Power area: a UI Automation Length value is queued outside the provider call");
