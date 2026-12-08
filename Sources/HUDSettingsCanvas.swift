@@ -226,6 +226,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         }
         rows.append(row("language", L10n.text("Language", "语言"), [language], page))
         rows.append(toggleRow("login", L10n.text("Launch at login", "登录时启动"), \.launchAtLogin, page))
+        rows.append(toggleRow("openAtLaunch", L10n.text("Open the HUD at launch", "启动时打开界面"), \.opensHUDAtLaunch, page))
         rows.append(toggleRow("focus", L10n.text("Close when focus lost", "失去焦点时关闭"), \.closeOnFocusLost, page))
         let screen = dropdown("screen", L10n.text("Display", "显示器"),
                               HUDDisplayPolicy.selectionTitle(configuration: c, displays: displays)) { [weak self] anchor in

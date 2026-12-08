@@ -2,7 +2,7 @@
 
 ## System
 
-Choose the HUD language and startup behavior. Languages include English, Simplified Chinese, Traditional Chinese, Japanese and Korean. System follows your Mac's language.
+Choose the HUD language and startup behavior. Languages include English, Simplified Chinese, Traditional Chinese, Japanese and Korean. System follows your Mac's language. Open the HUD at launch opens the HUD each time EndfieldHUD starts, at login too, but not right after an update or while the screen is asleep or locked.
 
 ## Display
 

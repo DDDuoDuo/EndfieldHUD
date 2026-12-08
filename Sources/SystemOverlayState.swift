@@ -59,3 +59,33 @@ struct SystemOverlayState {
         closeAfterOpening = false
     }
 }
+
+/// What a start of the app opens, decided near the end of AppDelegate.applicationDidFinishLaunching (a second copy and the
+/// verification harnesses leave before it; --preview and the UI-test fixtures run after it): the first run's onboarding,
+/// the developer arguments, then System > Open the HUD at launch
+struct SystemOverlayLaunch: Equatable {
+    enum Target: Equatable { case none, hud, settings }
+    var target: Target
+    /// Saves "hasLaunched": the first run's onboarding happened, outside a diagnostic run
+    var marksLaunched: Bool
+
+    /// Saved while an update restart is under way and read once by the start it leads to, which opens nothing
+    static let updateRestartKey = "updateRestartPending"
+
+    /// - firstRun: "hasLaunched" is not saved yet
+    /// - opensHUD: System > Open the HUD at launch
+    /// - updateRestart: an update restart led to this start
+    /// - away: nobody can see the screens (the main display sleeps, or the session is locked or switched out)
+    static func decide(arguments: [String], firstRun: Bool, opensHUD: Bool, updateRestart: Bool, away: Bool,
+                       diagnostic: Bool) -> SystemOverlayLaunch {
+        // The first run, or --settings, unless the macOS 10.15 to 12 login agent (--login) or --no-onboarding started it
+        let onboarding = !arguments.contains("--login") && !arguments.contains("--no-onboarding")
+            && (firstRun || arguments.contains("--settings"))
+        let marks = onboarding && !diagnostic
+        if onboarding && arguments.contains("--settings") { return Self(target: .settings, marksLaunched: marks) }
+        if onboarding || arguments.contains("--power") { return Self(target: .hud, marksLaunched: marks) }
+        // --preview shows the charging effect instead
+        let opens = opensHUD && !updateRestart && !away && !diagnostic && !arguments.contains("--preview")
+        return Self(target: opens ? .hud : .none, marksLaunched: false)
+    }
+}

@@ -545,6 +545,8 @@ extension LocalizationCatalog {
         R("Daily", "每日", "每日", "毎日", "매일"),
         R("Every open", "每次打开", "每次開啟", "開くたび", "열 때마다"),
         R("On battery", "使用电池时", "使用電池時", "バッテリー駆動時", "배터리 사용 시"),
+        // System: Open the HUD at launch, right after Launch at login
+        R("Open the HUD at launch", "启动时打开界面", "啟動時開啟介面", "起動時にHUDを開く", "실행 시 HUD 열기"),
         // Display: Pointer, then its click point, right after Center logo
         R("Pointer", "鼠标指针", "滑鼠指標", "ポインタ", "포인터"),
         R("PRTS", "PRTS", "PRTS", "PRTS", "PRTS"),

@@ -10,7 +10,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var hudSettings = HUDSettingsController(store: store)
     private var appUpdater: HUDUpdateController?
     private var updateAudioObserver: UUID?
-    private var updateRestartInProgress = false
+    /// An accepted update restart. Its mark stays saved while it runs, so the start it leads to opens nothing
+    /// (System > Open the HUD at launch); only a normal run's updater turns it on
+    private var updateRestartInProgress = false {
+        didSet {
+            guard updateRestartInProgress != oldValue else { return }
+            if updateRestartInProgress { UserDefaults.standard.set(true, forKey: SystemOverlayLaunch.updateRestartKey) }
+            else { UserDefaults.standard.removeObject(forKey: SystemOverlayLaunch.updateRestartKey) }
+        }
+    }
     private let updateMenuItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
     private var loginRegistrationError: String?
     private let audioTopology = AudioTopologyWatcher()
@@ -236,14 +244,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         startSummonShortcut()
         hudSettings.refreshExternalStatus()
-        let firstRun = !UserDefaults.standard.bool(forKey: "hasLaunched")
-        if !args.contains("--login") && !args.contains("--no-onboarding") && (firstRun || args.contains("--settings")) {
-            if diagnosticDomain == nil { UserDefaults.standard.set(true, forKey: "hasLaunched") }
-            if args.contains("--settings") { showPreferences(nil) }
-            else if !args.contains("--power") { _ = toggleSystemOverlay() }
+        // An update restart's mark is read once, by the start it leads to
+        let updateRestart = diagnosticDomain == nil && UserDefaults.standard.bool(forKey: SystemOverlayLaunch.updateRestartKey)
+        if diagnosticDomain == nil { UserDefaults.standard.removeObject(forKey: SystemOverlayLaunch.updateRestartKey) }
+        let launch = SystemOverlayLaunch.decide(arguments: args, firstRun: !UserDefaults.standard.bool(forKey: "hasLaunched"),
+                                                opensHUD: store.configuration.opensHUDAtLaunch, updateRestart: updateRestart,
+                                                away: Self.screensAway, diagnostic: diagnosticDomain != nil)
+        if launch.marksLaunched { UserDefaults.standard.set(true, forKey: "hasLaunched") }
+        switch launch.target {
+        case .settings: showPreferences(nil)
+        case .hud: toggleSystemOverlay()
+        case .none: break
         }
         if args.contains("--preview") { preview(nil) }
-        if args.contains("--power") { _ = toggleSystemOverlay() }
         if args.contains("--ui-test") && args.contains("--work-fixture") {
             overlay.workMode.chooseCountdown(seconds: 8)
         }
@@ -255,6 +268,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let initial { self?.overlay.selectSystemModule(initial) }
             }
         }
+    }
+
+    /// Nobody can see the screens at launch: the main display sleeps, or the login session is locked or switched out.
+    /// suspend() only hears of these after launch, from their notifications, so a start reads them itself
+    private static var screensAway: Bool {
+        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return true }
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        // The session's screen-lock value has no public constant; it is present only while the screen is locked
+        return session[kCGSessionOnConsoleKey] as? Bool == false || session["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

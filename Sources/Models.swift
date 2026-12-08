@@ -114,6 +114,8 @@ struct AppConfiguration: Equatable {
     var hudDisplayUUID: String? = nil
     var hudDisplayName: String? = nil
     var launchAtLogin = true
+    /// System > Open the HUD at launch: a start opens the HUD as the hotkey does (SystemOverlayLaunch has the exceptions)
+    var opensHUDAtLaunch = false
     var batteryAlertsEnabled = true
     var devicePopupEnabled = true
     var lowPowerVisualMode: HUDLowPowerMode = .off
@@ -229,8 +231,8 @@ enum HUDSettingsScope: CaseIterable {
     var fields: [Field] {
         switch self {
         case .system:
-            return [Field(\.language), Field(\.launchAtLogin), Field(\.closeOnFocusLost), Field(\.openOnActiveDisplay),
-                    Field(\.hudDisplayUUID), Field(\.hudDisplayName)]
+            return [Field(\.language), Field(\.launchAtLogin), Field(\.opensHUDAtLaunch), Field(\.closeOnFocusLost),
+                    Field(\.openOnActiveDisplay), Field(\.hudDisplayUUID), Field(\.hudDisplayName)]
         case .display:
             return [Field(\.hudScale), Field(\.hudOffsetX), Field(\.hudOffsetY), Field(\.parallaxIntensity),
                     Field(\.perspectiveIntensity), Field(\.levelHUD), Field(\.backgroundDarkness), Field(\.blurAmount), Field(\.theme),
@@ -363,6 +365,7 @@ final class ConfigurationStore {
             hudDisplayUUID: defaults.string(forKey: "hudDisplayUUID"),
             hudDisplayName: defaults.string(forKey: "hudDisplayName"),
             launchAtLogin: Self.bool(defaults, "launchAtLogin", fallback: true),
+            opensHUDAtLaunch: Self.bool(defaults, "opensHUDAtLaunch", fallback: false),
             batteryAlertsEnabled: Self.bool(defaults, "batteryAlertsEnabled", fallback: true),
             devicePopupEnabled: Self.bool(defaults, "devicePopupEnabled", fallback: true),
             lowPowerVisualMode: Self.bool(defaults, "lowPowerVisualMode", fallback: false) ? .on : .off,
@@ -427,6 +430,7 @@ final class ConfigurationStore {
         defaults.set(next.hudDisplayUUID, forKey: "hudDisplayUUID")
         defaults.set(next.hudDisplayName, forKey: "hudDisplayName")
         defaults.set(next.launchAtLogin, forKey: "launchAtLogin")
+        defaults.set(next.opensHUDAtLaunch, forKey: "opensHUDAtLaunch")
         defaults.set(next.batteryAlertsEnabled, forKey: "batteryAlertsEnabled")
         defaults.set(next.devicePopupEnabled, forKey: "devicePopupEnabled")
         defaults.set(ReleaseFallback.lowPower(next.lowPowerVisualMode) == .on, forKey: "lowPowerVisualMode")
