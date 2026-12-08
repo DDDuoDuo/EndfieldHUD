@@ -355,6 +355,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.eventRecorder.receiveBattery(next)
         if next.hasBattery && !macHasBattery { macHasBattery = true }
         snapshot = next
+        // Low Power's On battery follows the reading; an open HUD takes it with the reading below
+        HUDRuntimeAppearance.receive(next, macHasBattery: macHasBattery)
         updateMenu(next)
         guard !suspended else { return }
         presentLatestSnapshot()
@@ -627,7 +629,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if overlay.systemPhase == .open { overlay.selectSystemModule(module); return }
         guard overlay.systemPhase == .closed else { return }
         overlay.initialModuleRequest = module
-        _ = toggleSystemOverlay()
+        // A refused open drops the request, so the next open is a plain one the user starts
+        if !toggleSystemOverlay() { overlay.initialModuleRequest = nil }
     }
 
     private var previewValue: BatterySnapshot {
@@ -855,6 +858,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func runSystemSmokeTest() {
         let demo = Self.demoSnapshot
+        let unplugged = BatterySnapshot(percentage: 19, isPluggedIn: false, isCharging: false, isFullyCharged: false, hasBattery: true)
         let screen = NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1280, height: 800)
         var screenPointer = CGPoint(x: screen.midX, y: screen.midY)
         overlay.systemPointerLocationProviderForVerification = { screenPointer }
@@ -884,8 +888,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             precondition(overlay.toggleSystemOverlay(snapshot: demo, configuration: .defaults))
             precondition(overlay.systemPhase == .opening)
             for _ in 0..<20 { _ = overlay.toggleSystemOverlay(snapshot: demo, configuration: .defaults) }
-            receive(BatterySnapshot(percentage: 19, isPluggedIn: false, isCharging: false,
-                                    isFullyCharged: false, hasBattery: true))
+            receive(unplugged)
             overlay.show(persistent: true, duration: 0)
             overlay.hide()
             precondition(overlay.systemPhase == .opening && !overlay.isVisible)
@@ -971,15 +974,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             receive(demo)
                             var always = AppConfiguration.defaults
                             always.displayMode = .always
+                            always.lowPowerVisualMode = .onBattery
                             store.update(always)
                             _ = toggleSystemOverlay()
                             later(SystemHUDView.entranceDuration + 0.3) { [self] in
+                                // Display > Low Power visual mode On battery, on Map: the open HUD drops its blur, the shell's
+                                // ambient motion and the map's pulses when a reading leaves the adapter, and takes them back
+                                // on the adapter, without reopening or a module switch
+                                overlay.selectSystemModule(.map, animated: false)
+                                let source = overlay.systemSourceWatchForVerification, pulses = overlay.systemDiscMapPulseAnimationCount
+                                receive(unplugged)
+                                check(overlay.systemPhase == .open && HUDRuntimeAppearance.lowPower && !HUDRuntimeAppearance.ambientEnabled
+                                      && overlay.systemBackgroundBlurHiddenForVerification && source?.playback.ambientMotionEnabled == false
+                                      && overlay.systemDiscMapPulseAnimationCount == 0,
+                                      "On battery turns Low Power on in the open HUD, the shown map's pulses included")
+                                receive(demo)
+                                check(!HUDRuntimeAppearance.lowPower && HUDRuntimeAppearance.ambientEnabled
+                                      && !overlay.systemBackgroundBlurHiddenForVerification && source?.playback.ambientMotionEnabled == true
+                                      && overlay.systemDiscMapPulseAnimationCount == pulses,
+                                      "Back on the adapter, the open HUD leaves Low Power and the map pulses as before")
                                 overlay.closeSystemOverlay()
                                 later(SystemHUDView.exitDuration + 0.3) { [self] in
                                     precondition(overlay.systemPhase == .closed && overlay.isVisible && overlay.isPersistent,
                                                  "Normal close callback must restore the persistent charging HUD")
                                     overlay.hide(animated: false)
-                                    print("PASS: 8 full macOS module cycles; rapid repeats; focus-close queued while opening; cancellation generations; data updates; one shared panel; one persistent source clock; one shared pointer camera; zero hidden animations; position-edit exclusion; persistent charging HUD restored through AppDelegate")
+                                    print("PASS: 8 full macOS module cycles; rapid repeats; focus-close queued while opening; cancellation generations; data updates; one shared panel; one persistent source clock; one shared pointer camera; zero hidden animations; position-edit exclusion; Low Power On battery following the reading in the open HUD, Map's pulses included; persistent charging HUD restored through AppDelegate")
                                     NSApp.terminate(nil)
                                 }
                             }

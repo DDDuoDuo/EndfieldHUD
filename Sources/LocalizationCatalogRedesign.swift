@@ -34,7 +34,6 @@ extension LocalizationCatalog {
         R("Recording mode", "录制模式", "錄製模式", "録画モード", "녹화 모드"),
         R("Recording mode on", "私密内容已隐藏", "私密內容已隱藏", "非公開の内容を隠しました", "비공개 내용 숨김"),
         R("Recording mode off", "私密内容已恢复", "私密內容已恢復", "非公開の内容を再表示しました", "비공개 내용 복원됨"),
-        R("Daily boot log", "每日启动日志", "每日啟動日誌", "毎日の起動ログ", "일일 부팅 로그"),
         R("Facility alerts", "设施警报", "設施警報", "施設アラート", "시설 경보"),
         R("Are you sure you want to disable the Shipwide Defense System?", "是否关闭全舰防御系统？", "是否關閉全艦防禦系統？",
           "全艦防衛システムを停止しますか？", "전함 방어 시스템을 종료하시겠습니까?"),
@@ -541,6 +540,11 @@ extension LocalizationCatalog {
           "バーを表示するには別の表示データを選んでください", "막대를 표시하려면 다른 표시 데이터를 선택하세요"),
         // Display: Level HUD, right after Perspective intensity
         R("Level HUD", "界面回正", "介面回正", "HUDの傾きを補正", "HUD 기울기 보정"),
+        // Display: Boot log and its choices (Off is the shared entry), and Low Power's On battery
+        R("Boot log", "启动日志", "啟動日誌", "起動ログ", "부팅 로그"),
+        R("Daily", "每日", "每日", "毎日", "매일"),
+        R("Every open", "每次打开", "每次開啟", "開くたび", "열 때마다"),
+        R("On battery", "使用电池时", "使用電池時", "バッテリー駆動時", "배터리 사용 시"),
         // Display: Pointer, then its click point, right after Center logo
         R("Pointer", "鼠标指针", "滑鼠指標", "ポインタ", "포인터"),
         R("PRTS", "PRTS", "PRTS", "PRTS", "PRTS"),

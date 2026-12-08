@@ -2332,6 +2332,9 @@ final class TerraSurface {
         didSet { if pulsesHeld != oldValue { HUDMotion.perform { updatePulses() } } }
     }
 
+    /// Reduce Motion or Low Power changed while the map shows: the idle loops follow at once
+    func refreshMotionPreference() { HUDMotion.perform { updatePulses() } }
+
     /// The idle loops: the player's rings first, then the hovered pin (with
     /// the selected pin's brighter ring), then the newest shown dots,
     /// `WorldMapPinMarker.pulsingPinLimit` in all, while active, without

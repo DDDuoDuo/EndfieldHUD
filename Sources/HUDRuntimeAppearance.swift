@@ -39,9 +39,18 @@ enum HUDRuntimeAppearance {
     /// and its longer interval under Low Power visual mode.
     static let frameInterval: TimeInterval = 1.0 / 60
     static let lowPowerFrameInterval: TimeInterval = 1.0 / 30
+    /// The Mac's battery reading that Low Power's On battery follows, taken by `receive`
+    static var battery = BatterySnapshot.unavailable
+    /// Takes a reading from the battery monitor. On a Mac that has a battery, a reading without one (its report
+    /// dropped out) keeps the last reading, as the floating bar does, so On battery keeps its state
+    static func receive(_ reading: BatterySnapshot, macHasBattery: Bool) {
+        if reading.hasBattery || !macHasBattery { battery = reading }
+    }
+    /// Low Power visual mode in effect now: On, or On battery while the Mac runs on its battery
+    static var lowPower: Bool { configuration.lowPowerVisualMode.isActive(on: battery) }
     /// The frame loop's interval now: the longer one under Low Power visual mode.
-    static var currentFrameInterval: TimeInterval { configuration.lowPowerVisualMode ? lowPowerFrameInterval : frameInterval }
+    static var currentFrameInterval: TimeInterval { lowPower ? lowPowerFrameInterval : frameInterval }
     static var ambientEnabled: Bool {
-        configuration.ambientAnimation && !configuration.lowPowerVisualMode
+        configuration.ambientAnimation && !lowPower
     }
 }

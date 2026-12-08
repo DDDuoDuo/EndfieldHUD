@@ -43,6 +43,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     var isPreparingSourceBackdrop: Bool { sourceWatch?.isPreparingBackdrop == true }
     var sourceFailureForVerification: String? { sourceWatchFailureReason }
     var legacyProgressHiddenForVerification: Bool { progress.isHidden }
+    /// Low Power visual mode in effect drops the background blur
+    var backgroundBlurHiddenForVerification: Bool { backgroundBlur.isHidden }
     /// The quit confirm bar is drawn on the core plane, so it follows the source tilt itself.
     var confirmationFollowsSourceForVerification: Bool {
         quitPromptOpen && designContext.overlay.layer.superlayer === corePlane.content
@@ -208,6 +210,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private var settingsCaptureMonitor: Any?
     private(set) var clickFeedbackCountForVerification = 0
     private var motionPreferenceObserver: NSObjectProtocol?
+    /// Low Power in effect at the last `set`: On battery changes it with a battery reading and no configuration change
+    private var lastLowPower = HUDRuntimeAppearance.lowPower
     private let navigation = HUDNavigation(prepareArtwork: false)
     private let chargeBadge = HUDChargeBadge()
     func setChargeMetric(_ metric: HUDChargeMetric, telemetry: SystemActivitySnapshot?) {
@@ -714,6 +718,13 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             moduleContent?.settle()
             scheduleVisibleMotion()
         }
+        // Low Power turned on or off (On battery with a reading): the game's running clock takes the new rate and
+        // the shown map's idle loops follow at once; under Reduce Motion those loops are still already
+        if HUDRuntimeAppearance.lowPower != lastLowPower {
+            lastLowPower = HUDRuntimeAppearance.lowPower
+            minigameCanvas.refreshFrameInterval()
+            if !HUDRuntimeAppearance.reduceMotion { discMaps.forEach { $0.refreshMotionPreference() } }
+        }
         if layoutChanged { needsLayout = true; layoutSubtreeIfNeeded() }
         if old.appliedParallaxIntensity != configuration.appliedParallaxIntensity
             || old.appliedPerspectiveIntensity != configuration.appliedPerspectiveIntensity {
@@ -891,7 +902,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     static let sourceRevealDuration: CFTimeInterval = 0.24
 
     /// The module the HUD opens into enters from the disc centre as the centre
-    /// shows (spec §1.10); today's boot log keeps the centre hidden instead and
+    /// shows (spec §1.10); a playing boot log keeps the centre hidden instead and
     /// plays the entrance after it. The end of the open keeps it running.
     private func playOpeningModuleEntrance(delay: CFTimeInterval) {
         guard !playsBootLogOnOpen else { return }
@@ -1286,9 +1297,11 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         while let current = node, current !== layer { node = current.superlayer }
         return node == nil ? 0 : batteryCanvas.liveAnimationCount
     }
+    /// The disc maps' idle loops (Map's and OEM's pulses), which run while settled
+    var discMapPulseAnimationCount: Int { discMaps.reduce(0) { $0 + $1.pulseAnimationCount } }
     var deploymentAnimationCount: Int {
         activeAnimationCount - ambientAnimationCount - parallaxAnimationCount - workModeAnimationCount - telemetryAnimationCount
-            - batteryLiveAnimationCount - chargeBadge.animationCount - discMaps.reduce(0) { $0 + $1.pulseAnimationCount }
+            - batteryLiveAnimationCount - chargeBadge.animationCount - discMapPulseAnimationCount
     }
 
     func showAppShortcutError(_ message: String) {
@@ -2888,7 +2901,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                 contrast.withAlphaComponent(0.40).cgColor, contrast.withAlphaComponent(0).cgColor]
             self.backdrop.backgroundColor = (dark ? NSColor(white: 0.015, alpha: CGFloat(self.configuration.backgroundDarkness))
                 : NSColor(white: 0.90, alpha: CGFloat(self.configuration.backgroundDarkness))).cgColor
-            let blur = self.configuration.lowPowerVisualMode ? 0 : self.configuration.blurAmount
+            let blur = HUDRuntimeAppearance.lowPower ? 0 : self.configuration.blurAmount
             self.backgroundBlur.alphaValue = CGFloat(blur)
             self.backgroundBlur.isHidden = blur == 0
             self.backgroundBlur.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -3634,7 +3647,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         }
     }
 
-    // MARK: Facility alerts, the Recording mode tag and the daily boot log (spec §3.26, §3.28, §3.29)
+    // MARK: Facility alerts, the Recording mode tag and the boot log (spec §3.26, §3.28, §3.29)
 
     private lazy var facilityBanner = HUDFacilityBanner(env: designContext.env)
     private lazy var facilityTags = HUDFacilityTagStack(env: designContext.env)
@@ -3644,8 +3657,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private lazy var facilityBannerStandIns = HUDAccessibilityStandIns(host: self)
     private lazy var facilityTagStandIns = HUDAccessibilityStandIns(host: self)
     private var updatingFacility = false
-    /// Set by the overlay controller before the first open of the day: the
-    /// centre stays hidden until the boot log has played.
+    /// Set by the overlay controller before an open that plays the boot log
+    /// (Display > Boot log): the centre stays hidden until it has played
     var playsBootLogOnOpen = false {
         didSet { withoutActions { moduleContent?.layer.opacity = playsBootLogOnOpen ? 0 : 1 } }
     }
@@ -3746,7 +3759,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         selectModule(kind.module)
     }
 
-    /// Opening finished: today's boot log, or the alerts raised meanwhile.
+    /// Opening finished: the boot log, or the alerts raised meanwhile
     private func hudDidBecomeInteractive() {
         facilityTags.isActive = true
         if playsBootLogOnOpen, !HUDRuntimeAppearance.reduceMotion {

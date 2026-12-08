@@ -65,7 +65,7 @@ enum HUDSourceBannerDragVerification {
         func start() {
             check(overlay.systemPhase == .closed, "Banner verification begins with a closed HUD")
             configuration.ambientAnimation = false
-            configuration.lowPowerVisualMode = false
+            configuration.lowPowerVisualMode = .off
             configuration.closeOnFocusLost = false
             // Preserve the application's and OS's Reduce Motion policy.
             if let screen = HUDDisplayPolicy.targetScreen(configuration: configuration, screens: NSScreen.screens) ?? NSScreen.main {

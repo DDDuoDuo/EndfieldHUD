@@ -25,6 +25,42 @@ enum HUDClockFormat: String, CaseIterable {
     case twelveHour
 }
 
+/// Display > Boot log: when the terminal sequence plays as the HUD opens (spec §3.28)
+enum HUDBootLogMode: String, CaseIterable {
+    case off, daily, everyOpen
+    /// The day it last played, the mark 1.3.0 to 1.3.2 keep too
+    static let dayKey = "dailyBootLogLastDay"
+
+    /// Whether an open plays it. Daily: the first open of each day, whichever open it is. Every open: each open the
+    /// user starts, never one the app makes to show a page (`requested`), and it marks the day, so Daily then waits
+    /// for tomorrow
+    func playsOnOpen(requested: Bool, day: HUDDailyMark) -> Bool {
+        switch self {
+        case .off: return false
+        case .daily: return day.consume()
+        case .everyOpen:
+            guard !requested else { return false }
+            day.use()
+            return true
+        }
+    }
+}
+
+/// Display > Low Power visual mode: 30 Hz frame loops, no ambient animation and no blur, always or only while the Mac
+/// runs on its battery
+enum HUDLowPowerMode: String, CaseIterable {
+    case off, on, onBattery
+
+    /// On battery follows the battery reading's own rule, so a Mac without a battery stays at Off
+    func isActive(on battery: BatterySnapshot) -> Bool {
+        switch self {
+        case .off: return false
+        case .on: return true
+        case .onBattery: return battery.runsOnBattery
+        }
+    }
+}
+
 /// Coordinates describe the overlay center within the screen's available area.
 /// Screen identity is optional so a saved position survives display changes.
 struct OverlayPosition: Equatable {
@@ -80,7 +116,7 @@ struct AppConfiguration: Equatable {
     var launchAtLogin = true
     var batteryAlertsEnabled = true
     var devicePopupEnabled = true
-    var lowPowerVisualMode = false
+    var lowPowerVisualMode: HUDLowPowerMode = .off
     var applicationIcon: HUDApplicationIcon = .endfield
     var clockFormat: HUDClockFormat = .twentyFourHour
     var clockStyle: HUDClockStyle = .digital
@@ -98,8 +134,8 @@ struct AppConfiguration: Equatable {
     var summonHotkeyEnabled = true
     /// Redacts private content while recording or streaming (spec §3.26).
     var recordingMode = false
-    /// A short terminal sequence on the first open of the day (spec §3.28).
-    var dailyBootLog = true
+    /// Display > Boot log: a short terminal sequence as the HUD opens, daily by default (spec §3.28)
+    var bootLog: HUDBootLogMode = .daily
     /// Low disk, memory pressure and overheating warnings (spec §3.29).
     var facilityAlerts = true
     /// Display > Close hint, the row below Battery alert: the "ESC / hotkey /
@@ -201,7 +237,7 @@ enum HUDSettingsScope: CaseIterable {
                     Field(\.clockFormat), Field(\.clockStyle), Field(\.centerLogo), Field(\.centerLogoRevision),
                     Field(\.pointerStyle), Field(\.pointerRevision), Field(\.pointerClickX), Field(\.pointerClickY),
                     Field(\.accentHex), Field(\.ambientAnimation), Field(\.reduceMotion), Field(\.lowPowerVisualMode),
-                    Field(\.recordingMode), Field(\.dailyBootLog), Field(\.showsCloseHint),
+                    Field(\.recordingMode), Field(\.bootLog), Field(\.showsCloseHint),
                     // App / menu bar icon
                     Field(\.applicationIcon),
                     // Battery alert
@@ -235,10 +271,16 @@ extension AppConfiguration {
 /// value v1.2.0 falls back to anyway and the new choice lives under its own key.
 /// It applies only while the original key still holds that fallback, so a
 /// different choice made in v1.2.0 wins.
+/// The Boot log's Every open and Low Power's On battery widen a switch the same way: 1.3.0 to 1.3.2 read the
+/// "dailyBootLog" switch, on for Every open, and every release since v1.2.0 reads "lowPowerVisualMode", off for
+/// On battery
 enum ReleaseFallback {
     static let displayModeKey = "displayModeExtension", alertMetricKey = "alertMetricExtension"
+    static let bootLogKey = "bootLogExtension", lowPowerKey = "lowPowerVisualModeExtension"
     static func displayMode(_ value: DisplayMode) -> DisplayMode { value == .never ? .whenChargingStarts : value }
     static func alertMetric(_ value: HUDChargeMetric) -> HUDChargeMetric { value == .gpu ? .battery : value }
+    static func bootLog(_ value: HUDBootLogMode) -> HUDBootLogMode { value == .everyOpen ? .daily : value }
+    static func lowPower(_ value: HUDLowPowerMode) -> HUDLowPowerMode { value == .onBattery ? .off : value }
 
     static func save(_ value: AppConfiguration, to defaults: UserDefaults) {
         let mode = displayMode(value.displayMode), metric = alertMetric(value.alertMetric)
@@ -246,6 +288,10 @@ enum ReleaseFallback {
         else { defaults.set(value.displayMode.rawValue, forKey: displayModeKey) }
         if metric == value.alertMetric { defaults.removeObject(forKey: alertMetricKey) }
         else { defaults.set(value.alertMetric.rawValue, forKey: alertMetricKey) }
+        if bootLog(value.bootLog) == value.bootLog { defaults.removeObject(forKey: bootLogKey) }
+        else { defaults.set(value.bootLog.rawValue, forKey: bootLogKey) }
+        if lowPower(value.lowPowerVisualMode) == value.lowPowerVisualMode { defaults.removeObject(forKey: lowPowerKey) }
+        else { defaults.set(value.lowPowerVisualMode.rawValue, forKey: lowPowerKey) }
     }
 
     static func restore(_ value: AppConfiguration, from defaults: UserDefaults) -> AppConfiguration {
@@ -254,6 +300,10 @@ enum ReleaseFallback {
            displayMode(mode) == result.displayMode { result.displayMode = mode }
         if let metric = defaults.string(forKey: alertMetricKey).flatMap(HUDChargeMetric.init(rawValue:)),
            alertMetric(metric) == result.alertMetric { result.alertMetric = metric }
+        if let mode = defaults.string(forKey: bootLogKey).flatMap(HUDBootLogMode.init(rawValue:)),
+           bootLog(mode) == result.bootLog { result.bootLog = mode }
+        if let mode = defaults.string(forKey: lowPowerKey).flatMap(HUDLowPowerMode.init(rawValue:)),
+           lowPower(mode) == result.lowPowerVisualMode { result.lowPowerVisualMode = mode }
         return result
     }
 }
@@ -315,7 +365,7 @@ final class ConfigurationStore {
             launchAtLogin: Self.bool(defaults, "launchAtLogin", fallback: true),
             batteryAlertsEnabled: Self.bool(defaults, "batteryAlertsEnabled", fallback: true),
             devicePopupEnabled: Self.bool(defaults, "devicePopupEnabled", fallback: true),
-            lowPowerVisualMode: Self.bool(defaults, "lowPowerVisualMode", fallback: false),
+            lowPowerVisualMode: Self.bool(defaults, "lowPowerVisualMode", fallback: false) ? .on : .off,
             applicationIcon: defaults.string(forKey: "applicationIcon").flatMap(HUDApplicationIcon.init(savedValue:)) ?? .endfield,
             clockFormat: defaults.string(forKey: "clockFormat").flatMap(HUDClockFormat.init(rawValue:)) ?? .twentyFourHour,
             clockStyle: defaults.string(forKey: "clockStyle").flatMap(HUDClockStyle.init(rawValue:)) ?? .digital,
@@ -331,7 +381,7 @@ final class ConfigurationStore {
             } ?? .default,
             summonHotkeyEnabled: Self.bool(defaults, "summonHotkeyEnabled", fallback: true),
             recordingMode: Self.bool(defaults, "recordingMode", fallback: false),
-            dailyBootLog: Self.bool(defaults, "dailyBootLog", fallback: true),
+            bootLog: Self.bool(defaults, "dailyBootLog", fallback: true) ? .daily : .off,
             facilityAlerts: Self.bool(defaults, "facilityAlerts", fallback: true),
             showsCloseHint: Self.bool(defaults, "showsCloseHint", fallback: true)
         ).normalized
@@ -379,7 +429,7 @@ final class ConfigurationStore {
         defaults.set(next.launchAtLogin, forKey: "launchAtLogin")
         defaults.set(next.batteryAlertsEnabled, forKey: "batteryAlertsEnabled")
         defaults.set(next.devicePopupEnabled, forKey: "devicePopupEnabled")
-        defaults.set(next.lowPowerVisualMode, forKey: "lowPowerVisualMode")
+        defaults.set(ReleaseFallback.lowPower(next.lowPowerVisualMode) == .on, forKey: "lowPowerVisualMode")
         defaults.set(next.applicationIcon.rawValue, forKey: "applicationIcon")
         defaults.set(next.clockFormat.rawValue, forKey: "clockFormat")
         defaults.set(next.clockStyle.rawValue, forKey: "clockStyle")
@@ -393,7 +443,7 @@ final class ConfigurationStore {
         defaults.set(try? JSONEncoder().encode(next.summonShortcut), forKey: "summonShortcut")
         defaults.set(next.summonHotkeyEnabled, forKey: "summonHotkeyEnabled")
         defaults.set(next.recordingMode, forKey: "recordingMode")
-        defaults.set(next.dailyBootLog, forKey: "dailyBootLog")
+        defaults.set(ReleaseFallback.bootLog(next.bootLog) == .daily, forKey: "dailyBootLog")
         defaults.set(next.facilityAlerts, forKey: "facilityAlerts")
         defaults.set(next.showsCloseHint, forKey: "showsCloseHint")
         ReleaseFallback.save(next, to: defaults)

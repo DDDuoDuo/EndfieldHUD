@@ -28,7 +28,7 @@ enum HUDBackdropOpeningVerification {
             precondition(Thread.isMainThread && CommandLine.arguments.contains("--ui-test"))
             check(overlay.systemPhase == .closed, "Preparation checks begin with a closed HUD")
             configuration.reduceMotion = false
-            configuration.lowPowerVisualMode = false
+            configuration.lowPowerVisualMode = .off
             configuration.ambientAnimation = false
             configuration.closeOnFocusLost = false
             overlay.systemBackdropPreparationForVerification = { [weak self] ready in

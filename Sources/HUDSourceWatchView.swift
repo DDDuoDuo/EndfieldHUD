@@ -322,6 +322,8 @@ final class HUDSourceWatchView: NSView {
     private var lastReducedMotion = HUDRuntimeAppearance.reduceMotion
     private var lastAmbientEnabled = HUDRuntimeAppearance.ambientEnabled
     private var lastMotionConfiguration: AppConfiguration?
+    /// Low Power in effect at the last refresh: On battery changes it with no configuration change
+    private var lastLowPower = HUDRuntimeAppearance.lowPower
     private(set) var diagnostics: [String] = []
     private(set) var renderedFrameCount = 0
     var onAction: ((ButtonAction) -> Void)?
@@ -804,9 +806,9 @@ final class HUDSourceWatchView: NSView {
     }
     func refreshMotionPreferences() {
         let reduce = HUDRuntimeAppearance.reduceMotion
-        let ambient = HUDRuntimeAppearance.ambientEnabled
+        let ambient = HUDRuntimeAppearance.ambientEnabled, lowPower = HUDRuntimeAppearance.lowPower
         if desktopMode, lastMotionConfiguration == HUDRuntimeAppearance.configuration,
-           reduce == lastReducedMotion, ambient == lastAmbientEnabled {
+           reduce == lastReducedMotion, ambient == lastAmbientEnabled, lowPower == lastLowPower {
             // Module switches resume the native pointer bridge through this
             // entry point too. An unchanged preference set must not remeasure
             // every caption, invalidate the settled scene and restart Metal.
@@ -814,6 +816,7 @@ final class HUDSourceWatchView: NSView {
             return
         }
         lastMotionConfiguration = HUDRuntimeAppearance.configuration
+        lastLowPower = lowPower
         settledRenderPacket = nil
         if desktopMode {
             updateDesktopSelection()
@@ -826,7 +829,7 @@ final class HUDSourceWatchView: NSView {
             desktopScrollMotion.reset(to: desktopScrollMotion.target, at: now)
             verticalNormalizedPosition = desktopScrollMotion.position
         }
-        if desktopMode && (HUDRuntimeAppearance.configuration.lowPowerVisualMode || HUDRuntimeAppearance.configuration.blurAmount == 0) {
+        if desktopMode && (lowPower || HUDRuntimeAppearance.configuration.blurAmount == 0) {
             cancelBackdropCapture(); sourceBackdrop = nil; try? renderer.disableSourceRGBHDR()
         }
         if desktopMode || reduce != lastReducedMotion || HUDRuntimeAppearance.ambientEnabled != lastAmbientEnabled {
@@ -951,7 +954,7 @@ final class HUDSourceWatchView: NSView {
         cancelBackdropCapture()
         defer { if backdropTask == nil { startPendingOpening() } }
         guard canCaptureDesktopBackdrop,
-              !desktopMode || (!HUDRuntimeAppearance.configuration.lowPowerVisualMode && HUDRuntimeAppearance.configuration.blurAmount > 0) else { return }
+              !desktopMode || (!HUDRuntimeAppearance.lowPower && HUDRuntimeAppearance.configuration.blurAmount > 0) else { return }
         sourceBackdrop = nil
         backdropGeometry = nil
         do { try renderer.disableSourceRGBHDR() }

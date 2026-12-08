@@ -37,6 +37,7 @@ final class OrbiPomCanvas: HUDDesignCanvas {
     private weak var rulesButton: HUDIconButton?
     var automaticallySchedulesFrames = true
     var hasFrameTimer: Bool { timer != nil }
+    var frameTimerInterval: TimeInterval? { timer?.timeInterval }
     var bodyLayerCount: Int { bodies.count }
     private var pointerPressed = false
     private var keyboardPoint = CGPoint(x: 115, y: 120)
@@ -136,6 +137,10 @@ final class OrbiPomCanvas: HUDDesignCanvas {
     }
 
     private func stopClock() { timer?.invalidate(); timer = nil; lastTime = 0 }
+
+    /// Low Power turned on or off with the HUD open (On battery follows each battery reading): a running clock
+    /// takes the new rate at once
+    func refreshFrameInterval() { reconcileClock() }
 
     func advance(seconds: Double) {
         guard shouldRun else { return }

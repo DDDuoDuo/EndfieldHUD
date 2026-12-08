@@ -1,8 +1,9 @@
 import Foundation
 
-/// Something the HUD does once a calendar day (the daily boot log, spec
-/// §3.28; OEM's opening): the day it was last used, kept as one date string
-/// and nothing else, in the user's defaults under its own key. Tests,
+/// Something the HUD does once a calendar day (the boot log's day mark, which
+/// Daily consumes and Every open marks, spec §3.28; OEM's opening): the day
+/// it was last used, kept as one date string and nothing else, in the user's
+/// defaults under its own key. Tests,
 /// renders, benchmarks and diagnostic runs keep theirs in memory (`memory`),
 /// on a day of their own, so they never read the real date or write the user's.
 final class HUDDailyMark {

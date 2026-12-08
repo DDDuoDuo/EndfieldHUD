@@ -603,12 +603,31 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         rows.append(toggleRow("closeHint", L10n.text("Close hint", "关闭提示"), \.showsCloseHint, page))
         rows.append(toggleRow("ambient", L10n.text("Ambient animation", "持续环境动画"), \.ambientAnimation, page))
         rows.append(toggleRow("motion", L10n.text("Reduce Motion", "减少动态效果"), \.reduceMotion, page))
-        rows.append(toggleRow("lowPower", L10n.text("Low Power visual mode", "低功耗视觉模式"), \.lowPowerVisualMode, page))
+        // Off, On or On battery, which a Mac without a battery keeps as Off
+        let lowPower = dropdown("lowPower", L10n.text("Low Power visual mode", "低功耗视觉模式"), lowPowerTitle(c.lowPowerVisualMode)) { [weak self] anchor in
+            guard let self else { return }
+            let items = HUDLowPowerMode.allCases.map { HUDMenu.Item(id: $0.rawValue, title: self.lowPowerTitle($0), selected: $0 == self.config.lowPowerVisualMode) }
+            self.openMenu(id: "lowPower", items: items, anchor: anchor) { item in
+                guard let value = HUDLowPowerMode(rawValue: item.id) else { return }
+                self.controller.update { $0.lowPowerVisualMode = value }
+            }
+        }
+        binders.append { [weak self, weak lowPower] in guard let self else { return }; lowPower?.setValue(self.lowPowerTitle(self.config.lowPowerVisualMode)) }
+        rows.append(row("lowPower", L10n.text("Low Power visual mode", "低功耗视觉模式"), [lowPower], page))
         rows.append(toggleRow("recording", L10n.text("Recording mode", "录制模式"), \.recordingMode, page, changed: { [weak self] on in
             if on { self?.toast(icon: .rec, "Recording mode on", "私密内容已隐藏") }
             else { self?.toast(icon: .eye, "Recording mode off", "私密内容已恢复") }
         }))
-        rows.append(toggleRow("bootLog", L10n.text("Daily boot log", "每日启动日志"), \.dailyBootLog, page))
+        let bootLog = dropdown("bootLog", L10n.text("Boot log", "启动日志"), bootLogTitle(c.bootLog)) { [weak self] anchor in
+            guard let self else { return }
+            let items = HUDBootLogMode.allCases.map { HUDMenu.Item(id: $0.rawValue, title: self.bootLogTitle($0), selected: $0 == self.config.bootLog) }
+            self.openMenu(id: "bootLog", items: items, anchor: anchor) { item in
+                guard let value = HUDBootLogMode(rawValue: item.id) else { return }
+                self.controller.update { $0.bootLog = value }
+            }
+        }
+        binders.append { [weak self, weak bootLog] in guard let self else { return }; bootLog?.setValue(self.bootLogTitle(self.config.bootLog)) }
+        rows.append(row("bootLog", L10n.text("Boot log", "启动日志"), [bootLog], page))
         rows.append(restoreRow(.display, page))
         let height = stack(rows, in: scroll.content, page: page, top: 0, width: HUDMetric.box.width - 10)
         scroll.setContentHeight(height)
@@ -1389,6 +1408,22 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
 
     private func themeTitle(_ value: OverlayTheme) -> String {
         switch value { case .dark: return L10n.text("Dark", "深色"); case .light: return L10n.text("Light", "浅色"); case .system: return L10n.text("System", "跟随系统") }
+    }
+
+    private func lowPowerTitle(_ value: HUDLowPowerMode) -> String {
+        switch value {
+        case .off: return L10n.text("Off", "关")
+        case .on: return L10n.text("On", "开")
+        case .onBattery: return L10n.text("On battery", "使用电池时")
+        }
+    }
+
+    private func bootLogTitle(_ value: HUDBootLogMode) -> String {
+        switch value {
+        case .off: return L10n.text("Off", "关")
+        case .daily: return L10n.text("Daily", "每日")
+        case .everyOpen: return L10n.text("Every open", "每次打开")
+        }
     }
 
     private func methodTitle(_ value: DisplayMode) -> String {

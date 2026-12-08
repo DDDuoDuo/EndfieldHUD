@@ -48,7 +48,8 @@ protocol HUDDiscMapContent: AnyObject {
     /// Module input stopped (every module switch and the end of the opening);
     /// an inactive map releases its working set.
     func releaseRasterWorkingSet()
-    /// Reduce Motion changed.
+    /// Reduce Motion changed, or Low Power did with the HUD open (On battery
+    /// follows each battery reading)
     func refreshMotionPreference()
 }
 

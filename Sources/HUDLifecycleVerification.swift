@@ -112,7 +112,7 @@ enum HUDLifecycleVerification {
             precondition(Thread.isMainThread)
             check(overlay.systemPhase == .closed, "Lifecycle verification starts with a closed HUD")
             configuration.reduceMotion = false
-            configuration.lowPowerVisualMode = false
+            configuration.lowPowerVisualMode = .off
             configuration.ambientAnimation = true
             configuration.closeOnFocusLost = true
             configuration.parallaxIntensity = 1

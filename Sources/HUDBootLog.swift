@@ -1,11 +1,12 @@
 import AppKit
 import QuartzCore
 
-/// The daily boot log (spec §3.28): a terminal panel on the plane that types
+/// The boot log (spec §3.28): a terminal panel on the plane that types
 /// out a short status of the HUD's own data, then wipes up. It is a terminal,
 /// so its text stays English in every language; only the data varies. The
-/// host plays it on the first open of the day (never under Reduce Motion),
-/// hides the centre meanwhile and calls `skip()` on any click or key.
+/// host plays it as Display > Boot log says, daily or on every open the user
+/// starts (never under Reduce Motion), hides the centre meanwhile and calls
+/// `skip()` on any click or key.
 /// Coordinates are content px; the host places `layer` at stage (690, 300).
 final class HUDBootLog {
     static let size = CGSize(width: 570, height: 440)

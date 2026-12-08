@@ -1842,10 +1842,12 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
         setFocusViewing(isActive && focusBar.map { !$0.isConcealed } == true && focus.snapshot.phase == .running)
     }
 
-    /// Reduce Motion changed: the bar's waveform plays or stands still as
-    /// the countdown on screen allows (a briefing ends at its next tick).
-    /// Turned on, it ends a Terra intro still playing, as a skip does.
+    /// Reduce Motion or Low Power changed: Terra's pulses and the bar's
+    /// waveform play or stand still as the countdown on screen allows (a
+    /// briefing ends at its next tick under Reduce Motion). Reduce Motion
+    /// turned on ends a Terra intro still playing, as a skip does
     func refreshMotionPreference() {
+        terra.refreshMotionPreference()
         focusBar?.setWaving(viewingFocus && HUDRuntimeAppearance.ambientEnabled)
         if env.reducesMotion { skipIntro() }
     }

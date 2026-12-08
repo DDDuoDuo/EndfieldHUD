@@ -238,6 +238,8 @@ final class OverlayController: NSObject {
     var isSystemOverlayActive: Bool { systemState.isActive }
     var systemAnimationCount: Int { systemView?.activeAnimationCount ?? 0 }
     var systemAmbientAnimationCount: Int { systemView?.ambientAnimationCount ?? 0 }
+    var systemBackgroundBlurHiddenForVerification: Bool { systemView?.backgroundBlurHiddenForVerification ?? false }
+    var systemDiscMapPulseAnimationCount: Int { systemView?.discMapPulseAnimationCount ?? 0 }
     var systemParallaxAnimationCount: Int { systemView?.parallaxAnimationCount ?? 0 }
     var systemChargeHitRectForVerification: CGRect { systemView?.chargeHitRectForVerification ?? .zero }
     var systemChargeFollowsDialRetractionForVerification: Bool { systemView?.chargeFollowsDialRetractionForVerification ?? false }
@@ -926,12 +928,15 @@ final class OverlayController: NSObject {
             } ?? HUDDisplayPolicy.targetScreen(configuration: configuration)
             returningProjectionScreenID = nil
             guard let screen = requestedScreen else {
+                initialModuleRequest = nil
                 systemState.forceClose(); return
             }
             previousApplication = NSWorkspace.shared.frontmostApplication
             systemScreenID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
             HUDStartupTrace.end("open.preparation", since: &startup)
             let opening = HUDOverlayLayout.initialModule(request: initialModuleRequest, configuration: configuration, last: lastSystemModule)
+            // An open the app makes to show a page (Settings, About, a return), not one the user starts
+            let requested = initialModuleRequest != nil
             let view = SystemHUDView(frame: NSRect(origin: .zero, size: screen.frame.size),
                                      notesStore: notesStore, shelfStore: shelfStore, clipboard: clipboard,
                                      audio: audio, perAppAudio: perAppAudio, workMode: workMode, eventLog: eventLog, nowPlaying: nowPlaying,
@@ -1015,7 +1020,7 @@ final class OverlayController: NSObject {
             armTransitionDeadline(after: HUDSourceWatchView.backdropPreparationTimeout + SystemHUDView.entranceDuration + 0.2) { [weak self] in
                 self?.finishSystemOpening(token)
             }
-            view.playsBootLogOnOpen = consumeDailyBootLog()
+            view.playsBootLogOnOpen = playsBootLog(requested: requested)
             view.animateEntrance(ready: { [weak self, weak view] in
                 guard let self, let view, self.systemView === view,
                       self.systemState.phase == .opening, self.systemState.generation == token else { return }
@@ -1154,11 +1159,11 @@ final class OverlayController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    /// The boot log plays on the first open of each day (spec §3.28), unless it
-    /// is turned off or motion is reduced. Diagnostic runs never touch the date.
-    private func consumeDailyBootLog() -> Bool {
-        guard configuration.dailyBootLog, !HUDRuntimeAppearance.reduceMotion, !Self.isDiagnosticRun else { return false }
-        return HUDDailyMark(key: "dailyBootLogLastDay").consume()
+    /// Display > Boot log decides whether this open plays it (spec §3.28), never while motion is reduced.
+    /// Diagnostic runs never touch the date
+    private func playsBootLog(requested: Bool) -> Bool {
+        guard !HUDRuntimeAppearance.reduceMotion, !Self.isDiagnosticRun else { return false }
+        return configuration.bootLog.playsOnOpen(requested: requested, day: HUDDailyMark(key: HUDBootLogMode.dayKey))
     }
 
     private func finishSystemOpening(_ token: Int) {
