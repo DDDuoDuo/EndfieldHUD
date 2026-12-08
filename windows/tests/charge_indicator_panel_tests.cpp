@@ -338,6 +338,25 @@ void run(const std::filesystem::path& shader) {
               "A configuration pushed during editing does not overwrite the drafts");
         pushed.scale = 1; pushed.length.reset();
         state.setSettings(pushed);
+        // A Size slider held as a scale change on its display places the strip
+        // again lets go there: the rest of the drag, now off the moved track,
+        // leaves Size at the last value it showed (Mac 9e3c66ed).
+        const auto middle = *panel.stripToScreen({slider.frame().x + slider.frame().width / 2, slider.frame().y + 15});
+        const auto end = *panel.stripToScreen({slider.frame().x + slider.frame().width - 1, slider.frame().y + 15});
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::down, left, 18.82);
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, middle, 18.85);
+        const double held = state.barSettings().scale, heldValue = *panel.editor()->value("chargeBar.size");
+        auto rescaled = screens;
+        rescaled[0].pixelsPerPoint = 1.25;
+        panel.setScreens(rescaled, 0);
+        panel.advance(18.86);
+        const auto placedAgain = *panel.stripRect();
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::move, end, 18.88);
+        panel.pointer(gpu::ChargeIndicatorPanel::PointerKind::up, end, 18.89);
+        check(held > 0.7 && placedAgain != before && !panel.editor()->adjusting() && state.barSettings().scale == held &&
+              *panel.editor()->value("chargeBar.size") == heldValue,
+              "A held Size slider lets go as the strip is placed again and keeps the last Size it showed");
+        panel.setScreens(screens, 0);
         check(panel.key(VK_ESCAPE, 18.9) && finished.size() == 5 && !finished[4], "Escape drops the drafts");
     }
     // A UI Automation press runs the pill's action from the window procedure,

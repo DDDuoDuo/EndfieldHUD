@@ -945,11 +945,28 @@ struct ChargeIndicatorPanel::Impl {
     void screensChanged() {
         if (options.hiddenForTests) return;
         const auto scan = scanChargeScreens();
-        state.setScreens(scan.screens, scan.preferred);
+        applyScreens(scan.screens, scan.preferred);
         applyLengthSlider();
         refreshDisplayRate();
         dirty = contentDirty = true;
         if (state.windowVisible()) frame(time);
+    }
+    // OverlayController.reposition: a strip slider held as the strip is placed
+    // again lets go without a commit, so it keeps the last value it showed
+    // and the rest of its drag does nothing (Mac 9e3c66ed). A drag of the bar
+    // goes on.
+    void applyScreens(std::span<const m::ChargeWorkArea> screens, std::optional<std::size_t> preferred) {
+        if (state.setScreens(screens, preferred) && editor && editor->adjusting()) endPress();
+    }
+    // Ends a press on the strip or the bar without a commit.
+    void endPress() {
+        pointerPressed = false;
+        pendingDragMove = false;
+        pendingSliderScreen.reset();
+        lastMoveAt.reset();
+        killDragTimer();
+        editor->cancelPointer();
+        editor->updateHighlights(editor->layer(), std::nullopt);
     }
     // TrackMouseEvent: the strip's hover ends when the pointer leaves the window.
     void trackLeave(HWND hwnd) {
@@ -1051,13 +1068,7 @@ struct ChargeIndicatorPanel::Impl {
             break;
         }
         case PointerKind::cancel:
-            pointerPressed = false;
-            pendingDragMove = false;
-            pendingSliderScreen.reset();
-            lastMoveAt.reset();
-            killDragTimer();
-            e.cancelPointer();
-            e.updateHighlights(root, std::nullopt);
+            endPress();
             break;
         }
         if (state.editingPosition() && (dirty || contentDirty || state.contentRevision() != contentRevision || stripNeedsFrame())) {
@@ -1115,11 +1126,11 @@ void ChargeIndicatorPanel::setTelemetry(const std::optional<m::ChargeTelemetry>&
 void ChargeIndicatorPanel::refreshScreens() {
     if (impl_->options.hiddenForTests) return; // hidden tests inject their screens
     const auto scan = scanChargeScreens();
-    impl_->state.setScreens(scan.screens, scan.preferred);
+    impl_->applyScreens(scan.screens, scan.preferred);
     impl_->dirty = impl_->contentDirty = true;
 }
 void ChargeIndicatorPanel::setScreens(std::span<const m::ChargeWorkArea> screens, std::optional<std::size_t> preferred) {
-    impl_->state.setScreens(screens, preferred);
+    impl_->applyScreens(screens, preferred);
     impl_->dirty = impl_->contentDirty = true;
 }
 void ChargeIndicatorPanel::advance(double time) {

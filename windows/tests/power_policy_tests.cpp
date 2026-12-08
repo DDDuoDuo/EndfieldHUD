@@ -876,6 +876,42 @@ void editing() {
               "Unplugging the strip's display places it again beside the bar on the bar's display");
         t.setDraftScale(1.2);
         check(*t.layout()->strip == moved, "Once placed again it stays fixed");
+        // A resolution or scale change on the strip's display places it again there (owner, 2026-12-08).
+        const auto inside = [](const core::Rect& r, const core::Rect& b) { return r.x >= b.x && r.y >= b.y && r.x + r.width <= b.x + b.width && r.y + r.height <= b.y + b.height; };
+        auto resized = barOnly;
+        resized[0].bounds = {2880, 0, 1280, 400};
+        t.setScreens(resized, 0);
+        const auto refit = *t.layout()->strip;
+        check(!inside(moved, resized[0].bounds) && inside(refit, resized[0].bounds),
+              "A lower resolution on the strip's display places it again inside the smaller area");
+        auto rescaled = resized;
+        rescaled[0].pixelsPerPoint = 2;
+        t.setScreens(rescaled, 0);
+        check(t.stripPixelsPerPoint() == 2 && std::abs(t.layout()->strip->width - 2 * refit.width) < 1e-9 && inside(*t.layout()->strip, rescaled[0].bounds),
+              "A scale change on the strip's display places it again at the new scale");
+    }
+    // Unplugging the bar's display drops the bar back onto the strip's
+    // display, here right under the strip; the strip is placed again beside
+    // it (owner, 2026-12-08).
+    {
+        ChargeOverlayState t;
+        auto left = settings;
+        left.customX = 0; left.customScreenID = 11;
+        t.setSettings(left);
+        const std::vector<ChargeWorkArea> sideBySide{screens[0], {33, {-1920, 0, 1920, 1760}, 1}};
+        t.setScreens(sideBySide, 0);
+        check(t.beginPositionEditing(demo, 1), "Editing beside a display on the left");
+        t.setEditorStrip(design::Size{554, 112});
+        const auto before = *t.layout()->strip;
+        const core::Point underStrip{-100, before.y + before.height / 2};
+        check(t.moveDraft(underStrip, underStrip) && t.selectedScreen()->id == 33 && *t.layout()->strip == before,
+              "Dragging the bar onto the display on the left keeps the strip");
+        const auto covers = [](const core::Rect& r, core::Point p) { return p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height; };
+        const std::vector<ChargeWorkArea> stripOnly{screens[0]};
+        check(t.setScreens(stripOnly, 0) && t.selectedScreen()->id == 11, "Unplugging the bar's display places the strip again");
+        const auto centre = *t.anchor();
+        check(covers(before, centre) && *t.layout()->strip != before && !covers(*t.layout()->strip, centre),
+              "The bar that fell back under the strip gets the strip beside it");
     }
     // OverlayController.show: reposition() before the entrance, so a saved
     // Length is the bar's width before the circle starts to grow.

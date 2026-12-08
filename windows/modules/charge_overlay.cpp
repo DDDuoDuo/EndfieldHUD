@@ -8,6 +8,10 @@ constexpr double deadlineAllowance = 1e-9;
 bool contains(const core::Rect& r, core::Point p) noexcept {
     return p.x >= r.x && p.y >= r.y && p.x < r.x + r.width && p.y < r.y + r.height;
 }
+// A display's pixels per point, 1 when it reports none usable.
+double stripUnit(const ChargeWorkArea& screen) noexcept {
+    return std::isfinite(screen.pixelsPerPoint) && screen.pixelsPerPoint > 0 ? screen.pixelsPerPoint : 1.0;
+}
 } // namespace
 
 ChargeAlertSettings ChargeOverlayState::barSettings() const {
@@ -125,17 +129,25 @@ std::optional<double> ChargeOverlayState::nextDeadline() const noexcept {
 }
 bool ChargeOverlayState::requiresFrames(double time) const noexcept { return window_ && timeline_.animating(time); }
 
-void ChargeOverlayState::setScreens(std::span<const ChargeWorkArea> screens, std::optional<std::size_t> preferred) {
+bool ChargeOverlayState::setScreens(std::span<const ChargeWorkArea> screens, std::optional<std::size_t> preferred) {
     screens_.assign(screens.begin(), screens.end());
     preferred_ = preferred;
+    const auto connected = [&](std::uint32_t id) {
+        return std::find_if(screens_.begin(), screens_.end(), [&](const ChargeWorkArea& s) { return s.id == id; });
+    };
+    const bool barScreenGone = editing_ && draftScreen_ && connected(*draftScreen_) == screens_.end();
     // OverlayController.reposition while editing: keep the draft on a
     // connected screen, where Confirm puts it on that display's usable area.
     syncDraft();
     // The editor strip moves only when its display is gone (Mac: re-placed
-    // for the bar where it is now).
-    if (editing_ && fixedStrip_ && stripScreenID_ &&
-        std::none_of(screens_.begin(), screens_.end(), [&](const ChargeWorkArea& s) { return s.id == *stripScreenID_; }))
-        placeStrip();
+    // for the bar where it is now) or changes its resolution, work area or
+    // scale, or when the bar's display is gone and the bar falls back onto
+    // another one (owner, 2026-12-08); it is then placed again the same way.
+    if (!editing_ || !fixedStrip_ || !stripScreenID_) return false;
+    const auto same = connected(*stripScreenID_);
+    if (!barScreenGone && same != screens_.end() && same->bounds == stripScreenBounds_ && stripUnit(*same) == stripPixelsPerPoint_) return false;
+    placeStrip();
+    return true;
 }
 void ChargeOverlayState::syncDraft() noexcept {
     if (!editing_ || !draftAnchor_) return;
@@ -204,7 +216,7 @@ bool ChargeOverlayState::beginPositionEditing(const BatteryReading& previewValue
     moved_ = false;
     fixedStrip_.reset();
     stripScreenBounds_ = screen.bounds;
-    stripPixelsPerPoint_ = std::isfinite(screen.pixelsPerPoint) && screen.pixelsPerPoint > 0 ? screen.pixelsPerPoint : 1.0;
+    stripPixelsPerPoint_ = stripUnit(screen);
     editing_ = visible_ = persistent_ = completed_ = window_ = true;
     timeline_.setStage(ChargeStage::compact, false, time);
     syncDraft();
@@ -220,7 +232,7 @@ void ChargeOverlayState::placeStrip() noexcept {
     const auto point = anchor();
     if (!screen || !point) return;
     const auto bar = barSettings();
-    const double ppp = std::isfinite(screen->pixelsPerPoint) && screen->pixelsPerPoint > 0 ? screen->pixelsPerPoint : 1.0;
+    const double ppp = stripUnit(*screen);
     const double width = chargeBarWidth(bar.length, screen->bounds, bar.scale, ppp);
     stripPixelsPerPoint_ = ppp;
     stripScreenBounds_ = screen->bounds;

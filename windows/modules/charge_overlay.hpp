@@ -86,7 +86,9 @@ public:
 
     // Placement in virtual-desktop pixels. Screens come from the host's
     // monitor enumeration (work areas); preferred is the internal/primary one.
-    void setScreens(std::span<const ChargeWorkArea>, std::optional<std::size_t> preferred);
+    // True when this placed the editor strip again (its display went, or
+    // changed its work area or scale, or the bar's display went).
+    bool setScreens(std::span<const ChargeWorkArea>, std::optional<std::size_t> preferred);
     std::optional<ChargeWorkArea> selectedScreen() const;
     std::optional<core::Point> anchor() const;
     // OverlayController.layout: the bar's canvas centred on the anchor, cut
@@ -106,12 +108,14 @@ public:
     // Confirm; a settings change meanwhile does not overwrite the drafts.
     bool beginPositionEditing(const BatteryReading& previewValue, double time);
     // The strip's size in strip points (design::PlacementEditor::size; none
-    // without a strip). Placed once when the editor opens for the bar at that
+    // without a strip). Placed when the editor opens for the bar at that
     // moment, at chargeEditorStripScale on that display, and kept fixed there
-    // until the editor closes (a language/theme rebuild keeps its centre).
+    // until the editor closes, or until that display goes or changes its work
+    // area or scale, or the bar's display goes (setScreens; a language/theme
+    // rebuild keeps its centre).
     void setEditorStrip(std::optional<design::Size> stripPoints) noexcept;
-    // The DPI scale of the display where the editor strip opened (unchanged
-    // if the bar is dragged to another monitor).
+    // The DPI scale of the display where the editor strip was placed
+    // (unchanged if the bar is dragged to another monitor).
     double stripPixelsPerPoint() const noexcept { return stripPixelsPerPoint_; }
     // The Size slider (a fraction) and the Length slider (its percentage).
     // A Length report equal to the value the slider showed changes nothing
