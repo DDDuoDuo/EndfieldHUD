@@ -61,9 +61,9 @@ std::uint32_t chargeAlertWindowStyle(bool clickThroughLayered) noexcept {
            (clickThroughLayered ? WS_EX_LAYERED | WS_EX_TRANSPARENT : 0);
 }
 // Work areas in physical virtual-desktop pixels (per-monitor-v2 process),
-// stable monitor identity and the internal panel (Mac prefers built-in).
+// stable monitor identity and the Windows primary display.
 ChargeScreenScan scanChargeScreens() {
-    struct Path { std::wstring gdi, device; bool internal{}; };
+    struct Path { std::wstring gdi, device; };
     std::vector<Path> paths;
     UINT32 pathCount = 0, modeCount = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) == ERROR_SUCCESS && pathCount && pathCount < 64) {
@@ -82,12 +82,8 @@ ChargeScreenScan scanChargeScreens() {
                 target.header.size = sizeof target;
                 target.header.adapterId = info[n].targetInfo.adapterId;
                 target.header.id = info[n].targetInfo.id;
-                Path path{source.viewGdiDeviceName, {}, false};
+                Path path{source.viewGdiDeviceName, {}};
                 if (DisplayConfigGetDeviceInfo(&target.header) == ERROR_SUCCESS) path.device = target.monitorDevicePath;
-                const auto technology = info[n].targetInfo.outputTechnology;
-                path.internal = technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL ||
-                                technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED ||
-                                technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED;
                 paths.push_back(std::move(path));
             }
         }
@@ -102,19 +98,17 @@ ChargeScreenScan scanChargeScreens() {
         UINT dx = 96, dy = 96;
         if (FAILED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dx, &dy)) || !dx) dx = 96;
         std::wstring identity = info.szDevice;
-        bool internal = false;
         for (const auto& path : *c.paths)
-            if (path.gdi == info.szDevice) { if (!path.device.empty()) identity = path.device; internal = path.internal; break; }
+            if (path.gdi == info.szDevice) { if (!path.device.empty()) identity = path.device; break; }
         const std::u16string units(identity.begin(), identity.end());
         const auto& r = info.rcWork;
         c.scan.screens.push_back({m::chargeScreenID(units), {static_cast<double>(r.left), static_cast<double>(r.top),
                                   static_cast<double>(r.right - r.left), static_cast<double>(r.bottom - r.top)}, dx / 96.0});
         c.scan.identities.push_back(identity);
-        if (internal && !c.scan.preferred) c.scan.preferred = c.scan.screens.size() - 1;
         if ((info.dwFlags & MONITORINFOF_PRIMARY) && !c.primary) c.primary = c.scan.screens.size() - 1;
         return TRUE;
     }, reinterpret_cast<LPARAM>(&context));
-    if (!context.scan.preferred) context.scan.preferred = context.primary;
+    context.scan.preferred = context.primary;
     return std::move(context.scan);
 }
 
