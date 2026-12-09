@@ -183,25 +183,30 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     // recessed well's restrained travel, while keeping the arcs drawn on top.
     private lazy var rimPlane = HUDDepthPlane(name: "rim", depth: corePlane.depth,
                                               travel: corePlane.travel, lag: corePlane.lag)
-    // The badge shares the dial pose and follows its deployment transform.
-    private lazy var chargePlane = HUDDepthPlane(name: "charge", depth: corePlane.depth,
-                                                  travel: corePlane.travel, lag: corePlane.lag)
-    // Above everything else on the HUD (the clock, the footer, the alert
-    // banner and pinned notes): the HUD elements editor strip and the Sanity
-    // recovery menu. Same pose as core, so both stay on the elements they edit.
+    // Above the rest of the HUD (the clock, the footer, the alert banner,
+    // pinned notes and module controls) but under a pinned note's open
+    // formatting menu (`notesMenuPlane`), in drawing order: the alert tags,
+    // the title and the Sanity gauge, the power bar, the Sanity recovery menu
+    // and the HUD elements editor's marks and strip. Same pose as core, so the
+    // elements keep their core-plane places and retract with the dial
     private lazy var topPlane = HUDDepthPlane(name: "top", depth: corePlane.depth,
                                               travel: corePlane.travel, lag: corePlane.lag)
     private var depthPlanes: [HUDDepthPlane] {
         [distantPlane, rearPlane, secondaryPlane, framePlane, innerPlane,
-         panelsPlane, corePlane, markersPlane, glassPlane, rimPlane, chargePlane]
+         panelsPlane, corePlane, markersPlane, glassPlane, rimPlane]
     }
     // Notes keep screen-sized persistent geometry, with the same camera pose
     // and response as the side buttons, outside the center's circular mask.
     private lazy var notesPlane = HUDDepthPlane(name: "notes", depth: panelsPlane.depth,
                                                 travel: panelsPlane.travel, lag: panelsPlane.lag)
+    // A pinned note's open formatting menu takes the next press first (spec
+    // §1.12), so it draws first too: in the notes plane's pose, on the top
+    // layout above the top plane's title, Sanity and power bar
+    private lazy var notesMenuPlane = HUDDepthPlane(name: "notes.menu", depth: notesPlane.depth,
+                                                    travel: notesPlane.travel, lag: notesPlane.lag)
     /// Every plane the pointer and the source camera drive. The top plane
     /// stays out of `depthPlanes`, so it is never added to `canvas`.
-    private var drivenPlanes: [HUDDepthPlane] { depthPlanes + [notesPlane, topPlane] }
+    private var drivenPlanes: [HUDDepthPlane] { depthPlanes + [notesPlane, topPlane, notesMenuPlane] }
     private lazy var motion = HUDMotionController(planes: drivenPlanes)
     private var ring: CALayer { framePlane.deployment }
     private let progress = CAShapeLayer()
@@ -233,9 +238,14 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private let notesCanvas: NotesCanvas
     private let notesWorkspace = CALayer()
     private let notesLayout = CALayer()
-    /// The top plane's screen placement and scale, as `notesLayout` keeps the notes'.
+    /// The screen placement and scale of the top plane and the notes menu
+    /// plane, as `notesLayout` keeps the notes'
     private let topLayout = CALayer()
     private let notesCoordinates = CALayer()
+    /// `notesCoordinates` on the notes menu plane, and in it the workspace-sized
+    /// layer a note's formatting menu draws in, placed as the notes' own
+    private let notesMenuCoordinates = CALayer()
+    private let notesMenuLayer = CALayer()
     private let settingsController: HUDSettingsController?
     private var settingsCanvases: [HUDModule: HUDSettingsCanvas] = [:]
     private var settingsInteractions: [HUDModule: HUDSettingsInteraction] = [:]
@@ -325,6 +335,10 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private var navigationScrollButtons: [Int: HUDNavigationScrollButton] = [:]
     private(set) var selectedModule: HUDModule = .power
     private let header = CALayer()
+    /// The fallback shell's clock (its time, date and Work Mode badge), beside the
+    /// title on the core plane: under pinned notes and the top plane, as the
+    /// source shell's clock panel is
+    private let legacyClock = CALayer()
     private let statusPanel = CALayer()
     private let statusPlate = CAShapeLayer()
     private let statusFrame = CAShapeLayer()
@@ -496,13 +510,20 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         topLayout.name = "hud.top.layout"
         topLayout.bounds = canvas.bounds
         topLayout.addSublayer(topPlane.deployment)
+        notesMenuCoordinates.name = "notes.menu.screenCoordinates"
+        notesMenuCoordinates.anchorPoint = .zero
+        notesMenuLayer.name = "notes.menu"
+        notesMenuCoordinates.addSublayer(notesMenuLayer)
+        notesMenuPlane.content.addSublayer(notesMenuCoordinates)
+        topLayout.addSublayer(notesMenuPlane.deployment)
         topLayout.zPosition = 3_500_000
         layer?.addSublayer(topLayout)
-        // Root order: canvas and pinned notes (0) < the top plane (3,500,000)
-        // < pointer feedback (4,000,000) < the rendered cursor (5,000,000).
+        // Root order: canvas and pinned notes (0) < the top plane, then a note's
+        // formatting menu (3,500,000) < pointer feedback (4,000,000) < the
+        // rendered cursor (5,000,000).
         // Pointer feedback is screen-aligned and above all projected content,
         // including native inline text editors, freely positioned notes, the
-        // HUD elements strip and the recovery menu.
+        // title, Sanity and the power bar, the HUD elements strip and the recovery menu
         actionFeedback.zPosition = 4_000_000
         layer?.addSublayer(actionFeedback)
         HUDStartupTrace.end("native.shell", since: &startupPhase)
@@ -570,7 +591,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         HUDStartupTrace.end("source.view", since: &startupPhase)
         prepareInitialModule(initialModule)
         HUDStartupTrace.end("native.initialModule", since: &startupPhase)
-        withoutActions { self.backdrop.opacity = 0; self.canvas.opacity = 0 }
+        withoutActions { self.backdrop.opacity = 0; self.canvas.opacity = 0; self.topLayout.opacity = 0 }
     }
 
     deinit {
@@ -623,11 +644,13 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             }
             // Convert saved screen points into the shared design space before
             // applying perspective; note sizes stay independent of HUD scale.
-            self.notesCoordinates.bounds = self.bounds
-            self.notesCoordinates.position = CGPoint(x: -self.designOrigin.x / self.designScale,
-                                                       y: -self.designOrigin.y / self.designScale)
-            self.notesCoordinates.setAffineTransform(CGAffineTransform(scaleX: 1 / self.designScale,
-                                                                        y: 1 / self.designScale))
+            for coordinates in [self.notesCoordinates, self.notesMenuCoordinates] {
+                coordinates.bounds = self.bounds
+                coordinates.position = CGPoint(x: -self.designOrigin.x / self.designScale, y: -self.designOrigin.y / self.designScale)
+                coordinates.setAffineTransform(CGAffineTransform(scaleX: 1 / self.designScale, y: 1 / self.designScale))
+            }
+            // The workspace layer's frame (`setWorkspaceBounds`)
+            self.notesMenuLayer.frame = self.bounds
             // Screen-sized notes extend beyond the shell in design space at
             // small UI scales. Bound their own lens without reducing their
             // matching side-button angles, travel or response speed.
@@ -636,7 +659,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                 y: (self.bounds.minY - self.designOrigin.y) / self.designScale - 320,
                 width: self.bounds.width / self.designScale,
                 height: self.bounds.height / self.designScale)
-            self.motion.setProjectionBounds(notesProjectionBounds, for: self.notesPlane)
+            for plane in [self.notesPlane, self.notesMenuPlane] { self.motion.setProjectionBounds(notesProjectionBounds, for: plane) }
             self.hintLabel.frame.origin.y = (self.bounds.height - self.designOrigin.y - 16) / self.designScale - self.hintLabel.bounds.height
             self.updateNavigationGeometry()
             self.updateContentsScale()
@@ -718,8 +741,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         }
         let scaleChanged = old.hudScale != configuration.hudScale
         let layoutChanged = scaleChanged || old.hudOffsetX != configuration.hudOffsetX || old.hudOffsetY != configuration.hudOffsetY
-        let previousTransform = canvas.presentation()?.transform ?? canvas.transform
-        let previousPosition = canvas.presentation()?.position ?? canvas.position
+        // The canvas and the top plane (the title, Sanity and the power bar) glide together to a new UI scale or HUD position
+        let glided = [canvas, topLayout]
+        let previousPlacements = glided.map { ($0.presentation()?.transform ?? $0.transform, $0.presentation()?.position ?? $0.position) }
         motion.configure(parallax: CGFloat(configuration.appliedParallaxIntensity),
                          perspective: CGFloat(configuration.appliedPerspectiveIntensity),
                          ambient: HUDRuntimeAppearance.ambientEnabled)
@@ -754,16 +778,19 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             applyOverlayLayout() // The title's face, and so its width, follows the language.
         }
         if layoutChanged, interactionEnabled, !HUDRuntimeAppearance.reduceMotion {
-            animate(canvas, "transform", from: previousTransform, to: canvas.transform, duration: 0.2)
-            let movement = CABasicAnimation(keyPath: "position")
-            movement.fromValue = NSValue(point: previousPosition); movement.toValue = NSValue(point: canvas.position)
-            movement.duration = 0.2; movement.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            canvas.add(movement, forKey: "settings.scalePosition")
+            for (item, previous) in zip(glided, previousPlacements) {
+                animate(item, "transform", from: previous.0, to: item.transform, duration: 0.2)
+                let movement = CABasicAnimation(keyPath: "position")
+                movement.fromValue = NSValue(point: previous.1); movement.toValue = NSValue(point: item.position)
+                movement.duration = 0.2; movement.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                item.add(movement, forKey: "settings.scalePosition")
+            }
         }
     }
 
     /// Display selection moves the existing panel and retains the current
-    /// section. A short arrival cue does not restart deployment or ambient tracks.
+    /// section. A short arrival cue, on the canvas and the top plane together,
+    /// does not restart deployment or ambient tracks
     func animateDisplayArrival() {
         needsLayout = true
         layoutSubtreeIfNeeded()
@@ -771,7 +798,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0.45; fade.toValue = 1; fade.duration = 0.18
         fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        canvas.add(fade, forKey: "settings.displayArrival")
+        for item in [canvas, topLayout] { item.add(fade, forKey: "settings.displayArrival") }
     }
 
     /// Static model pose, also used for detached previews. Ambient motion starts
@@ -798,8 +825,10 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             self.notesWorkspace.opacity = 1
             self.topLayout.opacity = 1
             self.notesWorkspace.transform = CATransform3DIdentity
-            self.notesPlane.deployment.opacity = 1
-            self.notesPlane.deployment.transform = CATransform3DIdentity
+            for plane in [self.notesPlane, self.notesMenuPlane] {
+                plane.deployment.opacity = 1
+                plane.deployment.transform = CATransform3DIdentity
+            }
             for plane in self.depthPlanes + [self.topPlane] {
                 plane.deployment.opacity = 1
                 plane.deployment.transform = CATransform3DIdentity
@@ -812,12 +841,14 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                 }
             }
             if !preservingPointerMotion {
-                self.notesPlane.spatial.transform = HUDMotionMath.transform(normalizedPoint: pointer,
-                    depth: self.notesPlane.depth, travel: self.notesPlane.travel,
-                    reducedMotion: HUDRuntimeAppearance.reduceMotion,
-                    parallaxIntensity: CGFloat(self.configuration.appliedParallaxIntensity),
-                    perspectiveIntensity: CGFloat(self.configuration.appliedPerspectiveIntensity),
-                    projectionBounds: self.notesPlane.projectionBounds)
+                for plane in [self.notesPlane, self.notesMenuPlane] {
+                    plane.spatial.transform = HUDMotionMath.transform(normalizedPoint: pointer,
+                        depth: plane.depth, travel: plane.travel,
+                        reducedMotion: HUDRuntimeAppearance.reduceMotion,
+                        parallaxIntensity: CGFloat(self.configuration.appliedParallaxIntensity),
+                        perspectiveIntensity: CGFloat(self.configuration.appliedPerspectiveIntensity),
+                        projectionBounds: plane.projectionBounds)
+                }
             }
             for item in self.contentGroups { item.opacity = 1; item.transform = CATransform3DIdentity }
         }
@@ -887,13 +918,15 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         for (plane, delay, duration, scale, depth) in [
             (panelsPlane, 0.19, 0.30, CGFloat(0.90), CGFloat(-35)),
             (corePlane, Self.coreRevealDelay, 0.21, CGFloat(0.82), CGFloat(30)),
+            // The top plane (the title, Sanity and the power bar) deploys with the core plane whose places it keeps
+            (topPlane, Self.coreRevealDelay, 0.21, CGFloat(0.82), CGFloat(30)),
             (glassPlane, 0.34, 0.21, CGFloat(0.90), CGFloat(55))
         ] {
             animate(plane.deployment, "opacity", from: 0, to: 1, duration: 0.15, delay: delay)
             animate(plane.deployment, "transform", from: Self.tiltedTransform(scale: scale, depth: depth, degrees: 30),
                     to: CATransform3DIdentity, duration: duration, delay: delay)
         }
-        enter(header, delay: 0.25, duration: 0.16)
+        for item in [header, legacyClock] { enter(item, delay: 0.25, duration: 0.16) }
         enter(navigation.layer, delay: 0.23, duration: 0.28)
         enter(footer, delay: 0.39, duration: 0.16)
         enter(notesWorkspace, delay: 0.32, duration: 0.21)
@@ -961,12 +994,13 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // Determine the sweep while the scene still has its settled geometry.
         addDeploymentFlicker(opening: false)
         moduleContent.leaveForClose()
-        // The top plane (HUD elements strip, recovery menu) folds with the
-        // core plane whose elements it edits.
+        // The top plane (the alert tags, the title, Sanity, the power bar, the
+        // HUD elements strip and the recovery menu) folds with the core plane
+        // whose places it keeps; the power bar's own circle morph plays inside it
         let retraction: [(HUDDepthPlane, Double, Double, CGFloat)] = [
             (glassPlane, 0.12, 0.15, 0.55), (markersPlane, 0.035, 0.18, 0.35),
             (corePlane, 0.11, 0.20, 0.65), (topPlane, 0.11, 0.20, 0.65),
-            (panelsPlane, 0.15, 0.20, 0.88), (notesPlane, 0.15, 0.20, 0.88),
+            (panelsPlane, 0.15, 0.20, 0.88), (notesPlane, 0.15, 0.20, 0.88), (notesMenuPlane, 0.15, 0.20, 0.88),
             (innerPlane, 0.065, 0.25, 0.12), (framePlane, 0.075, 0.325, 0.08),
             (secondaryPlane, 0.09, 0.30, 0.08), (rimPlane, 0.09, 0.30, 0.08), (rearPlane, 0.11, 0.29, 0.08),
             (distantPlane, 0.11, 0.29, 0.60)
@@ -978,7 +1012,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             // Notes already carry their bounded pointer perspective. They can
             // span the entire screen, far beyond the dial at small HUD scales;
             // a second lens during the steep fold could cross its near plane.
-            let foldPerspective = plane !== notesPlane
+            let foldPerspective = plane !== notesPlane && plane !== notesMenuPlane
             let target = Self.tiltedTransform(scale: scale, depth: -50, perspective: foldPerspective)
             withoutActions { item.transform = target; item.opacity = 0 }
             animateRetraction(item, from: oldTransform, to: target, duration: duration, delay: delay,
@@ -995,15 +1029,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             fade.timingFunctions = [CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeInEaseOut)]
             item.add(fade, forKey: "deployment.exitOpacity")
         }
-        // Keep the independent circle morph, but carry it inward with the main
-        // dial instead of leaving a stationary badge at the old screen position.
-        let chargeDeployment = chargePlane.deployment
-        let chargeStart = chargeDeployment.presentation()?.transform ?? chargeDeployment.transform
-        let chargeTarget = Self.tiltedTransform(scale: 0.08, depth: -50)
-        withoutActions { chargeDeployment.transform = chargeTarget }
-        animateRetraction(chargeDeployment, from: chargeStart, to: chargeTarget,
-                          duration: 0.325, delay: 0.075)
-        for item in [header, footer] {
+        for item in [header, legacyClock, footer] {
             let opacity = item.presentation()?.opacity ?? item.opacity
             withoutActions { item.opacity = 0 }
             animate(item, "opacity", from: opacity, to: 0, duration: 0.06, delay: 0.35)
@@ -1027,7 +1053,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             (wrapper.sublayers ?? []).flatMap { $0.sublayers ?? [] }
         } ?? []
         // The alert tags enter with their own fade; they leave with the lettering.
-        let lettering = (header.sublayers ?? []) + (footer.sublayers ?? []) + [industryWordmark]
+        let lettering = (header.sublayers ?? []) + (legacyClock.sublayers ?? []) + (footer.sublayers ?? []) + [industryWordmark]
             + (opening ? [] : [facilityTags.layer])
         let notes = notesCanvas.deploymentLayers
         HUDDeploymentFlicker.applySweep(to: machinery + cards + readouts + lettering + notes,
@@ -1256,7 +1282,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             }
         } else { matchesSource = true }
         let chargeCenter = CGPoint(x: HUDChargeBadge.center.x, y: HUDChargeBadge.center.y + chargeSourceOffset)
-        let chargeTransform = chargePlane.spatial.presentation()?.transform ?? chargePlane.spatial.transform
+        let chargeTransform = topPlane.spatial.presentation()?.transform ?? topPlane.spatial.transform
         let shownCharge = projectedBounds(CGRect(origin: chargeCenter, size: .zero), through: [chargeTransform]).origin
         let recoveredCharge = chargeDesignPoint(shownCharge)
         let chargeInputMatches = recoveredCharge.map {
@@ -1354,20 +1380,36 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     var chargeHitRectForVerification: CGRect { displayedChargeHitRect }
     var chargeViewRectForVerification: CGRect {
         viewRect(projectedBounds(displayedChargeHitRect,
-            through: [chargePlane.spatial.presentation()?.transform ?? chargePlane.spatial.transform]))
+            through: [topPlane.spatial.presentation()?.transform ?? topPlane.spatial.transform]))
     }
+    /// The power bar lies on the top plane, which retracts with the dial's core plane in both shells
     var chargeFollowsDialRetractionForVerification: Bool {
+        guard chargeBadge.layer.superlayer === topPlane.content else { return false }
         if usesSourceShell {
             return retracting && motion.externalProjection != nil
-                && CATransform3DEqualToTransform(chargePlane.spatial.transform, corePlane.spatial.transform)
-                && CATransform3DEqualToTransform(chargePlane.deployment.transform, corePlane.deployment.transform)
+                && CATransform3DEqualToTransform(topPlane.spatial.transform, corePlane.spatial.transform)
+                && CATransform3DEqualToTransform(topPlane.deployment.transform, corePlane.deployment.transform)
         }
-        guard let badge = chargePlane.deployment.animation(forKey: "deployment.transform") as? CAKeyframeAnimation,
-              let dial = framePlane.deployment.animation(forKey: "deployment.transform") as? CAKeyframeAnimation else { return false }
+        guard let badge = topPlane.deployment.animation(forKey: "deployment.transform") as? CAKeyframeAnimation,
+              let dial = corePlane.deployment.animation(forKey: "deployment.transform") as? CAKeyframeAnimation else { return false }
         return badge.duration == dial.duration && badge.keyTimes == dial.keyTimes
-            && CATransform3DEqualToTransform(chargePlane.deployment.transform, framePlane.deployment.transform)
+            && abs(badge.beginTime - dial.beginTime) < 0.02
+            && CATransform3DEqualToTransform(topPlane.deployment.transform, corePlane.deployment.transform)
     }
     func setChargeHoveredForVerification(_ hovered: Bool) { chargeBadge.setHovered(hovered) }
+    /// Shows or hides the power bar alone, as Show power bar does, with no settings change
+    func setChargeShownForVerification(_ shown: Bool) { chargeBadge.isShown = shown }
+    /// The Power VoiceOver button, the power bar's own, is offered
+    var powerButtonShownForVerification: Bool { navigationButtons[.module(.power)].map { !$0.isHidden } == true }
+    /// The title's place in this view while it shows, through the top plane it draws on
+    var titleViewRectForVerification: CGRect? {
+        let layout = shownOverlayLayout
+        guard layout.showsTitle else { return nil }
+        let transform = topPlane.spatial.presentation()?.transform ?? topPlane.spatial.transform
+        return viewRect(projectedBounds(overlayFrame(.title, layout), through: [transform]))
+    }
+    /// The top plane's opacity on screen: 0 while an opening waits for the Watch
+    var topLayerOpacityForVerification: Float { topLayout.presentation()?.opacity ?? topLayout.opacity }
     var presentedRingScale: CGFloat? { ring.presentation()?.transform.m11 }
 
     @objc private func activateNavigationButton(_ sender: HUDNavigationHitButton) {
@@ -1551,17 +1593,22 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         if activeDesignCanvas?.isDragging != true, arrangeableModule(atView: location) != nil { return .openHand }
         guard let canvas = activeDesignCanvas, !canvas.capturesPointer, !designContext.overlay.capturesInput,
               let cursor = canvas.cursor(at: designBoxPoint(location)) else { return nil }
-        // The shell's controls over a module (the bottom plates and the charge
-        // badge over the map) and pinned notes keep their own pointer, except during a drag.
+        // The shell's controls over a module (the bottom plates, and the power
+        // bar, the Sanity gauge and the title over a pinned note on the top
+        // plane) and pinned notes keep their own pointer, except during a drag
         if !canvas.isDragging, sourceWatch?.bottomButtonContains(location) == true
-            || navigationTargetAtDesignPoint(designPoint(location)) != nil || notesCover(location) { return nil }
+            || navigationTargetAtDesignPoint(designPoint(location)) != nil || notesCover(location)
+            || topElementCovers(location) { return nil }
         return cursor
     }
 
     override func mouseEntered(with event: NSEvent) { updateHover(event) }
     override func mouseMoved(with event: NSEvent) {
         updateHover(event)
-        activeDesignCanvas?.pointerMoved(at: designBoxPoint(convert(event.locationInWindow, from: nil)))
+        let location = convert(event.locationInWindow, from: nil)
+        // The module under the power bar, the Sanity gauge or the title over a pinned note does not follow the pointer
+        let covered = !popupCapturesPointer && topElementCovers(location)
+        activeDesignCanvas?.pointerMoved(at: covered ? nil : designBoxPoint(location))
         if arrangingModules, !usesSourceShell { refreshArrangeCursor() }
     }
     override func mouseExited(with event: NSEvent) {
@@ -1590,19 +1637,24 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         let point = designPoint(location)
         updateControlHighlights(at: location)
         let menuCapturesPointer = popupCapturesPointer
+        // Under the Sanity gauge or the title over a pinned note no shell target
+        // hovers; the power bar is a target itself (`navigationTargetAtDesignPoint` finds it first)
+        let elementCovers = !menuCapturesPointer && topElementCovers(location)
         let hoveredTarget = menuCapturesPointer ? nil : navigationTargetAtDesignPoint(point, forHover: true)
+            .flatMap { elementCovers && $0 != .module(.power) ? nil : $0 }
         if !usesSourceShell {
             navigation.hoverTarget(hoveredTarget)
-            identityCard.setHovered(menuCapturesPointer ? nil : navigationPoint(point).flatMap { identityCard.target(at: $0) })
+            identityCard.setHovered(menuCapturesPointer || elementCovers ? nil : navigationPoint(point).flatMap { identityCard.target(at: $0) })
         }
         chargeBadge.setHovered(hoveredTarget == .module(.power))
     }
 
+    /// The power bar draws above pinned notes, so it hovers over one too; an
+    /// open menu, pop-over or confirm bar takes the pointer first, as in `updateHover`
     private func refreshChargeHover() {
         guard allowsModuleInput, let window, !window.ignoresMouseEvents else { return }
-        let point = convert(window.convertPoint(fromScreen: pointerLocationProvider()), from: nil)
-        let local = chargeDesignPoint(designPoint(point))
-        chargeBadge.setHovered(!notesCover(point) && local.map { chargeBadge.contains($0) } == true)
+        chargeBadge.setHovered(!popupCapturesPointer
+            && chargeBadgeContains(convert(window.convertPoint(fromScreen: pointerLocationProvider()), from: nil)))
     }
 
     private func clearControlHighlights() {
@@ -1629,9 +1681,11 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         accountGauge.hover(at: accountGaugePoint(location))
         let notePoint = notesWorkspaceIsInteractive ? notesWorkspacePoint(location) : nil
         let menuCapturesPointer = popupCapturesPointer
-        let notesCoverPointer = !menuCapturesPointer && notePoint.map { notesCanvas.containsWorkspacePoint($0) } == true
+        // Nothing drawn under the power bar, the Sanity gauge or the title over a pinned note hovers (`topElementCovers`)
+        let elementCovers = !menuCapturesPointer && topElementCovers(location)
+        let notesCoverPointer = !menuCapturesPointer && !elementCovers && notePoint.map { notesCanvas.containsWorkspacePoint($0) } == true
         notesInteraction?.mouseMoved(at: notesCoverPointer ? notePoint : nil)
-        let hoverClock = !menuCapturesPointer && !notesCoverPointer && clockPoint(location) != nil
+        let hoverClock = !menuCapturesPointer && !elementCovers && !notesCoverPointer && clockPoint(location) != nil
         if hoverClock != clockHovered { clockHovered = hoverClock; updateStatusPanel() }
         HUDControlHighlightLayer.update(in: notesCanvas.workspaceLayer,
                                         point: notesCoverPointer || notesInteraction?.capturesPointer == true ? notePoint : nil, pressed: pressed)
@@ -1639,17 +1693,21 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // fallback is hidden, so traversing that layer tree does no visible work.
         if !usesSourceShell {
             HUDControlHighlightLayer.update(in: navigation.layer,
-                point: notesCoverPointer || menuCapturesPointer ? nil : navigationPoint(designPoint(location)), pressed: pressed)
+                point: notesCoverPointer || elementCovers || menuCapturesPointer ? nil : navigationPoint(designPoint(location)), pressed: pressed)
         }
         let overlayOpen = designContext.overlay.capturesInput
-        HUDControlHighlightLayer.update(in: facilityBanner.layer, point: facilityBannerPoint(location), pressed: pressed)
-        HUDControlHighlightLayer.update(in: facilityTags.layer, point: facilityTagPoint(location), pressed: pressed)
+        let tagPoint = elementCovers ? nil : facilityTagPoint(location)
+        // The alert tags draw above the banner and take the press first, so the banner does not hover under one
+        let tagCovers = tagPoint.map { facilityTagRouter.control(at: $0, in: facilityTags.layer) != nil } == true
+        HUDControlHighlightLayer.update(in: facilityBanner.layer, point: elementCovers || tagCovers ? nil : facilityBannerPoint(location),
+                                        pressed: pressed)
+        HUDControlHighlightLayer.update(in: facilityTags.layer, point: tagPoint, pressed: pressed)
         HUDControlHighlightLayer.update(in: designContext.overlay.layer,
             point: overlayOpen ? designBoxPoint(location) : nil, pressed: pressed)
         if let content = moduleContent.activeContentLayer {
             // A canvas's page swap takes no hover: the leaving page and header keep their model opacity while they
             // fade, and their controls were cleared at the swap's start (`suspendInput`); the swap's end refreshes this pass
-            let covered = notesCoverPointer || overlayOpen || activeDesignCanvas?.coversPage == true
+            let covered = notesCoverPointer || elementCovers || overlayOpen || activeDesignCanvas?.coversPage == true
                 || activeDesignCanvas?.isTransitioning == true
             HUDControlHighlightLayer.update(in: content, point: covered ? nil : designBoxPoint(location), pressed: pressed)
         }
@@ -1665,25 +1723,26 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     /// Capture a HUD popover before AppKit considers transparent navigation
     /// hit targets or a pinned note underneath it. The first outside click
     /// dismisses the menu instead of activating whatever is behind it.
-    /// The rest follows mouseDown's order: desktop and pinned notes come before
-    /// the centre's text editors, so a note lying over an editor keeps its own presses
+    /// The rest follows mouseDown's order: the top plane's power bar, Sanity
+    /// gauge and title over a note, then its alert tags, come before the alert
+    /// banner and pinned notes, and notes before the centre's text editors, so a
+    /// note lying over an editor keeps its own presses
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         if allowsModuleInput, overlayEditor != nil, bounds.contains(local) { return self }
         if allowsModuleInput, accountGauge.isPopoverOpen, bounds.contains(local) { return self }
         if allowsModuleInput, designContext.overlay.capturesInput || bootLog.isPlaying, bounds.contains(local) { return self }
-        if allowsModuleInput, let point = facilityBannerPoint(local),
-           facilityBannerRouter.control(at: point, in: facilityBanner.layer) != nil { return self }
+        if !popupCapturesPointer, topElementCovers(local) { return self }
         if allowsModuleInput, let point = facilityTagPoint(local),
            facilityTagRouter.control(at: point, in: facilityTags.layer) != nil { return self }
+        if allowsModuleInput, let point = facilityBannerPoint(local),
+           facilityBannerRouter.control(at: point, in: facilityBanner.layer) != nil { return self }
         if let canvas = activeDesignCanvas, canvas.capturesPointer, bounds.contains(local) {
             return canvas.textView(atHost: local) ?? self
         }
         if notesWorkspaceIsInteractive, notesInteraction?.capturesPointer == true, bounds.contains(local) {
             return notesInteraction?.hitTestMenu(at: local) ?? self
         }
-        if allowsModuleInput, accountGauge.isInteractive, let gaugePoint = accountGaugePoint(local),
-           CGRect(origin: .zero, size: HUDAccountGauge.size).contains(gaugePoint) { return self }
         // Desktop and pinned notes are painted above the centre, the map and the source controls
         // A press inside the edited note's own text stays in its editor
         if notesCover(local) { return notesInteraction?.editorHitTest(host: local) ?? self }
@@ -1699,7 +1758,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         if sourceWatch?.bottomButtonContains(local) == true { return sourceWatch }
         if designControlContains(local) || centreContains(local, module: selectedModule) { return self }
         if !usesSourceShell, let identity = navigationPoint(design), identityCard.target(at: identity) != nil { return self }
-        if let charge = chargeDesignPoint(design), chargeBadge.contains(charge) { return self }
         return sourceWatch
     }
 
@@ -1733,10 +1791,16 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         if allowsModuleInput, accountGauge.isPopoverOpen {
             _ = accountGauge.mouseDown(at: accountGaugePoint(location)); return
         }
-        if allowsModuleInput, let point = facilityBannerPoint(location),
-           facilityBannerRouter.pointerDown(at: point, in: facilityBanner.layer) { return }
+        // The power bar, the Sanity gauge and the title over a pinned note draw
+        // on the top plane, above the alert tags and banner, pinned notes, the
+        // clock and module controls, so they take the press first; an open
+        // menu, pop-over or confirm bar still takes it before them
+        if !popupCapturesPointer, topElementPointerDown(at: location) { return }
+        // The alert tags draw on the top plane, above the banner
         if allowsModuleInput, let point = facilityTagPoint(location),
            facilityTagRouter.pointerDown(at: point, in: facilityTags.layer) { return }
+        if allowsModuleInput, let point = facilityBannerPoint(location),
+           facilityBannerRouter.pointerDown(at: point, in: facilityBanner.layer) { return }
         // The confirm bar takes every press; an open menu or pop-over takes
         // the first press anywhere (spec §1.12).
         if allowsModuleInput, designContext.overlay.capturesInput {
@@ -1748,13 +1812,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             window?.makeFirstResponder(self); return
         }
         if notesWorkspaceIsInteractive, notesInteraction?.dismissMenuIfOutside(at: location) == true { return }
-        if allowsModuleInput, accountGauge.mouseDown(at: accountGaugePoint(location)) {
-            window?.makeFirstResponder(self)
-            return
-        }
-        // A press on the sanity bar never closes the HUD, also while it is still
-        // opening or while the bar shows Work Mode time without a linked account.
-        if let gauge = accountGaugePoint(location), CGRect(origin: .zero, size: HUDAccountGauge.size).contains(gauge) { return }
         if notesWorkspaceIsInteractive, let local = notesWorkspacePoint(location),
            notesInteraction?.mouseDownInWorkspace(at: local, clickCount: event.clickCount) == true { return }
         if notesWorkspaceIsInteractive {
@@ -1784,7 +1841,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         if designControlContains(location), designPointerDown(at: location, event: event) { return }
         if !usesSourceShell, allowsModuleInput, let local = navigationPoint(p),
            identityCard.target(at: local) == .close { presentQuitConfirmation(); return }
-        if let target = navigationTargetAtDesignPoint(p), target == .module(.power) || target == .module(.profile) {
+        if let target = navigationTargetAtDesignPoint(p), target == .module(.profile) {
             activateNavigationTarget(target); return
         }
         if !usesSourceShell, allowsModuleInput, let local = navigationPoint(p),
@@ -1907,7 +1964,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                 banner.render(in: context)
                 context.restoreGState()
             }
-            // The top plane (the HUD elements strip, the recovery menu) over all of it.
+            // The top plane (the alert tags, the title, Sanity, the power bar, the HUD elements strip and the recovery menu) over all of it
             HUDSourceWatchView.renderProjectedContent(topLayout, opacity: topLayout.opacity, clip: nil,
                 flippedRaster: true, projection: projection, rasterBounds: canvas.bounds.insetBy(dx: -2, dy: -2),
                 subdivisions: 16, in: context)
@@ -1933,7 +1990,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         try data.write(to: url, options: .atomic)
     }
 
-    private var contentGroups: [CALayer] { [header, navigation.layer, footer] }
+    private var contentGroups: [CALayer] { [header, legacyClock, navigation.layer, footer] }
 
     private func configureSourceWatch() {
         do {
@@ -2154,8 +2211,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             } else {
                 self.clockPage.cancelTransition()
                 self.clockStyleArtwork.layer.isHidden = true
-                if self.clockTime.superlayer !== self.header {
-                    for item in [self.clockTime, self.clockDate, self.workBadge] { self.header.addSublayer(item) }
+                if self.clockTime.superlayer !== self.legacyClock {
+                    for item in [self.clockTime, self.clockDate, self.workBadge] { self.legacyClock.addSublayer(item) }
                 }
                 self.clockTime.foregroundColor = NSColor(white: self.currentDark ? 0.95 : 0.13, alpha: 1).cgColor
                 self.clockDate.foregroundColor = NSColor(white: self.currentDark ? 0.55 : 0.40, alpha: 1).cgColor
@@ -2241,7 +2298,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         transitioning = true; retracting = false; transitionCompletion = completion
         let token = generation
         motion.startPointerFollowing(reducedMotion: HUDRuntimeAppearance.reduceMotion, initialPoint: currentPointerTarget())
-        withoutActions { self.canvas.opacity = 0; self.notesWorkspace.opacity = 0 }
+        // The top plane (the title, Sanity and the power bar) waits with the canvas until the Watch is ready, a held opening included
+        withoutActions { self.canvas.opacity = 0; self.notesWorkspace.opacity = 0; self.topLayout.opacity = 0 }
         discMaps.first { $0.module == selectedModule }?.prepareForPresentation()
         updateButtonStates()
         guard let sourceWatch, sourceWatchFailureReason == nil else {
@@ -2258,10 +2316,11 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             if !HUDRuntimeAppearance.reduceMotion {
                 self.animateSourceBlur(sourceWatch.document.blurAnimation.entrance)
             }
-            self.withoutActions { self.canvas.opacity = 1; self.notesWorkspace.opacity = 1 }
+            self.withoutActions { self.canvas.opacity = 1; self.notesWorkspace.opacity = 1; self.topLayout.opacity = 1 }
             if !HUDRuntimeAppearance.reduceMotion {
-                self.animate(self.canvas, "opacity", from: 0, to: 1, duration: Self.sourceRevealDuration, delay: Self.sourceRevealDelay)
-                self.animate(self.notesWorkspace, "opacity", from: 0, to: 1, duration: Self.sourceRevealDuration, delay: Self.sourceRevealDelay)
+                for surface in [self.canvas, self.notesWorkspace, self.topLayout] {
+                    self.animate(surface, "opacity", from: 0, to: 1, duration: Self.sourceRevealDuration, delay: Self.sourceRevealDelay)
+                }
                 self.playOpeningModuleEntrance(delay: Self.sourceRevealDelay)
                 self.chargeBadge.animateEntrance()
             }
@@ -2437,7 +2496,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         projectionCanvas.onOpen = { [weak self] in self?.onOpenProjection?() }
         batteryCanvas.update(snapshot: snapshot, configuration: configuration)
         designContext.setRecordingMode(configuration.recordingMode)
-        chargePlane.content.addSublayer(chargeBadge.layer)
         chargeBadge.onHitRegionChanged = { [weak self] in
             self?.refreshChargeHover()
             self?.updateButtonStates()
@@ -2483,16 +2541,25 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         actionFeedback.path = brackets
         // Leave the enlarged marker orbit clear of the English heading.
         header.frame = HUDOverlayGeometry.header
-        header.zPosition = 20 // Above central module artwork.
-        corePlane.content.addSublayer(header)
+        // The title and the Sanity gauge, then the power bar, draw on the top
+        // plane above the alert tags (installFacilityLayers, above), pinned
+        // notes, the clock, the alert banner and module controls; the recovery
+        // menu and the HUD elements editor, added after them, stay above them
+        topPlane.content.addSublayer(header)
+        topPlane.content.addSublayer(chargeBadge.layer)
+        // The fallback shell's clock stays where the header was: on the core
+        // plane above central module artwork, under the top plane
+        legacyClock.frame = HUDOverlayGeometry.header
+        legacyClock.zPosition = 20
+        corePlane.content.addSublayer(legacyClock)
         titleLabel = text("ENDFIELDHUD", rect: CGRect(x: 0, y: 0, width: 300, height: 27), size: 20,
                           parent: header, role: .primary, weight: .semibold)
         subtitleLabel = text("SYSTEM INTERFACE", rect: CGRect(x: 0, y: 31, width: 300, height: 18),
                              size: 9, parent: header, role: .muted)
         clockTime = text("", rect: CGRect(x: 340, y: 0, width: 220, height: 27), size: 20,
-                         parent: header, role: .primary, alignment: .right, weight: .semibold, tabular: true)
+                         parent: legacyClock, role: .primary, alignment: .right, weight: .semibold, tabular: true)
         clockDate = text("", rect: CGRect(x: 340, y: 31, width: 220, height: 18), size: 9,
-                         parent: header, role: .muted, alignment: .right, tabular: true)
+                         parent: legacyClock, role: .muted, alignment: .right, tabular: true)
         clockTime.name = "hud.clock.time"; clockDate.name = "hud.clock.date"
         accountGauge.layer.position = HUDAccountGauge.headerPosition
         header.addSublayer(accountGauge.layer)
@@ -2530,7 +2597,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             }
         }
         workBadge = text("", rect: CGRect(x: 320, y: 55, width: 240, height: 18), size: 10,
-                         parent: header, role: .accent, alignment: .right, weight: .semibold)
+                         parent: legacyClock, role: .accent, alignment: .right, weight: .semibold)
         workBadge.name = "hud.workMode.badge"
         applyOverlayLayout()
         statusPanel.name = "hud.clock.panel"
@@ -2691,13 +2758,14 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             }
             button.acceptsPoint = { [weak self] point in
                 guard let self = self else { return false }
-                if self.notesCover(point) { return false }
+                // The power bar draws above pinned notes; the other targets lie under them
+                if entry.module != .power, self.notesCover(point) { return false }
                 return self.navigationTargetAtDesignPoint(self.designPoint(point)) == entry.target
             }
             button.projectedAccessibilityFrame = { [weak self] in
                 guard let self = self, let window = self.window else { return nil }
                 guard let visible = entry.module == .power ? self.displayedChargeHitRect : self.navigation.clippedRect(for: entry) else { return nil }
-                let plane = entry.module == .power ? self.chargePlane : (entry.group == .bottom ? self.corePlane : self.panelsPlane)
+                let plane = entry.module == .power ? self.topPlane : (entry.group == .bottom ? self.corePlane : self.panelsPlane)
                 let transform = plane.spatial.presentation()?.transform ?? plane.spatial.transform
                 let rect = self.viewRect(self.projectedBounds(visible, through: [transform]))
                 return window.convertToScreen(self.convert(rect, to: nil))
@@ -2793,7 +2861,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         let visible = Set(navigation.visibleEntries.map(\.target))
         for entry in navigation.entries {
             guard let button = navigationButtons[entry.target] else { continue }
-            button.isHidden = (usesSourceShell && entry.module != .power) || !visible.contains(entry.target)
+            // Power's button is the power bar's: hidden with it (Display > HUD elements > Show power bar)
+            let hiddenBar = entry.module == .power && !chargeBadge.isShown
+            button.isHidden = (usesSourceShell && entry.module != .power) || !visible.contains(entry.target) || hiddenBar
             button.isEnabled = allowsInput && !button.isHidden
             button.setAccessibilityLabel(entry.navigationTitle)
             if entry.module == .power { button.setAccessibilityHelp(chargeBadge.accessibilityLabel) }
@@ -2831,10 +2901,10 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         CGPoint(x: designOrigin.x + point.x * designScale, y: designOrigin.y + point.y * designScale)
     }
 
+    /// A design point in the power bar's own place: the bar lies on the top
+    /// plane, whose pose is the core plane's, lowered in the source shell
     private func chargeDesignPoint(_ point: CGPoint) -> CGPoint? {
-        let transform = chargePlane.spatial.presentation()?.transform ?? chargePlane.spatial.transform
-        guard let local = HUDMotionMath.unproject(CGPoint(x: point.x - 500, y: point.y - 320), through: transform) else { return nil }
-        return CGPoint(x: local.x + 500, y: local.y + 320 - chargeSourceOffset)
+        coreDesignPoint(point).map { CGPoint(x: $0.x, y: $0.y - chargeSourceOffset) }
     }
 
     private func navigationPoint(_ point: CGPoint) -> CGPoint? {
@@ -3074,7 +3144,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             if let mask = item.mask { apply(mask, magnification: magnification) }
         }
         apply(canvas, magnification: 1)
-        apply(topLayout, magnification: 1)
+        // A note's formatting menu keeps the notes' own backing scale (`setWorkspaceBackingScale`)
+        apply(topPlane.deployment, magnification: 1)
         chargeBadge.update(snapshot: snapshot, configuration: configuration, dark: currentDark, contentsScale: scale)
         identityCard.update(dark: currentDark, accent: currentAccent, contentsScale: scale)
         // HUD Scale, layout and display changes redraw the gauge's text and icon now.
@@ -3083,7 +3154,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
 
     private func configureNotesInteraction(shelf: FileShelfStore?) {
-        let input = HUDNotesInteraction(canvas: notesCanvas, host: self)
+        let input = HUDNotesInteraction(canvas: notesCanvas, host: self, menuLayer: notesMenuLayer)
         input.workspaceProject = { [weak self] rect in self?.projectNotesRect(rect) ?? .zero }
         input.workspaceUnproject = { [weak self] point in self?.notesWorkspacePoint(point) }
         input.onLock = { [weak self] in self?.lockParallaxForActiveInput() }
@@ -3282,14 +3353,37 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             && CATransform3DEqualToTransform(accountPopoverHost.transform, accountGauge.layer.transform)
             && topPlaneMatchesCoreForVerification
     }
+    /// The top plane draws, in this order (siblings sort by zPosition, then by
+    /// array order): the alert tags, the title and the Sanity gauge, the power
+    /// bar, the recovery menu and, while placing, the HUD elements editor's
+    /// marks and strip; a note's formatting menu draws on its own plane after it
+    var topPlaneOrderForVerification: Bool {
+        let drawn = (topPlane.content.sublayers ?? []).enumerated()
+            .sorted { ($0.element.zPosition, $0.offset) < ($1.element.zPosition, $1.offset) }.map(\.element)
+        let expected = [facilityTags.layer, header, chargeBadge.layer, accountPopoverHost]
+            + (overlayEditor == nil ? [] : [overlayFrames, overlayEditorHost])
+        let planes = topLayout.sublayers ?? []
+        return drawn == expected && topPlaneMatchesCoreForVerification
+            && planes == [topPlane.deployment, notesMenuPlane.deployment] && planes.allSatisfy { $0.zPosition == 0 }
+    }
+    /// A pinned note's open formatting menu draws on the notes menu plane, above
+    /// the top plane, in the notes plane's own pose and placement
+    var notesMenuDrawsOnTopForVerification: Bool {
+        notesInteraction?.capturesPointer == true && notesMenuLayer.sublayers?.isEmpty == false && topPlaneOrderForVerification
+            && CATransform3DEqualToTransform(notesMenuPlane.spatial.transform, notesPlane.spatial.transform)
+            && CATransform3DEqualToTransform(notesMenuCoordinates.transform, notesCoordinates.transform)
+            && notesMenuCoordinates.position == notesCoordinates.position && notesMenuLayer.frame == notesCanvas.workspaceLayer.frame
+            && CATransform3DEqualToTransform(topLayout.transform, notesLayout.transform) && topLayout.position == notesLayout.position
+    }
 
     /// The layout on screen: the editor's draft while placing, else the saved one.
     private var shownOverlayLayout: HUDOverlayLayout { overlayDraft ?? configuration.overlayLayout }
 
-    /// Places, sizes and fills the title, the Sanity gauge and the alert tags.
+    /// Places, sizes and fills the title, the Sanity gauge and the alert tags,
+    /// and shows or hides the power bar (at once, with no animation).
     /// Text is resized through its font size and the gauge redraws its text and
     /// icon at its size, so both stay sharp. Runs only when the layout, the
-    /// language or the scale changes, or while placing.
+    /// language or the scale changes, or while placing
     private func applyOverlayLayout() {
         let layout = shownOverlayLayout, origin = header.frame.origin
         withoutActions {
@@ -3309,6 +3403,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         }
         accountGauge.sizeFactor = CGFloat(layout.sanity.size)
         accountGauge.popoverDirection = HUDAccountGauge.popoverDirection(gauge: overlayFrame(.sanity, layout), within: HUDOverlayGeometry.plane)
+        // Its hit region change refreshes its hover and the Power VoiceOver button (`onHitRegionChanged`)
+        chargeBadge.isShown = layout.showsChargeBadge
         layoutFacilityLayers()
         layoutAccountGaugeControls()
         layoutOverlayEditor()
@@ -3567,13 +3663,54 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         notesWorkspaceIsInteractive && notesWorkspacePoint(location).map(notesCanvas.containsWorkspacePoint) == true
     }
 
+    /// The power bar under a view point
+    private func chargeBadgeContains(_ location: CGPoint) -> Bool {
+        chargeDesignPoint(designPoint(location)).map(chargeBadge.contains) == true
+    }
+
+    /// The Sanity gauge under a view point, whether or not it can open its menu
+    private func accountGaugeContains(_ location: CGPoint) -> Bool {
+        accountGaugePoint(location).map { CGRect(origin: .zero, size: HUDAccountGauge.size).contains($0) } == true
+    }
+
+    /// The title over a pinned note at a view point. The title has no action:
+    /// over a note it takes the press, which then does nothing; over empty
+    /// space it takes none, as before
+    private func titleCoversNote(_ location: CGPoint) -> Bool {
+        let layout = shownOverlayLayout
+        guard layout.showsTitle, let point = coreDesignPoint(designPoint(location)),
+              overlayFrame(.title, layout).contains(point) else { return false }
+        return notesCover(location)
+    }
+
+    /// The power bar, the Sanity gauge or the title over a pinned note: drawn
+    /// on the top plane above the alert tags and banner, pinned notes, the
+    /// clock and module controls, they take the press and the hover there
+    private func topElementCovers(_ location: CGPoint) -> Bool {
+        chargeBadgeContains(location) || accountGaugeContains(location) || titleCoversNote(location)
+    }
+
+    /// A press on a top element, the uppermost first: the power bar opens
+    /// Power; the Sanity gauge opens its recovery menu and never closes the HUD,
+    /// also while it is still opening or while it shows Work Mode time without
+    /// a linked account; the title over a pinned note does nothing
+    private func topElementPointerDown(at location: CGPoint) -> Bool {
+        if chargeBadgeContains(location) { activateNavigationTarget(.module(.power)); return true }
+        if allowsModuleInput, accountGauge.mouseDown(at: accountGaugePoint(location)) {
+            window?.makeFirstResponder(self)
+            return true
+        }
+        return accountGaugeContains(location) || titleCoversNote(location)
+    }
+
     /// The right-hand list's tile under a view point while arranging, below
-    /// menus, the confirm bar, pinned notes and the charge capsule.
+    /// menus, the confirm bar, pinned notes and the top plane's power bar,
+    /// Sanity gauge and title over a note (`topElementCovers`)
     private func rightRowTarget(atView location: CGPoint) -> HUDNavigationTarget? {
         guard arrangingModules, allowsInputBesidePlacement, !moduleContent.isTransitioning, !popupCapturesPointer,
               !bootLog.isPlaying, bounds.contains(location), !notesCover(location) else { return nil }
+        if topElementCovers(location) { return nil }
         let p = designPoint(location)
-        if let charge = chargeDesignPoint(p), chargeBadge.contains(charge) { return nil }
         let target: HUDNavigationTarget?
         // While a tile is dragged, the slots at rest decide where it goes, so
         // the tiles sliding to make room cannot flip the order back.
@@ -3676,7 +3813,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private func installFacilityLayers() {
         facilityBanner.layer.zPosition = 1000
         canvas.addSublayer(facilityBanner.layer)
-        corePlane.content.addSublayer(facilityTags.layer)
+        // The tags draw on the top plane under the title, above the banner and pinned notes, as their presses come
+        topPlane.content.addSublayer(facilityTags.layer)
         withoutActions {
             bootLog.layer.frame = CGRect(origin: CGPoint(x: 10, y: 30), size: HUDBootLog.size)
             designContext.overlay.layer.addSublayer(bootLog.layer)
@@ -3696,8 +3834,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         }
         facilityTagStandIns.project = { [weak self] rect in
             guard let self else { return rect }
-            let transform = self.corePlane.spatial.presentation()?.transform ?? self.corePlane.spatial.transform
-            return self.viewRect(self.projectedBounds(self.corePlane.content.convert(rect, from: self.facilityTags.layer), through: [transform]))
+            let transform = self.topPlane.spatial.presentation()?.transform ?? self.topPlane.spatial.transform
+            return self.viewRect(self.projectedBounds(self.topPlane.content.convert(rect, from: self.facilityTags.layer), through: [transform]))
         }
         for standIns in [facilityBannerStandIns, facilityTagStandIns] {
             standIns.onPerform = { [weak self] id in
@@ -3709,7 +3847,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
 
     /// The banner hangs flat at the top of the screen like the charge alert;
-    /// the tags line up under the HUD title on the core plane.
+    /// the tags line up under the HUD title on the top plane, in core-plane points
     private func layoutFacilityLayers() {
         let unit = designUnit
         // Clear of the camera housing on notched displays (their safe area
@@ -3740,7 +3878,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
 
     private func facilityTagPoint(_ location: CGPoint) -> CGPoint? {
         guard !facilityTagRouter.controls.isEmpty, let local = coreDesignPoint(designPoint(location)) else { return nil }
-        return facilityTags.layer.convert(local, from: corePlane.content)
+        return facilityTags.layer.convert(local, from: topPlane.content)
     }
 
     private func facilityChanged() {
@@ -4146,6 +4284,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         if !designContext.overlay.capturesInput, let canvas = activeDesignCanvas, canvas.takesEveryPress {
             _ = canvas.rightPointerDown(at: designBoxPoint(location) ?? Self.outsideBox); return
         }
+        // The power bar, the Sanity gauge and the title over a pinned note draw
+        // above notes and module content, and have no right-press action
+        if !popupCapturesPointer, topElementCovers(location) { return }
         if notesWorkspaceIsInteractive, let point = notesWorkspacePoint(location), notesCanvas.containsWorkspacePoint(point) {
             _ = notesInteraction?.rightMouseDown(at: point); return
         }

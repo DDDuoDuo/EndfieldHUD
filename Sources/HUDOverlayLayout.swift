@@ -1,11 +1,13 @@
 import AppKit
 
-/// Display > HUD elements: where the HUD's own overlays sit on the core plane,
-/// their size, whether they show and the title's text. The module the HUD
-/// opens on is stored here too but shown as Display > Open on. The overlays
-/// are the ENDFIELDHUD / SYSTEM INTERFACE title, the Sanity gauge and the
-/// facility alert tags; the alerts' Show switch is the existing
-/// `facilityAlerts` setting, which also runs their monitor.
+/// Display > HUD elements: where the HUD's own overlays sit in core-plane
+/// points (they draw on the top plane, in the core plane's pose), their size,
+/// whether they show and the title's text. The module the HUD opens on is
+/// stored here too but shown as Display > Open on. The overlays are the
+/// ENDFIELDHUD / SYSTEM INTERFACE title, the Sanity gauge and the facility
+/// alert tags; the alerts' Show switch is the existing `facilityAlerts`
+/// setting, which also runs their monitor. The power bar has only its Show
+/// switch here: it is not placed or sized.
 ///
 /// Saved as one JSON object under `key`, removed while it holds the defaults,
 /// so builds before 1.3.1 (which ignore the key) and untouched settings look
@@ -53,7 +55,7 @@ struct HUDOverlayLayout: Equatable {
     static let defaultTitle = "ENDFIELDHUD", defaultSubtitle = "SYSTEM INTERFACE"
 
     var title = Placement(), sanity = Placement(), alerts = Placement()
-    var showsTitle = true, showsSanity = true
+    var showsTitle = true, showsSanity = true, showsChargeBadge = true
     /// One string for every language; empty shows the default text.
     var titleText = "", subtitleText = ""
     /// nil opens the HUD on the module last opened (the default).
@@ -107,7 +109,7 @@ struct HUDOverlayLayout: Equatable {
 
     private struct Stored: Codable {
         var title: Placement?, sanity: Placement?, alerts: Placement?
-        var showsTitle: Bool?, showsSanity: Bool?
+        var showsTitle: Bool?, showsSanity: Bool?, showsChargeBadge: Bool?
         var titleText: String?, subtitleText: String?
         var openModule: String?
     }
@@ -116,6 +118,7 @@ struct HUDOverlayLayout: Equatable {
         guard let data = defaults.data(forKey: Self.key), let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return }
         title = stored.title ?? Placement(); sanity = stored.sanity ?? Placement(); alerts = stored.alerts ?? Placement()
         showsTitle = stored.showsTitle ?? true; showsSanity = stored.showsSanity ?? true
+        showsChargeBadge = stored.showsChargeBadge ?? true
         titleText = stored.titleText ?? ""; subtitleText = stored.subtitleText ?? ""
         openModule = stored.openModule.flatMap(HUDModule.init(rawValue:))
         self = normalized
@@ -126,7 +129,7 @@ struct HUDOverlayLayout: Equatable {
         let value = normalized
         guard !value.isDefault else { defaults.removeObject(forKey: Self.key); return }
         let stored = Stored(title: value.title, sanity: value.sanity, alerts: value.alerts,
-                            showsTitle: value.showsTitle, showsSanity: value.showsSanity,
+                            showsTitle: value.showsTitle, showsSanity: value.showsSanity, showsChargeBadge: value.showsChargeBadge,
                             titleText: value.titleText, subtitleText: value.subtitleText,
                             openModule: value.openModule?.rawValue)
         if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: Self.key) }
@@ -153,7 +156,8 @@ struct HUDOverlayLayout: Equatable {
 /// pulled back so the element stays on the plane.
 enum HUDOverlayGeometry {
     static let plane = CGRect(x: 0, y: 0, width: 1_000, height: 640)
-    /// The header group holding the title, the Sanity gauge and the legacy clock.
+    /// The header group holding the title and the Sanity gauge (on the top plane);
+    /// the fallback shell's clock group takes the same frame on the core plane
     static let header = CGRect(x: 270, y: 2, width: 600, height: 74)
     /// The title's and the gauge's top-left corners, and the alert column's
     /// top-right corner (it grows down and to the left from it).

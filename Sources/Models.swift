@@ -163,7 +163,8 @@ struct AppConfiguration: Equatable {
     /// Order and visibility of the right-hand list (Display > Modules).
     var moduleLayout = HUDModuleLayout()
     /// Display > HUD elements: the title, Sanity gauge and alert tags on the
-    /// HUD. Also stores Display > Open on (the module the HUD opens on).
+    /// HUD, and the power bar's Show switch. Also stores Display > Open on (the
+    /// module the HUD opens on)
     var overlayLayout = HUDOverlayLayout()
 
     static let defaults = AppConfiguration(displayMode: .whenChargingStarts,

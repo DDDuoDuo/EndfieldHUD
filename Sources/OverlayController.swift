@@ -253,6 +253,7 @@ final class OverlayController: NSObject {
     var systemParallaxAnimationCount: Int { systemView?.parallaxAnimationCount ?? 0 }
     var systemChargeHitRectForVerification: CGRect { systemView?.chargeHitRectForVerification ?? .zero }
     var systemChargeFollowsDialRetractionForVerification: Bool { systemView?.chargeFollowsDialRetractionForVerification ?? false }
+    var systemTopLayerOpacityForVerification: Float? { systemView?.topLayerOpacityForVerification }
     func setSystemChargeHoveredForVerification(_ hovered: Bool) { systemView?.setChargeHoveredForVerification(hovered) }
     var systemChargeStageForVerification: OverlayStage? { systemView?.chargeStageForVerification }
     var systemDeploymentAnimationCount: Int { systemView?.deploymentAnimationCount ?? 0 }

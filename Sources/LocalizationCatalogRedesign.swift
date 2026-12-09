@@ -565,12 +565,13 @@ extension LocalizationCatalog {
         R("The pointer could not be saved: ", "无法保存鼠标指针：", "無法儲存滑鼠指標：", "ポインタを保存できませんでした：", "포인터를 저장할 수 없습니다: "),
         R("Choose an image with visible pixels", "请选择有可见内容的图片", "請選擇有可見內容的圖片",
           "見える部分のある画像を選択してください", "보이는 부분이 있는 이미지를 선택하세요"),
-        // Display > HUD elements (the title, Sanity gauge and alert tags)
+        // Display > HUD elements (the title, Sanity gauge, power bar and alert tags)
         R("HUD elements", "界面元素", "介面元素", "HUD 要素", "HUD 요소"),
         R("Show title", "显示标题", "顯示標題", "タイトルを表示", "제목 표시"),
         R("Title text", "标题文字", "標題文字", "タイトルの文字", "제목 텍스트"),
         R("Subtitle text", "副标题文字", "副標題文字", "サブタイトルの文字", "부제목 텍스트"),
         R("Show Sanity", "显示理智", "顯示理智", "理性を表示", "이성 표시"),
+        R("Show power bar", "显示电量条", "顯示電量條", "電源バーを表示", "전원 막대 표시"),
         R("Show facility alerts", "显示设施警报", "顯示設施警報", "施設アラートを表示", "시설 경보 표시"),
         // Display > Open on: the module a new HUD opens on
         R("Open on", "打开时显示", "開啟時顯示", "開いたときの表示", "열 때 표시"),

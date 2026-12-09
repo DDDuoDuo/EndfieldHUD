@@ -40,11 +40,15 @@ enum HUDBackdropOpeningVerification {
                       "A delayed input outlives the normal host opening deadline without completing early")
                 check(source.playback.phase == .opening && !source.hasDisplayTimerForVerification,
                       "The source initial pose remains held without a display loop")
+                check(overlay.systemTopLayerOpacityForVerification == 0,
+                      "The title, Sanity and the power bar wait with the canvas while the opening is held")
             }
             later(1.3 + SystemHUDView.entranceDuration + 0.30) { [self] in
                 check(overlay.systemPhase == .open && !source.backdropPreparingForVerification
                       && source.playback.phase == .visible,
                       "Prepared input starts the original animation and completes the host")
+                check(overlay.systemTopLayerOpacityForVerification == 1,
+                      "The title, Sanity and the power bar show with the canvas once the held opening completes")
                 close { [self] in checkCancelledInput() }
             }
         }

@@ -638,9 +638,9 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
 
     // MARK: HUD elements (Display > HUD elements)
 
-    /// The HUD's title, Sanity gauge and facility alert tags: whether each
-    /// shows, the title's text, their places and sizes (set on the HUD itself),
-    /// and a Restore for this page only.
+    /// The HUD's title, Sanity gauge, power bar and facility alert tags:
+    /// whether each shows, the title's text, the places and sizes of all but
+    /// the power bar (set on the HUD itself), and a Restore for this page only
     private func buildOverlay(_ page: HUDDesignPage) {
         let scroll = page.scrollArea(id: "overlay", frame: CGRect(x: 0, y: HUDMetric.headerHeight, width: HUDMetric.box.width, height: HUDMetric.bodyHeight))
         var rows: [HUDRowPlate] = []
@@ -650,6 +650,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         rows.append(overlayTextRow("overlaySubtitleText", L10n.text("Subtitle text", "副标题文字"), HUDOverlayLayout.defaultSubtitle,
                                    \.overlayLayout.subtitleText, page))
         rows.append(toggleRow("overlaySanity", L10n.text("Show Sanity", "显示理智"), \.overlayLayout.showsSanity, page))
+        rows.append(toggleRow("overlayCharge", L10n.text("Show power bar", "显示电量条"), \.overlayLayout.showsChargeBadge, page))
         // The former Display > Facility alerts switch: off also stops the monitor.
         rows.append(toggleRow("facility", L10n.text("Show facility alerts", "显示设施警报"), \.facilityAlerts, page,
                               confirmOff: { [weak self] commit in self?.confirmFacilityOff(commit) }))

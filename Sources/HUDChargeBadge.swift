@@ -35,9 +35,23 @@ final class HUDChargeBadge {
     private var phase: Phase = .hidden
     private var compactDeadlinePassed = false
     private(set) var isHovered = false
+    /// Display > HUD elements > Show power bar. Off hides the bar at once and it takes no hover or press, while its
+    /// stages keep running: on again, it shows the stage it reached meanwhile, with no new entrance
+    var isShown = true {
+        didSet {
+            guard isShown != oldValue else { return }
+            if !isShown { applyHover(false, animated: false) }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            layer.isHidden = !isShown
+            CATransaction.commit()
+            onHitRegionChanged?()
+        }
+    }
     var stage: OverlayStage { renderer.stage }
+    /// Shown, past its delayed reveal and not leaving: it takes hover and presses
+    private var isInteractive: Bool { isShown && phase != .hidden && phase != .waiting && phase != .exiting }
     var hitRect: CGRect {
-        guard phase != .hidden && phase != .waiting && phase != .exiting else { return .zero }
+        guard isInteractive else { return .zero }
         let rect = renderer.embeddedBodyRect
         return CGRect(x: Self.frame.minX + rect.minX * Self.rendererScale,
                       y: Self.frame.minY + rect.minY * Self.rendererScale,
@@ -118,12 +132,13 @@ final class HUDChargeBadge {
     }
 
     func animateExit(completion: @escaping () -> Void = {}) {
-        let hadVisibleContent = phase != .hidden && phase != .waiting
+        let hadVisibleContent = isShown && phase != .hidden && phase != .waiting
         cancelAnimations()
         phase = .exiting
         let token = generation
         onHitRegionChanged?()
-        // Closing before the delayed reveal must not summon a new circle.
+        // Closing before the delayed reveal must not summon a new circle, and a
+        // hidden bar has nothing to play
         guard hadVisibleContent else {
             phase = .hidden
             renderer.setStage(.hidden)
@@ -141,6 +156,11 @@ final class HUDChargeBadge {
     }
 
     func setHovered(_ hovered: Bool, animated: Bool = true) {
+        guard isShown else { return }
+        applyHover(hovered, animated: animated)
+    }
+
+    private func applyHover(_ hovered: Bool, animated: Bool) {
         guard phase != .hidden && phase != .waiting && phase != .exiting else { return }
         guard isHovered != hovered else { return }
         isHovered = hovered
@@ -161,7 +181,7 @@ final class HUDChargeBadge {
     }
 
     func contains(_ point: CGPoint) -> Bool {
-        guard phase != .hidden && phase != .waiting && phase != .exiting else { return false }
+        guard isInteractive else { return false }
         // Once acquired, the complete capsule remains a hover target during its
         // expansion. A small boundary allowance prevents edge jitter from
         // repeatedly reversing the morph as the HUD moves under the pointer.
@@ -182,7 +202,8 @@ final class HUDChargeBadge {
         schedule(after: Self.compactHoldDuration, token: generation) { badge in
             guard badge.phase == .presented else { return }
             badge.compactDeadlinePassed = true
-            if !badge.isHovered { badge.renderer.morphEmbeddedStage(.circle, animated: true) }
+            // Hidden, the circle lands at once: on again, the bar shows it with no morph left to play
+            if !badge.isHovered { badge.renderer.morphEmbeddedStage(.circle, animated: badge.isShown) }
             badge.onHitRegionChanged?()
         }
     }

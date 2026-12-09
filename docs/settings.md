@@ -6,7 +6,7 @@ Choose the HUD language and startup behavior. Languages include English, Simplif
 
 ## Display
 
-Adjust the theme, accent color, size, position, blur, brightness and pointer tilt. Level HUD turns the HUD to face you straight on, with no tilt. Choose a display for the HUD, a clock style and 12- or 24-hour time. Customize the app/menu bar icon and center logo. TODO note text size sets the item text of the desktop TODO cards: 11, 13 or 15. Ambient motion, Reduce Motion and Low Power visual mode (Off, On, or On battery while a MacBook runs on its battery) control animation. Boot log plays a short terminal sequence as the HUD opens: Off, Daily (the first open of each day) or Every open (each open you start).
+Adjust the theme, accent color, size, position, blur, brightness and pointer tilt. Level HUD turns the HUD to face you straight on, with no tilt. Choose a display for the HUD, a clock style and 12- or 24-hour time. Customize the app/menu bar icon and center logo. TODO note text size sets the item text of the desktop TODO cards: 11, 13 or 15. HUD elements shows or hides the HUD's title, Sanity gauge, power bar and facility alerts; the title, Sanity and the power bar draw above pinned notes and the clock. Ambient motion, Reduce Motion and Low Power visual mode (Off, On, or On battery while a MacBook runs on its battery) control animation. Boot log plays a short terminal sequence as the HUD opens: Off, Daily (the first open of each day) or Every open (each open you start).
 
 ## Hotkeys
 

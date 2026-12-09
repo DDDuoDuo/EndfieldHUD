@@ -11,6 +11,9 @@ final class HUDNotesInteraction: NSObject, NSTextViewDelegate {
     private let canvas: NotesCanvas
     private var workspace: NotesWorkspace { canvas.workspace }
     private weak var host: NSView?
+    /// Where a formatting menu's artwork draws: a workspace-sized layer in the
+    /// notes plane's pose that the host keeps above whatever must not cover the menu
+    private let menuLayer: CALayer
     var workspaceProject: ((CGRect) -> CGRect)?
     var workspaceUnproject: ((CGPoint) -> CGPoint?)?
     var onLock: (() -> Void)?
@@ -64,8 +67,8 @@ final class HUDNotesInteraction: NSObject, NSTextViewDelegate {
         return true
     }
 
-    init(canvas: NotesCanvas, host: NSView) {
-        self.canvas = canvas; self.host = host
+    init(canvas: NotesCanvas, host: NSView, menuLayer: CALayer) {
+        self.canvas = canvas; self.host = host; self.menuLayer = menuLayer
         super.init()
         let workspace = canvas.workspace
         workspace.onEdit = { [weak self] in self?.beginEditing($0) }
@@ -433,8 +436,8 @@ final class HUDNotesInteraction: NSObject, NSTextViewDelegate {
         canvas.presentShelfMedia(choices: choices, onSelect: onSelect)
     }
 
-    /// The pop-over's artwork lies on the notes plane at `source` (workspace
-    /// coordinates); its input surface covers the same rect projected.
+    /// The pop-over's artwork lies in `menuLayer`, in the notes plane's pose, at
+    /// `source` (workspace coordinates); its input surface covers the same rect projected
     private func positionPopup(_ popup: NotesDesktopPopup, source: CGRect) {
         popup.frame = projectRect(source); popup.bounds = CGRect(origin: .zero, size: source.size)
         popup.hostToLocal = { [weak self] point in
@@ -443,7 +446,7 @@ final class HUDNotesInteraction: NSObject, NSTextViewDelegate {
             return inverse(point).map { CGPoint(x: $0.x - source.minX, y: $0.y - source.minY) }
         }
         popup.projectLocal = { [weak self] rect in self?.projectRect(rect.offsetBy(dx: source.minX, dy: source.minY)) ?? rect }
-        let parent = workspace.workspaceLayer, origin = workspace.workspaceBounds.origin
+        let parent = menuLayer, origin = workspace.workspaceBounds.origin
         HUDMotion.perform {
             if popup.chrome.superlayer !== parent { parent.addSublayer(popup.chrome) }
             popup.chrome.position = CGPoint(x: source.minX - origin.x, y: source.minY - origin.y)
