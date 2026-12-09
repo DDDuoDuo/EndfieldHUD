@@ -497,7 +497,7 @@ void restoreScopes131() {
              {"openOnActiveDisplay", false}, {"hudDisplayUUID", makeUUID()}, {"hudDisplayName", "Fixture"}, {"launchAtLogin", false},
              {"batteryAlertsEnabled", false}, {"lowPowerVisualMode", true}, {"applicationIcon", "babel"}, {"clockFormat", "twelveHour"},
              {"clockStyle", "dial"}, {"centerLogo", "custom"}, {"centerLogoRevision", makeUUID()}, {"alertMetric", "gpu"}, {"recordingMode", true},
-             {"pointerStyle", "custom"}, {"pointerRevision", makeUUID()}, {"pointerClickX", .3}, {"pointerClickY", .7},
+             {"pointerStyle", "custom"}, {"pointerRevision", makeUUID()}, {"pointerClickX", .3}, {"pointerClickY", .7}, {"todoTextSize", 15},
              {"dailyBootLog", false}, {"facilityAlerts", false}, {"showsCloseHint", false}, {"summonShortcut", Json::Object{{"keyCode", 12}, {"modifiers", 3}}},
              {"summonHotkeyEnabled", false}, {"devicePopupEnabled", false}, {"windowsDisplayID", "DISPLAY-B"}, {"windowsDisplayName", "Studio"},
              {"windowsSummonShortcut", Json::Object{{"virtualKey", 0x77}, {"modifiers", 3}}}, {"storageVolume", "D:"}, {"orbipom.bestScore.v1", 71},
@@ -535,9 +535,10 @@ void restoreScopes131() {
           display.bootLog() == BootLogMode::daily && !display.fields.contains("bootLogExtension") &&
           display.lowPowerVisualMode() == LowPowerMode::off && !display.fields.contains("lowPowerVisualModeExtension") &&
           display.pointerStyle() == "endfield" && !display.pointerRevision() && display.pointerClickX() == 0 && display.pointerClickY() == 0 &&
+          display.todoTextSize() == 11 && system.todoTextSize() == 15 &&
           system.pointerStyle() == "custom" && system.pointerClickY() == .7 &&
           display.string("language") == "english" && display.string("windowsDisplayID") == "DISPLAY-B" &&
-          display.fields["customScreenID"].isNull(), "Display resets Open on, Modules, HUD elements, the bar, the icon, Boot log, Low Power, the close hint and the pointer; System stays");
+          display.fields["customScreenID"].isNull(), "Display resets Open on, Modules, HUD elements, the bar, the icon, Boot log, Low Power, the close hint, the pointer and the TODO text size; System stays");
     auto onlyOpenOn = defaults;OverlayLayout chosen;chosen.openModule = "map";onlyOpenOn.setOverlayLayout(chosen);
     check(onlyOpenOn.isDefault(S::hudElements) && !onlyOpenOn.isDefault(S::display), "Open on alone is a Display change, not a HUD elements change");
 
@@ -763,6 +764,15 @@ void settingsVersion131() {
         auto next = store.value(); next.set("recordingMode", true);
         check(store.update(next) && settingsFile(root.path)["settings"]["pointerClickX"] == Json(0) && settingsFile(root.path)["settings"]["pointerStyle"] == Json("endfield"),
               "The next save stores the pointer as read");
+    }
+    // Display > TODO note text size (todoTextSize, Mac 0e14a7f9): 11, 13 or 15,
+    // 11 by default; anything else reads and stores as 11.
+    {
+        Settings value = Settings::defaults();
+        check(value.todoTextSize() == 11, "TODO notes use 11 pt by default");
+        value.setTodoTextSize(15); check(value.todoTextSize() == 15, "A chosen TODO text size reads back");
+        value.set("todoTextSize", 14); check(value.todoTextSize() == 11, "A size outside 11 / 13 / 15 reads as 11");
+        value.setTodoTextSize(12); check(value.fields["todoTextSize"] == Json(11), "A size outside the choices stores 11");
     }
     // The Clipboard header's history size (clipboardHistorySize, Mac de76d32c):
     // 10 by default, one of 10 / 25 / 50 / 100; another type or number reads as

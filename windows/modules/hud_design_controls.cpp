@@ -259,8 +259,8 @@ void Toggle::accessibilityItems(const Layer& root, std::vector<AccessibilityItem
 // ---------------------------------------------------------------------------
 class SegmentedControl::Segment final : public Control {
 public:
-    Segment(Builder& b, std::string id, std::string title, int index, SegmentedControl& owner)
-        : Control(b.env, id, title, b.layer(id)), index_(index), owner_(&owner) {
+    Segment(Builder& b, std::string id, std::string title, std::string label, int index, SegmentedControl& owner)
+        : Control(b.env, id, std::move(label), b.layer(id)), index_(index), owner_(&owner) {
         fill_ = &b.layer(sub(this->id(), "segment.fill"));
         text_ = &makeText(b, sub(this->id(), "segment.text"), std::move(title), type::segmented(palette()).colored(white(1)), {},
             TextAlignment::center);
@@ -309,13 +309,14 @@ private:
 };
 
 SegmentedControl::SegmentedControl(Builder& b, std::string id, std::string text, std::vector<std::string> options,
-    int selectedIndex, double width, bool yellow)
+    int selectedIndex, double width, bool yellow, std::vector<std::string> labels)
     : Control(b.env, id, std::move(text), b.layer(id)), selected_(selectedIndex), yellow_(yellow) {
     const double gap = 4, count = double(std::max<std::size_t>(1, options.size()));
     const double segmentWidth = (width - gap * (count - 1)) / count;
     layer().setBounds({width, 30});
     for (std::size_t index = 0; index < options.size(); ++index) {
-        auto& segment = b.make<Segment>(this->id() + ":" + std::to_string(index), std::move(options[index]), int(index), *this);
+        auto label = index < labels.size() ? std::move(labels[index]) : options[index];
+        auto& segment = b.make<Segment>(this->id() + ":" + std::to_string(index), std::move(options[index]), std::move(label), int(index), *this);
         segment.place({double(index) * (segmentWidth + gap), 0, segmentWidth, 30});
         layer().add(segment.layer());
         segments_.push_back(&segment);

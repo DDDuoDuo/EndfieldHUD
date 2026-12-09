@@ -215,6 +215,8 @@ private:
     design::RowPlate& sliderRow(const std::string& id,const std::string& title,double value,design::Slider::Range,design::ValueFormat,design::Page&,
         std::function<double(const ehud::data::Settings&)> read,std::function<void(double,bool)> change,
         std::function<bool(const ehud::data::Settings&)> enabled={});
+    design::RowPlate& choiceRow(const std::string& id,const std::string& title,std::vector<std::string> options,
+        std::function<int(const ehud::data::Settings&)> selected,std::function<void(ehud::data::Settings&,int)> choose,design::Page&,std::vector<std::string> labels={});
     design::RowPlate& percentRow(const std::string& id,const std::string& title,double maximum,std::string key,design::Page&,bool inverted=false,
         std::function<bool(const ehud::data::Settings&)> enabled={});
     design::Dropdown& dropdown(design::Page&,const std::string& id,const std::string& label,std::string value,std::optional<design::TextRegion> language,

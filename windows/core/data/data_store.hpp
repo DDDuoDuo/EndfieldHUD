@@ -158,7 +158,7 @@ enum class SettingsScope : std::uint8_t { system, display, hudElements };
 // the key (the hotkey has its own Restore; the others are not settings rows).
 // A key not listed here (another build's) is never reset either.
 struct ScopedSetting { std::string_view key; std::optional<SettingsScope> scope; };
-inline constexpr std::array<ScopedSetting, 58> scopedSettings{{
+inline constexpr std::array<ScopedSetting, 59> scopedSettings{{
     // System, plus the Windows display choice beside the Mac one.
     {"language", SettingsScope::system}, {"launchAtLogin", SettingsScope::system}, {"closeOnFocusLost", SettingsScope::system},
     {"openOnActiveDisplay", SettingsScope::system}, {"hudDisplayUUID", SettingsScope::system}, {"hudDisplayName", SettingsScope::system},
@@ -169,7 +169,7 @@ inline constexpr std::array<ScopedSetting, 58> scopedSettings{{
     {"blurAmount", SettingsScope::display}, {"theme", SettingsScope::display}, {"clockFormat", SettingsScope::display},
     {"clockStyle", SettingsScope::display}, {"centerLogo", SettingsScope::display}, {"centerLogoRevision", SettingsScope::display},
     {"pointerStyle", SettingsScope::display}, {"pointerRevision", SettingsScope::display}, {"pointerClickX", SettingsScope::display},
-    {"pointerClickY", SettingsScope::display},
+    {"pointerClickY", SettingsScope::display}, {"todoTextSize", SettingsScope::display},
     {"accentHex", SettingsScope::display}, {"ambientAnimation", SettingsScope::display}, {"reduceMotion", SettingsScope::display},
     {"lowPowerVisualMode", SettingsScope::display}, {"lowPowerVisualModeExtension", SettingsScope::display}, {"recordingMode", SettingsScope::display},
     {"dailyBootLog", SettingsScope::display}, {"bootLogExtension", SettingsScope::display},
@@ -196,6 +196,8 @@ inline constexpr std::array<ScopedSetting, 58> scopedSettings{{
 
 // HUDClipboardHistorySize: the Clipboard header's choices, the default first.
 inline constexpr std::array<std::size_t, 4> clipboardHistorySizes{10, 25, 50, 100};
+// HUDTodoTextSize: Display > TODO note text size in points, the default first.
+inline constexpr std::array<unsigned, 3> todoTextSizes{11, 13, 15};
 
 // The record's open string choices a reader knows, default first: the Mac
 // HUDClockStyle, HUDCenterLogo, HUDChargeMetric and DisplayMode raw values.
@@ -299,6 +301,12 @@ struct Settings {
     // one of clipboardHistorySizes, 10 by default; absent, another type or another
     // number reads as 10, and every save stores the size read. No Restore resets it.
     std::size_t clipboardHistorySize() const;
+    // Display > TODO note text size (Mac 0e14a7f9, HUDTodoTextSize): one of
+    // todoTextSizes in points, 11 by default; absent, another type or another
+    // number reads as 11, and every save stores the size read. Display's
+    // Restore resets it.
+    unsigned todoTextSize() const;
+    void setTodoTextSize(unsigned); // a size outside the list stores 11
     // Display > Pointer (Mac 59413264, HUDPointerStyle): the HUD's pointer
     // picture (SettingsChoices::pointerStyles, an unknown one reads as
     // endfield), the custom picture's revision (a canonical UUID or nothing)

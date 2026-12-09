@@ -188,7 +188,7 @@ void validateSettings(const Settings& value) {
     for(const auto& [key,expected]:defaults.fields.object()) {
         // Additive 1.3.1+ keys are read by their typed accessors (a wrong type
         // is the default), never rejected with the whole file.
-        if(key=="showsCloseHint"||key=="levelHUD"||key=="clipboardHistorySize"||key.starts_with("pointer")) continue;
+        if(key=="showsCloseHint"||key=="levelHUD"||key=="clipboardHistorySize"||key=="todoTextSize"||key.starts_with("pointer")) continue;
         const auto& actual=value.fields[key];
         require(expected.isNull() || (expected.isString()&&actual.isString()) || (expected.isNumber()&&actual.isNumber()) ||
             (expected.isBool()&&actual.isBool()) || (expected.isObject()&&actual.isObject()),"Invalid setting value type");
@@ -237,6 +237,7 @@ Settings saved(Settings value,const CharacterPrefix& characters) {
     if(!std::as_const(value.fields)["showsCloseHint"].isBool()) value.set("showsCloseHint",value.showsCloseHint());
     if(!std::as_const(value.fields)["levelHUD"].isBool()) value.set("levelHUD",value.levelHUD());
     value.setClipboardHistorySize(value.clipboardHistorySize());
+    value.setTodoTextSize(value.todoTextSize());
     // ConfigurationStore.update writes the pointer's style, revision and click point as read.
     value.set("pointerStyle",value.pointerStyle());
     if(const auto revision=value.pointerRevision()) value.set("pointerRevision",*revision); else value.set("pointerRevision",nullptr);
@@ -324,7 +325,7 @@ Settings Settings::defaults() {
         {"pointerStyle","endfield"},{"pointerRevision",nullptr},{"pointerClickX",0},{"pointerClickY",0},
         {"summonShortcut",Json::Object{{"keyCode",50},{"modifiers",1}}},
         {"summonHotkeyEnabled",true},{"recordingMode",false},{"dailyBootLog",true},{"facilityAlerts",true},{"showsCloseHint",true},
-        {"clipboardHistorySize",static_cast<double>(clipboardHistorySizes.front())}
+        {"clipboardHistorySize",static_cast<double>(clipboardHistorySizes.front())},{"todoTextSize",static_cast<double>(todoTextSizes.front())}
     };return result;
 }
 namespace {
@@ -422,6 +423,15 @@ std::optional<std::string> Settings::pointerRevision() const {
 }
 double Settings::pointerClickX() const {return typedSetting("pointerClickX",*this).number();}
 double Settings::pointerClickY() const {return typedSetting("pointerClickY",*this).number();}
+unsigned Settings::todoTextSize() const {
+    const auto& value=fields["todoTextSize"];
+    if(value.isNumber()) for(const auto size:todoTextSizes) if(value.number()==static_cast<double>(size)) return size;
+    return todoTextSizes.front();
+}
+void Settings::setTodoTextSize(unsigned size) {
+    if(std::find(todoTextSizes.begin(),todoTextSizes.end(),size)==todoTextSizes.end()) size=todoTextSizes.front();
+    set("todoTextSize",static_cast<double>(size));
+}
 std::size_t Settings::clipboardHistorySize() const {
     const auto& value=fields["clipboardHistorySize"];
     if(value.isNumber()) for(const auto size:clipboardHistorySizes) if(value.number()==static_cast<double>(size)) return size;

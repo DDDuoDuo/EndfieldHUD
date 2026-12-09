@@ -183,17 +183,20 @@ void replay(const Json& data, const Json& manifest) {
     // The Mac 1.3.1 Settings pages not ported yet: their recorded differences
     // are listed but do not fail until the item named here lands, and each
     // must still differ, so a page that comes to match is taken off the list.
-    // The oracle comes from the Mac OEM branch at cbdc64c0. Display's main
-    // page and its menus wait for Pointer with Click point X and Y (44, Mac
-    // 59413264) and TODO note text size (17, Mac 0e14a7f9); System's pages for
-    // Open the HUD at launch (69, Mac 28b619af); Modules and the Open on menu
-    // also for the OEM module, which Windows gets after the owner tests the
-    // Mac build.
+    // The oracle comes from the Mac OEM branch at cbdc64c0. System's pages
+    // wait for Open the HUD at launch (69, Mac 28b619af). Modules, the Open on
+    // menu and the Modules row's count on every Display page wait for the OEM
+    // module, which Windows gets after the owner tests the Mac build: on the
+    // Display pages in oemCountOnly any other difference fails.
     const std::set<std::string> pendingPages{
         "display/main", "display/main.bottom", "display/menu.theme", "display/menu.clockStyle",
         "display/menu.centerLogo", "display/menu.openModule", "display/main.back", "display/main.restored",
         "system/main", "system/main.atDefaults", "system/main.restored", "system/menu.language", "system/menu.screen",
         "display/modules", "display/modules.changed"
+    };
+    const std::set<std::string> oemCountOnly{
+        "display/main", "display/main.bottom", "display/menu.theme", "display/menu.clockStyle",
+        "display/menu.centerLogo", "display/main.back", "display/main.restored"
     };
     const std::set<std::string> pendingIconTitles;
     std::set<std::string> pendingMatched;
@@ -215,6 +218,9 @@ void replay(const Json& data, const Json& manifest) {
         std::vector<std::string> local;
         comparePage(w, module, expected, local, compared);
         if (local.empty()) pendingMatched.insert(key);
+        // The OEM module makes the Mac's Modules count 18 / 18; nothing else on these pages may differ.
+        if (oemCountOnly.contains(key))
+            for (const auto& f : local) if (f.find("modules") == std::string::npos && f.find("Modules") == std::string::npos) failures.push_back(f);
         pendingFailures.insert(pendingFailures.end(), local.begin(), local.end());
     };
     const auto ask = [&](std::string_view name) {
@@ -729,6 +735,15 @@ void contracts() {
         check(std::none_of(items.begin(), items.end(), [](const auto& i) { return i.id == "pointer:custom"; }), "An imported pointer never gets a tile");
     }
     w[M::display].closeMenu();
+    // Display > TODO note text size (Mac 0e14a7f9): 11 / 13 / 15 in the shared
+    // choice row, each size spoken with the row's title.
+    {
+        auto& sizes = dynamic_cast<d::SegmentedControl&>(w.control(M::display, "todoTextSize"));
+        check(sizes.segments().size() == 3 && sizes.segments()[1]->label == "TODO note text size, 13" && sizes.layer().bounds().width == d::metric::choiceWidth,
+              "TODO note text size offers 11 / 13 / 15 at the shared choice width, each spoken with the row's title");
+        sizes.segments()[2]->activate();
+        check(committed().todoTextSize() == 15, "Choosing 15 saves it");
+    }
     w[M::display].showImportError("Synthetic decode failure");
     check(toastTitle() == "Import failed" && toastCaption() == "Synthetic decode failure", "An import failure toasts");
     w.clear();

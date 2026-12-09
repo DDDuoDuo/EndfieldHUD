@@ -45,6 +45,33 @@ void run(HWND hwnd){native::LayerRasterizer raster;native::NativeNotesWorkspaceO
     workspace.togglePin(noteID);workspace.setPresentation(false);workspace.updatePose(pose(9));check(workspace.entries().size()==1&&workspace.card(noteID)->placement().visible,"Pinned TODO remains outside the center module clip");
     check(saves>0&&committed.items.size()==2&&!IsWindowVisible(hwnd),"Only injected synthetic saves and hidden owned HWND used");
 }
+// Display > TODO note text size (Mac 0e14a7f9): at 13 and 15 pt the items, the
+// New item placeholder and the item editor take the size, the rows grow, and
+// the check box and the row buttons move down by half of what the first line
+// grew over 11 pt, so they stay level with it.
+void textSizes(HWND hwnd){native::LayerRasterizer raster;native::NativeNotesWorkspaceOptions options;options.raster.pixelsPerPoint=1;
+    data::Note note{.id=noteID,.kind=data::NoteKind::todo,.x=30,.y=35,.width=260,.height=200,.createdAt=0};
+    note.items={{first,"first item",false,data::Json::Object{}},{second,"",false,data::Json::Object{}}};
+    mod::NotesState state({note},{[](const auto&){},[](auto){}});state.setWorkspaceBounds({0,0,640,360});
+    native::NativeNotesWorkspace workspace(hwnd,state,raster,style(),options);workspace.updatePose(pose(0));
+    struct Seen{double size{},lineHeight{},row{},check{},up{},press{},editor{};};
+    const auto seen=[&](double size){auto s=style();s.checklistTextSize=size;workspace.setStyle(s);workspace.updatePose(pose(size));
+        const auto*card=workspace.card(noteID);Seen out{size};
+        for(const auto&l:card->layers())if(l.name=="notes.content.line.0"&&!l.text.text.empty()&&out.lineHeight==0){out.lineHeight=l.frame.height;check(l.text.fontSize==size,"TODO items draw at the chosen size");}
+        for(const auto&c:card->controls()){if(c.id.ends_with("check:"+std::string(first)))out.check=c.frame.y;if(c.id.ends_with("up:"+std::string(first)))out.up=c.frame.y;}
+        for(const auto&a:card->actions()){if(a.verb=="up:"+std::string(first))out.press=a.localRect.y;if(a.verb=="editItem:"+std::string(first))out.row=a.localRect.height;}
+        check(workspace.beginEditingItem(noteID,first),"The item editor opens");workspace.updatePose(pose(size+.5));out.editor=card->editor()?card->editor()->fontSize:0;workspace.finishEditing(false);
+        return out;};
+    const auto standard=seen(11);
+    check(standard.editor==11&&standard.lineHeight>0,"At 11 pt the editor is 11 pt");
+    for(const double size:{13.,15.}){const auto s=seen(size);
+        const double drop=std::floor((s.lineHeight-standard.lineHeight)/2);
+        check(s.editor==size,"The item editor takes the chosen size");
+        check(s.lineHeight>standard.lineHeight&&s.row>=standard.row,"A larger size gives taller lines and rows");
+        check(s.check-standard.check==drop&&s.up-standard.up==drop&&s.press-standard.press==drop,"The check box and the buttons stay level with the first line, press areas with them");}
+    bool placeholder{};for(const auto&l:workspace.card(noteID)->layers())if(l.text.text=="New item…"||l.text.text==style().strings.itemPlaceholder)placeholder=l.text.fontSize==15;
+    check(placeholder,"The New item placeholder takes the chosen size");
 }
-int main(){const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);if(FAILED(hr))return 1;int status{};try{Window window;run(window.value);std::cout<<checks<<" native checklist workspace checks passed\n";}catch(const std::exception&e){std::cerr<<"Checklist workspace failed after "<<checks<<" checks: "<<e.what()<<'\n';status=1;}CoUninitialize();return status;}
+}
+int main(){const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);if(FAILED(hr))return 1;int status{};try{Window window;run(window.value);textSizes(window.value);std::cout<<checks<<" native checklist workspace checks passed\n";}catch(const std::exception&e){std::cerr<<"Checklist workspace failed after "<<checks<<" checks: "<<e.what()<<'\n';status=1;}CoUninitialize();return status;}
 #endif

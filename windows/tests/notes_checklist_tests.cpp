@@ -22,7 +22,7 @@ constexpr const char*noteID="00000000-0000-4000-8000-000000000011";
 constexpr const char*one="00000000-0000-4000-8000-000000000012";
 constexpr const char*two="00000000-0000-4000-8000-000000000013";
 constexpr const char*three="00000000-0000-4000-8000-000000000014";
-std::shared_ptr<const NotesMeasuredText> measured(std::string value,double width=139,double lineHeight=15){auto result=std::make_shared<NotesMeasuredText>();result->text=std::move(value);result->width=width;result->fontSize=11;std::size_t at{};
+std::shared_ptr<const NotesMeasuredText> measured(std::string value,double width=139,double lineHeight=15,double fontSize=11){auto result=std::make_shared<NotesMeasuredText>();result->text=std::move(value);result->width=width;result->fontSize=fontSize;std::size_t at{};
     do{const auto newline=result->text.find('\n',at),visible=newline==std::string::npos?result->text.size():newline,end=newline==std::string::npos?visible:visible+1;result->lines.push_back({at,end,visible,result->height,lineHeight});result->height+=lineHeight;if(newline==std::string::npos)break;at=end;}while(at<=result->text.size());return result;}
 void run(){
     const auto first=measured("First 中文"),second=measured("Line one\nLine two\nLine three"),empty=measured(""),placeholder=measured("New\nitem\n…");
@@ -40,7 +40,18 @@ void run(){
     check(layout.finishEditingOffset(1,12.5,0,7.25)==35.25&&layout.finishEditingOffset(1,12.5,9,0)==28,"Source finish offset maps row origin+3+editor scroll only when requested");
     const auto actions=layout.actions(25);check(actions.size()==6,"Only visible row contributes five actions plus source add action");
     check(actions[0].id==std::string("note:")+noteID+":check:"+two&&actions[0].label=="Uncheck "+second->text&&actions[0].localRect==Rect{5,27,21,22},"Check identity/checked label and local action geometry");
-    check(actions[2].localRect==Rect{165.5,30,16,16}&&actions[3].localRect==Rect{183.5,30,16,16}&&actions[4].localRect==Rect{201.5,30,16,16},"DOCS-210: up/down/remove hit rects are the drawn 16 x 16 buttons (row x w - 63 / 45 / 27 - 4.5, y 3)");
+    check(actions[2].localRect==Rect{165,27,17,22}&&actions[3].localRect==Rect{183,27,17,22}&&actions[4].localRect==Rect{201,27,17,22},
+        "Mac 0e14a7f9: move up, move down and delete take presses in 17 x 22 cells at w - 63 / 45 / 27");
+    const auto buttons=layout.rowControls(0,0);
+    check(buttons[0].frame==Rect{165.5,30,16,16}&&buttons[2].frame==Rect{201.5,30,16,16}&&layout.checkControl(0,0).frame==Rect{8.5,31,14,14},
+        "Each control is drawn centred in its press cell (the buttons 16 px, the check box 14 px)");
+    // Display > TODO note text size: the caller's drop moves every control and press cell with the first line.
+    auto largerInputs=inputs;for(auto&input:largerInputs){input.text=measured(input.text->text,139,20,15);input.display=input.text->text.empty()?measured(input.display->text,139,20,15):input.text;}
+    rejects([&]{NotesChecklistLayout bad(noteID,228,105,inputs,15,2);},"Rows measured at another size are refused");
+    NotesChecklistLayout larger(noteID,228,105,largerInputs,15,2);
+    check(larger.fontSize()==15&&larger.beginEditing(0,0).fontSize==15,"The item editor takes the TODO note text size");
+    check(larger.checkControl(0,0).press==Rect{5,29,21,22}&&larger.rowControls(0,0)[0].press==Rect{165,29,17,22}&&larger.rowControls(0,0)[0].frame==Rect{165.5,32,16,16},
+        "The check box and the buttons move down by the drop, press cells with them");
     check(actions.back().localRect==Rect{5,80,204,20},"+ Add item is the plate at (5, h - 25, w - 24, 20)");
     const auto clipped=layout.actions(50);check(clipped[0].verb.starts_with("editItem"),"Fully clipped check/control height is omitted while taller text remains actionable");
     const auto count=allocations.load();counting=true;for(unsigned n=0;n<120;++n){const auto y=double(n)*.1;(void)layout.visibleRows(y);(void)layout.textRect(1,y);(void)layout.beginEditing(1,y);(void)layout.finishEditingOffset(1,y,0,0);}counting=false;check(allocations==count,"Repeated scroll/hit/editor geometry allocates no storage or layouts");

@@ -106,7 +106,8 @@ public:
     // Attachment-free text handoff. The one-argument commit remains plain-only;
     // a rich editor must explicitly supply its full preserved formatting.
     const EditRequest& beginEditing(std::string_view id);
-    const EditRequest& beginEditingItem(std::string_view noteID,std::string_view itemID,Rect localRect,double scrollOffset);
+    // `fontSize`: Display > TODO note text size (the row editor's).
+    const EditRequest& beginEditingItem(std::string_view noteID,std::string_view itemID,Rect localRect,double scrollOffset,double fontSize=11);
     bool finishEditing(std::string text);
     bool finishEditing(std::string text,std::optional<std::string> richText);
     void detachEditor(); // caller already committed or explicitly discarded input

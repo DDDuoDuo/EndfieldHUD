@@ -38,12 +38,13 @@ std::string utf8(std::u16string_view s){
 void validateStyle(const NativeNotesWorkspaceStyle&s){
     for(const auto*c:{&s.palette.primary,&s.palette.muted,&s.palette.border,&s.palette.card,&s.palette.header,&s.palette.accent,&s.palette.rail,&s.editor.background,&s.editor.border,&s.selectionColor,&s.compositionColor,&s.caretColor,&s.editorTextColor,&s.eraserColor})for(double v:*c)need(std::isfinite(v)&&v>=0&&v<=1,"Invalid Notes workspace color");
     need(s.editor.background[3]==1,"Source Notes editor backing must be opaque");
+    need(std::isfinite(s.checklistTextSize)&&s.checklistTextSize>=6&&s.checklistTextSize<=64,"Invalid TODO note text size");
     for(const auto*t:{&s.strings.textTitle,&s.strings.placeholder,&s.strings.pin,&s.strings.unpin,&s.strings.remove,&s.strings.edit,&s.strings.select,&s.strings.grow,&s.strings.shrink,&s.strings.todoTitle,&s.strings.itemPlaceholder,&s.strings.addItem,&s.strings.checkItem,&s.strings.uncheckItem,&s.strings.editItem,&s.strings.moveUp,&s.strings.moveDown,&s.strings.removeItem,&s.strings.addItemAction,&s.strings.imageTitle,&s.strings.drawingTitle,&s.strings.drawingColor})need(ehud::data::Json::validUtf8(*t),"Invalid Notes localized text");
     for(const auto&t:s.strings.format)need(ehud::data::Json::validUtf8(t),"Invalid Notes format label");
     for(const auto*t:{&s.media.loading,&s.media.playAction,&s.media.pauseAction,&s.media.unavailable})need(ehud::data::Json::validUtf8(*t),"Invalid localized media text");
     for(const auto&t:s.mediaErrors)need(!t.empty()&&ehud::data::Json::validUtf8(t),"Invalid localized media error");
 }
-bool sameStyle(const NativeNotesWorkspaceStyle&a,const NativeNotesWorkspaceStyle&b){return a.palette==b.palette&&a.strings==b.strings&&a.editor.background==b.editor.background&&a.editor.border==b.editor.border&&a.selectionColor==b.selectionColor&&a.compositionColor==b.compositionColor&&a.caretColor==b.caretColor&&a.editorTextColor==b.editorTextColor&&a.eraserColor==b.eraserColor&&a.media==b.media&&a.mediaErrors==b.mediaErrors;}
+bool sameStyle(const NativeNotesWorkspaceStyle&a,const NativeNotesWorkspaceStyle&b){return a.palette==b.palette&&a.strings==b.strings&&a.editor.background==b.editor.background&&a.editor.border==b.editor.border&&a.selectionColor==b.selectionColor&&a.compositionColor==b.compositionColor&&a.caretColor==b.caretColor&&a.editorTextColor==b.editorTextColor&&a.eraserColor==b.eraserColor&&a.media==b.media&&a.mediaErrors==b.mediaErrors&&a.checklistTextSize==b.checklistTextSize;}
 void validMotion(const mod::NotesMotionSample&s){need(std::isfinite(s.x)&&std::isfinite(s.y)&&std::abs(s.x)<=1'000'000&&std::abs(s.y)<=1'000'000&&std::isfinite(s.scale)&&s.scale>0&&s.scale<=1024&&std::isfinite(s.opacity)&&s.opacity>=0&&s.opacity<=1,"Invalid Notes card motion sample");}
 }
 struct NativeNotesWorkspace::Impl {
@@ -245,19 +246,26 @@ struct NativeNotesWorkspace::Impl {
         return measurer.measure(id,++measureRevision,value,r.width-18,12,options.raster,n.richText);
     }
     std::shared_ptr<const mod::NotesChecklistLayout>measureChecklist(Slot&s,const Note&n,core::Rect r,bool force=false){
-        const auto width=std::max(20.,r.width-89);bool unchanged=!force&&s.checklist&&s.checklist->viewport()==core::Rect{5,27,r.width-10,std::max(1.,r.height-55)}&&s.checklist->rows().size()==n.items.size();
+        const auto width=std::max(20.,r.width-89),size=style.checklistTextSize;bool unchanged=!force&&s.checklist&&s.checklist->viewport()==core::Rect{5,27,r.width-10,std::max(1.,r.height-55)}&&s.checklist->rows().size()==n.items.size()&&s.checklist->fontSize()==size;
         if(unchanged)for(std::size_t index=0;index<n.items.size();++index){const auto&a=n.items[index];const auto&b=s.checklist->rows()[index];if(a.id!=b.itemID||a.text!=b.text->text||a.isChecked!=b.checked||b.display->text!=(a.text.empty()?style.strings.itemPlaceholder:a.text)){unchanged=false;break;}}
         if(unchanged)return s.checklist;
         need(n.items.size()<=mod::NotesChecklistLayout::maximumRows,"Checklist row capacity exceeded");decltype(s.rowMeasurements)next;std::vector<mod::NotesChecklistMeasurement>inputs;inputs.reserve(n.items.size());
         for(const auto&item:n.items){need(ehud::data::validUUID(item.id)&&!next.contains(item.id),"Invalid checklist row identity");const auto old=s.rowMeasurements.find(item.id);Slot::Row row;
-            if(!force&&old!=s.rowMeasurements.end()&&old->second.text->fontRevision==raster.fontRevision()&&old->second.text->measured.text==item.text&&old->second.text->measured.width==width)row.text=old->second.text;
-            else row.text=measurer.measure(n.id+"/item/"+item.id,++measureRevision,item.text,width,11,options.raster);
+            if(!force&&old!=s.rowMeasurements.end()&&old->second.text->fontRevision==raster.fontRevision()&&old->second.text->measured.text==item.text&&old->second.text->measured.width==width&&old->second.text->measured.fontSize==size)row.text=old->second.text;
+            else row.text=measurer.measure(n.id+"/item/"+item.id,++measureRevision,item.text,width,size,options.raster);
             if(!item.text.empty())row.display=row.text;
-            else if(!force&&old!=s.rowMeasurements.end()&&old->second.display->fontRevision==raster.fontRevision()&&old->second.display->measured.text==style.strings.itemPlaceholder&&old->second.display->measured.width==width)row.display=old->second.display;
-            else row.display=measurer.measure(n.id+"/placeholder/"+item.id,++measureRevision,style.strings.itemPlaceholder,width,11,options.raster);
+            else if(!force&&old!=s.rowMeasurements.end()&&old->second.display->fontRevision==raster.fontRevision()&&old->second.display->measured.text==style.strings.itemPlaceholder&&old->second.display->measured.width==width&&old->second.display->measured.fontSize==size)row.display=old->second.display;
+            else row.display=measurer.measure(n.id+"/placeholder/"+item.id,++measureRevision,style.strings.itemPlaceholder,width,size,options.raster);
             inputs.push_back({item.id,row.text->presentationText(row.text),row.display->presentationText(row.display),item.isChecked});next.emplace(item.id,std::move(row));
         }
-        auto layout=std::make_shared<mod::NotesChecklistLayout>(n.id,r.width,r.height,inputs);s.rowMeasurements=std::move(next);return layout;
+        auto layout=std::make_shared<mod::NotesChecklistLayout>(n.id,r.width,r.height,inputs,size,checklistControlDrop());s.rowMeasurements=std::move(next);return layout;
+    }
+    // checklistControlRect: the check box and the row buttons move down by half
+    // of what the first line grew over the default 11 pt, rounded down (0 at 11).
+    double checklistControlDrop(){
+        const double size=style.checklistTextSize;if(size==11)return 0;
+        const auto line=[&](double points){return measurer.measure("notes/todo/line@"+std::to_string(points),raster.fontRevision(),"",100,points,options.raster)->font.lineHeight;};
+        return std::floor((line(size)-line(11))/2);
     }
     mod::NotesPresentationInput presentationInput(const Slot&s)const{mod::NotesPresentationInput input;input.palette=style.palette;input.strings=style.strings;if(s.measurement)input.measured=s.measurement->presentationText(s.measurement);input.checklist=s.checklist;input.scrollOffset=s.scrollOffset;input.editingColor=s.editingColor;input.drawingColor=drawingColor;if(s.media)input.media=s.media->content;return input;}
     // NotesWorkspace.editingColor while a field is open: the editor's typing
@@ -338,7 +346,7 @@ struct NativeNotesWorkspace::Impl {
         double width=r.width-18,height=std::max(1.,r.height-58),fontSize=12,offset=find(n.id)?find(n.id)->scrollOffset:0;
         if(itemID){need(itemEdit&&n.kind==ehud::data::NoteKind::todo,"Checklist edit requires measured source viewport");const auto child=std::find_if(n.items.begin(),n.items.end(),[&](const auto&v){return v.id==*itemID;});need(child!=n.items.end(),"Missing checklist editor row");
             value=utf16(child->text,options.maximumEditorUnits);auto*slot=find(n.id);need(slot&&slot->rowMeasurements.contains(*itemID),"Checklist editor has no retained measurement");measured=slot->rowMeasurements.at(*itemID).text;
-            width=itemEdit->localRect.width;height=itemEdit->localRect.height;fontSize=11;offset=itemEdit->editorScrollOffset;
+            width=itemEdit->localRect.width;height=itemEdit->localRect.height;fontSize=itemEdit->fontSize;offset=itemEdit->editorScrollOffset;
         }else{need(n.kind==ehud::data::NoteKind::text,"Checklist must choose an item editor");measured=measure(n.id,n,r,find(n.id)?find(n.id)->measurement:nullptr);
             if(draft)offset=draft->scrollOffset;else{value=utf16(n.text,options.maximumDocumentUnits);rich=mod::decodeNotesRichText(n.text,n.richText);}}
         // Long text notes use the paragraph-chunked editor: an edit lays out only
@@ -500,7 +508,7 @@ bool NativeNotesWorkspace::beginEditing(std::string_view id){auto&i=*impl_;i.che
 bool NativeNotesWorkspace::beginEditingItem(std::string_view id,std::string_view itemID){auto&i=*impl_;i.check();if(i.field&&i.field->id==id&&i.field->itemID==itemID)return false;
     const std::string noteID(id),childID(itemID);i.finishRequired();auto*s=i.find(noteID);const auto*n=i.state.note(noteID);need(s&&s->checklist&&n&&i.state.visible(noteID),"Cannot edit unavailable checklist");const auto rows=s->checklist->rows();const auto row=std::find_if(rows.begin(),rows.end(),[&](const auto&r){return r.itemID==childID;});need(row!=rows.end(),"Cannot edit unavailable checklist row");
     const auto edit=s->checklist->beginEditing(static_cast<std::size_t>(row-rows.begin()),s->scrollOffset);auto next=i.prepareField(*n,i.state.card(noteID)->rect,childID,&edit);
-    i.state.select(noteID);i.state.beginEditingItem(noteID,childID,edit.localRect,edit.editorScrollOffset);s->scrollOffset=edit.noteScrollOffset;i.generation=next->generation;i.field=std::move(next);i.sync();return true;
+    i.state.select(noteID);i.state.beginEditingItem(noteID,childID,edit.localRect,edit.editorScrollOffset,edit.fontSize);s->scrollOffset=edit.noteScrollOffset;i.generation=next->generation;i.field=std::move(next);i.sync();return true;
 }
 bool NativeNotesWorkspace::createChecklist(std::string id,std::string firstID,double createdAt){auto&i=*impl_;i.check();if(!i.state.notesSelected())return false;need(i.slots.size()+i.deletingCards.size()+i.retiredCards.size()<i.retainedCeiling(),"Notes retained-card capacity reached");
     Note prototype{.id=id,.kind=ehud::data::NoteKind::todo,.width=228,.height=154,.createdAt=createdAt};i.geometry(constrainedRect(prototype,i.state.workspaceBounds()),true);i.finishRequired();const bool changed=i.state.createChecklist(id,firstID,createdAt);if(!changed)return false;i.sync();i.action("createdTODO");beginEditingItem(id,firstID);return true;

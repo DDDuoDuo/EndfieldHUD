@@ -2451,7 +2451,7 @@ void Application::Impl::applyConfiguration(double time){
     updateCenterLogo(); // setDesktopCenterLogo(configuration.centerLogo, revision)
     updatePointer(); // setPointer(from: configuration)
     if(tray&&settingsUI&&!settingsUI->controller().capturingShortcut()&&!quitRequested)applySummonShortcut(false);
-    moduleAppearance={watchAppearance.language,watchAppearance.dark,accent,{a[0],a[1],a[2]},settings.reduceMotion,settings.ambientEnabled,settings.lowPower};
+    moduleAppearance={watchAppearance.language,watchAppearance.dark,accent,{a[0],a[1],a[2]},settings.reduceMotion,settings.ambientEnabled,settings.lowPower,double(configuration.todoTextSize())};
     registry.forEach([&](ModuleOwner&o){o.setAppearance(moduleAppearance,hostTime(time));},"appearance");
     // Applied inside the frame being prepared (or before the first one): no extra refresh.
     (void)registry.broadcast({HostEvent::Kind::settingsChanged,0},time);

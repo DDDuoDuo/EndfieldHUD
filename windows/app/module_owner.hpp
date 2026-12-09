@@ -183,6 +183,8 @@ struct ModuleAppearance {
     std::array<double, 4> accent{};     // effective accent: dark ? configured : black-blend .35; alpha 1
     std::array<double, 3> accentSRGB{}; // configured accentHex
     bool reduceMotion{}, ambient{true}, lowPower{};
+    // Display > TODO note text size: the desktop TODO cards' items (Notes).
+    double todoTextSize{11};
     bool operator==(const ModuleAppearance&) const = default;
 };
 // The pointer cursor an owner asks for (ModuleOwner::cursorAt).

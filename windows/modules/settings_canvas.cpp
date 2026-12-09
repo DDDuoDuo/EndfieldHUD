@@ -32,6 +32,7 @@ constexpr d::Size pointerTile{logoTile.height, logoTile.height};
 constexpr auto presetPointers = std::span(ehud::data::SettingsChoices::pointerStyles).first<2>();
 // A saved value another build wrote reads as the first choice (the decoders' fallback).
 using ehud::data::knownOr;
+using ehud::data::todoTextSizes;
 int indexOf(std::string_view value, std::span<const std::string_view> values) {
     const auto found = std::find(values.begin(), values.end(), value);
     return found == values.end() ? 0 : int(found - values.begin());
@@ -711,12 +712,9 @@ void SettingsCanvas::buildDisplay(d::Page& page) {
     });
     binders_.push_back([this, &theme] { theme.setValue(themeTitle(stringOr(config(), "theme"))); });
     rows.push_back(&row("theme", text("Theme", "主题"), theme, page));
-    auto& format = page.make<d::SegmentedControl>("clockFormat", text("Time format", "时间格式"),
-        std::vector<std::string>{text("24-hour", "24 小时制"), text("12-hour", "12 小时制")}, indexOf(stringOr(c, "clockFormat"), clockFormats), 178.);
-    format.onChange = [this](int index) { update([&](Settings& s) { s.set("clockFormat", std::string(clockFormats[std::size_t(index)])); }); };
-    binders_.push_back([this, &format] { format.select(indexOf(stringOr(config(), "clockFormat"), clockFormats), false); });
-    page.add(format); // the segments hold their group
-    rows.push_back(&row("clockFormat", text("Time format", "时间格式"), {&format.layer()}, page, {}, std::vector<d::Control*>(format.segments().begin(), format.segments().end())));
+    rows.push_back(&choiceRow("clockFormat", text("Time format", "时间格式"), {text("24-hour", "24 小时制"), text("12-hour", "12 小时制")},
+        [](const Settings& s) { return indexOf(stringOr(s, "clockFormat"), clockFormats); },
+        [](Settings& s, int index) { s.set("clockFormat", std::string(clockFormats[std::size_t(index)])); }, page));
     // The style's number and name in full; the menu lists all five.
     auto& style = dropdown(page, "clockStyle", text("Clock style", "时钟样式"), clockStyleTitle(stringOr(c, "clockStyle")), std::nullopt, [this](const d::Dropdown& anchor) {
         std::vector<d::Menu::Item> items;
@@ -735,6 +733,14 @@ void SettingsCanvas::buildDisplay(d::Page& page) {
     const auto customPointer = [](const Settings& s) { return s.pointerStyle() == "custom"; };
     rows.push_back(&percentRow("pointerX", text("Click point X", "点击位置 X"), 100, "pointerClickX", page, false, customPointer));
     rows.push_back(&percentRow("pointerY", text("Click point Y", "点击位置 Y"), 100, "pointerClickY", page, false, customPointer));
+    // The desktop TODO cards' item text, its sizes shown as numbers; a screen
+    // reader reads only the segments, so each size is spoken with the row's title.
+    const auto todoTitle = text("TODO note text size", "待办便笺字号");
+    std::vector<std::string> todoSizes, todoLabels;
+    for (const auto size : todoTextSizes) { todoSizes.push_back(std::to_string(size)); todoLabels.push_back(todoTitle + ", " + todoSizes.back()); }
+    rows.push_back(&choiceRow("todoTextSize", todoTitle, std::move(todoSizes),
+        [](const Settings& s) { return int(std::find(todoTextSizes.begin(), todoTextSizes.end(), s.todoTextSize()) - todoTextSizes.begin()); },
+        [](Settings& s, int index) { s.setTodoTextSize(todoTextSizes[std::size_t(index)]); }, page, std::move(todoLabels)));
     rows.push_back(&openModuleRow(page));
     rows.push_back(&modulesRow(page));
     rows.push_back(&navRow("overlay", text("HUD elements", "界面元素"), page, [this] { go(Section::overlay, true); }));
@@ -1473,6 +1479,16 @@ d::RowPlate& SettingsCanvas::sliderRow(const std::string& id, const std::string&
     return plate;
 }
 // percentRow (:1025-1031); `inverted`: Background brightness is 1 - backgroundDarkness (AppConfiguration.backgroundBrightness).
+// choiceRow: a segmented choice at the shared choice width (Time format, TODO
+// note text size); `selected` reads the chosen index and `choose` saves one.
+d::RowPlate& SettingsCanvas::choiceRow(const std::string& id, const std::string& title, std::vector<std::string> options,
+    std::function<int(const Settings&)> selected, std::function<void(Settings&, int)> choose, d::Page& page, std::vector<std::string> labels) {
+    auto& choice = page.make<d::SegmentedControl>(id, title, std::move(options), selected(config()), d::metric::choiceWidth, false, std::move(labels));
+    choice.onChange = [this, choose](int index) { update([&](Settings& s) { choose(s, index); }); };
+    binders_.push_back([this, &choice, selected] { choice.select(selected(config()), false); });
+    page.add(choice); // the segments hold their group
+    return row(id, title, {&choice.layer()}, page, {}, std::vector<d::Control*>(choice.segments().begin(), choice.segments().end()));
+}
 d::RowPlate& SettingsCanvas::percentRow(const std::string& id, const std::string& title, double maximum, std::string key, d::Page& page, bool inverted,
     std::function<bool(const Settings&)> enabled) {
     const auto read = [key, inverted](const Settings& s) { const double v = s.number(key); return (inverted ? 1 - v : v) * 100; };

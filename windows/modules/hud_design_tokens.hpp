@@ -254,6 +254,8 @@ inline constexpr double headerHeight = 81; // breadcrumb 14 + 6 + title row 30 +
 inline constexpr double bodyHeight = boxHeight - headerHeight;
 inline constexpr double rowHeight = 50, compactRowHeight = 44, rowGap = 6, rowChamfer = 11, buttonChamfer = 9;
 inline constexpr double sliderLabelColumn = 170;
+// A settings row's segmented choice (Time format, TODO note text size; HUDMetric.choiceWidth).
+inline constexpr double choiceWidth = 178;
 inline constexpr core::Rect box{0, 0, boxWidth, boxHeight};
 }
 // Stacking (HUDLayerOrder, :326-335). Plane order: content 0, dim 15, confirm

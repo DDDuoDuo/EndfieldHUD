@@ -99,8 +99,10 @@ private:
 class SegmentedControl final : public Control {
 public:
     class Segment;
+    // `labels`: each segment's spoken label when its title alone does not say
+    // what it chooses (HUDSegmentedControl labels); its title otherwise.
     SegmentedControl(Builder&, std::string id, std::string label, std::vector<std::string> options,
-        int selectedIndex, double width, bool yellow = false);
+        int selectedIndex, double width, bool yellow = false, std::vector<std::string> labels = {});
     int selectedIndex() const noexcept { return selected_; }
     void select(int, bool notify);
     std::function<void(int)> onChange, onReselect;

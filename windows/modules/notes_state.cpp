@@ -253,11 +253,11 @@ const NotesState::EditRequest& NotesState::beginEditing(std::string_view id){
     (void)decodeNotesRichText(item->text,item->richText);
     const auto r=geometry(*item,workspace_);editing_=EditRequest{item->id,item->text,{r.x+9,r.y+29,r.width-18,std::max(1.,r.height-58)},12,true,item->richText};++revision_;return *editing_;
 }
-const NotesState::EditRequest& NotesState::beginEditingItem(std::string_view id,std::string_view childID,Rect local,double offset){
+const NotesState::EditRequest& NotesState::beginEditingItem(std::string_view id,std::string_view childID,Rect local,double offset,double fontSize){
     writable();const auto*item=note(id);if(!item||!visible(id)||item->kind!=ehud::data::NoteKind::todo)throw std::invalid_argument("Cannot edit unavailable checklist");
     const auto child=std::find_if(item->items.begin(),item->items.end(),[&](const auto&v){return v.id==childID;});if(child==item->items.end())throw std::invalid_argument("Cannot edit unavailable checklist row");
-    const auto r=geometry(*item,workspace_);if(!valid(local)||local.x<5||local.y<27||local.x+local.width>r.width-5||local.y+local.height>27+std::max(1.,r.height-55)||!std::isfinite(offset)||offset<0)throw std::invalid_argument("Invalid measured checklist editor viewport");
-    (void)decodeNotesRichText(child->text,std::nullopt);editing_=EditRequest{item->id,child->text,{r.x+local.x,r.y+local.y,local.width,local.height},11,false,std::nullopt,child->id,offset};++revision_;return *editing_;
+    const auto r=geometry(*item,workspace_);if(!valid(local)||local.x<5||local.y<27||local.x+local.width>r.width-5||local.y+local.height>27+std::max(1.,r.height-55)||!std::isfinite(offset)||offset<0||!std::isfinite(fontSize)||fontSize<=0)throw std::invalid_argument("Invalid measured checklist editor viewport");
+    (void)decodeNotesRichText(child->text,std::nullopt);editing_=EditRequest{item->id,child->text,{r.x+local.x,r.y+local.y,local.width,local.height},fontSize,false,std::nullopt,child->id,offset};++revision_;return *editing_;
 }
 bool NotesState::finishEditing(std::string text){
     writable();if(!editing_)return false;const auto* found=note(editing_->noteID);if(!found)return false;

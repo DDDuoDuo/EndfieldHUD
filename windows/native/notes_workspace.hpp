@@ -36,6 +36,9 @@ struct NativeNotesWorkspaceStyle {
     // order, modules::notesMediaErrorText), caller-localized. A language event
     // replaces them through setStyle; retained media keep their decode state.
     modules::NotesMediaStrings media;
+    // Display > TODO note text size (Mac 0e14a7f9): the TODO cards' items,
+    // their editor and the New item placeholder, in points (11, 13 or 15).
+    double checklistTextSize{11};
     std::array<std::string,6> mediaErrors{"The saved media reference is invalid","The original media file is unavailable. Choose it again to restore access",
         "This file is not a supported image or playable video","Choose an image below 128 MB and 64 megapixels","Choose a GIF with no more than 2,000 frames","This media could not be decoded"};
 };
@@ -131,7 +134,7 @@ struct NativeNotesAutomationStrings {
 // visible/outgoing cards, never scan NotesState or copy text. The measured font
 // and style resolver drive settled lines and the same-object DWrite editor.
 // Settled attributed line metrics and edited paragraph metrics follow their
-// distinct original source paths. TODO uses plain font11 row editors. Optional
+// distinct original source paths. TODO uses plain row editors at the TODO note text size. Optional
 // still/GIF/video playback shares caller-owned decode/device/deadlines. Drawing uses
 // one retained ink texture painted in place plus a brush ring, and commits only when the gesture ends;
 // hidden unsupported records are not read/rendered. Stored text is never cut.

@@ -107,16 +107,15 @@ bool NotesCardPresentation::updateContent(const NotesState& state,const NotesPre
     if(todo){const auto&list=*input.checklist;const auto[first,last]=list.visibleRows(offset);for(auto index=first;index<last;++index){const auto&r=list.rows()[index];const auto base="todo/"+r.itemID;
         const auto row=add(base,content,{0,r.origin,viewport.width,r.height});layers[row].name="notes.todo.row."+r.itemID;
         // The row's check (the format plate: the theme colour with a tick when
-        // done) at (3.5, 4) in the row, and its three buttons (rowControls).
-        const double y=viewport.y+r.origin-offset;
-        {const auto i=control("check:"+r.itemID,strings.checkItem,NotesControlKind::formatToggle,NotesControlGlyph::check,{viewport.x+3.5,y+4,14,14});controls[i].on=r.checked;controls[i].inViewport=true;}
+        // done) and its three buttons, level with its first line (checkControl, rowControls).
+        {const auto i=control("check:"+r.itemID,strings.checkItem,NotesControlKind::formatToggle,NotesControlGlyph::check,list.checkControl(index,offset).frame);controls[i].on=r.checked;controls[i].inViewport=true;}
         for(const auto&b:list.rowControls(index,offset)){const auto i=control(b.verb+":"+r.itemID,b.verb=="up"?strings.moveUp:b.verb=="down"?strings.moveDown:strings.removeItem,NotesControlKind::iconButton,
                 b.verb=="up"?NotesControlGlyph::up:b.verb=="down"?NotesControlGlyph::down:NotesControlGlyph::x,b.frame,b.verb=="remove"?7:8);controls[i].inViewport=true;
             controls[i].enabled=b.verb=="up"?index>0:b.verb=="down"?index+1<list.rows().size():true;}
         if(editing&&state.editing()->itemID==r.itemID)continue;
         const auto&display=*r.display;auto firstLine=std::lower_bound(display.lines.begin(),display.lines.end(),offset-r.origin-3,[](const auto&l,double y){return l.y+l.height<=y;});
         const auto lastLine=std::lower_bound(firstLine,display.lines.end(),offset+viewport.height-r.origin-3,[](const auto&l,double y){return l.y<y;});
-        for(auto line=firstLine;line!=lastLine;++line){const auto n=static_cast<std::size_t>(line-display.lines.begin());const auto i=text(base+"/line/"+std::to_string(n),row,{23,3+line->y,input.checklist->textWidth(),line->height},display.text.substr(line->begin,line->visibleTextEnd-line->begin),11,r.checked||r.text->text.empty()?p.muted:p.primary,false,false);layers[i].name="notes.content.line."+std::to_string(n);layers[i].text.strikethrough=r.checked&&!r.text->text.empty();}
+        for(auto line=firstLine;line!=lastLine;++line){const auto n=static_cast<std::size_t>(line-display.lines.begin());const auto i=text(base+"/line/"+std::to_string(n),row,{23,3+line->y,input.checklist->textWidth(),line->height},display.text.substr(line->begin,line->visibleTextEnd-line->begin),list.fontSize(),r.checked||r.text->text.empty()?p.muted:p.primary,false,false);layers[i].name="notes.content.line."+std::to_string(n);layers[i].text.strikethrough=r.checked&&!r.text->text.empty();}
     }}else if(!image&&!drawing){const auto&measured=*input.measured;
     // Only visible line layers, using the original two binary-search boundaries.
     auto first=std::lower_bound(measured.lines.begin(),measured.lines.end(),offset,[](const auto& l,double v){return l.y+l.height<=v;});
@@ -172,7 +171,7 @@ bool NotesCardPresentation::updateContent(const NotesState& state,const NotesPre
     NotesTitle title{image?strings.imageTitle:drawing?strings.drawingTitle:todo?strings.todoTitle:strings.textTitle,{20,7.5,std::max(10.,w-76),9.5}};
     const auto newPlacement=makePlacement(state,*card);const auto changedPlacement=!initialized_||!same(placement_,newPlacement);
     layers_=std::move(layers);actions_=std::move(actions);controls_=std::move(controls);title_=std::move(title);thumb_=thumb;
-    editor_=std::nullopt;if(editing){if(todo){const auto&request=*state.editing();if(!request.itemID)throw std::invalid_argument("Checklist requires a row editor");editor_=NotesEditorLeaf{{request.rect.x-card->rect.x,request.rect.y-card->rect.y,request.rect.width,request.rect.height},request.scrollOffset,11,false};}
+    editor_=std::nullopt;if(editing){if(todo){const auto&request=*state.editing();if(!request.itemID)throw std::invalid_argument("Checklist requires a row editor");editor_=NotesEditorLeaf{{request.rect.x-card->rect.x,request.rect.y-card->rect.y,request.rect.width,request.rect.height},request.scrollOffset,input.checklist->fontSize(),false};}
         else editor_=NotesEditorLeaf{viewport,offset,12,true};}
     editingItem_=editing?state.editing()->itemID:std::nullopt;checklist_=input.checklist;
     media_=input.media;drawing_=drawing;palette_=input.palette;measured_=input.measured;placement_=newPlacement;viewport_=viewport;scrollOffset_=offset;
