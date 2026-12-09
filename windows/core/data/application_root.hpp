@@ -47,6 +47,19 @@ bool restoreInterruptedImportRoot(const std::filesystem::path& base) noexcept;
 // StoreError(unavailable).
 std::wstring currentUserSid();
 #endif
+// System > Open the HUD at launch (Mac 28b619af, updateRestartPending): the
+// one-time mark of an update relaunch, update-restart.json beside root.json.
+// Setup writes it (atomically, only in an existing data root) just before it
+// starts or restarts EndfieldHUD after an install, and removes it when no
+// start happened; the app's next normal start takes it: it reads it once and
+// deletes it, and that start opens nothing. Diagnostic and isolated
+// (--data-root) runs never touch it. An unreadable mark is no mark but is
+// still deleted. None of these throw.
+inline constexpr std::string_view updateRestartMarkName = "update-restart.json";
+inline constexpr std::string_view updateRestartMarkFormat = "EndfieldHUD.Windows.UpdateRestart";
+bool writeUpdateRestartMark(const std::filesystem::path& base) noexcept;
+void removeUpdateRestartMark(const std::filesystem::path& base) noexcept;
+bool takeUpdateRestartMark(const std::filesystem::path& base) noexcept;
 // Read-only resolution of the production base. Never creates it.
 // Windows: SHGetKnownFolderPath(FOLDERID_LocalAppData)\EndfieldHUD.
 std::filesystem::path localApplicationDataBase();

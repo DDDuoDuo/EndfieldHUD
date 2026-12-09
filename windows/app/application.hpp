@@ -120,6 +120,9 @@ struct ApplicationOptions {
     // Production: after the launch effects, open the HUD on this module (a
     // fresh run after GPU device loss restores the module that was open).
     std::optional<core::Module> reopenModule;
+    // A fresh run after GPU device loss is no start of EndfieldHUD: System >
+    // Open the HUD at launch and the update relaunch mark leave it alone.
+    bool deviceRecovery{};
     // Additional module owners (Now Playing, Media Assembly, Profile, Account,
     // App shortcuts, ...), constructed in order after the built-in modules.
     // Hosts append app/application_areas.hpp's registered areas here.

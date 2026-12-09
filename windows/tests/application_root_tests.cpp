@@ -228,6 +228,23 @@ void launchMarker() {
     check(read(other / "settings.json") == bad, "Invalid marker file preserved");
 }
 
+// System > Open the HUD at launch (Mac 28b619af): Setup's update relaunch mark
+// beside root.json, read once by the next normal start.
+void updateRestartMark() {
+    Temporary temp;
+    const auto base = temp.root / "EndfieldHUD";
+    check(!data::writeUpdateRestartMark(base) && !fs::exists(base / std::string(data::updateRestartMarkName)), "No data root, no mark (a first start opens anyway)");
+    (void)data::openApplicationRoot(base);
+    check(data::writeUpdateRestartMark(base) && data::writeUpdateRestartMark(base), "Setup marks an existing data root, again if it is already marked");
+    check(data::takeUpdateRestartMark(base) && !fs::exists(base / std::string(data::updateRestartMarkName)), "The next start reads the mark and deletes it");
+    check(!data::takeUpdateRestartMark(base), "The start after it finds no mark");
+    write(base / std::string(data::updateRestartMarkName), "not a mark");
+    check(!data::takeUpdateRestartMark(base) && !fs::exists(base / std::string(data::updateRestartMarkName)), "An unreadable mark is no mark and still goes");
+    check(data::writeUpdateRestartMark(base), "Mark again");
+    data::removeUpdateRestartMark(base);
+    check(!fs::exists(base / std::string(data::updateRestartMarkName)), "Setup removes the mark when no start happened");
+}
+
 void arguments() {
     const std::array<std::string_view, 7> values{"--login", "--settings", "--power", "--preview", "--no-onboarding", "--notification-activation", "unknown"};
     const auto parsed = core::parseApplicationArguments(values);
@@ -300,6 +317,7 @@ int main() {
         root();
         interruptedImport();
         launchMarker();
+        updateRestartMark();
         arguments();
 #ifdef _WIN32
         isolatedInstanceNames();

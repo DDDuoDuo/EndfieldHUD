@@ -473,6 +473,10 @@ void foregroundLaunches(Lab& lab, const Lab::Payload& v1, const Lab::Payload& v2
         check(!p::startWithForeground(lab.installRoot() / L"missing.exe", L"\"missing.exe\"", lab.installRoot(), 0, [&](std::uint32_t) { called = true; return true; }) &&
               !called, "A program that cannot start is granted nothing");
     }
+    // System > Open the HUD at launch (Mac 28b619af): every start Setup makes
+    // is an update relaunch, marked beside root.json for the started app.
+    (void)ehud::data::openApplicationRoot(lab.dataBase());
+    const auto takeMark = [&] { return ehud::data::takeUpdateRestartMark(lab.dataBase()); };
     // Setup's Open EndfieldHUD and --open.
     {
         Granted granted;
@@ -481,6 +485,7 @@ void foregroundLaunches(Lab& lab, const Lab::Payload& v1, const Lab::Payload& v2
         lab.track(*pid);
         check(granted == Granted{*pid} && imageOf(*pid) && p::samePath(*imageOf(*pid), exe) && standInRuns(*pid),
               "Open EndfieldHUD grants the started EndfieldHUD by its process ID, and it runs");
+        check(takeMark(), "Open EndfieldHUD marks the start as an update relaunch");
         lab.terminate(*pid);
     }
     // The restart after an update through the Restart Manager: granted
@@ -504,6 +509,7 @@ void foregroundLaunches(Lab& lab, const Lab::Payload& v1, const Lab::Payload& v2
             if (!second) Sleep(100);
         }
         check(second != 0 && !lab.alive(first), "The updated app was restarted by the Restart Manager");
+        check(takeMark(), "The Restart Manager's restart is marked as an update relaunch");
         lab.terminate(second);
     }
     // The fallback restart (an EndfieldHUD not registered for restart):
@@ -518,6 +524,7 @@ void foregroundLaunches(Lab& lab, const Lab::Payload& v1, const Lab::Payload& v2
         lab.track(granted[0]);
         check(lab.alive(granted[0]) && imageOf(granted[0]) && p::samePath(*imageOf(granted[0]), exe) && standInRuns(granted[0]),
               "The granted process is the restarted EndfieldHUD, and it runs");
+        check(takeMark(), "The fallback restart is marked as an update relaunch");
         lab.terminate(granted[0]);
     }
     // The real Setup's --open (the updater's hand-off command line) starts
@@ -529,6 +536,7 @@ void foregroundLaunches(Lab& lab, const Lab::Payload& v1, const Lab::Payload& v2
         for (const auto pid : opened) lab.track(pid);
         check(run.exit == 0 && outcome(run) == "repaired" && !run.result["restarted"].boolean() && opened.size() == 1 && standInRuns(opened[0]),
               "Setup --open starts the installed EndfieldHUD once, and it runs: " + describe(run));
+        check(takeMark(), "Setup --open marks its start as an update relaunch");
         for (const auto pid : opened) lab.terminate(pid);
     }
     run = lab.uninstall();

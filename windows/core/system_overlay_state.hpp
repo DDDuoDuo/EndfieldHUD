@@ -71,6 +71,28 @@ struct SystemOverlayStartup {
     bool login{}, noOnboarding{}, settings{}, power{}, preview{};
     bool operator==(const SystemOverlayStartup&) const = default;
 };
+// What a start knows besides its arguments: System > Open the HUD at launch
+// (the saved switch), an update relaunch (Setup's one-time mark,
+// ehud::data::takeUpdateRestartMark) and whether nobody can see the screens
+// (the session is locked or switched out, or the displays are off).
+struct SystemOverlayLaunchConditions {
+    bool opensHUD{}, updateRestart{}, away{};
+    bool operator==(const SystemOverlayLaunchConditions&) const = default;
+};
+// SystemOverlayLaunch.decide (Mac 28b619af, Sources/SystemOverlayState.swift):
+// what a start opens. The first run's onboarding (unless --login or
+// --no-onboarding started it) and --settings open Settings or the HUD and
+// mark the first run done outside a diagnostic run; --power opens the HUD; the
+// switch then opens the HUD only when nothing else opened, outside a
+// diagnostic run, without --preview, not on an update relaunch and not while
+// the screens are away.
+struct SystemOverlayLaunch {
+    enum class Target { none, hud, settings };
+    Target target{Target::none};
+    bool marksLaunched{};
+    bool operator==(const SystemOverlayLaunch&) const = default;
+    static SystemOverlayLaunch decide(const SystemOverlayStartup&, bool firstRun, const SystemOverlayLaunchConditions&, bool diagnostic);
+};
 
 struct SystemOverlayEffect {
     enum class Kind {
@@ -133,7 +155,8 @@ public:
     static constexpr std::size_t maximumPendingSelections = 4;
 
     // AppDelegate entry points.
-    SystemOverlayEffects launch(const SystemOverlayStartup&, bool hasLaunched, bool diagnostic = false);
+    // The start (SystemOverlayLaunch.decide, then --preview after it).
+    SystemOverlayEffects launch(const SystemOverlayStartup&, bool hasLaunched, bool diagnostic = false, const SystemOverlayLaunchConditions& = {});
     SystemOverlayEffects toggle();                     // summon hotkey: toggleSystemOverlay
     SystemOverlayEffects openOverlay();                // tray Open: openSystemOverlay
     SystemOverlayEffects openSettingsModule(Module);   // tray Settings (system) / About (about)

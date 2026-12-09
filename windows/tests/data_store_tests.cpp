@@ -494,7 +494,7 @@ void restoreScopes131() {
              {"theme", "light"}, {"scale", 1.2}, {"placement", "custom"}, {"customScreenID", 5}, {"customPositionX", .2}, {"customPositionY", .3},
              {"language", "english"}, {"hudScale", 1.5}, {"hudOffsetX", .1}, {"hudOffsetY", .1}, {"parallaxIntensity", .5}, {"perspectiveIntensity", .5}, {"levelHUD", true},
              {"backgroundDarkness", .2}, {"blurAmount", .1}, {"reduceMotion", true}, {"ambientAnimation", false}, {"closeOnFocusLost", false},
-             {"openOnActiveDisplay", false}, {"hudDisplayUUID", makeUUID()}, {"hudDisplayName", "Fixture"}, {"launchAtLogin", false},
+             {"openOnActiveDisplay", false}, {"hudDisplayUUID", makeUUID()}, {"hudDisplayName", "Fixture"}, {"launchAtLogin", false}, {"opensHUDAtLaunch", true},
              {"batteryAlertsEnabled", false}, {"lowPowerVisualMode", true}, {"applicationIcon", "babel"}, {"clockFormat", "twelveHour"},
              {"clockStyle", "dial"}, {"centerLogo", "custom"}, {"centerLogoRevision", makeUUID()}, {"alertMetric", "gpu"}, {"recordingMode", true},
              {"pointerStyle", "custom"}, {"pointerRevision", makeUUID()}, {"pointerClickX", .3}, {"pointerClickY", .7}, {"todoTextSize", 15},
@@ -524,8 +524,9 @@ void restoreScopes131() {
           "System and Display together restore every setting except the hotkey, the device popup, the clipboard history size and the keys outside AppConfiguration");
     const auto system = everything.restoring(S::system), display = everything.restoring(S::display), elements = everything.restoring(S::hudElements);
     check(system.string("language") == "system" && system.fields["windowsDisplayID"].isNull() && !system.fields.contains("windowsDisplayName") &&
-          system.fields["hudDisplayUUID"].isNull() && system.moduleLayout() == everything.moduleLayout() && system.string("theme") == "light",
-          "System resets the System page and the Windows display, and keeps Modules and Display");
+          system.fields["hudDisplayUUID"].isNull() && system.moduleLayout() == everything.moduleLayout() && system.string("theme") == "light" &&
+          !system.opensHUDAtLaunch() && display.opensHUDAtLaunch(),
+          "System resets the System page (Open the HUD at launch too) and the Windows display, and keeps Modules and Display; Display keeps Open the HUD at launch");
     OverlayLayout openOnKept;openOnKept.openModule = "hotkeys";
     check(elements.overlayLayout() == openOnKept && elements.facilityAlerts() && elements.moduleLayout() == everything.moduleLayout() &&
           elements.string("theme") == "light" && elements.chargeBarLength() == std::optional(.7) && !elements.showsCloseHint() && elements.levelHUD() &&

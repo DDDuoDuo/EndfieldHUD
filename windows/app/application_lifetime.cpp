@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <iostream>
 #include <wtsapi32.h>
+#include "core/data/application_root.hpp"
 #include <uiautomation.h>
 
 namespace endfield::app {
@@ -86,7 +87,7 @@ int Application::Impl::runVisible(){
     if(production()){
         // First run waits for the preference record and its launch marker.
         launchPending=true;
-        if(settingsLoaded){launchPending=false;perform(lifecycle.launch(args.startup,settingsSaves&&settingsSaves->status().launched,diagnosticRun()),openingTime);reopenAfterLaunch(openingTime);}
+        if(settingsLoaded){launchPending=false;perform(lifecycle.launch(args.startup,settingsSaves&&settingsSaves->status().launched,diagnosticRun(),launchConditions()),openingTime);reopenAfterLaunch(openingTime);}
         else if(!settingsSaves){launchPending=false;perform(lifecycle.launch(args.startup,false,true),openingTime);reopenAfterLaunch(openingTime);}
     }else perform(lifecycle.toggle(),openingTime); // An explicit development launch opens at once.
     scheduleDeadline();
@@ -96,6 +97,31 @@ int Application::Impl::runVisible(){
 }
 
 // A fresh run after GPU device loss reopens the module the HUD showed.
+// AppDelegate's launch block (Mac 28b619af): the saved switch, the update
+// relaunch's mark (read once, by a normal start: never an isolated,
+// diagnostic or device-recovery run) and AppDelegate.screensAway.
+core::SystemOverlayLaunchConditions Application::Impl::launchConditions(){
+    core::SystemOverlayLaunchConditions c;
+    if(args.deviceRecovery)return c;
+    c.opensHUD=configuration.opensHUDAtLaunch();
+    if(production()&&!args.isolatedDataRoot&&!diagnosticRun())c.updateRestart=ehud::data::takeUpdateRestartMark(args.dataRoot.parent_path());
+    c.away=screensAway();
+    return c;
+}
+// AppDelegate.screensAway: nobody can see the screens at this start. The
+// displays' state and a lock or disconnect the session notifications have
+// already reported (suspend) count; the lock and a session switched away
+// from the console are also read now, since a start may come before them.
+bool Application::Impl::screensAway()const{
+    if(suspensions&(static_cast<unsigned>(Suspension::display)|static_cast<unsigned>(Suspension::session)))return true;
+    DWORD session{};
+    if(ProcessIdToSessionId(GetCurrentProcessId(),&session)&&!GetSystemMetrics(SM_REMOTESESSION)&&session!=WTSGetActiveConsoleSessionId())return true;
+    WTSINFOEXW* info{};DWORD bytes{};
+    if(!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,WTS_CURRENT_SESSION,WTSSessionInfoEx,reinterpret_cast<LPWSTR*>(&info),&bytes)||!info)return false;
+    const bool locked=info->Level==1&&info->Data.WTSInfoExLevel1.SessionFlags==WTS_SESSIONSTATE_LOCK;
+    WTSFreeMemory(info);
+    return locked;
+}
 void Application::Impl::reopenAfterLaunch(double time){
     const auto module=std::exchange(args.reopenModule,std::nullopt);
     if(!module||!visibleMode())return;

@@ -3,8 +3,9 @@
 
 Usage: system_overlay_state_reference.py NEW_OUTPUT_DIRECTORY
 
-Sources/SystemOverlayState.swift is compiled byte-for-byte. The AppDelegate
-summon/first-run/settings/work-mode entry points and the OverlayController
+Sources/SystemOverlayState.swift is compiled byte-for-byte, SystemOverlayLaunch
+(the start rule) included. The AppDelegate summon/launch/settings/work-mode
+entry points and the OverlayController
 toggle/close/quit/finish functions are extracted verbatim from the pinned
 sources and compiled against inert stubs (no AppKit window, defaults domain,
 shortcut, battery or timer). Only the two AppKit-heavy bodies (view creation
@@ -25,7 +26,7 @@ import re
 import subprocess
 import sys
 
-PIN = '79bc6651959977d3c6aa89c8faeedb155a15f20d'
+PIN = 'cbdc64c00e0305ca5e85e7e89e8126ab13833b4a'
 root = pathlib.Path(__file__).resolve().parents[2]
 if len(sys.argv) != 2:
     raise SystemExit(__doc__)
@@ -140,8 +141,9 @@ app_parts = [public(declaration('Sources/AppDelegate.swift', marker)) for marker
     '@objc private func about(', 'func applicationShouldHandleReopen(']]
 quit_accepted = declaration('Sources/AppDelegate.swift', 'overlay.onQuitAccepted = {')
 launch = text['Sources/AppDelegate.swift']
-first = launch.index('        let firstRun = !UserDefaults.standard.bool(forKey: "hasLaunched")')
-last_marker = '        if args.contains("--power") { _ = toggleSystemOverlay() }\n'
+# The launch block (item 69): the update mark read once, SystemOverlayLaunch.decide and its target, through --preview
+first = launch.index("        // An update restart's mark is read once, by the start it leads to\n")
+last_marker = '        if args.contains("--preview") { preview(nil) }\n'
 last = launch.index(last_marker, first) + len(last_marker)
 first_run = launch[first:last]
 
@@ -200,6 +202,21 @@ scripts += [
     ['saved:workMode', 'diagnostic', 'launch:--login', 'hotkey', 'opened', 'select:clipboard', 'close', 'closed', 'hotkey', 'opened', 'close', 'closed', 'diagnostic', 'launch:--login', 'hotkey'],
     ['launch:--login', 'hotkey', 'opened', 'select:archive', 'close', 'closed', 'diagnostic', 'launch:--login', 'hotkey', 'opened', 'close', 'closed', 'restart', 'launch:--login', 'hotkey'],
 ]
+# System > Open the HUD at launch (item 69). "openAtLaunch:on|off" is the saved switch (it outlives a restart),
+# "updateMark" saves the update restart's one-time mark, "away:on|off" is whether the screens are away at the next start
+scripts += [
+    ['launched', 'openAtLaunch:on', 'launch:', 'opened'],
+    ['launched', 'openAtLaunch:on', 'launch:--login', 'opened', 'close', 'closed', 'restart', 'launch:--login', 'opened'],
+    ['openAtLaunch:on', 'launch:', 'opened', 'close', 'closed', 'restart', 'launch:', 'opened'],
+    ['launched', 'openAtLaunch:on', 'updateMark', 'launch:', 'hotkey', 'opened', 'close', 'closed', 'restart', 'launch:', 'opened'],
+    ['launched', 'openAtLaunch:on', 'away:on', 'launch:--login', 'away:off', 'hotkey', 'opened', 'close', 'closed', 'restart', 'launch:--login', 'opened'],
+    ['launched', 'openAtLaunch:on', 'launch:--preview'],
+    ['launched', 'openAtLaunch:on', 'launch:--settings', 'opened'],
+    ['launched', 'openAtLaunch:on', 'launch:--power', 'opened'],
+    ['launched', 'openAtLaunch:on', 'launch:--no-onboarding', 'opened'],
+    ['launched', 'openAtLaunch:on', 'updateMark', 'diagnostic', 'launch:', 'restart', 'launch:', 'restart', 'launch:', 'opened'],
+    ['launched', 'openAtLaunch:on', 'launch:', 'opened', 'close', 'closed', 'openAtLaunch:off', 'restart', 'launch:'],
+]
 
 swift = '''import Foundation
 // Inert stubs. No AppKit, defaults domain, window, timer or shortcut exists.
@@ -215,7 +232,7 @@ struct HUDModuleLayout: Equatable {
 ''' + '\n'.join('    ' + part for part in module_layout_parts) + '''
 }
 struct OverlayLayoutStub { var openModule: HUDModule? }
-struct AppConfiguration { var closeOnFocusLost = true; var moduleLayout = HUDModuleLayout(); var overlayLayout = OverlayLayoutStub() }
+struct AppConfiguration { var closeOnFocusLost = true; var moduleLayout = HUDModuleLayout(); var overlayLayout = OverlayLayoutStub(); var opensHUDAtLaunch = false }
 struct SettingsStub { var configuration = AppConfiguration() }
 final class NSApplication {}
 struct FakeTime { var seconds: Double; static func now() -> FakeTime { FakeTime(seconds: Clock.now) } }
@@ -232,6 +249,7 @@ final class UserDefaults {
     func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
     func string(forKey key: String) -> String? { values[key] as? String }
     func set(_ value: Any, forKey key: String) { values[key] = value; writes[key, default: 0] += 1 }
+    func removeObject(forKey key: String) { values[key] = nil }
 }
 enum HUDOverlayLayout {
 ''' + '\n'.join('    ' + part for part in layout_parts) + '''
@@ -323,7 +341,12 @@ final class AppModel {
     var previewSnapshot: BatterySnapshot?
     var snapshot: BatterySnapshot?
     let hudSettings = SettingsStub()
-    let diagnosticDomain: String? = nil
+    // The saved configuration the launch block reads (System > Open the HUD at launch)
+    var store = SettingsStub()
+    // A diagnostic relaunch ("diagnostic") is a diagnostic run for the launch block too
+    var diagnosticDomain: String? { OverlayController.isDiagnosticRun ? "diagnostic" : nil }
+    // AppDelegate.screensAway reads the display and session; scripts set it with "away"
+    static var screensAway = false
     func preview(_ sender: Any?) { effects.append("preview") }
     init() {
         ''' + quit_accepted + '''
@@ -335,7 +358,7 @@ final class AppModel {
 }
 
 func run(_ script: [String]) -> [[String: Any]] {
-    Clock.now = 0; Clock.pending = []; Clock.serial = 0; UserDefaults.standard = UserDefaults(); effects = []
+    Clock.now = 0; Clock.pending = []; Clock.serial = 0; UserDefaults.standard = UserDefaults(); effects = []; AppModel.screensAway = false
     OverlayController.isDiagnosticRun = false
     var app = AppModel()
     var rows: [[String: Any]] = []
@@ -366,11 +389,14 @@ func run(_ script: [String]) -> [[String: Any]] {
         case "hide": app.overlay.configuration.moduleLayout.setHidden(HUDModule(rawValue: parts[1])!, true)
         case "show": app.overlay.configuration.moduleLayout.setHidden(HUDModule(rawValue: parts[1])!, false)
         case "saved": UserDefaults.standard.values[HUDOverlayLayout.lastModuleKey] = parts[1]
+        case "openAtLaunch": app.store.configuration.opensHUDAtLaunch = parts[1] == "on"
+        case "updateMark": UserDefaults.standard.set(true, forKey: SystemOverlayLaunch.updateRestartKey)
+        case "away": AppModel.screensAway = parts[1] == "on"
         case "restart", "diagnostic":
             // A relaunch: the defaults and the configuration outlive the process.
-            let configuration = app.overlay.configuration
+            let configuration = app.overlay.configuration, store = app.store
             OverlayController.isDiagnosticRun = parts[0] == "diagnostic"
-            app = AppModel(); app.overlay.configuration = configuration
+            app = AppModel(); app.overlay.configuration = configuration; app.store = store
         case "launchFailed": app.overlay.appLaunchFailed()
         case "projectionReturn": app.overlay.projectionReturned()
         case "advance":
@@ -441,7 +467,7 @@ value['provenance'] = {'commit': PIN, 'sources': {name: hashlib.sha256((root / n
                        'compiledUnchanged': ['Sources/SystemOverlayState.swift'],
                        'extractedVerbatim': ['AppDelegate.openWorkMode', 'AppDelegate.showPreferences', 'AppDelegate.openSettingsModule',
                                              'AppDelegate.toggleSystemOverlay', 'AppDelegate.openSystemOverlay', 'AppDelegate.about',
-                                             'AppDelegate.applicationShouldHandleReopen', 'AppDelegate first-run block',
+                                             'AppDelegate.applicationShouldHandleReopen', 'AppDelegate launch block',
                                              'AppDelegate onQuitAccepted', 'OverlayController.toggleSystemOverlay',
                                              'OverlayController.requestQuit', 'OverlayController.closeSystemOverlay',
                                              'OverlayController.selectSystemModule', 'OverlayController.finishSystemOpening',

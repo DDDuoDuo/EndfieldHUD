@@ -64,9 +64,17 @@ std::string effectText(const core::SystemOverlayEffect& e) {
     }
 }
 
+// The Mac oracle comes from the OEM branch (cbdc64c0). Windows gets the OEM
+// module after the owner tests the Mac build, so the scripts that select it
+// are skipped here, and only here, and counted.
+bool selectsOEM(const Json& script) {
+    for (const auto& event : script["events"].array()) if (event.string() == "select:oem") return true;
+    return false;
+}
 void scripts(const Json& source) {
-    std::size_t total{};
+    std::size_t total{}, skippedOEM{};
     for (const auto& script : source["scripts"].array()) {
+        if (selectsOEM(script)) { ++skippedOEM; continue; }
         // The app's wiring (Application::Impl): Display > Open on read from
         // the configuration, Display > Modules' restore rule, and the module
         // last opened restored from the settings envelope (SettingsStore::
@@ -78,8 +86,14 @@ void scripts(const Json& source) {
         std::optional<std::string> saved;
         std::int64_t writes{};
         core::SystemOverlayLifecycle life;
+        // System > Open the HUD at launch (Mac 28b619af): the saved switch,
+        // Setup's update relaunch mark (read once, by a normal start) and the
+        // screens away at the next start; a diagnostic run is diagnostic for
+        // the launch block too.
+        bool opensHUD{}, updateMark{}, away{}, diagnosticRun{};
         const auto relaunch = [&](bool diagnostic) {
             life = core::SystemOverlayLifecycle{};
+            diagnosticRun = diagnostic;
             life.setModuleRestore([&](core::Module last) { return core::moduleNamed(modules.restorable(core::moduleIdentifier(last))).value_or(last); });
             life.setOpenModule([&]() -> std::optional<core::Module> {
                 const auto chosen = configuration.overlayLayout().openModule;
@@ -116,7 +130,9 @@ void scripts(const Json& source) {
                     else throw std::runtime_error("Unknown scripted launch argument");
                     at = end + 1;
                 }
-                effects = life.launch(startup, defaults);
+                const bool updateRestart = !diagnosticRun && updateMark;
+                if (!diagnosticRun) updateMark = false;
+                effects = life.launch(startup, defaults, diagnosticRun, {opensHUD, updateRestart, away});
             }
             else if (name == "hotkey") effects = life.toggle();
             else if (name == "trayOpen") effects = life.openOverlay();
@@ -143,6 +159,9 @@ void scripts(const Json& source) {
             }
             else if (name == "hide" || name == "show") (void)modules.setHidden(argument, name == "hide");
             else if (name == "saved") saved = argument;
+            else if (name == "openAtLaunch") opensHUD = argument == "on";
+            else if (name == "updateMark") updateMark = true;
+            else if (name == "away") away = argument == "on";
             else if (name == "restart" || name == "diagnostic") { relaunch(name == "diagnostic"); stops = 0; }
             // AppShortcutArea::requestReopen: the failed launch's explicit Add App request.
             else if (name == "launchFailed") effects = life.openSettingsModule(core::Module::addApp);
@@ -184,6 +203,7 @@ void scripts(const Json& source) {
         }
     }
     check(total > 450, "Scripted lifecycle coverage");
+    check(skippedOEM == 1, "Only the one script that selects the OEM module is skipped");
 }
 
 void contracts() {

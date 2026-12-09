@@ -226,6 +226,31 @@ ApplicationRoot openApplicationRoot(const std::filesystem::path& base) {
     return result;
 }
 
+bool writeUpdateRestartMark(const std::filesystem::path& base) noexcept {
+    try {
+        const auto marker = detail::readFile(base / "root.json", 64 * 1024);
+        if (!marker || Json::parse(*marker, 64 * 1024)["format"] != Json(std::string(applicationRootFormat))) return false;
+        const auto path = base / std::string(updateRestartMarkName);
+        const auto previous = detail::readFile(path, 64 * 1024);
+        const Json mark = Json::Object{{"format", std::string(updateRestartMarkFormat)}, {"schema", 1}};
+        detail::replaceFile(path, previous, mark.encode(64 * 1024), 64 * 1024);
+        return true;
+    } catch (...) { return false; }
+}
+void removeUpdateRestartMark(const std::filesystem::path& base) noexcept {
+    std::error_code ignored;
+    std::filesystem::remove(base / std::string(updateRestartMarkName), ignored);
+}
+bool takeUpdateRestartMark(const std::filesystem::path& base) noexcept {
+    bool marked = false;
+    try {
+        const auto text = detail::readFile(base / std::string(updateRestartMarkName), 64 * 1024);
+        marked = text && Json::parse(*text, 64 * 1024)["format"] == Json(std::string(updateRestartMarkFormat));
+    } catch (...) {}
+    removeUpdateRestartMark(base);
+    return marked;
+}
+
 std::filesystem::path localApplicationDataBase() {
 #ifdef _WIN32
     PWSTR folder{};

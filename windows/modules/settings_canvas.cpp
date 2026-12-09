@@ -50,6 +50,7 @@ bool flag(const Settings& s, std::string_view key) {
     if (key == "facilityAlerts") return s.facilityAlerts();
     if (key == "showsCloseHint") return s.showsCloseHint();
     if (key == "levelHUD") return s.levelHUD();
+    if (key == "opensHUDAtLaunch") return s.opensHUDAtLaunch();
     const auto& v = s.fields[key];
     return v.isBool() && v.boolean();
 }
@@ -381,6 +382,7 @@ void SettingsCanvas::buildSystem(d::Page& page) {
         });
     rows.push_back(&row("language", text("Language", "语言"), language, page));
     rows.push_back(&toggleRow("login", text("Launch at login", "登录时启动"), "launchAtLogin", page));
+    rows.push_back(&toggleRow("openAtLaunch", text("Open the HUD at launch", "启动时打开界面"), "opensHUDAtLaunch", page));
     rows.push_back(&toggleRow("focus", text("Close when focus lost", "失去焦点时关闭"), "closeOnFocusLost", page));
     auto& screen = dropdown(page, "screen", text("Display", "显示器"), displaySelectionTitle(), std::nullopt, [this](const d::Dropdown& anchor) { openDisplayMenu(anchor); });
     binders_.push_back([this, &screen] { screen.setValue(displaySelectionTitle()); });

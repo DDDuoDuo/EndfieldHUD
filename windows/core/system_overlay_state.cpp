@@ -183,17 +183,24 @@ void SystemOverlayLifecycle::tearDown(SystemOverlayEffects& out) {
     if (shouldQuit) out.push({Kind::terminate, state_.generation(), lastSystemModule_});
 }
 
-SystemOverlayEffects SystemOverlayLifecycle::launch(const SystemOverlayStartup& args, bool hasLaunched, bool diagnostic) {
+SystemOverlayLaunch SystemOverlayLaunch::decide(const SystemOverlayStartup& args, bool firstRun, const SystemOverlayLaunchConditions& c, bool diagnostic) {
+    const bool onboarding = !args.login && !args.noOnboarding && (firstRun || args.settings);
+    const bool marks = onboarding && !diagnostic;
+    if (onboarding && args.settings) return {Target::settings, marks};
+    if (onboarding || args.power) return {Target::hud, marks};
+    // --preview shows the charging effect instead.
+    const bool opens = c.opensHUD && !c.updateRestart && !c.away && !diagnostic && !args.preview;
+    return {opens ? Target::hud : Target::none, false};
+}
+SystemOverlayEffects SystemOverlayLifecycle::launch(const SystemOverlayStartup& args, bool hasLaunched, bool diagnostic, const SystemOverlayLaunchConditions& conditions) {
     SystemOverlayEffects out;
     hasLaunched_ = hasLaunched;
-    const bool firstRun = !hasLaunched_;
-    if (!args.login && !args.noOnboarding && (firstRun || args.settings)) {
-        if (!diagnostic) { hasLaunched_ = true; out.push({Kind::markLaunched}); }
-        if (args.settings) settingsModule(Module::system, out);
-        else if (!args.power) (void)appToggle(out);
-    }
+    const auto start = SystemOverlayLaunch::decide(args, !hasLaunched_, conditions, diagnostic);
+    if (start.marksLaunched) { hasLaunched_ = true; out.push({Kind::markLaunched}); }
+    // An open at launch is a user-started open, as the hotkey's is.
+    if (start.target == SystemOverlayLaunch::Target::settings) settingsModule(Module::system, out);
+    else if (start.target == SystemOverlayLaunch::Target::hud) (void)appToggle(out);
     if (args.preview) out.push({Kind::preview});
-    if (args.power) (void)appToggle(out);
     return out;
 }
 SystemOverlayEffects SystemOverlayLifecycle::toggle() { SystemOverlayEffects out; (void)appToggle(out); return out; }

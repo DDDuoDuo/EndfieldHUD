@@ -1749,7 +1749,7 @@ void Application::Impl::constructSettings(){
         // The launch work runs after the start stage has closed (and cleared).
         bool failed{};
         {const FatalStage starting("start","settings");try{createSettings(loaded);}catch(const std::exception&e){startFailed("settings",e);failed=true;}}
-        if(failed){settingsLoaded=true;if(launchPending){launchPending=false;holdDesignDensity();perform(lifecycle.launch(args.startup,settingsSaves->status().launched,diagnosticRun()),now());reopenAfterLaunch(now());}}
+        if(failed){settingsLoaded=true;if(launchPending){launchPending=false;holdDesignDensity();perform(lifecycle.launch(args.startup,settingsSaves->status().launched,diagnosticRun(),launchConditions()),now());reopenAfterLaunch(now());}}
         },[this]{refresh(now());}},
         // The HUD elements text is cut to 24 Characters (Swift prefix) on save.
         graphemes,
@@ -1857,7 +1857,7 @@ void Application::Impl::createSettings(const ehud::data::Settings&loaded){
         // AppDelegate first-run onboarding, after the preference record and its
         // launch marker are known. --login/--no-onboarding suppress it.
         holdDesignDensity(); // before the launch opening (the prewarm may not have run)
-        perform(lifecycle.launch(args.startup,settingsSaves->status().launched,diagnosticRun()),now());
+        perform(lifecycle.launch(args.startup,settingsSaves->status().launched,diagnosticRun(),launchConditions()),now());
         reopenAfterLaunch(now());
     }
     // The launch prewarm runs once the run is idle, in the applied language and theme.

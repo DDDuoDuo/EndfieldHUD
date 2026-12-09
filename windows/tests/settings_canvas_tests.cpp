@@ -183,15 +183,13 @@ void replay(const Json& data, const Json& manifest) {
     // The Mac 1.3.1 Settings pages not ported yet: their recorded differences
     // are listed but do not fail until the item named here lands, and each
     // must still differ, so a page that comes to match is taken off the list.
-    // The oracle comes from the Mac OEM branch at cbdc64c0. System's pages
-    // wait for Open the HUD at launch (69, Mac 28b619af). Modules, the Open on
-    // menu and the Modules row's count on every Display page wait for the OEM
-    // module, which Windows gets after the owner tests the Mac build: on the
-    // Display pages in oemCountOnly any other difference fails.
+    // The oracle comes from the Mac OEM branch at cbdc64c0. Modules, the Open
+    // on menu and the Modules row's count on every Display page wait for the
+    // OEM module, which Windows gets after the owner tests the Mac build: on
+    // the Display pages in oemCountOnly any other difference fails.
     const std::set<std::string> pendingPages{
         "display/main", "display/main.bottom", "display/menu.theme", "display/menu.clockStyle",
         "display/menu.centerLogo", "display/menu.openModule", "display/main.back", "display/main.restored",
-        "system/main", "system/main.atDefaults", "system/main.restored", "system/menu.language", "system/menu.screen",
         "display/modules", "display/modules.changed"
     };
     const std::set<std::string> oemCountOnly{

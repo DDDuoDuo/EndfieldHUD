@@ -947,10 +947,20 @@ std::optional<InstallManifest> readInstallManifest(const fs::path& root) {
 std::vector<RunningApplication> runningApplications(const InstallLayout& l, const std::optional<InstallManifest>& manifest, std::uint32_t excluded) {
     return runningFrom(l.installRoot, manifest, excluded);
 }
+// System > Open the HUD at launch (Mac 28b619af): a start Setup makes after an
+// install or update is an update relaunch, which opens nothing. The mark goes
+// in just before the start and stays only when a start happened.
+bool restartMarked(ApplicationStop& stop, const fs::path& dataBase) {
+    const bool marked = ehud::data::writeUpdateRestartMark(dataBase);
+    const bool restarted = stop.restart();
+    if (marked && !restarted) ehud::data::removeUpdateRestartMark(dataBase);
+    return restarted;
+}
 std::optional<std::uint32_t> launchInstalledApplication(const InstallLayout& l, bool login, const ForegroundGrant& grant) {
     const auto exe = l.executable();
+    const bool marked = ehud::data::writeUpdateRestartMark(l.dataBase);
     const auto started = startWithForeground(exe, L"\"" + exe.native() + L"\"" + (login ? L" --login" : L""), l.installRoot, 0, grant);
-    if (!started) return std::nullopt;
+    if (!started) { if (marked) ehud::data::removeUpdateRestartMark(l.dataBase); return std::nullopt; }
     CloseHandle(started->process);
     return started->processId;
 }
@@ -1152,13 +1162,13 @@ OperationResult install(const SetupPayload& payload, const InstallPlan& plan, co
         log.step(currentStep, coded ? coded->code : 0u, e.what());
         tx.rollback();
         log.step("rollback");
-        if (stop) r.restarted = stop->restart();
+        if (stop) r.restarted = restartMarked(*stop, l.dataBase);
         r.outcome = Outcome::failed;
         r.error = e.what();
         log.outcome(r);
         return r;
     }
-    if (stop) r.restarted = stop->restart();
+    if (stop) r.restarted = restartMarked(*stop, l.dataBase);
     r.outcome = plan.intended;
     log.outcome(r);
     progress(1, SetupText::stepFinish);

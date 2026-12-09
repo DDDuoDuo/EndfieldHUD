@@ -411,6 +411,10 @@ struct Application::Impl {
     // OverlayController.isDiagnosticRun: development previews and hidden
     // verification never write the launch marker or the module last opened.
     bool diagnosticRun() const noexcept { return !args.persistLaunchMarker; }
+    // The launch block's inputs besides the arguments (System > Open the HUD
+    // at launch, the update relaunch mark read once, the screens away).
+    core::SystemOverlayLaunchConditions launchConditions();
+    bool screensAway() const;
     void perform(const core::SystemOverlayEffects&, double time);
     void openPresentation(core::Module initial, double time);
     void targetDisplay();

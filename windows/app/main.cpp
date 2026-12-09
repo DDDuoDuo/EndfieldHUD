@@ -267,6 +267,7 @@ int run(const std::vector<std::string>& values) {
     // Bounded device recovery: a GPU that keeps failing ends the run with the
     // usual error instead of restarting forever.
     std::vector<std::chrono::steady_clock::time_point> recoveries;
+    bool recovering{};
     for (;;) {
         const auto base = isolated.empty() ? ehud::data::localApplicationDataBase() : isolated;
         // An earlier version's Mac import killed between its two renames left
@@ -299,6 +300,7 @@ int run(const std::vector<std::string>& values) {
             }
         }
         options.reopenModule = reopen;
+        options.deviceRecovery = recovering;
         // Opt-in timing trace (numbers only): ENDFIELDHUD_STARTUP_TRACE=1 writes
         // Diagnostics/startup-trace.json in the data root once both traced
         // openings completed (or at quit).
@@ -349,7 +351,7 @@ int run(const std::vector<std::string>& values) {
                 report(displayFailed);
                 return 1;
             }
-            startup = {}; startup.login = true; reopen = *recovered;
+            startup = {}; startup.login = true; reopen = *recovered; recovering = true;
             continue;
         }
         return code;

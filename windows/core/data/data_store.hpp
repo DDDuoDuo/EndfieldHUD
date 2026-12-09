@@ -158,9 +158,10 @@ enum class SettingsScope : std::uint8_t { system, display, hudElements };
 // the key (the hotkey has its own Restore; the others are not settings rows).
 // A key not listed here (another build's) is never reset either.
 struct ScopedSetting { std::string_view key; std::optional<SettingsScope> scope; };
-inline constexpr std::array<ScopedSetting, 59> scopedSettings{{
+inline constexpr std::array<ScopedSetting, 60> scopedSettings{{
     // System, plus the Windows display choice beside the Mac one.
-    {"language", SettingsScope::system}, {"launchAtLogin", SettingsScope::system}, {"closeOnFocusLost", SettingsScope::system},
+    {"language", SettingsScope::system}, {"launchAtLogin", SettingsScope::system}, {"opensHUDAtLaunch", SettingsScope::system},
+    {"closeOnFocusLost", SettingsScope::system},
     {"openOnActiveDisplay", SettingsScope::system}, {"hudDisplayUUID", SettingsScope::system}, {"hudDisplayName", SettingsScope::system},
     {"windowsDisplayID", SettingsScope::system}, {"windowsDisplayName", SettingsScope::system},
     // Display
@@ -297,6 +298,10 @@ struct Settings {
     // absent or non-Boolean reads as false and the next save stores the Boolean.
     // While on, both applied tilt intensities read as 0 while keeping the saved values.
     bool levelHUD() const;
+    // System > Open the HUD at launch (Mac 28b619af): off by default; absent or
+    // non-Boolean reads as off and the next save stores the Boolean. System's
+    // Restore turns it off (core::SystemOverlayLaunch has the start rule).
+    bool opensHUDAtLaunch() const;
     // The Clipboard header's history size (Mac de76d32c, HUDClipboardHistorySize):
     // one of clipboardHistorySizes, 10 by default; absent, another type or another
     // number reads as 10, and every save stores the size read. No Restore resets it.
