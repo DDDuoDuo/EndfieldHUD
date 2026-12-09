@@ -20,7 +20,7 @@ namespace endfield::modules::design {
 enum class Icon : std::uint8_t {
     check, x, power, plus, minus, copy, text, link, link2, image, file, refresh, reset, rotate,
     play, pause, prev, next, vol, mute, trash, folder, open, ext, export_, todo, pen, eraser,
-    timer, watch, devices, apps, bolt, back, left, right, mirror, lyric, bookmark, gear,
+    timer, watch, devices, apps, bolt, back, left, right, mirror, lyric, coverFill, bookmark, gear,
     eye, eyeoff, user, help, grid, lock, unlock, warn, rec, pin, count
 };
 std::string_view iconName(Icon) noexcept;            // the Mac raw value ("export" for export_)

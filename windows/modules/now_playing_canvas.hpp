@@ -43,28 +43,34 @@ struct NowPlayingCanvasServices {
     std::function<NowPlayingCoverArt()> artwork;         // controller.artwork (the image is its identity)
     std::function<void(bool)> setPresented;               // controller.activate / deactivate + the audio watch
     std::function<bool(const NowPlayingIntent&)> perform; // transport, seek, app volume
-    std::function<void(NowPlayingCoverSlot)> setArtworkPixels; // controller.artworkPixelSize
+    std::function<void(NowPlayingCoverSlot)> setArtworkPixels; // controller.artworkPixelSize (+ artworkFillsCover)
+    // onFillsCoverChange: the Fill cover button asks to save the other
+    // choice; the saved setting comes back through setFillsCover.
+    std::function<void(bool)> requestFillsCover;
 };
 
 class NowPlayingCanvas final : public design::Canvas {
 public:
     struct Layout {
-        // Centred and 480 px (the demo's 420 enlarged): it reaches 84 px above
-        // the box, still clear of the shell's charge readout over it.
-        static constexpr design::Rect cover{55, -84, 480, 480};
-        static constexpr design::Rect lyrics{55, 400, 480, 60};
-        static constexpr design::Rect timeline{55, 464, 480, 34};
+        // Centred and 420 px (the demo's size), its bottom edge at 396: it
+        // reaches 24 px above the box with every corner inside the shell's
+        // ring (core::DesignBox::ringRadius).
+        static constexpr design::Rect cover{85, -24, 420, 420};
+        // Lyrics and the timeline span the cover's x and width under it.
+        static constexpr design::Rect lyrics{cover.x, 400, cover.width, 60};
+        static constexpr design::Rect timeline{cover.x, 464, cover.width, 34};
         // Previous, play and next with a 10 px gap, top 516; the spec's left
         // -6 moves 30 px out so Next clears the shell's charge capsule.
         static constexpr design::Rect transport{-36, 516, 162, 54};
-        static constexpr design::Rect extras{528, 527, 68, 30};   // volume and lyrics, 8 apart
+        static constexpr design::Rect extras{490, 527, 106, 30};   // Fill cover, volume and lyrics, 8 apart
         static constexpr design::Rect popup{518, 364, 44, 150};
-        static constexpr design::Rect hitBounds{-36, -84, 632, 654};
+        // The cover above and the button row below the box.
+        static constexpr design::Rect hitBounds{transport.x, cover.y, extras.x + extras.width - transport.x, transport.y + transport.height - cover.y};
     };
     // One cover the owner draws: an art layer, the image it shows at `frame`
     // (in the layer's bounds) and the backdrop that fills the layer under it.
     struct CoverView { const design::Layer* layer{}; NowPlayingCover image, backdrop; design::Rect frame{}; };
-    // Where a width x height pixel cover is drawn in the 480 px slot
+    // Where a width x height pixel cover is drawn in the cover slot
     // (showArt, :325-347): without a backdrop aspect-filled (cropped by the
     // cover's mask); with one at its own pixels (px / boxScale, the Mac's
     // contentsScale = renderScale with .center), centred and, should it
@@ -80,6 +86,12 @@ public:
     void refresh(double now);
     bool volumeOpen() const noexcept { return volumeOpen_; }
     bool showsLyrics() const noexcept { return showsLyrics_; }
+    // Fill cover, the saved setting (nowPlayingFillsCover): the cover decodes
+    // again if it is small, the button lights, and the new cover cross-fades
+    // in when it is ready. A page that is leaving keeps its look; the page a
+    // swap builds reads this choice.
+    void setFillsCover(bool);
+    bool fillsCover() const noexcept { return fillsCover_; }
     bool clockActive() const noexcept { return clockDeadline_.has_value(); }
     // The covers to draw (bottom first) and the cover layer (their clip).
     // While a track change's page swap runs (or a module leave settled it
@@ -89,7 +101,7 @@ public:
     std::array<CoverView, 2> coverViews(double now) const noexcept;
     const design::Layer* coverLayer() const noexcept { return leavingCover_ ? leavingCover_->plate : cover_; }
     static std::string time(std::optional<double>);   // NowPlayingCanvas.time (:395-398)
-    // previous, playPause, next, volume, lyrics (perform(actionID:), :588).
+    // previous, playPause, next, coverFill, volume, lyrics (perform(actionID:)).
     bool perform(std::string_view actionID, double now) { return performAccessibilityAction(actionID, now); }
 
     // --- design::Canvas ---
@@ -118,7 +130,7 @@ private:
     // page, the entrance slots (the cover cross-fade included) and the leave.
     static constexpr design::MotionSlots finiteKeys = design::entranceSlots | design::MotionSlots{design::MotionSlot::leave};
     NowPlayingCanvasServices services_;
-    bool presented_{}, volumeOpen_{}, showsLyrics_{true}, lyricsVisible_{};
+    bool presented_{}, volumeOpen_{}, showsLyrics_{true}, lyricsVisible_{}, fillsCover_{};
     std::optional<Structure> renderedStructure_;
     std::optional<std::string> shownTrack_;
     std::optional<std::pair<double, double>> pendingDirection_;   // (dx, until)
@@ -144,7 +156,7 @@ private:
     LyricWindow* lyricWindow_{};
     SeekBar* seek_{};
     PlayButton* playButton_{};
-    design::IconButton *previousButton_{}, *nextButton_{}, *volumeButton_{}, *lyricsButton_{};
+    design::IconButton *previousButton_{}, *nextButton_{}, *fillButton_{}, *volumeButton_{}, *lyricsButton_{};
     VolumePopup* popup_{};
     design::Readout* trackReadout_{};
     std::vector<std::shared_ptr<void>> parts_;   // the lyric window (page-lifetime helper)
@@ -155,6 +167,7 @@ private:
     design::Layer& buildCover(design::Page&, const std::optional<NowPlayingTrack>&);
     design::Layer& buildTimeline(design::Page&);
     void update(bool animated);
+    NowPlayingCoverSlot coverSlot() const;
     bool canSeek() const;
     void showArt(bool animated);
     void didInstall(design::Page&) override;

@@ -501,7 +501,7 @@ void restoreScopes131() {
              {"dailyBootLog", false}, {"facilityAlerts", false}, {"showsCloseHint", false}, {"summonShortcut", Json::Object{{"keyCode", 12}, {"modifiers", 3}}},
              {"summonHotkeyEnabled", false}, {"devicePopupEnabled", false}, {"windowsDisplayID", "DISPLAY-B"}, {"windowsDisplayName", "Studio"},
              {"windowsSummonShortcut", Json::Object{{"virtualKey", 0x77}, {"modifiers", 3}}}, {"storageVolume", "D:"}, {"orbipom.bestScore.v1", 71},
-             {"dailyBootLogLastDay", "2026-11-07"}, {"clipboardHistorySize", 50}, {"futurePrivatePreference", 42}})
+             {"dailyBootLogLastDay", "2026-11-07"}, {"clipboardHistorySize", 50}, {"nowPlayingFillsCover", true}, {"futurePrivatePreference", 42}})
         everything.set(key, value);
     everything.setChargeBarLength(.7);everything.setProjection({0x22A6F2, 30, true, false});
     everything.setBootLog(BootLogMode::everyOpen);everything.setLowPowerVisualMode(LowPowerMode::onBattery);
@@ -519,9 +519,9 @@ void restoreScopes131() {
     }
     auto keptOnly = defaults;
     for (const auto key : {"summonShortcut", "summonHotkeyEnabled", "devicePopupEnabled", "windowsSummonShortcut", "storageVolume", "projection.settings.v1",
-                           "orbipom.bestScore.v1", "dailyBootLogLastDay", "clipboardHistorySize", "futurePrivatePreference"}) keptOnly.set(key, std::as_const(everything.fields)[key]);
-    check(everything.restoring(S::system).restoring(S::display) == keptOnly && keptOnly.clipboardHistorySize() == 50,
-          "System and Display together restore every setting except the hotkey, the device popup, the clipboard history size and the keys outside AppConfiguration");
+                           "orbipom.bestScore.v1", "dailyBootLogLastDay", "clipboardHistorySize", "nowPlayingFillsCover", "futurePrivatePreference"}) keptOnly.set(key, std::as_const(everything.fields)[key]);
+    check(everything.restoring(S::system).restoring(S::display) == keptOnly && keptOnly.clipboardHistorySize() == 50 && keptOnly.nowPlayingFillsCover(),
+          "System and Display together restore every setting except the hotkey, the device popup, the clipboard history size, Now Playing's Fill cover and the keys outside AppConfiguration");
     const auto system = everything.restoring(S::system), display = everything.restoring(S::display), elements = everything.restoring(S::hudElements);
     check(system.string("language") == "system" && system.fields["windowsDisplayID"].isNull() && !system.fields.contains("windowsDisplayName") &&
           system.fields["hudDisplayUUID"].isNull() && system.moduleLayout() == everything.moduleLayout() && system.string("theme") == "light" &&
@@ -734,6 +734,18 @@ void settingsVersion131() {
         value.fields.erase("levelHUD");
         check(!value.levelHUD() && value.appliedParallaxIntensity() == 1.4 && value.appliedPerspectiveIntensity() == .8,
               "A missing levelHUD reads as off");
+    }
+    // Now Playing's Fill cover (nowPlayingFillsCover, Mac af4924dc): off by
+    // default; absent or non-Boolean reads as off.
+    {
+        Settings value = Settings::defaults();
+        check(!value.nowPlayingFillsCover() && value.fields["nowPlayingFillsCover"] == Json(false), "Fill cover defaults off");
+        value.set("nowPlayingFillsCover", true);
+        check(value.nowPlayingFillsCover(), "Fill cover on");
+        value.set("nowPlayingFillsCover", "yes");
+        check(!value.nowPlayingFillsCover(), "A non-Boolean Fill cover reads as off");
+        value.fields.erase("nowPlayingFillsCover");
+        check(!value.nowPlayingFillsCover(), "A missing Fill cover reads as off");
     }
     writeSettings(Json::Object{{"levelHUD", "yes"}, {"theme", "light"}});
     {

@@ -6,9 +6,11 @@
 // every recorded Now Playing scene node by node with the Mac's own text
 // widths, its controls and accessibility items. Synthetic state only: no
 // media session, network, audio route or decoder.
+#include "core/motion.hpp"
 #include "modules/now_playing_canvas.hpp"
 #include "tests/hud_design_oracle.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <iostream>
@@ -62,6 +64,7 @@ struct Controller {
     std::vector<bool> presented;
     std::vector<m::NowPlayingCoverSlot> slots;
     std::vector<unsigned> pixels;   // the decode sizes named
+    std::vector<bool> fillRequests;  // Fill cover presses (onFillsCoverChange)
     m::NowPlayingCanvasServices services() {
         m::NowPlayingCanvasServices s;
         s.input = [this]() -> const m::NowPlayingViewInput& { return input; };
@@ -69,6 +72,7 @@ struct Controller {
         s.setPresented = [this](bool v) { presented.push_back(v); };
         s.perform = [this](const m::NowPlayingIntent& i) { sent.push_back(i); return true; };
         s.setArtworkPixels = [this](m::NowPlayingCoverSlot p) { slots.push_back(p); pixels.push_back(p.decode); };
+        s.requestFillsCover = [this](bool fills) { fillRequests.push_back(fills); };
         return s;
     }
     static m::NowPlayingViewInput playing(double now, double position = 42, bool isPlaying = true) {
@@ -87,21 +91,35 @@ struct Controller {
 };
 
 void layout() {
-    // :31-47.
-    check(C::Layout::cover.x == 55 && C::Layout::cover.y == -84 && C::Layout::cover.width == 480, "The 480 px cover reaches 84 px above the box");
-    check(C::Layout::hitBounds.x == -36 && C::Layout::hitBounds.width == 632 && C::Layout::hitBounds.height == 654, "Hit bounds cover the cover and the button row");
+    // NowPlayingCanvas.Layout (Mac af4924dc): the 420 px cover keeps every
+    // corner inside the shell's ring, above the lyrics, which share its x and
+    // width with the timeline; the button row keeps its right edge, and Fill
+    // cover stays clear of the shell's charge capsule (about 325 px wide,
+    // centred under the box).
+    using L = C::Layout;
+    using Box = endfield::core::DesignBox;
+    const std::array<std::array<double, 2>, 4> corners{{{L::cover.x, L::cover.y}, {L::cover.x + L::cover.width, L::cover.y},
+        {L::cover.x, L::cover.y + L::cover.height}, {L::cover.x + L::cover.width, L::cover.y + L::cover.height}}};
+    for (const auto& corner : corners)
+        check(std::hypot(corner[0] + Box::boxOffset.x, corner[1] + Box::boxOffset.y) <= Box::ringRadius, "Every cover corner is inside the ring");
+    check(L::cover.width == 420 && L::cover.y + L::cover.height <= L::lyrics.y && L::lyrics.x == L::cover.x && L::lyrics.width == L::cover.width &&
+          L::timeline.x == L::cover.x && L::timeline.width == L::cover.width, "The 420 px cover above the lyrics and the timeline, which share its x and width");
+    check(L::extras.x + L::extras.width == 596 && L::extras.x >= Box::width / 2 + 325. / 2, "The button row keeps its right edge; Fill cover clears the charge capsule");
+    check(L::hitBounds.x == L::transport.x && L::hitBounds.y == L::cover.y && L::hitBounds.x + L::hitBounds.width == L::extras.x + L::extras.width &&
+          L::hitBounds.y + L::hitBounds.height == L::transport.y + L::transport.height, "Hit bounds cover the cover and the button row");
     check(C::time(214) == "03:34" && C::time(5400) == "90:00" && C::time(std::nullopt) == "\xe2\x80\x94:\xe2\x80\x94" && C::time(-1) == "\xe2\x80\x94:\xe2\x80\x94"
         && C::time(1e9) == C::time(604800), "Times: mm:ss, minutes past 59, \xe2\x80\x94:\xe2\x80\x94 when unknown, capped at 604800 s (:395-398)");
 }
 
-// Where a cover is drawn in the 480 px slot (showArt, :325-347).
+// Where a cover is drawn in the cover slot (showArt).
 void coverFrames() {
     const auto is = [](d::Rect r, d::Rect e) { return std::abs(r.x - e.x) < 1e-9 && std::abs(r.y - e.y) < 1e-9 && std::abs(r.width - e.width) < 1e-9 && std::abs(r.height - e.height) < 1e-9; };
-    check(is(C::coverFrame(300, 300, true, 1), {90, 90, 300, 300}), "A 300 px small cover at boxScale 1: 300 points, centred");
-    check(is(C::coverFrame(300, 300, true, 2), {165, 165, 150, 150}), "At boxScale 2: 150 points");
-    check(is(C::coverFrame(960, 540, true, 1.5), {0, 105, 480, 270}), "A small cover larger than the slot (640 x 360 points) is fitted inside it");
-    check(is(C::coverFrame(960, 750, false, 1.5), {-67.2, 0, 614.4, 480}), "A cover that is not small is aspect-filled (cropped by the mask)");
-    check(is(C::coverFrame(960, 540, false, 1), {-186.66666666666669, 0, 853.3333333333334, 480}), "Without a backdrop a 16:9 cover is aspect-filled");
+    const double side = C::Layout::cover.width;
+    check(is(C::coverFrame(300, 300, true, 1), {(side - 300) / 2, (side - 300) / 2, 300, 300}), "A 300 px small cover at boxScale 1: 300 points, centred");
+    check(is(C::coverFrame(300, 300, true, 2), {(side - 150) / 2, (side - 150) / 2, 150, 150}), "At boxScale 2: 150 points");
+    check(is(C::coverFrame(960, 540, true, 1.5), {0, (side - side * 360 / 640) / 2, side, side * 360 / 640}), "A small cover larger than the slot (640 x 360 points) is fitted inside it");
+    check(is(C::coverFrame(960, 750, false, 1.5), {(side - side * 960 / 750) / 2, 0, side * 960 / 750, side}), "A cover that is not small is aspect-filled (cropped by the mask)");
+    check(is(C::coverFrame(960, 540, false, 1), {(side - side * 960 / 540) / 2, 0, side * 960 / 540, side}), "Without a backdrop a 16:9 cover is aspect-filled");
 }
 
 void behaviour() {
@@ -117,18 +135,18 @@ void behaviour() {
     // highest density that boxScale can stand for.
     const auto coversDrawnSize = [&] {
         const double s = w.context.boxScale();
-        return !ctl.pixels.empty() && ctl.pixels.back() == m::nowPlayingCoverPixelSize(480, std::min(4., s + .5))
-            && ctl.pixels.back() >= unsigned(std::ceil(480 * (s + .35)))
-            && ctl.slots.back().layout == m::nowPlayingCoverPixelSize(480, s);
+        return !ctl.pixels.empty() && ctl.pixels.back() == m::nowPlayingCoverPixelSize(420, std::min(4., s + .5))
+            && ctl.pixels.back() >= unsigned(std::ceil(420 * (s + .35)))
+            && ctl.slots.back().layout == m::nowPlayingCoverPixelSize(420, s);
     };
-    check(coversDrawnSize(), "The page names its 480 px slot at the render scale plus half a density step (:173)");
+    check(coversDrawnSize(), "The page names its 420 px slot at the render scale plus half a density step");
     w.context.update(d::geometry::baseUnit, 1.5 / d::geometry::baseUnit, w.now);
-    check(std::abs(w.context.boxScale() - 1.5) < 1e-9 && coversDrawnSize() && ctl.pixels.back() == 960 && ctl.slots.back().layout == 720,
-        "Density 1.5 decodes a large cover at 960 px, not 720 (drawn up to 480 x 1.85); a small one is laid out in the 720 px slot (decision AW-D2 (a))");
+    check(std::abs(w.context.boxScale() - 1.5) < 1e-9 && coversDrawnSize() && ctl.pixels.back() == 840 && ctl.slots.back().layout == 630,
+        "Density 1.5 decodes a large cover at 840 px, not 630 (drawn up to 420 x 1.85); a small one is laid out in the 630 px slot (decision AW-D2 (a))");
     w.context.update(d::geometry::baseUnit, 4 / d::geometry::baseUnit, w.now);
-    check(ctl.pixels.back() == 1920 && ctl.slots.back().layout == 1920, "Density 4 (the largest) asks for 1920 px");
+    check(ctl.pixels.back() == 1680 && ctl.slots.back().layout == 1680, "Density 4 (the largest) asks for 1680 px");
     w.context.update(d::geometry::baseUnit, 2 / d::geometry::baseUnit, w.now);
-    check(ctl.pixels.back() == 1200, "Back at density 2: 1200 px");
+    check(ctl.pixels.back() == 1050, "Back at density 2: 1050 px");
     check(textOf(canvas.root(), "nowPlaying.cover.title") == "Signal Fire" && textOf(canvas.root(), "nowPlaying.elapsed") == "00:42" && textOf(canvas.root(), "nowPlaying.duration") == "03:34",
         "Title and times (:240-272)");
     const auto track = item(canvas, "track");
@@ -190,6 +208,25 @@ void behaviour() {
     canvas.pointerUp({r.x + 200, r.y + 10}, w.now);
     check(ctl.sent.size() == commands + 1, "A track change ends the drag without a seek");
     w.now += 1; w.context.advance(w.now);
+    // Fill cover (Mac af4924dc): left of Volume, which keeps its place; a
+    // press only asks to save the other choice, and the saved choice comes
+    // back through setFillsCover, which names the slot again and lights it.
+    const auto volumeRect = control(canvas, "volume")->rect(canvas.root());
+    const auto fillRect = control(canvas, "coverFill")->rect(canvas.root());
+    check(volumeRect.x == C::Layout::extras.x + 38 && fillRect.x == C::Layout::extras.x && fillRect.y == volumeRect.y && control(canvas, "coverFill")->enabled(),
+          "Fill cover sits left of Volume, which stays where it was");
+    auto* fill = dynamic_cast<d::IconButton*>(control(canvas, "coverFill"));
+    const auto slotsBefore = ctl.slots.size();
+    fill->activate();
+    check(ctl.fillRequests == std::vector<bool>{true} && !canvas.fillsCover() && !fill->isOn() && ctl.slots.size() == slotsBefore, "A press only asks to save Fill cover");
+    canvas.setFillsCover(true);
+    check(canvas.fillsCover() && fill->isOn() && ctl.slots.size() == slotsBefore + 1 && ctl.slots.back().fills, "The saved choice lights the button and names the slot with Fill cover");
+    fill->activate();
+    check(ctl.fillRequests == std::vector<bool>{true, false}, "The next press asks for the other choice");
+    canvas.setFillsCover(true);
+    check(ctl.slots.size() == slotsBefore + 1, "The same choice again changes nothing");
+    canvas.setFillsCover(false);
+    check(!fill->isOn() && !ctl.slots.back().fills, "Fill cover off");
     // Lyrics toggle: per canvas, never moves a control (:419-422, verification).
     const auto before = control(canvas, "volume")->rect(canvas.root());
     control(canvas, "lyrics")->activate();
@@ -212,7 +249,7 @@ void nothingPlaying() {
     canvas.setPresented(true, w.now);
     canvas.show(w.now); canvas.setActive(true, w.now);
     check(textOf(canvas.root(), "nowPlaying.cover.label") == "未在播放音乐" && item(canvas, "track")->value == "未在播放音乐" && !control(canvas, "playPause")->enabled()
-        && !control(canvas, "volume")->enabled() && textOf(canvas.root(), "nowPlaying.elapsed") == "\xe2\x80\x94:\xe2\x80\x94", "Nothing playing: the hatch plate, the localised label, inert controls (:225-236)");
+        && !control(canvas, "volume")->enabled() && !control(canvas, "coverFill")->enabled() && textOf(canvas.root(), "nowPlaying.elapsed") == "\xe2\x80\x94:\xe2\x80\x94", "Nothing playing: the hatch plate, the localised label, inert controls (:225-236)");
     check(!canvas.coverViews(w.now)[1].image, "No cover to draw");
     // The structure change (playing) rebuilds in place, no slide.
     ctl.input = Controller::playing(w.now);
@@ -223,7 +260,7 @@ void nothingPlaying() {
     ctl.cover = {cover, nullptr, 960, 960}; ctl.input.coverAvailable = true; ctl.input.coverRevision = 1;
     canvas.refresh(w.now);
     const auto shown = canvas.coverViews(w.now)[1];
-    check(shown.frame.x == 0 && shown.frame.y == 0 && shown.frame.width == 480 && shown.frame.height == 480 && !shown.backdrop, "A cover that fills the slot is aspect-filled, without a backdrop");
+    check(shown.frame.x == 0 && shown.frame.y == 0 && shown.frame.width == C::Layout::cover.width && shown.frame.height == C::Layout::cover.height && !shown.backdrop, "A cover that fills the slot is aspect-filled, without a backdrop");
     // A small cover (with a backdrop) is drawn whole at its own pixels over it.
     auto whole = std::make_shared<endfield::native::NotesImageFrame>(); whole->width = whole->height = 300;
     auto fill = std::make_shared<endfield::native::NotesImageFrame>(); fill->width = fill->height = 96;
@@ -231,7 +268,7 @@ void nothingPlaying() {
     canvas.refresh(w.now);
     const auto drawn = canvas.coverViews(w.now)[1];
     const double scale = w.context.boxScale();
-    check(drawn.image == whole && drawn.backdrop == fill && std::abs(drawn.frame.width - 300 / scale) < 1e-9 && std::abs(drawn.frame.x - (480 - 300 / scale) / 2) < 1e-9
+    check(drawn.image == whole && drawn.backdrop == fill && std::abs(drawn.frame.width - 300 / scale) < 1e-9 && std::abs(drawn.frame.x - (C::Layout::cover.width - 300 / scale) / 2) < 1e-9
         && find(canvas.root(), "nowPlaying.cover.ring")->hidden(), "A small cover is drawn at px / boxScale, centred over its backdrop (:325-347); the placeholder stays hidden");
     ctl.cover = {cover, nullptr, 960, 960}; ctl.input.coverRevision = 3;
     canvas.refresh(w.now);

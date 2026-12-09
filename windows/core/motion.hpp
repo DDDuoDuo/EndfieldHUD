@@ -101,6 +101,9 @@ struct ModuleTransitionStyle {
 struct DesignBox {
     static constexpr double width = 590, height = 510;
     static constexpr MotionPoint discCentre{500, 320}, boxOffset{-295, -305};
+    // HUDDesignGeometry.ringRadius: the shell's ring around the disc centre,
+    // in content px (Now Playing's cover keeps its corners inside it).
+    static constexpr double ringRadius = 426.5;
     static constexpr double baseUnit = 1470.0 / (1920 * 1.15);
     // HUDDesignGeometry.boxRect(unit:) in design units (x 303.60, y 116.94,
     // 392.80 x 339.54 at baseUnit).

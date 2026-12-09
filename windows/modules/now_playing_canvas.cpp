@@ -434,10 +434,7 @@ double NowPlayingCanvas::takeDirection() {
 // --- Page (:169-288) -------------------------------------------------------------------------
 void NowPlayingCanvas::buildPage(d::Page& page) {
     renderedStructure_ = structure();
-    // The Mac decodes at its unquantised render scale; Windows names the
-    // slot at the quantised boxScale for the layout and half a density step
-    // more for decoding a cover that is not small (nowPlayingCoverSlot).
-    if (services_.setArtworkPixels) services_.setArtworkPixels(nowPlayingCoverSlot(Layout::cover.width, env().text.boxScale));
+    if (services_.setArtworkPixels) services_.setArtworkPixels(coverSlot());
     // A swap's next page: the shown page keeps its cover until it left (a
     // rebuild of that next page keeps the one recorded first).
     if (buildingStagedPage() && cover_ && !leavingCover_ && cover_->isDescendant(root())) leavingCover_ = LeavingCover{cover_, art_, covers_, fadeEnd_};
@@ -453,21 +450,25 @@ void NowPlayingCanvas::buildPage(d::Page& page) {
     auto& previous = page.make<d::IconButton>("previous", text("Previous track", "上一首"), d::Icon::prev, d::IconButton::Style::dark, true, true);
     auto& play = page.make<PlayButton>();
     auto& next = page.make<d::IconButton>("next", text("Next track", "下一首"), d::Icon::next, d::IconButton::Style::dark, true, true);
+    auto& fillToggle = page.make<d::IconButton>("coverFill", text("Fill cover", "填满封面"), d::Icon::coverFill);
     auto& volume = page.make<d::IconButton>("volume", text("App volume", "应用音量"), d::Icon::vol);
     auto& lyricsToggle = page.make<d::IconButton>("lyrics", text("Lyrics", "歌词"), d::Icon::lyric);
     previous.onActivate = [this] { previousTrack(); };
     play.onActivate = [this] { if (services_.perform) services_.perform({NowPlayingIntentKind::playPause, input().session}); };
     next.onActivate = [this] { nextTrack(); };
+    // The press only asks to save the other choice; it comes back through setFillsCover.
+    fillToggle.onActivate = [this] { if (services_.requestFillsCover) services_.requestFillsCover(!fillsCover_); };
     volume.onActivate = [this] { toggleVolume(); };
     lyricsToggle.onActivate = [this] { toggleLyrics(); };
     transport.setFrame(Layout::transport); extras.setFrame(Layout::extras);
     previous.layer().setOrigin({0, 5});
     play.layer().setOrigin({54, 0});
     next.layer().setOrigin({118, 5});
-    volume.layer().setOrigin({0, 0});
-    lyricsToggle.layer().setOrigin({38, 0});
+    fillToggle.layer().setOrigin({0, 0});
+    volume.layer().setOrigin({38, 0});
+    lyricsToggle.layer().setOrigin({76, 0});
     transport.add(previous.layer()); transport.add(play.layer()); transport.add(next.layer());
-    extras.add(volume.layer()); extras.add(lyricsToggle.layer());
+    extras.add(fillToggle.layer()); extras.add(volume.layer()); extras.add(lyricsToggle.layer());
     for (d::Layer* layer : {&cover, &lyrics->layer(), &timeline, &transport, &extras}) page.layer().add(*layer);
     for (d::Layer* layer : {&cover, &lyrics->layer(), &timeline, &transport, &extras}) page.stagger(*layer);
     // The volume pop-up of this page: hidden until opened (the Mac makes one
@@ -482,8 +483,9 @@ void NowPlayingCanvas::buildPage(d::Page& page) {
     trackReadout_ = &readout;
     page.add(readout);
     page.add(*seek_);
-    page.add(std::vector<d::Control*>{&previous, &play, &next, &volume, &lyricsToggle});
-    previousButton_ = &previous; playButton_ = &play; nextButton_ = &next; volumeButton_ = &volume; lyricsButton_ = &lyricsToggle;
+    page.add(std::vector<d::Control*>{&previous, &play, &next, &fillToggle, &volume, &lyricsToggle});
+    previousButton_ = &previous; playButton_ = &play; nextButton_ = &next;
+    fillButton_ = &fillToggle; volumeButton_ = &volume; lyricsButton_ = &lyricsToggle;
     lyrics->setLyrics(track ? input().lyrics : nullptr);
     update(false);
 }
@@ -577,6 +579,7 @@ void NowPlayingCanvas::update(bool animated) {
     playButton_->setEnabled(controls.playPause);
     previousButton_->setEnabled(controls.previous);
     nextButton_->setEnabled(controls.next);
+    fillButton_->setEnabled(controls.fill); fillButton_->setOn(fillsCover_);
     volumeButton_->setEnabled(controls.volume); volumeButton_->setOn(volumeOpen_);
     lyricsButton_->setEnabled(controls.lyrics); lyricsButton_->setOn(showsLyrics_);
     if (track && titleText_) {
@@ -688,6 +691,21 @@ void NowPlayingCanvas::previousTrack() {
 void NowPlayingCanvas::nextTrack() {
     pendingDirection_ = std::pair(1.0, now() + 5);
     if (services_.perform) services_.perform({NowPlayingIntentKind::next, input().session});
+}
+// The Mac decodes at its unquantised render scale; Windows names the slot at
+// the quantised boxScale for the layout and half a density step more for
+// decoding a cover that is not small (nowPlayingCoverSlot), with Fill cover.
+NowPlayingCoverSlot NowPlayingCanvas::coverSlot() const {
+    auto slot = nowPlayingCoverSlot(Layout::cover.width, env().text.boxScale);
+    slot.fills = fillsCover_;
+    return slot;
+}
+void NowPlayingCanvas::setFillsCover(bool value) {
+    if (value == fillsCover_) return;
+    fillsCover_ = value;
+    if (!renderedStructure_) return; // the first page names the slot
+    if (services_.setArtworkPixels) services_.setArtworkPixels(coverSlot());
+    if (!transitioning()) update(true);
 }
 void NowPlayingCanvas::toggleLyrics() { showsLyrics_ = !showsLyrics_; update(true); }
 void NowPlayingCanvas::resetSession() {

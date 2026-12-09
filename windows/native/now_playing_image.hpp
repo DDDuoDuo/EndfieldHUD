@@ -35,7 +35,11 @@ NowPlayingImageResult decodeNowPlayingCover(std::span<const std::uint8_t>,module
 // letterbox bars (nowPlayingTrimmedLetterbox) and is drawn whole, Lanczos-enlarged (clamped edges, only when its factor is above 1)
 // to the layout's side, over a backdrop: its centre square resampled to
 // 96 px, blurred and darkened (modules::nowPlayingCoverBackdrop*). If a step
-// fails, the picture is returned without a backdrop.
+// fails, the picture is returned without a backdrop. With `slot.fills` (Fill
+// cover) a small cover fills the slot instead: its letterbox bars trimmed,
+// then its centre square Lanczos-scaled to `slot.layout` pixels, with no
+// backdrop; if that fails there is no cover (a decode failure), so the
+// loader keeps a cover already shown and does not try again.
 // NowPlayingArtworkLoader.trimmingLetterbox (Mac 1.3.1, b524aae): a video
 // still with near-black bars above and below a 16:9 picture (YouTube's 4:3
 // thumbnails) without the bars; anything else is returned as it is. Only

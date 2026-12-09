@@ -159,7 +159,7 @@ enum class SettingsScope : std::uint8_t { system, display, hudElements };
 // the key (the hotkey has its own Restore; the others are not settings rows).
 // A key not listed here (another build's) is never reset either.
 struct ScopedSetting { std::string_view key; std::optional<SettingsScope> scope; };
-inline constexpr std::array<ScopedSetting, 60> scopedSettings{{
+inline constexpr std::array<ScopedSetting, 61> scopedSettings{{
     // System, plus the Windows display choice beside the Mac one.
     {"language", SettingsScope::system}, {"launchAtLogin", SettingsScope::system}, {"opensHUDAtLaunch", SettingsScope::system},
     {"closeOnFocusLost", SettingsScope::system},
@@ -189,11 +189,13 @@ inline constexpr std::array<ScopedSetting, 60> scopedSettings{{
     {"hudOverlayLayout", SettingsScope::hudElements}, {"facilityAlerts", SettingsScope::hudElements},
     // No Restore: the hotkey (windowsSummonHotkeyDisabled is its derived
     // mirror, never in the record), the device popup, the Storage disk, the
-    // Projection pen, the minigame best score, the boot log's last day and the
-    // Clipboard header's history size (so no Restore deletes clipboard history).
+    // Projection pen, the minigame best score, the boot log's last day, the
+    // Clipboard header's history size (so no Restore deletes clipboard history)
+    // and Now Playing's Fill cover (saved from its own button).
     {"summonShortcut", std::nullopt}, {"summonHotkeyEnabled", std::nullopt}, {"windowsSummonShortcut", std::nullopt},
     {"devicePopupEnabled", std::nullopt}, {"storageVolume", std::nullopt}, {"projection.settings.v1", std::nullopt},
     {"orbipom.bestScore.v1", std::nullopt}, {"dailyBootLogLastDay", std::nullopt}, {"clipboardHistorySize", std::nullopt},
+    {"nowPlayingFillsCover", std::nullopt},
 }};
 
 // HUDClipboardHistorySize: the Clipboard header's choices, the default first.
@@ -303,6 +305,10 @@ struct Settings {
     // non-Boolean reads as off and the next save stores the Boolean. System's
     // Restore turns it off (core::SystemOverlayLaunch has the start rule).
     bool opensHUDAtLaunch() const;
+    // Now Playing's Fill cover (Mac af4924dc, nowPlayingFillsCover): off by
+    // default; absent or non-Boolean reads as off and the next save stores
+    // the Boolean. Set by the button on the page; no Restore changes it.
+    bool nowPlayingFillsCover() const;
     // The Clipboard header's history size (Mac de76d32c, HUDClipboardHistorySize):
     // one of clipboardHistorySizes, 10 by default; absent, another type or another
     // number reads as 10, and every save stores the size read. No Restore resets it.

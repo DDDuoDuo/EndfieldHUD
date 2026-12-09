@@ -253,7 +253,7 @@ public:
         service_ = std::make_unique<gpu::NativeNowPlayingService>(utility_, std::move(provider), wake, c.clock, 3., std::move(launch));
 
         tools::NowPlayingSessionOptions options;
-        // Covers are decoded for the slot the canvas draws its 480 px cover
+        // Covers are decoded for the slot the canvas draws its cover
         // in (B11: setArtworkPixels from the live render scale): scaled down
         // (WIC Fant) to the slot, or, when small, enlarged at most twice
         // (Lanczos) over a baked backdrop, and drawn 1:1 by the cover carrier.
@@ -307,8 +307,12 @@ public:
         services.setPresented = [this](bool value) { session_->setActive(value, time_); followPresentation(); };
         services.perform = [this](const modules::NowPlayingIntent& intent) { const bool done = session_->dispatch(intent, time_); synchronize(time_); return done; };
         services.setArtworkPixels = [this](modules::NowPlayingCoverSlot slot) { session_->setArtworkPixels(slot); };
+        // The Fill cover button saves its choice as the HUD clock style does;
+        // the settings change brings it back (setFillsCover).
+        services.requestFillsCover = [this](bool fills) { (void)host_.updateSettings([fills](ehud::data::Settings& s) { s.set("nowPlayingFillsCover", fills); }); };
         auto canvas = std::make_unique<modules::NowPlayingCanvas>(*host_.designContext(), std::move(services));
         canvas_ = canvas.get();
+        canvas_->setFillsCover(host_.settings().nowPlayingFillsCover());
         core_->add(std::move(canvas));
         cover_ = std::make_unique<gpu::NativeNowPlayingCover>(c.rasterizer);
         // Not a DesignModuleOwner: this wrapper marks its module itself (HOST-HOOKS R5).
@@ -456,6 +460,10 @@ public:
             if (!(e.flags & app::HostEvent::audioApplications)) return false;
             followActivity();
             return synchronize(time_, session_->audioChanged(time_));
+        case app::HostEvent::Kind::settingsChanged:
+            // Now Playing's Fill cover, saved from its own button.
+            canvas_->setFillsCover(host_.settings().nowPlayingFillsCover());
+            return core_->hostEvent(e, t);
         default:
             return core_->hostEvent(e, t);
         }
@@ -625,15 +633,15 @@ private:
         }
         {
             const auto track = item("track");
-            step.check(track && track->role == d::AccessibilityRole::text && track->value == "EndfieldHUD Fixture 1 / Local verification / Now Playing" && itemCount() == 7
+            step.check(track && track->role == d::AccessibilityRole::text && track->value == "EndfieldHUD Fixture 1 / Local verification / Now Playing" && itemCount() == 8
                 && item("seek") && item("seek")->role == d::AccessibilityRole::slider && !item("appVolume"),
-                "The track readout (title / artist / album), the seek slider and the five buttons");
+                "The track readout (title / artist / album), the seek slider and the six buttons");
         }
         // UI Automation through the ModuleOwner hooks, as the HUD window's root
         // drives them: one stable group, refreshed on content events.
         auto* group = coverageGroup();
         (void)automationRefresh(group->root());
-        step.check(automationCount() == 7 && !automationRefresh(group->root()), "The UIA hooks list the canvas's seven items under the owner's group");
+        step.check(automationCount() == 8 && !automationRefresh(group->root()), "The UIA hooks list the canvas's eight items under the owner's group");
 
         // Settled paused frames: no rasterization, provider work or deadline.
         {
@@ -668,7 +676,9 @@ private:
             step.check(!core_->key({app::KeyKind::down, VK_SPACE}, 2, t) && !core_->key({app::KeyKind::down, VK_SPACE}, 4, t), "Modified transport keys are left to the HUD");
 
             // Seek drag on the projected bar: drag lock, then one command at release.
-            const auto from = core_->clientRect({55 + .2 * 480, 473, 0, 0}), to = core_->clientRect({55 + .4 * 480, 473, 0, 0});
+            constexpr auto timeline = modules::NowPlayingCanvas::Layout::timeline;
+            const auto from = core_->clientRect({timeline.x + .2 * timeline.width, timeline.y + 9, 0, 0}),
+                       to = core_->clientRect({timeline.x + .4 * timeline.width, timeline.y + 9, 0, 0});
             step.check(from && to && pointer({app::PointerKind::down, app::PointerButton::left, from->x, from->y}, t) && pointerLocked(),
                        "The seek bar starts a drag that locks the HUD pointer");
             present(1. / 60);
@@ -726,11 +736,11 @@ private:
             Microsoft::WRL::ComPtr<IRawElementProviderFragment> volumeButton, appVolume;
             Microsoft::WRL::ComPtr<IInvokeProvider> openVolume;
             Microsoft::WRL::ComPtr<IRangeValueProvider> appVolumeRange;
-            step.check(SUCCEEDED(automationChild(5, &volumeButton)) && automationID(volumeButton.Get()) == L"volume" &&
+            step.check(SUCCEEDED(automationChild(6, &volumeButton)) && automationID(volumeButton.Get()) == L"volume" &&
                        SUCCEEDED(volumeButton.As(&openVolume)) && SUCCEEDED(openVolume->Invoke()) && capturesPointer() && canvas_->volumeOpen() && covers({1, 1}),
                        "UIA Invoke opens the volume pop-up, which captures the pointer");
             (void)automationRefresh(group->root());
-            step.check(automationCount() == 8 && SUCCEEDED(group->Navigate(NavigateDirection_LastChild, &appVolume)) && automationID(appVolume.Get()) == L"appVolume" &&
+            step.check(automationCount() == 9 && SUCCEEDED(group->Navigate(NavigateDirection_LastChild, &appVolume)) && automationID(appVolume.Get()) == L"appVolume" &&
                        SUCCEEDED(appVolume.As(&appVolumeRange)), "The App volume slider joins the UIA tree as soon as the pop-up opens");
             {
                 double shown{};
@@ -753,7 +763,7 @@ private:
             step.check(core_->key({app::KeyKind::down, VK_ESCAPE}, 0, t) && !capturesPointer() && !canvas_->volumeOpen() && !covers({1, 1}), "Escape closes the volume pop-up");
             {
                 double shown{};
-                step.check(automationRefresh(group->root()) && automationCount() == 7 && appVolumeRange->get_Value(&shown) == UIA_E_ELEMENTNOTAVAILABLE,
+                step.check(automationRefresh(group->root()) && automationCount() == 8 && appVolumeRange->get_Value(&shown) == UIA_E_ELEMENTNOTAVAILABLE,
                            "Closing the pop-up disconnects the App volume slider");
             }
             present(.5);
@@ -766,7 +776,7 @@ private:
                        invokeNext->Invoke() == UIA_E_ELEMENTNOTAVAILABLE && title() == "EndfieldHUD Fixture 1",
                        "Disconnected UIA fragments answer ElementNotAvailable and perform nothing");
             Microsoft::WRL::ComPtr<IRawElementProviderFragment> reconnected;
-            step.check(automationRefresh(group->root()) && automationCount() == 7 && SUCCEEDED(automationChild(4, &reconnected)) &&
+            step.check(automationRefresh(group->root()) && automationCount() == 8 && SUCCEEDED(automationChild(4, &reconnected)) &&
                        automationID(reconnected.Get()) == L"next" && !sameObject(reconnected.Get(), nextElement.Get()), "The next refresh connects fresh fragments");
             windowPlayerCoverage(step, t, present);
         }

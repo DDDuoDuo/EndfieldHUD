@@ -36,8 +36,16 @@ std::shared_ptr<const NotesImageFrame>nowPlayingTrimmedLetterbox(std::shared_ptr
 NowPlayingImageResult nowPlayingSmallCover(std::shared_ptr<const NotesImageFrame>image,unsigned nativeWidth,unsigned nativeHeight,modules::NowPlayingCoverSlot slot){
  NowPlayingImageResult out{image,NowPlayingImageFailure::none,0,nullptr,nativeWidth,nativeHeight};
  if(!image||!image->width||!image->height||image->straightRGBA.size()!=std::size_t(image->width)*image->height*4)return out;
- const auto plan=modules::nowPlayingCoverLayout(nativeWidth,nativeHeight,slot);
+ auto drawn=slot;drawn.fills=false;
+ const auto plan=modules::nowPlayingCoverLayout(nativeWidth,nativeHeight,drawn);
  if(!plan.isSmall)return out;
+ if(slot.fills)try{
+  const auto trimmed=nowPlayingTrimmedLetterbox(image);
+  const modules::ProfileImage picture{trimmed->width,trimmed->height,trimmed->straightRGBA,false};
+  const double w=picture.width,h=picture.height,square=std::min(w,h);
+  out.image=frame(modules::artworkScaled(picture,1,{(w-square)/2,(h-square)/2,square,square},double(slot.layout)/square,modules::ArtworkEdges::clamped));
+  return out;
+ }catch(const std::exception&){return {{},NowPlayingImageFailure::decode};}
  try{
   const auto trimmed=nowPlayingTrimmedLetterbox(image);
   const modules::ProfileImage picture{trimmed->width,trimmed->height,trimmed->straightRGBA,false};
@@ -166,9 +174,10 @@ NowPlayingImageResult decode(std::span<const std::uint8_t>bytes,const std::funct
 }
 NowPlayingImageResult decodeNowPlayingCover(std::span<const std::uint8_t>bytes,modules::NowPlayingCoverSlot slot){
  for(auto*side:{&slot.layout,&slot.decode})*side=std::clamp(*side,modules::nowPlayingMinimumCoverPixels,modules::nowPlayingMaximumCoverPixels);
- // A small cover is decoded within the layout slot (the Mac's one slot);
- // only a cover that is not small uses the decode headroom.
- auto result=decode(bytes,[slot](unsigned w,unsigned h){return modules::nowPlayingCoverLayout(w,h,slot).isSmall?slot.layout:slot.decode;});
+ // A small cover is decoded within the layout slot (the Mac's one slot),
+ // Fill cover or not; only a cover that is not small uses the decode headroom.
+ auto drawn=slot;drawn.fills=false;
+ auto result=decode(bytes,[drawn](unsigned w,unsigned h){return modules::nowPlayingCoverLayout(w,h,drawn).isSmall?drawn.layout:drawn.decode;});
  if(!result.image)return result;
  return nowPlayingSmallCover(std::move(result.image),result.nativeWidth,result.nativeHeight,slot);
 }

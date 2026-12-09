@@ -422,16 +422,47 @@ struct SwiftReader {
         return out;
     }
 };
-void icons(const char* swiftPath) {
-    check(std::size_t(d::Icon::count) == 50, "50 glyphs (HUDIcon.allCases)");
+// An icon newer than the pinned Mac release (windows/source-authority.json),
+// whose Swift is not in this branch's Sources: its parts against the
+// reference made from the Mac commit that added it (icon.<name>, size 24).
+void newerIcon(d::Icon icon, const J& reference) {
+    const auto name = std::string(d::iconName(icon));
+    const J* row{};
+    for (const auto& r : reference["components"].array()) if (r["component"].string() == "icon." + name && r["state"].string() == "24") { row = &r; break; }
+    check(row != nullptr, "." + name + " is in the pinned Swift or in the reference");
+    const auto& kids = (*row)["layer"]["children"].array();
+    const auto parts = d::iconParts(icon);
+    check(parts.size() == kids.size(), "Part count of ." + name + " (reference)");
+    for (std::size_t k = 0; k < parts.size(); ++k) {
+        const auto what = name + "." + std::to_string(k);
+        const auto& shape = kids[k]["shape"];
+        const auto mine = d::parseSvgPath(parts[k].svg).json().array();
+        const auto& theirs = shape["path"].array();
+        check(mine.size() == theirs.size(), what + " command count equals the reference");
+        for (std::size_t c = 0; c < mine.size(); ++c) {
+            check(mine[c]["op"] == theirs[c]["op"] && mine[c]["points"].array().size() == theirs[c]["points"].array().size(), what + " command " + std::to_string(c) + " op");
+            for (std::size_t q = 0; q < mine[c]["points"].array().size(); ++q)
+                for (std::size_t axis = 0; axis < 2; ++axis)
+                    check(near(mine[c]["points"].array()[q].array()[axis].number(), theirs[c]["points"].array()[q].array()[axis].number(), 1e-9), what + " point equals the reference");
+        }
+        check(parts[k].fill == !shape["fillColor"].isNull() && (parts[k].fill || (shape["lineWidth"].number() == parts[k].strokeWidth &&
+              (shape["lineCap"].string() == "square") == parts[k].squareCap)), what + " mode, width and cap (reference)");
+    }
+}
+void icons(const char* swiftPath, const char* referencePath) {
+    check(std::size_t(d::Icon::count) == 51, "51 glyphs (HUDIcon.allCases)");
     check(d::iconName(d::Icon::export_) == "export" && d::iconNamed("export") == d::Icon::export_ && d::iconNamed("pin") == d::Icon::pin && !d::iconNamed("nope"), "Raw values and lookup");
     std::ifstream file(swiftPath, std::ios::binary);
     check(bool(file), "Sources/HUDDesignIcons.swift is readable");
     const std::string swift((std::istreambuf_iterator<char>(file)), {});
+    std::ifstream referenceFile(referencePath, std::ios::binary);
+    const auto reference = J::parse(std::string((std::istreambuf_iterator<char>(referenceFile)), {}), 64 * 1024 * 1024);
     std::size_t at{}, seen{};
     for (std::size_t i = 0; i < std::size_t(d::Icon::count); ++i) {
         const auto icon = d::Icon(i);
         const auto key = "case ." + std::string(d::iconName(icon)) + ": return ";
+        // Mac af4924dc (Now Playing's Fill cover), after the pinned 1.3.2.
+        if (icon == d::Icon::coverFill) { newerIcon(icon, reference); continue; }
         const auto found = swift.find(key, at);
         check(found != std::string::npos, "Swift parts of ." + std::string(d::iconName(icon)) + " in declaration order");
         at = found + key.size();
@@ -687,7 +718,7 @@ void oracle(const char* path) {
 int main(int argc, char** argv) {
     try {
         if (argc != 3) throw std::runtime_error("usage: hud_design_tokens_tests <hud-design-source.json> <HUDDesignIcons.swift>");
-        palette(); typeScale(); formats(); text(); icons(argv[2]); nodes(); oracle(argv[1]);
+        palette(); typeScale(); formats(); text(); icons(argv[2], argv[1]); nodes(); oracle(argv[1]);
         std::cout << "hud_design_tokens contracts: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& e) {

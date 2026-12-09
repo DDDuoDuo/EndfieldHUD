@@ -2636,8 +2636,8 @@ int Application::Impl::runHiddenVerification(){
                 groupProbe(core::Module::fileShelf,shelfModuleOwner.get(),std::nullopt);
                 groupProbe(core::Module::archive,archiveModuleOwner.get(),std::nullopt);
                 groupProbe(core::Module::mediaAssembly,areaOwner("mediaAssembly"),std::nullopt);
-                // Now Playing 1.3.0: track, seek, previous, play/pause, next, volume, lyrics.
-                groupProbe(core::Module::nowPlaying,areaOwner("nowPlaying"),std::size_t{7});
+                // Now Playing: track, seek, previous, play/pause, next, Fill cover, volume, lyrics.
+                groupProbe(core::Module::nowPlaying,areaOwner("nowPlaying"),std::size_t{8});
                 groupProbe(core::Module::account,areaOwner("account"),std::nullopt);
                 groupProbe(core::Module::profile,areaOwner("profile"),std::nullopt);
                 // The provider modules' Mac accessibility buttons (and the telemetry

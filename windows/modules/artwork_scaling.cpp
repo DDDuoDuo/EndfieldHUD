@@ -65,8 +65,9 @@ ProfileImage resample(const ProfileImage&source,int orientation,core::Rect regio
     need(margin<=4096,"Artwork finish margin");
     const unsigned fullW=outW+2*margin,fullH=outH+2*margin;
     // Core Image order: crop the oriented source to the fractional region, translate
-    // it to the origin (a bilinear resample of the source at region + k + 0.5),
-    // then a separable Lanczos-3 over that grid, in premultiplied linear light.
+    // it to the origin (a bilinear resample of the source at region + k + 0.5,
+    // blending the stored premultiplied sRGB values), then a separable Lanczos-3
+    // over that grid, in premultiplied linear light.
     // Clear edges: grid samples whose centers fall outside the crop are clear,
     // so edges fade. Clamped edges: the grid reaches as far as the taps do and
     // reads the picture there (clamped to its own edge pixels).
@@ -110,8 +111,15 @@ ProfileImage resample(const ProfileImage&source,int orientation,core::Rect regio
         const auto index=slotOf(l);auto*slot=&ring[index*fullW*4];if(filled[index]&&held[index]==l)return slot;
         unsigned y0,y1;double ty;axis(region.y+static_cast<double>(l)+.5,unsigned(height),y0,y1,ty);
         for(std::size_t n=0;n<columns;++n){const long k=firstColumn+static_cast<long>(n);unsigned x0,x1;double tx;axis(region.x+static_cast<double>(k)+.5,unsigned(width),x0,x1,tx);
-            pixel(x0,y0,p00);pixel(x1,y0,p10);pixel(x0,y1,p01);pixel(x1,y1,p11);auto*d=&row[n*4];
-            for(unsigned c=0;c<4;++c)d[c]=(p00[c]*(1-tx)+p10[c]*tx)*(1-ty)+(p01[c]*(1-tx)+p11[c]*tx)*ty;}
+            auto*d=&row[n*4];
+            if(tx==0&&ty==0){pixel(x0,y0,p00);std::copy(p00.begin(),p00.end(),d);continue;}
+            // Between pixels Core Image blends the stored sRGB values
+            // (premultiplied) before converting them to linear light.
+            const auto weighted=[&](unsigned x,unsigned y,double w){const auto s=stored(x,y);const double a=source.rgba[s+3]/255.;
+                for(unsigned c=0;c<3;++c)d[c]+=w*(premultipliedSource?source.rgba[s+c]/255.:source.rgba[s+c]/255.*a);d[3]+=w*a;};
+            d[0]=d[1]=d[2]=d[3]=0;
+            weighted(x0,y0,(1-tx)*(1-ty));weighted(x1,y0,tx*(1-ty));weighted(x0,y1,(1-tx)*ty);weighted(x1,y1,tx*ty);
+            for(unsigned c=0;c<3;++c)d[c]=d[3]>0?linear(std::min(1.,d[c]/d[3]))*d[3]:0;}
         for(unsigned i=0;i<fullW;++i){auto*d=&slot[std::size_t(i)*4];d[0]=d[1]=d[2]=d[3]=0;for(const auto&[k,w]:horizontal[i]){const auto*g=&row[static_cast<std::size_t>(k-firstColumn)*4];for(unsigned c=0;c<4;++c)d[c]+=g[c]*w;}}
         held[index]=l;filled[index]=true;return slot;
     };

@@ -131,6 +131,11 @@ struct Case { let name: String; let kind: String; let width: Int; let height: In
             let plan = L.layout(native: CGSize(width: w, height: h), pixels: p)
             return ["width": w, "height": h, "pixels": p, "small": plan.small, "side": plan.side]
         }
+        // The same rows with Fill cover on (layout(native:pixels:fills:)).
+        result["layoutFill"] = sizes.map { w, h, p -> [String: Any] in
+            let plan = L.layout(native: CGSize(width: w, height: h), pixels: p, fills: true)
+            return ["width": w, "height": h, "pixels": p, "small": plan.small, "side": plan.side]
+        }
         // trimmingLetterbox on a decoded picture: the rows it keeps.
         let trims: [(String, Int, Int, Int, Int, UInt8, UInt8)] = [
             ("bars14", 150, 112, 14, 14, 0, 255), ("bars13_15", 150, 112, 13, 15, 0, 255), ("bars14_8", 150, 112, 14, 8, 0, 255),
@@ -144,7 +149,7 @@ struct Case { let name: String; let kind: String; let width: Int; let height: In
             return ["name": name, "width": w, "height": h, "top": top, "bottom": bottom, "barValue": Int(value),
                     "barAlpha": Int(alpha), "keptWidth": trimmed.width, "keptHeight": trimmed.height]
         }
-        // decode(_:pixelSize:) over encoded pictures.
+        // Encoded pictures for decode.
         let cases: [Case] = [
             Case(name: "uniform128", kind: "uniform128", width: 150, height: 150, bar: 0, barBottom: 0, pixels: 720),
             Case(name: "uniform255", kind: "uniform255", width: 150, height: 150, bar: 0, barBottom: 0, pixels: 720),
@@ -161,9 +166,10 @@ struct Case { let name: String; let kind: String; let width: Int; let height: In
             Case(name: "wide1920x200", kind: "pattern", width: 1920, height: 200, bar: 0, barBottom: 0, pixels: 720),
             Case(name: "large640", kind: "pattern", width: 640, height: 640, bar: 0, barBottom: 0, pixels: 720),
         ]
-        result["decode"] = cases.map { c -> [String: Any] in
+        // decode(_:pixelSize:fills:): Fill cover off ("decode"), then on ("decodeFill").
+        let decoded = { (c: Case, fills: Bool) -> [String: Any] in
             let data = png(image(picture(c.kind, c.width, c.height, bar: c.bar, barBottom: c.barBottom), c.width, c.height))
-            guard let art = L.decode(data, pixelSize: c.pixels) else { fatalError("decode \(c.name)") }
+            guard let art = L.decode(data, pixelSize: c.pixels, fills: fills) else { fatalError("decode \(c.name)") }
             let fw = art.image.width, fh = art.image.height, fg = pixels(art.image)
             var out: [String: Any] = ["name": c.name, "kind": c.kind, "width": c.width, "height": c.height, "bar": c.bar,
                 "pixels": c.pixels, "nativeWidth": Int(art.native.width), "nativeHeight": Int(art.native.height),
@@ -177,6 +183,8 @@ struct Case { let name: String; let kind: String; let width: Int; let height: In
             }
             return out
         }
+        result["decode"] = cases.map { decoded($0, false) }
+        result["decodeFill"] = cases.map { decoded($0, true) }
         // HUDPortraitArtwork.panningImage (the Personal ID portrait well, over
         // the same scaledImage): the whole oriented picture scaled by one
         // factor, whole output pixels (premultiplied). Windows:

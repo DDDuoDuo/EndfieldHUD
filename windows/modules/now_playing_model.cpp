@@ -113,7 +113,7 @@ std::optional<double>nowPlayingElapsed(const NowPlayingViewInput&input,double no
 }
 NowPlayingControls nowPlayingControls(const NowPlayingViewInput&input)noexcept{
     NowPlayingControls c;const bool track=bool(input.track),transport=track&&!input.failed,playing=track&&input.track->isPlaying;const auto&k=input.capabilities;
-    c.previous=transport&&k.previous;c.playPause=transport&&(k.toggle||(playing?k.pause:k.play));c.next=transport&&k.next;c.volume=c.lyrics=track;
+    c.previous=transport&&k.previous;c.playPause=transport&&(k.toggle||(playing?k.pause:k.play));c.next=transport&&k.next;c.volume=c.lyrics=c.fill=track;
     c.seek=track&&input.track->supportsSeeking&&input.track->duration&&input.track->position&&!input.failed&&k.seek;return c;
 }
 bool nowPlayingWin32Identity(std::string_view id)noexcept{
@@ -135,6 +135,7 @@ NowPlayingCoverSlot nowPlayingCoverSlot(double points,double boxScale)noexcept{
 NowPlayingCoverLayout nowPlayingCoverLayout(unsigned width,unsigned height,NowPlayingCoverSlot slot)noexcept{
     const double longer=std::max(width,height),shorter=std::min(width,height);
     if(!(shorter>0)||!(slot.layout/shorter>nowPlayingCoverFillLimit))return {false,static_cast<unsigned>(std::lround(std::min(longer,double(slot.decode))))};
+    if(slot.fills)return {false,slot.layout};
     return {true,static_cast<unsigned>(std::lround(std::min(double(slot.layout),longer*nowPlayingCoverMaximumEnlargement)))};
 }
 bool nowPlayingAcknowledgesSeek(const NowPlayingTrack&track,double requested,double sampledAt)noexcept{

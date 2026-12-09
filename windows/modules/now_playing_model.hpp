@@ -53,9 +53,12 @@ inline constexpr double nowPlayingCoverBackdropBlur=6,nowPlayingCoverBackdropExp
 // density, and a cover that is not small is decoded half a step larger (up
 // to density 4, never under boxScale) so it is not decoded small and
 // enlarged. Decision AW-D2 (a): the headroom only bounds the downscale of a
-// cover that is not small; option (b) would use `decode` for both.
+// cover that is not small; option (b) would use `decode` for both. `fills`:
+// Now Playing's Fill cover (NowPlayingArtworkLoader.fillsCover), a small
+// cover fills the slot instead (nowPlayingCoverLayout).
 struct NowPlayingCoverSlot {
     unsigned layout{nowPlayingDefaultCoverPixels},decode{nowPlayingDefaultCoverPixels};
+    bool fills{};
     bool operator==(const NowPlayingCoverSlot&)const=default;
 };
 NowPlayingCoverSlot nowPlayingCoverSlot(double points,double boxScale)noexcept;
@@ -63,8 +66,9 @@ NowPlayingCoverSlot nowPlayingCoverSlot(double points,double boxScale)noexcept;
 // width x height native pixels is small in `slot.layout` (short side > 0 and
 // layout / short > fillLimit) and the longer side it is drawn at: a small
 // one round(min(layout, long x maximumEnlargement)), any other its own size
-// scaled down to at most `slot.decode`. The flag is `isSmall` because the
-// Windows SDK's rpcndr.h defines `small` as a macro.
+// scaled down to at most `slot.decode`. With `slot.fills` such a cover is not
+// small: it fills the slot at `slot.layout` pixels. The flag is `isSmall`
+// because the Windows SDK's rpcndr.h defines `small` as a macro.
 struct NowPlayingCoverLayout {bool isSmall{};unsigned side{};bool operator==(const NowPlayingCoverLayout&)const=default;};
 NowPlayingCoverLayout nowPlayingCoverLayout(unsigned width,unsigned height,NowPlayingCoverSlot)noexcept;
 
@@ -168,7 +172,7 @@ std::optional<double>nowPlayingElapsed(const NowPlayingViewInput&,double now)noe
 // play and next need a track and no failure, volume and lyrics a track, the
 // seek bar a seekable track with a known duration and position. Windows also
 // requires the media session's capability for each (GSMTC).
-struct NowPlayingControls {bool previous{},playPause{},next{},volume{},lyrics{},seek{};};
+struct NowPlayingControls {bool previous{},playPause{},next{},volume{},lyrics{},fill{},seek{};};
 NowPlayingControls nowPlayingControls(const NowPlayingViewInput&)noexcept;
 enum class NowPlayingIntentKind {playPause,previous,next,seek,volume};
 struct NowPlayingIntent {NowPlayingIntentKind kind;std::uint64_t session{};double value{};};

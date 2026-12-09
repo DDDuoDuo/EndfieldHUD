@@ -29,7 +29,7 @@ int main(){try{
     // + Clipboard history size (de76d32c) + Pointer (59413264) + TODO note text size (0e14a7f9)
     // + Open the HUD at launch (28b619af): 819 core + 502 redesign rows (LocalizationCatalog.swift + LocalizationCatalogRedesign.swift); no
     // Windows-kept v1.2.0 pair is left (tools/localization_windows_kept.json). Adding a kept row changes this count.
-    const auto catalog=translationCatalog();check(catalog.size()==1322,"Full pinned five-language catalog");
+    const auto catalog=translationCatalog();check(catalog.size()==1323,"Full pinned five-language catalog");
     using Row=std::array<std::string_view,5>;
     const auto five=[&](const Row&r,const char*why){const auto*e=translationEntry(r[0],r[1]);check(e&&e->traditionalChinese==r[2]&&e->japanese==r[3]&&e->korean==r[4],why);};
     for(const auto&r:std::array<Row,6>{{

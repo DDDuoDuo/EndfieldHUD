@@ -40,7 +40,8 @@ struct ArtworkFinish {unsigned margin{};std::function<void(std::vector<double>&r
 // source (orientation 1...8, in oriented pixels) stretched to a width x height
 // bitmap (each axis its own factor, width / region.width and
 // height / region.height): a
-// bilinear sample of the source at region + k + 0.5, then a separable Lanczos
+// bilinear sample of the source at region + k + 0.5 (between pixels, of the
+// stored premultiplied sRGB values), then a separable Lanczos
 // over that grid in premultiplied linear light (measured against Core Image:
 // three lobes when reducing an axis, two when enlarging it; an axis at
 // factor 1 is copied, as the Mac draws it without the filter), the optional

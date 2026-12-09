@@ -188,7 +188,7 @@ void validateSettings(const Settings& value) {
     for(const auto& [key,expected]:defaults.fields.object()) {
         // Additive 1.3.1+ keys are read by their typed accessors (a wrong type
         // is the default), never rejected with the whole file.
-        if(key=="showsCloseHint"||key=="levelHUD"||key=="opensHUDAtLaunch"||key=="clipboardHistorySize"||key=="todoTextSize"||key.starts_with("pointer")) continue;
+        if(key=="showsCloseHint"||key=="levelHUD"||key=="opensHUDAtLaunch"||key=="nowPlayingFillsCover"||key=="clipboardHistorySize"||key=="todoTextSize"||key.starts_with("pointer")) continue;
         const auto& actual=value.fields[key];
         require(expected.isNull() || (expected.isString()&&actual.isString()) || (expected.isNumber()&&actual.isNumber()) ||
             (expected.isBool()&&actual.isBool()) || (expected.isObject()&&actual.isObject()),"Invalid setting value type");
@@ -237,6 +237,7 @@ Settings saved(Settings value,const CharacterPrefix& characters) {
     if(!std::as_const(value.fields)["showsCloseHint"].isBool()) value.set("showsCloseHint",value.showsCloseHint());
     if(!std::as_const(value.fields)["levelHUD"].isBool()) value.set("levelHUD",value.levelHUD());
     if(!std::as_const(value.fields)["opensHUDAtLaunch"].isBool()) value.set("opensHUDAtLaunch",value.opensHUDAtLaunch());
+    if(!std::as_const(value.fields)["nowPlayingFillsCover"].isBool()) value.set("nowPlayingFillsCover",value.nowPlayingFillsCover());
     value.setClipboardHistorySize(value.clipboardHistorySize());
     value.setTodoTextSize(value.todoTextSize());
     // ConfigurationStore.update writes the pointer's style, revision and click point as read.
@@ -326,7 +327,7 @@ Settings Settings::defaults() {
         {"pointerStyle","endfield"},{"pointerRevision",nullptr},{"pointerClickX",0},{"pointerClickY",0},
         {"summonShortcut",Json::Object{{"keyCode",50},{"modifiers",1}}},
         {"summonHotkeyEnabled",true},{"recordingMode",false},{"dailyBootLog",true},{"facilityAlerts",true},{"showsCloseHint",true},
-        {"clipboardHistorySize",static_cast<double>(clipboardHistorySizes.front())},{"todoTextSize",static_cast<double>(todoTextSizes.front())}
+        {"nowPlayingFillsCover",false},{"clipboardHistorySize",static_cast<double>(clipboardHistorySizes.front())},{"todoTextSize",static_cast<double>(todoTextSizes.front())}
     };return result;
 }
 namespace {
@@ -418,6 +419,7 @@ bool Settings::facilityAlerts() const {return flag(fields,"facilityAlerts",true)
 bool Settings::showsCloseHint() const {return flag(fields,"showsCloseHint",true);}
 bool Settings::levelHUD() const {return flag(fields,"levelHUD",false);}
 bool Settings::opensHUDAtLaunch() const {return flag(fields,"opensHUDAtLaunch",false);}
+bool Settings::nowPlayingFillsCover() const {return flag(fields,"nowPlayingFillsCover",false);}
 std::string Settings::pointerStyle() const {return typedSetting("pointerStyle",*this).string();}
 std::optional<std::string> Settings::pointerRevision() const {
     const auto value=typedSetting("pointerRevision",*this);

@@ -77,6 +77,17 @@ void layout(const Json& j) {
     check(m::nowPlayingCoverLayout(600, 600, {720, 960}) == m::NowPlayingCoverLayout{false, 600}, "A 600 px cover at 720 / 960 is not small and keeps its size");
     check(m::nowPlayingCoverLayout(575, 575, {720, 960}) == m::NowPlayingCoverLayout{true, 720}, "A 575 px cover is small at the 720 layout slot, drawn at 720, not 960");
     check(m::nowPlayingCoverLayout(2000, 2000, {720, 960}) == m::NowPlayingCoverLayout{false, 960}, "A large cover is decoded at the headroom slot");
+    // Fill cover: a cover that would be small fills the layout slot; the others are drawn as without it.
+    for (const auto& row : j["layoutFill"].array()) {
+        const unsigned w = unsigned(row["width"].integer()), h = unsigned(row["height"].integer()), p = unsigned(row["pixels"].integer());
+        const auto plan = m::nowPlayingCoverLayout(w, h, {p, p, true});
+        check(plan.isSmall == row["small"].boolean() && plan.side == row["side"].integer(),
+              "layout(native:pixels:fills:) of " + std::to_string(w) + "x" + std::to_string(h) + " at " + std::to_string(p) + " matches the Mac");
+    }
+    check(m::nowPlayingCoverLayout(575, 575, {720, 960, true}) == m::NowPlayingCoverLayout{false, 720} &&
+          m::nowPlayingCoverLayout(600, 600, {720, 960, true}) == m::NowPlayingCoverLayout{false, 600} &&
+          m::nowPlayingCoverLayout(2000, 2000, {720, 960, true}) == m::NowPlayingCoverLayout{false, 960},
+          "With Fill cover a small cover fills the layout slot; the headroom still bounds only a large one");
 }
 // trimmingLetterbox over each still: the rows the Mac keeps (b524aae).
 void trim(const Json& j) {
@@ -90,6 +101,35 @@ void trim(const Json& j) {
         const unsigned top = unsigned(row["top"].integer());
         check(std::equal(kept->straightRGBA.begin(), kept->straightRGBA.end(), source->straightRGBA.begin() + std::ptrdiff_t(std::size_t(top) * w * 4)),
               row["name"].string() + ": the kept rows are the picture's own");
+    }
+}
+// The small-cover step with Fill cover on, against the Mac's decode(_:pixelSize:fills:):
+// a small cover's letterbox trimmed, then its centre square scaled to the slot, no backdrop.
+void decodeFill(const Json& j) {
+    for (const auto& row : j["decodeFill"].array()) {
+        const auto name = row["name"].string() + " (Fill cover)";
+        const unsigned w = unsigned(row["width"].integer()), h = unsigned(row["height"].integer()), p = unsigned(row["pixels"].integer());
+        const m::NowPlayingCoverSlot slot{p, p, true};
+        check(!row["backdropWidth"].isNumber(), name + ": the Mac draws no backdrop");
+        if (std::max(w, h) > p) {
+            // The thumbnail filters differ (ImageIO and WIC Fant): sizes only.
+            const double s = double(p) / std::max(w, h);
+            const auto thumbnail = picture(row["kind"].string(), unsigned(std::lround(w * s)), unsigned(std::lround(h * s)), 0);
+            const auto result = n::nowPlayingSmallCover(thumbnail, w, h, slot);
+            check(result.image && result.image->width == row["imageWidth"].integer() && result.image->height == row["imageHeight"].integer() && !result.backdrop,
+                  name + ": the Mac's size and no backdrop");
+            continue;
+        }
+        const auto source = picture(row["kind"].string(), w, h, unsigned(row["bar"].integer()));
+        const auto result = n::nowPlayingSmallCover(source, w, h, slot);
+        check(result.image && result.image->width == row["imageWidth"].integer() && result.image->height == row["imageHeight"].integer() && !result.backdrop,
+              name + ": the Mac's size and no backdrop");
+        if (result.image == source) continue; // not small: returned as it is
+        const auto& fg = *result.image;
+        const int rowDiff = difference(unhex(row["imageRow"].string()), fg, [&](std::size_t k) { return std::pair{unsigned(k), fg.height / 2}; }, fg.width);
+        const int columnDiff = difference(unhex(row["imageColumn"].string()), fg, [&](std::size_t k) { return std::pair{fg.width / 2, unsigned(k)}; }, fg.height);
+        std::cout << "  " << name << ": row " << rowDiff << ", column " << columnDiff << " levels from the Mac\n";
+        check(rowDiff <= 2 && columnDiff <= 2, name + ": the Lanczos centre square matches Core Image within 2 levels");
     }
 }
 // The small-cover step over each decoded picture, against the Mac's decode.
@@ -146,7 +186,7 @@ int main(int argc, char** argv) {
         std::ifstream in(argv[1], std::ios::binary);
         check(bool(in), "Read the Now Playing artwork oracle");
         const auto j = Json::parse(std::string((std::istreambuf_iterator<char>(in)), {}), 1 << 21);
-        constants(j); layout(j); trim(j); decode(j);
+        constants(j); layout(j); trim(j); decode(j); decodeFill(j);
         std::cout << "Now Playing artwork: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& e) {

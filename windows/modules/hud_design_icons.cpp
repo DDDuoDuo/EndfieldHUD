@@ -65,6 +65,8 @@ constexpr IconPart pLeft[]{s("M15 4l-8 8 8 8", 3, true)};
 constexpr IconPart pRight[]{s("M9 4l8 8-8 8", 3, true)};
 constexpr IconPart pMirror[]{{"M12 3v18", false, 2, false, std::nullopt, {2, 2}}, f("M10 6L3 18h7zM14 6l7 12h-7z")};
 constexpr IconPart pLyric[]{s("M4 6h12M4 11h12M4 16h7M19 9v9"), f("M14.4 18.0a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0z")};
+// Now Playing's Fill cover: four corner brackets pushed out to the edges around a filled square.
+constexpr IconPart pCoverFill[]{s("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", 2.4, true), f("M8.0 8.0h8.0v8.0h-8.0z")};
 constexpr IconPart pBookmark[]{s("M6 3h12v18l-6-5-6 5z")};
 constexpr IconPart pGear[]{s("M8.6 12.0a3.4 3.4 0 1 0 6.8 0a3.4 3.4 0 1 0 -6.8 0zM12 2v4M12 18v4M2 12h4M18 12h4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8")};
 constexpr IconPart pEye[]{s("M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", 2.4), f("M9.0 12.0a3.0 3.0 0 1 0 6.0 0a3.0 3.0 0 1 0 -6.0 0z")};
@@ -84,7 +86,7 @@ constexpr std::array<Entry, std::size_t(Icon::count)> icons{{
     {"rotate", pRotate}, {"play", pPlay}, {"pause", pPause}, {"prev", pPrev}, {"next", pNext}, {"vol", pVol}, {"mute", pMute},
     {"trash", pTrash}, {"folder", pFolder}, {"open", pOpen}, {"ext", pExt}, {"export", pExport}, {"todo", pTodo}, {"pen", pPen},
     {"eraser", pEraser}, {"timer", pTimer}, {"watch", pWatch}, {"devices", pDevices}, {"apps", pApps}, {"bolt", pBolt},
-    {"back", pBack}, {"left", pLeft}, {"right", pRight}, {"mirror", pMirror}, {"lyric", pLyric}, {"bookmark", pBookmark},
+    {"back", pBack}, {"left", pLeft}, {"right", pRight}, {"mirror", pMirror}, {"lyric", pLyric}, {"coverFill", pCoverFill}, {"bookmark", pBookmark},
     {"gear", pGear}, {"eye", pEye}, {"eyeoff", pEyeoff}, {"user", pUser}, {"help", pHelp}, {"grid", pGrid}, {"lock", pLock},
     {"unlock", pUnlock}, {"warn", pWarn}, {"rec", pRec}, {"pin", pPin}}};
 
