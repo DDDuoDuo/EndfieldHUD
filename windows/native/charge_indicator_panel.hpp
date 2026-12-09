@@ -84,8 +84,8 @@ struct ChargePanelResidency {
 };
 #ifdef _WIN32
 // Monitor work areas (physical pixels), per-monitor DPI, stable identity from
-// the monitor device path, and the internal panel preferred like the Mac's
-// built-in display (else the primary). Read-only; diagnostics may call it.
+// the monitor device path, and the Windows primary display preferred.
+// Explicit saved placement still takes priority. Read-only; diagnostics may call it.
 struct ChargeScreenScan {
     std::vector<modules::ChargeWorkArea> screens;
     std::optional<std::size_t> preferred;

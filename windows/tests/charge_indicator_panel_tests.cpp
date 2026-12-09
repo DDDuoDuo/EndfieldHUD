@@ -452,6 +452,19 @@ int wmain(int argc, wchar_t** argv) {
     const auto result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     try {
         check(SUCCEEDED(result) && argc == 2, "Pass HLSL to the synthetic charge alert panel test");
+        // Compare the native scan with Windows, including when an external
+        // display is primary and the laptop's internal panel is secondary.
+        const auto scan = gpu::scanChargeScreens();
+        MONITORINFO primary{};
+        primary.cbSize = sizeof primary;
+        check(GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &primary) != 0,
+              "Read Windows primary monitor");
+        check(scan.preferred && *scan.preferred < scan.screens.size(), "Primary charge screen exists");
+        const auto& bounds = scan.screens[*scan.preferred].bounds;
+        check(bounds.x == primary.rcWork.left && bounds.y == primary.rcWork.top &&
+              bounds.width == primary.rcWork.right - primary.rcWork.left &&
+              bounds.height == primary.rcWork.bottom - primary.rcWork.top,
+              "Charge alert defaults to Windows primary, not the internal panel");
         run(argv[1]);
         residency(argv[1]);
         firstFrame(argv[1]);
