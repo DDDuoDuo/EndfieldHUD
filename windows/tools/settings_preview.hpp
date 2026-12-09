@@ -40,6 +40,9 @@ struct SettingsPreviewOptions {
     // ENDFIELD INDUSTRIES artwork (Resources/EndfieldIndustriesSource.png) and
     // the managed store (<data>/CenterLogo).
     std::filesystem::path logoPresets, endfieldWordmark, logoStore;
+    // Pointer sources: the Endfield cursor (shell/cursor.png), the PRTS folder
+    // (resources/pointers) and the managed store (<data>/Pointer).
+    std::filesystem::path endfieldPointer, pointerPictures, pointerStore;
     // The shared utility executor (decodes): false when full (retried on the next request).
     std::function<bool(std::function<void()> work, std::function<void(std::exception_ptr)> completion)> submit;
 };
@@ -58,6 +61,7 @@ public:
     // HUDSettingsInteraction results and the Power page's battery link.
     void setCustomColor(std::array<double, 3>, double time);
     void setCustomLogo(std::string revision, double time);
+    void setCustomPointer(std::string revision, double time);
     void showImportError(std::string, double time);
     void showBatterySettings(double time);
     // AppDelegate.macHasBattery -> SystemHUDView.macHasBattery -> SettingsCanvas.

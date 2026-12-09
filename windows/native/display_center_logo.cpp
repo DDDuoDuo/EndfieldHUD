@@ -1,5 +1,6 @@
 #include "native/display_center_logo.hpp"
 #ifdef _WIN32
+#include "modules/display_pointer.hpp"
 #include "core/data/data_store.hpp"
 #include "core/data/file_io.hpp"
 #include "core/shell_packet.hpp"
@@ -192,7 +193,27 @@ std::optional<m::CenterLogoBitmap> decodeCenterLogoRevision(const std::filesyste
     } catch (const std::exception&) { return std::nullopt; }
 }
 
-std::string importCenterLogo(const std::filesystem::path& source, const std::filesystem::path& directory) {
+m::CenterLogoBitmap decodePinnedPicture(const std::filesystem::path& file, std::string_view sha256) {
+    const auto bytes = ehud::data::detail::readFile(file, m::centerLogoMaximumManagedBytes);
+    if (!bytes) throw std::runtime_error("The bundled picture is missing");
+    const std::span<const std::uint8_t> raw(reinterpret_cast<const std::uint8_t*>(bytes->data()), bytes->size());
+    if (core::packet::sha256(raw) != sha256) throw std::runtime_error("The bundled picture differs from its pin");
+    const Apartment com;
+    auto s = open(*bytes);
+    if (s.width > m::centerLogoMaximumDimension || s.height > m::centerLogoMaximumDimension) throw std::runtime_error("The bundled picture is too large");
+    return pixels(s, s.width, s.height);
+}
+
+std::optional<m::PointerArt> decodePRTSPointer(const std::filesystem::path& folder) {
+    try {
+        const auto text = ehud::data::detail::readFile(folder / "prts.json", 64 * 1024);
+        const auto manifest = text ? m::pointerManifest(*text) : std::nullopt;
+        if (!manifest || manifest->pngSHA256 != m::prtsPointerSHA256) return std::nullopt;
+        return m::prtsPointerArt(decodePinnedPicture(folder / "prts.png", m::prtsPointerSHA256), *manifest);
+    } catch (const std::exception&) { return std::nullopt; }
+}
+
+std::string importCenterLogo(const std::filesystem::path& source, const std::filesystem::path& directory, bool requireVisiblePixels) {
     std::error_code error;
     const auto status = std::filesystem::status(source, error);
     if (error || !std::filesystem::is_regular_file(status)) fail(Error::invalidImage);
@@ -208,6 +229,8 @@ std::string importCenterLogo(const std::filesystem::path& source, const std::fil
         std::uint64_t(s.width) * s.height > m::centerLogoMaximumPixels) fail(Error::imageDimensionsTooLarge);
     const auto [w, h] = bounded(s.width, s.height, m::centerLogoMaximumDimension);
     const auto image = oriented(pixels(s, w, h), s.orientation);
+    // A pointer has to show something to point with; nothing is saved otherwise.
+    if (requireVisiblePixels && !m::centerLogoVisibleBounds(image)) fail(Error::noVisiblePixels);
     const auto encoded = png(*s.factory.Get(), image);
     auto revision = ehud::data::makeUUID(); // canonical uppercase (UUID().uuidString)
     std::filesystem::create_directories(directory, error);

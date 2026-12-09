@@ -26,6 +26,10 @@ constexpr auto presetLogos = std::span(ehud::data::SettingsChoices::centerLogos)
 constexpr double modulePitch = d::metric::rowHeight + d::metric::rowGap;
 constexpr d::Size logoTile{120, 44};
 constexpr double logoFieldHeight = 16;
+// Display > Pointer: the chooser's tiles are square, as tall as the logo tiles,
+// and offer every HUDPointerStyle but Custom (the field shows an imported picture).
+constexpr d::Size pointerTile{logoTile.height, logoTile.height};
+constexpr auto presetPointers = std::span(ehud::data::SettingsChoices::pointerStyles).first<2>();
 // A saved value another build wrote reads as the first choice (the decoders' fallback).
 using ehud::data::knownOr;
 int indexOf(std::string_view value, std::span<const std::string_view> values) {
@@ -283,6 +287,7 @@ void SettingsCanvas::artworkChanged() {
     const auto binders = binders_;
     for (const auto& bind : binders) bind();
     refreshLogoMenu();
+    refreshPointerMenu();
 }
 
 // Opened from the Power screen's battery link (:124-128).
@@ -304,6 +309,14 @@ void SettingsCanvas::setCustomColor(std::array<double, 3> color) {
 }
 void SettingsCanvas::setCustomLogo(std::string revision) {
     update([&](Settings& s) { s.set("centerLogo", "custom"); s.set("centerLogoRevision", std::move(revision)); });
+}
+// A finished pointer import: Custom with its picture, clicking where a new pointer starts (the top left).
+void SettingsCanvas::setCustomPointer(std::string revision) {
+    const auto defaults = Settings::defaults();
+    update([&](Settings& s) {
+        s.set("pointerStyle", "custom"); s.set("pointerRevision", std::move(revision));
+        s.set("pointerClickX", defaults.pointerClickX()); s.set("pointerClickY", defaults.pointerClickY());
+    });
 }
 void SettingsCanvas::showImportError(std::string error) { toast(d::Icon::warn, "Import failed", "导入失败", std::move(error)); }
 std::string_view SettingsCanvas::section() const noexcept {
@@ -717,6 +730,11 @@ void SettingsCanvas::buildDisplay(d::Page& page) {
     binders_.push_back([this, &style] { style.setValue(clockStyleTitle(stringOr(config(), "clockStyle"))); });
     rows.push_back(&row("clockStyle", text("Clock style", "时钟样式"), style, page));
     rows.push_back(&logoRow(page));
+    rows.push_back(&pointerRow(page));
+    // The click point moves only a custom picture's, so both sliders wait greyed out until Custom is chosen.
+    const auto customPointer = [](const Settings& s) { return s.pointerStyle() == "custom"; };
+    rows.push_back(&percentRow("pointerX", text("Click point X", "点击位置 X"), 100, "pointerClickX", page, false, customPointer));
+    rows.push_back(&percentRow("pointerY", text("Click point Y", "点击位置 Y"), 100, "pointerClickY", page, false, customPointer));
     rows.push_back(&openModuleRow(page));
     rows.push_back(&modulesRow(page));
     rows.push_back(&navRow("overlay", text("HUD elements", "界面元素"), page, [this] { go(Section::overlay, true); }));
@@ -1038,6 +1056,59 @@ void SettingsCanvas::openLogoMenu(const d::Dropdown& anchor) {
         if (hooks_.logoSelection) hooks_.logoSelection();
         update([&](Settings& s) { s.set("centerLogo", item.id); });
     });
+}
+
+d::RowPlate& SettingsCanvas::pointerRow(d::Page& page) {
+    const auto rowTitle = text("Pointer", "鼠标指针");
+    auto& field = dropdown(page, "pointer", rowTitle, pointerTitle(config().pointerStyle()), std::nullopt,
+        [this](const d::Dropdown& anchor) { openPointerMenu(anchor); });
+    const auto show = [this, &field] {
+        const auto style = config().pointerStyle();
+        field.setValue(pointerTitle(style));
+        const auto revision = style == "custom" ? config().pointerRevision().value_or(std::string()) : std::string();
+        const auto art = hooks_.pointerArtwork ? hooks_.pointerArtwork(style, revision, {130, logoFieldHeight}) : std::nullopt;
+        field.setArtwork(art ? std::optional(art->image) : std::nullopt, art ? art->pixels : d::Size{}, logoFieldHeight);
+    };
+    show();
+    // Kick off the preset decodes when Display is built so the pointer menu opens populated.
+    if (hooks_.pointerArtwork)
+        for (const auto style : presetPointers) (void)hooks_.pointerArtwork(style, {}, {pointerTile.width - 16, pointerTile.height - 16});
+    binders_.push_back(show);
+    return row("pointer", rowTitle, field, page);
+}
+void SettingsCanvas::refreshPointerMenu() {
+    auto* menu = activeMenu();
+    if (!menu || menu->id() != "pointer" || !hooks_.pointerArtwork) return;
+    for (const auto style : presetPointers) {
+        const auto art = hooks_.pointerArtwork(style, {}, {pointerTile.width - 16, pointerTile.height - 16});
+        (void)menu->setIconImage(style, art ? art->image : d::ImageSource{});
+    }
+}
+// Endfield and PRTS as tiles (an imported picture has no tile, the field
+// shows it), then the custom pointer import (openPointerMenu).
+void SettingsCanvas::openPointerMenu(const d::Dropdown& anchor) {
+    const d::Rect box{8, 8, pointerTile.width - 16, pointerTile.height - 16};
+    const auto current = config().pointerStyle();
+    std::vector<d::Menu::Item> items;
+    for (const auto style : presetPointers) {
+        const auto art = hooks_.pointerArtwork ? hooks_.pointerArtwork(style, {}, {box.width, box.height}) : std::nullopt;
+        auto item = menuItem(std::string(style), pointerTitle(style));
+        item.selected = current == style;
+        item.icon = d::Menu::IconTile{art ? art->image : d::ImageSource{}, pointerTile, box, std::nullopt};
+        items.push_back(std::move(item));
+    }
+    items.push_back(menuItem("import", text("Choose custom pointer", "选择自定义指针")));
+    openMenu("pointer", std::move(items), anchor, std::nullopt, [this](const d::Menu::Item& item) {
+        if (item.id == "import") { if (hooks_.choosePointer) hooks_.choosePointer(); return; }
+        if (std::find(presetPointers.begin(), presetPointers.end(), item.id) == presetPointers.end()) return;
+        if (hooks_.pointerSelection) hooks_.pointerSelection();
+        update([&](Settings& s) { s.set("pointerStyle", item.id); });
+    });
+}
+// HUDPointerStyle.title: the Endfield app icon's title, PRTS, or the center logo's Custom.
+std::string SettingsCanvas::pointerTitle(std::string_view style) const {
+    const auto known = knownOr(style, ehud::data::SettingsChoices::pointerStyles);
+    return known == "prts" ? text("PRTS", "PRTS") : logoTitle(known);
 }
 
 // buildIcons (:682-702).

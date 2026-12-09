@@ -2,8 +2,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <span>
+#include <string_view>
 
 namespace endfield::native {
+// The Endfield pointer (Resources/WatchSource/Cursor/player-default-icon_mouse.png):
+// its pinned bytes and its 58 x 58 pixels, clicking at (0, 0). Display >
+// Pointer fits a custom picture into this box (modules/display_pointer.hpp).
+inline constexpr std::string_view originalCursorSHA256 = "d479751c9298b9ec582dcaddb393e4f4e92c7e66511a6db19ed2e666ac9b8789";
+inline constexpr unsigned originalCursorSide = 58;
 // Owns an application-local cursor handle. Creation never installs, hides or
 // changes the system cursor. OverlayHost borrows handle() while this is alive.
 class SourceCursor final {

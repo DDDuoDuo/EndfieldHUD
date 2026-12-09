@@ -26,9 +26,9 @@ int main(){try{
     check(renderTranslation("{x} {01}",args)==std::nullopt,"Missing zero index stays an error");
     check(renderTranslation("{x} {} {-1}",{})=="{x} {} {-1}","Non-numeric braces remain literal");
     // Mac 1.3.2 (5bca47c) + Level HUD (229da501) + desktop bar hint (a5e8ddf0) + Boot log / Low Power choices (413338c3)
-    // + Clipboard history size (de76d32c): 819 core + 493 redesign rows (LocalizationCatalog.swift + LocalizationCatalogRedesign.swift); no
+    // + Clipboard history size (de76d32c) + Pointer (59413264): 819 core + 500 redesign rows (LocalizationCatalog.swift + LocalizationCatalogRedesign.swift); no
     // Windows-kept v1.2.0 pair is left (tools/localization_windows_kept.json). Adding a kept row changes this count.
-    const auto catalog=translationCatalog();check(catalog.size()==1312,"Full pinned five-language catalog");
+    const auto catalog=translationCatalog();check(catalog.size()==1319,"Full pinned five-language catalog");
     using Row=std::array<std::string_view,5>;
     const auto five=[&](const Row&r,const char*why){const auto*e=translationEntry(r[0],r[1]);check(e&&e->traditionalChinese==r[2]&&e->japanese==r[3]&&e->korean==r[4],why);};
     for(const auto&r:std::array<Row,6>{{
@@ -44,6 +44,7 @@ int main(){try{
     five({"Daily","每日","每日","毎日","매일"},"Daily in all five languages");
     five({"Every open","每次打开","每次開啟","開くたび","열 때마다"},"Every open in all five languages");
     five({"Clipboard history size","剪贴板记录条数","剪貼簿記錄筆數","クリップボード履歴の件数","클립보드 기록 개수"},"Clipboard history size in all five languages");
+    five({"Pointer","鼠标指针","滑鼠指標","ポインタ","포인터"},"Pointer in all five languages");
     five({"On battery","使用电池时","使用電池時","バッテリー駆動時","배터리 사용 시"},"On battery choice in all five languages");
     check(!translationEntry("Daily boot log","每日启动日志"),"Retired Daily boot log row is gone");
     const std::array<std::string_view,1>item{"A"};

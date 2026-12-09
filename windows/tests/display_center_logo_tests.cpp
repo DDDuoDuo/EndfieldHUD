@@ -5,10 +5,13 @@
 // and the three bundled presets decoded by WIC (Windows). Windows also
 // imports owned synthetic files into a NEW temporary folder only.
 #include "modules/display_center_logo.hpp"
+#include "modules/display_pointer.hpp"
 #include "core/data/data_store.hpp"
 #include "core/data/file_io.hpp"
 #ifdef _WIN32
 #include "native/display_center_logo.hpp"
+#include "native/source_cursor.hpp"
+#include <windows.h>
 #endif
 #include <algorithm>
 #include <array>
@@ -87,6 +90,37 @@ void portable(const Json& fixture) {
     compare(*art, oracleCase(fixture, "synthetic"), 3, .3, "synthetic");
     check(m::centerLogoErrorText(m::CenterLogoError::imageTooLarge, endfield::core::Language::english) == "Choose an image no larger than 32 MB" &&
           m::centerLogoErrorText(m::CenterLogoError::persistence, endfield::core::Language::simplifiedChinese, "x") == "无法保存中心标志：x", "HUDCenterLogoError descriptions");
+}
+// Display > Pointer (Mac HUDPointer.swift, 59413264): the click point, the
+// PRTS manifest and its draw scale, and a custom picture trimmed and fitted
+// into the Endfield pointer's 58 px box.
+void pointer(const fs::path& pointers) {
+    check(m::pointerStyle("prts") == m::PointerStyle::prts && m::pointerIdentifier(m::PointerStyle::custom) == "custom" && !m::pointerStyle("PRTS"), "HUDPointerStyle raw values");
+    check(m::pointerClickPixel(0, 58) == 0 && m::pointerClickPixel(.5, 58) == 29 && m::pointerClickPixel(1, 58) == 57 &&
+          m::pointerClickPixel(-1, 58) == 0 && m::pointerClickPixel(std::nan(""), 58) == 0, "A click point is a whole pixel inside the picture (1 is the last one)");
+    const auto text = ehud::data::detail::readFile(pointers / "prts.json", 64 * 1024);
+    check(text.has_value(), "Read the bundled prts.json");
+    const auto manifest = m::pointerManifest(*text);
+    check(manifest && manifest->width == 181 && manifest->height == 143 && manifest->hotspotX == 14 && manifest->hotspotY == 15 && manifest->drawScale == .6 &&
+          manifest->pngSHA256 == m::prtsPointerSHA256, "The PRTS manifest pins the picture this build ships");
+    check(!m::pointerManifest("{\"width\":181}") && !m::pointerManifest("not json"), "A manifest that does not read is refused");
+    m::CenterLogoBitmap prts{181, 143, std::vector<std::uint8_t>(181 * 143 * 4, 255)};
+    const auto drawn = m::prtsPointerArt(prts, *manifest);
+    check(drawn && drawn->image.width == 109 && drawn->image.height == 86 && drawn->hotspotX == 8 && drawn->hotspotY == 9,
+          "PRTS draws at 0.6 of its pixels (109 x 86) with its tip at (8, 9)");
+    auto wrong = *manifest; wrong.hotspotX = 181;
+    m::CenterLogoBitmap narrower{180, 143, std::vector<std::uint8_t>(180 * 143 * 4, 255)};
+    check(!m::prtsPointerArt(narrower, *manifest) && !m::prtsPointerArt(prts, wrong), "A picture of another size or a click point outside it is refused");
+    const auto custom = m::customPointerArt(synthetic(), 1, .5);
+    check(custom && custom->image.width == 58 && custom->image.height == 36 && custom->hotspotX == 57 && custom->hotspotY == 18,
+          "A custom picture loses its see-through margins and fits the 58 px box with its ratio kept");
+    m::CenterLogoBitmap clear{4, 3, std::vector<std::uint8_t>(48)};
+    check(!m::customPointerArt(clear, 0, 0), "A picture with nothing to show is no pointer");
+    m::CenterLogoBitmap one{1, 1, {200, 100, 50, 128}};
+    check(m::pointerCursorPixels(one) == std::vector<std::uint8_t>{25, 50, 100, 128}, "The cursor gets premultiplied BGRA");
+    const auto l = endfield::core::Language::english;
+    check(m::centerLogoErrorText(m::CenterLogoError::noVisiblePixels, l) == "Choose an image with visible pixels" &&
+          m::centerLogoErrorText(m::CenterLogoError::persistence, l, "x", true) == "The pointer could not be saved: x", "The pointer's import errors");
 }
 #ifdef _WIN32
 namespace n = endfield::native;
@@ -173,21 +207,59 @@ void windows(const Json& fixture, const fs::path& presets) {
     m::CenterLogoBitmap tall{1, 16385, std::vector<std::uint8_t>(16385 * 4, 255)};
     ehud::data::detail::replaceFile(root / "tall.png", std::nullopt, pngBytes(tall), 1 << 20);
     check(error(root / "tall.png") == m::CenterLogoError::imageDimensionsTooLarge, "Sides above 16,384 px are refused");
+    // The custom pointer's store refuses a picture with nothing to show and saves nothing.
+    const auto pointerStore = root / "Pointer";
+    ehud::data::detail::replaceFile(root / "clear.png", std::nullopt, pngBytes(m::CenterLogoBitmap{8, 8, std::vector<std::uint8_t>(8 * 8 * 4)}), 1 << 20);
+    std::optional<m::CenterLogoError> refusedPointer;
+    try { (void)n::importCenterLogo(root / "clear.png", pointerStore, true); } catch (const n::CenterLogoImportError& e) { refusedPointer = e.error; }
+    check(refusedPointer == m::CenterLogoError::noVisiblePixels && !fs::exists(pointerStore), "A see-through pointer is refused and nothing is saved");
+    const auto pointerRevision = n::importCenterLogo(source, pointerStore, true);
+    check(fs::is_regular_file(pointerStore / (pointerRevision + ".png")), "A visible picture imports into the Pointer store");
+}
+// The pointers the cursor shows: PRTS decoded and checked against its pins, a
+// custom picture from its store, and the cursor built from them.
+void windowsPointer(const fs::path& pointers) {
+    const auto prts = n::decodePRTSPointer(pointers);
+    check(prts && prts->image.width == 109 && prts->image.height == 86 && prts->hotspotX == 8 && prts->hotspotY == 9, "The bundled PRTS pointer decodes and passes its pins");
+    const auto inspect = [](const m::PointerArt& art) {
+        const auto cursor = n::SourceCursor::fromPixels(art.image.width, art.image.height, art.hotspotX, art.hotspotY, m::pointerCursorPixels(art.image));
+        ICONINFO info{};
+        const bool read = GetIconInfo(static_cast<HICON>(cursor.handle()), &info) != FALSE;
+        if (info.hbmColor) DeleteObject(info.hbmColor);
+        if (info.hbmMask) DeleteObject(info.hbmMask);
+        return read && !info.fIcon && info.xHotspot == art.hotspotX && info.yHotspot == art.hotspotY;
+    };
+    check(inspect(*prts), "The PRTS cursor clicks at its tip");
+    const auto custom = m::customPointerArt(synthetic(), .5, 1);
+    check(custom && inspect(*custom), "A custom cursor clicks at its chosen point");
+    const auto root = fs::temp_directory_path() / ("ehud-pointer-" + ehud::data::makeUUID());
+    fs::create_directories(root);
+    for (const auto* name : {"prts.json", "prts.png"}) fs::copy_file(pointers / name, root / name);
+    auto bytes = *ehud::data::detail::readFile(root / "prts.png", 1 << 20); bytes[bytes.size() / 2] ^= 1;
+    fs::remove(root / "prts.png");
+    ehud::data::detail::replaceFile(root / "prts.png", std::nullopt, bytes, 1 << 20);
+    check(!n::decodePRTSPointer(root), "A PRTS picture that differs from its pin is refused");
+    bool refused = false;
+    try { (void)n::decodePinnedPicture(pointers / "prts.png", n::originalCursorSHA256); } catch (const std::exception&) { refused = true; }
+    check(refused, "A pinned picture must match its own pin");
+    std::error_code ignored; fs::remove_all(root, ignored);
 }
 #endif
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        if (argc < 2) throw std::runtime_error("Pass fixtures/display-center-logo-source.json [resources/center-logos]");
+        if (argc < 3) throw std::runtime_error("Pass fixtures/display-center-logo-source.json resources/pointers [resources/center-logos]");
         const auto bytes = ehud::data::detail::readFile(argv[1], 4 * 1024 * 1024);
         check(bytes.has_value(), "Read the Mac oracle");
         const auto fixture = Json::parse(*bytes, 4 * 1024 * 1024);
         check(fixture["schema"].integer() == 1 && fixture["sourceCommit"].string() == "ca04f142185c7de40acd8523bdb563195d90a1d1", "Oracle from the pinned Mac source");
         portable(fixture);
+        pointer(argv[2]);
 #ifdef _WIN32
-        check(argc == 3, "Pass the bundled center logo folder");
-        windows(fixture, argv[2]);
+        check(argc == 4, "Pass the bundled center logo folder");
+        windows(fixture, argv[3]);
+        windowsPointer(argv[2]);
 #endif
         std::cout << "display center logo contracts passed: " << checks << " checks\n";
         return 0;

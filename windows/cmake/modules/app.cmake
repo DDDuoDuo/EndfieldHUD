@@ -19,9 +19,9 @@ if(WIN32)
   target_compile_definitions(hud_application_core PRIVATE UNICODE _UNICODE NOMINMAX)
   target_link_libraries(hud_application_core PRIVATE advapi32 shell32 ole32)
 endif()
-# Settings > Display > Center logo (Mac HUDCenterLogo/HUDCenterLogoStore/
-# HUDCenterLogoPresentation): portable artwork, Windows WIC decode/import.
-add_library(hud_display_center_logo modules/display_center_logo.cpp)
+# Settings > Display > Center logo and Pointer (Mac HUDCenterLogo/HUDCenterLogoStore/
+# HUDCenterLogoPresentation, HUDPointer): portable artwork, Windows WIC decode/import.
+add_library(hud_display_center_logo modules/display_center_logo.cpp modules/display_pointer.cpp)
 target_include_directories(hud_display_center_logo PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # The preference's logo choices and UUID rule come from the settings record.
 target_link_libraries(hud_display_center_logo PUBLIC hud_localization hud_data PRIVATE hud_artwork_scaling)
@@ -34,13 +34,16 @@ if(BUILD_TESTING)
   # Oracle: tools/display_center_logo_reference.sh (unchanged Mac sources).
   add_executable(display_center_logo_tests tests/display_center_logo_tests.cpp)
   target_link_libraries(display_center_logo_tests PRIVATE hud_display_center_logo hud_data)
+  # The Pointer checks read the bundled resources/pointers (prts.json; Windows also decodes prts.png).
   if(WIN32)
     target_compile_definitions(display_center_logo_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+    target_link_libraries(display_center_logo_tests PRIVATE hud_native)
     add_test(NAME display_center_logo_contracts COMMAND display_center_logo_tests
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/display-center-logo-source.json" "${CMAKE_CURRENT_SOURCE_DIR}/resources/center-logos")
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/display-center-logo-source.json" "${CMAKE_CURRENT_SOURCE_DIR}/resources/pointers"
+      "${CMAKE_CURRENT_SOURCE_DIR}/resources/center-logos")
   else()
     add_test(NAME display_center_logo_contracts COMMAND display_center_logo_tests
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/display-center-logo-source.json")
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/display-center-logo-source.json" "${CMAKE_CURRENT_SOURCE_DIR}/resources/pointers")
   endif()
 endif()
 
@@ -295,7 +298,7 @@ if(WIN32)
   ehud_app_resource(shell.shader file "${CMAKE_CURRENT_SOURCE_DIR}/native/hud.hlsl" "shell/hud.hlsl")
   ehud_app_resource(shell.watchBlur file "${ehud_watch_blur}" "shell/watch-blur.json")
   foreach(ehud_common IN ITEMS notesFormat:notes-format applicationIcons:application-icons
-          watchAppearance:watch-appearance mapPlayer:map-player centerLogos:center-logos)
+          watchAppearance:watch-appearance mapPlayer:map-player centerLogos:center-logos pointers:pointers)
     string(REPLACE ":" ";" ehud_common "${ehud_common}")
     list(GET ehud_common 0 ehud_common_id)
     list(GET ehud_common 1 ehud_common_folder)
@@ -416,13 +419,13 @@ if(WIN32)
     # Hidden module coverage plus the production lifecycle/quit flow.
     add_test(NAME application_owner_coverage COMMAND "${CMAKE_COMMAND}" "-DPREVIEW=$<TARGET_FILE:watch_session_preview>"
       "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/owner-coverage-work" "-DINPUTS=${ehud_app_inputs}" "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
-      "-DMAP=${EHUD_MAP_RESOURCE_DIR}" "-DORBIPOM=${EHUD_ORBIPOM_RESOURCE_DIR}" -DCHECKS=22 -DHOST_CHECKS=493 "-DPACKAGE=$<TARGET_FILE_DIR:EndfieldHUD>/resources"
+      "-DMAP=${EHUD_MAP_RESOURCE_DIR}" "-DORBIPOM=${EHUD_ORBIPOM_RESOURCE_DIR}" -DCHECKS=22 -DHOST_CHECKS=496 "-DPACKAGE=$<TARGET_FILE_DIR:EndfieldHUD>/resources"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/app/run_owner_coverage.cmake")
     set_tests_properties(application_owner_coverage PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "Hardware GPU suite skipped")
     # Same owner ending through WM_QUERYENDSESSION/WM_ENDSESSION instead of Quit.
     add_test(NAME application_session_end_coverage COMMAND "${CMAKE_COMMAND}" "-DPREVIEW=$<TARGET_FILE:watch_session_preview>"
       "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/session-end-coverage-work" "-DINPUTS=${ehud_app_inputs}" "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
-      "-DMAP=${EHUD_MAP_RESOURCE_DIR}" "-DORBIPOM=${EHUD_ORBIPOM_RESOURCE_DIR}" -DCHECKS=16 -DHOST_CHECKS=492 -DEXTRA=--session-end-coverage
+      "-DMAP=${EHUD_MAP_RESOURCE_DIR}" "-DORBIPOM=${EHUD_ORBIPOM_RESOURCE_DIR}" -DCHECKS=16 -DHOST_CHECKS=495 -DEXTRA=--session-end-coverage
       "-DPACKAGE=$<TARGET_FILE_DIR:EndfieldHUD>/resources" -P "${CMAKE_CURRENT_SOURCE_DIR}/app/run_owner_coverage.cmake")
     set_tests_properties(application_session_end_coverage PROPERTIES TIMEOUT 600 SKIP_REGULAR_EXPRESSION "Hardware GPU suite skipped")
     # The same owner's memory and thread census (launch, every module,

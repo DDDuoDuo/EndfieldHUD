@@ -158,7 +158,7 @@ enum class SettingsScope : std::uint8_t { system, display, hudElements };
 // the key (the hotkey has its own Restore; the others are not settings rows).
 // A key not listed here (another build's) is never reset either.
 struct ScopedSetting { std::string_view key; std::optional<SettingsScope> scope; };
-inline constexpr std::array<ScopedSetting, 54> scopedSettings{{
+inline constexpr std::array<ScopedSetting, 58> scopedSettings{{
     // System, plus the Windows display choice beside the Mac one.
     {"language", SettingsScope::system}, {"launchAtLogin", SettingsScope::system}, {"closeOnFocusLost", SettingsScope::system},
     {"openOnActiveDisplay", SettingsScope::system}, {"hudDisplayUUID", SettingsScope::system}, {"hudDisplayName", SettingsScope::system},
@@ -168,6 +168,8 @@ inline constexpr std::array<ScopedSetting, 54> scopedSettings{{
     {"parallaxIntensity", SettingsScope::display}, {"perspectiveIntensity", SettingsScope::display}, {"levelHUD", SettingsScope::display}, {"backgroundDarkness", SettingsScope::display},
     {"blurAmount", SettingsScope::display}, {"theme", SettingsScope::display}, {"clockFormat", SettingsScope::display},
     {"clockStyle", SettingsScope::display}, {"centerLogo", SettingsScope::display}, {"centerLogoRevision", SettingsScope::display},
+    {"pointerStyle", SettingsScope::display}, {"pointerRevision", SettingsScope::display}, {"pointerClickX", SettingsScope::display},
+    {"pointerClickY", SettingsScope::display},
     {"accentHex", SettingsScope::display}, {"ambientAnimation", SettingsScope::display}, {"reduceMotion", SettingsScope::display},
     {"lowPowerVisualMode", SettingsScope::display}, {"lowPowerVisualModeExtension", SettingsScope::display}, {"recordingMode", SettingsScope::display},
     {"dailyBootLog", SettingsScope::display}, {"bootLogExtension", SettingsScope::display},
@@ -204,6 +206,7 @@ inline constexpr std::array<std::size_t, 4> clipboardHistorySizes{10, 25, 50, 10
 struct SettingsChoices {
     static constexpr std::array<std::string_view, 5> clockStyles{"digital", "split", "dial", "rail", "stacked"};
     static constexpr std::array<std::string_view, 5> centerLogos{"endfield", "rhodesIsland", "babel", "rhineLab", "custom"};
+    static constexpr std::array<std::string_view, 3> pointerStyles{"endfield", "prts", "custom"}; // HUDPointerStyle
     static constexpr std::array<std::string_view, 6> alertMetrics{"battery", "ram", "cpu", "network", "disk", "gpu"};
     static constexpr std::array<std::string_view, 3> displayModes{"whenChargingStarts", "always", "never"};
 };
@@ -296,6 +299,16 @@ struct Settings {
     // one of clipboardHistorySizes, 10 by default; absent, another type or another
     // number reads as 10, and every save stores the size read. No Restore resets it.
     std::size_t clipboardHistorySize() const;
+    // Display > Pointer (Mac 59413264, HUDPointerStyle): the HUD's pointer
+    // picture (SettingsChoices::pointerStyles, an unknown one reads as
+    // endfield), the custom picture's revision (a canonical UUID or nothing)
+    // and its click point (fractions of the picture from its top-left corner,
+    // clamped to 0...1; anything else reads as 0). Every save stores them as
+    // read; Display's Restore resets them.
+    std::string pointerStyle() const;
+    std::optional<std::string> pointerRevision() const;
+    double pointerClickX() const;
+    double pointerClickY() const;
     void setClipboardHistorySize(std::size_t); // a size outside the list stores 10
     double appliedParallaxIntensity() const;
     double appliedPerspectiveIntensity() const;

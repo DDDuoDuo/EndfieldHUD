@@ -31,6 +31,7 @@
 #include "native/host_plate_cut.hpp"
 #include "native/profile_pickers.hpp"
 #include "modules/display_center_logo.hpp"
+#include "modules/display_pointer.hpp"
 #include "native/event_log_time.hpp"
 #include "modules/reader_localization.hpp"
 #include "core/system_overlay_state.hpp"
@@ -592,8 +593,13 @@ struct Application::Impl {
     void updateCenterLogo();
     void applyCenterLogo(const modules::CenterLogoArtwork*);
     void retireCenterLogo();
-    void chooseCenterLogo();
-    void importCenterLogoFile(std::string path, LogoImport);
+    // The custom center logo (pointer false) or pointer: what an import
+    // replaces (generation 0), the file dialog and the import.
+    LogoImport importedChoice(bool pointer) const;
+    void choosePicture(bool pointer);
+    void importPictureFile(std::string path, LogoImport, bool pointer);
+    void updatePointer();
+    void applyPointer(const modules::PointerArt*);
     void requestThemeColor();
     void chooseThemeColor();
     void deactivateDisplayPanels();
@@ -860,6 +866,9 @@ struct Application::Impl {
     modules::HUDClock headerClock;
     // SourceCursor outlives OverlayHost; the host releases its borrowed cursor first.
     gpu::SourceCursor cursor;
+    // Display > Pointer: the PRTS or custom picture's cursor while it is the
+    // host's (empty for the Endfield pointer, which is `cursor`).
+    gpu::SourceCursor pointerCursor;
     std::unique_ptr<BackdropQueue> backdropQueue;
     OverlayHost host;
     gpu::Renderer renderer;
@@ -980,7 +989,7 @@ struct Application::Impl {
     bool quitRequested{};
     core::Point mediaInsertionPoint;
     bool eventRefreshQueued{}, archiveRefreshQueued{}, stopping{}, cleaned{};
-    enum class PickerOwner {none,notes,archive,reader,projection,area,logo};
+    enum class PickerOwner {none,notes,archive,reader,projection,area,logo,pointer};
     PickerOwner pickerOwner{PickerOwner::none};
     std::function<void(ApplicationFileResult)> areaPicker; // pending area dialog completion
     std::optional<modules::ArchiveMediaRequest> pendingArchivePicker;
@@ -1121,12 +1130,17 @@ struct Application::Impl {
     bool centerLogoBound{}, centerLogoRetire{}, centerLogoRetry{};
     UtilityExecutor::Route centerLogoRoute{}, logoImportRoute{};
     std::optional<source::SourceDesktopFrameSettings> desktopBaseline;
-    std::optional<LogoImport> pendingLogoImport;
+    std::optional<LogoImport> pendingLogoImport, pendingPointerImport;
+    // Display > Pointer: the applied style:revision:click key and its decode.
+    std::string pointerKey;
+    std::uint64_t pointerGeneration{}, pointerImportGeneration{};
+    bool pointerRetry{};
+    UtilityExecutor::Route pointerRoute{};
     // Theme color (ChooseColorW from a private notice) and the clock gesture.
     gpu::ProfilePickerSession themeColorSession;
     bool themeColorQueued{}, themeColorDismissed{}, clockSwipeConsumed{};
     double clockSwipe{}, clockSwipeTime{-1};
-    std::uint64_t colorRequests{}, logoRequests{}; // hidden coverage: dialogs requested (never opened)
+    std::uint64_t colorRequests{}, logoRequests{}, pointerRequests{}; // hidden coverage: dialogs requested (never opened)
     std::string hudDisplayID; // persistent ID of the display the HUD covers
     // Publication.
     struct PublishedEntry{gpu::LayerScene*scene;std::uint64_t content,resources;const gpu::DrawObject*after;std::size_t count;const gpu::PlaneAlphaMask*cut;};

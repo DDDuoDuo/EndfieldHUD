@@ -590,7 +590,7 @@ void Application::Impl::construct(){
     if(notes&&chromePlan)constructDesignOverlay(); // before every design owner
     if(notes&&designOverlay)constructNotesCentre();
     if(args.fileShelf&&!args.shelfDataRoot.empty()&&designOverlay)optional("file shelf",[&]{constructShelf();});
-    materials->upload(renderer.sourceGraphics());publishNative();host.setCursor(cursor.handle());ready=true;startup.mark("initial-gpu-upload");
+    materials->upload(renderer.sourceGraphics());publishNative();host.setCursor(cursor.handle());ready=true;updatePointer();startup.mark("initial-gpu-upload");
     environment.viewport={metrics.width,metrics.height};const auto start=visibleMode()?now():hostTime(args.benchmarkEpoch);session->setEnvironment(environment,start);
     if(args.nativeClipboard||args.nativeActivity||args.activityFixture||args.reader||args.calendar||!args.mapGeography.empty()||args.eventLogFixture||args.nativeEventLog||!args.settingsAssets.empty()||args.archive||args.storageFixture||args.nativeStorage||!args.modules.empty()){
         const auto window=static_cast<HWND>(host.hwnd());utility=std::make_unique<UtilityExecutor>([window]{need(PostMessageW(window,utilityMessage,serviceGeneration,0)!=FALSE,"Post utility completion");},32,utilityIdleExit,"EndfieldHUD utility");
@@ -1004,6 +1004,7 @@ void Application::Impl::drainUtility(double time){
     // The long-job executor (area exports) settles with the shared one.
     utility->waitIdle();if(longWork)longWork->waitIdle();utility->drain();if(longWork)longWork->drain();
     if(centerLogoRetry)updateCenterLogo();
+    if(pointerRetry)updatePointer();
     broadcast(HostEvent::Kind::utilityCompleted,time);
 }
 void Application::Impl::finishAreaPicker(ApplicationFileResult result){
@@ -1779,6 +1780,9 @@ void Application::Impl::createSettings(const ehud::data::Settings&loaded){
     // Center logo chooser: the presets, the ENDFIELD INDUSTRIES artwork, the managed store; decoded on the shared executor.
     if(args.resources){options.logoPresets=args.resources("common.centerLogos");options.endfieldWordmark=args.resources("settings.endfieldWordmark");}
     options.logoStore=args.dataRoot/"CenterLogo";
+    // Pointer chooser: the Endfield cursor, the PRTS picture and the managed store, decoded on the same executor.
+    options.endfieldPointer=args.cursor;if(args.resources)options.pointerPictures=args.resources("common.pointers");
+    options.pointerStore=args.dataRoot/"Pointer";
     if(utility){const auto route=utility->makeRoute();options.submit=[this,route](std::function<void()>work,std::function<void(std::exception_ptr)>done){return utility->submit(route,std::move(work),std::move(done));};}
     options.hooks.displays=[](){std::vector<modules::SettingsDisplay>result;for(const auto&d:gpu::readConnectedDisplays()){const auto id=narrow(std::wstring_view(reinterpret_cast<const wchar_t*>(d.persistentID.data()),d.persistentID.size()));const auto name=narrow(std::wstring_view(reinterpret_cast<const wchar_t*>(d.name.data()),d.name.size()));if(!id.empty())result.push_back({id,name});}return result;};
     options.callbacks.configurationChanged=[this](const auto&value){configuration=value;if(!args.orbipomAssets.empty())configuration.set("orbipom.bestScore.v1",gameBest);configurationPending=true;};
@@ -1821,12 +1825,14 @@ void Application::Impl::createSettings(const ehud::data::Settings&loaded){
     options.hooks.language=[](const ehud::data::Settings&value){return settingsLanguage(value);};
     options.hooks.reopensOn=[this](core::Module module){return (closing||session->phase()==core::VisibilityPhase::concealed)&&notes&&notes->selected()==module;};
     options.hooks.chooseColor=[this]{requestThemeColor();};
-    options.hooks.chooseLogo=[this]{chooseCenterLogo();};
+    options.hooks.chooseLogo=[this]{choosePicture(false);};
+    options.hooks.choosePointer=[this]{choosePicture(true);};
     // onEditOverlay: SystemHUDView.beginOverlayPlacement (the HUD stays open on Display > HUD elements).
     options.hooks.editOverlay=[this]{beginOverlayPlacement(now());};
     // onArrangeModules: Display > Modules > Arrange on HUD (SystemHUDView.setModuleArrangement).
     options.hooks.arrangeModules=[this](bool on){setModuleArrangement(on,now());};
     options.hooks.logoSelection=[this]{++logoImportGeneration;};
+    options.hooks.pointerSelection=[this]{++pointerImportGeneration;};
     ModuleRouting routing;routing.pointerCapture=1;routing.pointer=2;routing.wheelCapture=1;routing.wheel=2;routing.keyCapture=1;routing.key=2;routing.pointerPolicy={false,true,false};
     options.owner=designOwnerOptions("settings",routing);
     settingsUI=std::make_unique<tools::SettingsPreview>(rasterizer,designOverlay->context(),std::move(options));
@@ -2443,6 +2449,7 @@ void Application::Impl::applyConfiguration(double time){
     chromeContent.recording=configuration.recordingMode();chromeContent.reduceMotion=settings.reduceMotion;
     if(chrome){chrome->setAppearance({watchAppearance.dark,watchAppearance.dark?a:source::sourceBlackBlend(a,.35)});updateClock();if(chromeContent.style!=previousClockStyle)clockStyleChanged(previousClockStyle,time);}
     updateCenterLogo(); // setDesktopCenterLogo(configuration.centerLogo, revision)
+    updatePointer(); // setPointer(from: configuration)
     if(tray&&settingsUI&&!settingsUI->controller().capturingShortcut()&&!quitRequested)applySummonShortcut(false);
     moduleAppearance={watchAppearance.language,watchAppearance.dark,accent,{a[0],a[1],a[2]},settings.reduceMotion,settings.ambientEnabled,settings.lowPower};
     registry.forEach([&](ModuleOwner&o){o.setAppearance(moduleAppearance,hostTime(time));},"appearance");

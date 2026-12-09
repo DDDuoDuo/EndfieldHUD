@@ -2787,7 +2787,7 @@ int Application::Impl::runHiddenVerification(){
                 if(settingsUI&&updates())hostCheck(!settingsUI->controller().updateStatus().automaticTitle.empty()&&settingsUI->controller().updateStatus().automaticTitle==updates()->automaticTitle(settingsLanguage(configuration)),
                     "About's update rows come from the windowsUpdates area");
                 // Settings > Display: the colour and logo dialogs are requested, never opened here.
-                if(settingsUI){const auto colors=colorRequests,logos=logoRequests;requestThemeColor();chooseCenterLogo();
+                if(settingsUI){const auto colors=colorRequests,logos=logoRequests;requestThemeColor();choosePicture(false);
                     hostCheck(colorRequests==colors+1&&logoRequests==logos+1&&!themeColorQueued&&pickerOwner==PickerOwner::none,"Theme color and center logo dialogs are requested without opening in hidden coverage");}
                 // The center logo (setDesktopCenterLogo): a preset and an imported
                 // custom wordmark bind "desktop.center-logo" to EndfieldText and
@@ -2810,6 +2810,28 @@ int Application::Impl::runHiddenVerification(){
                     const auto&base=idCard?idCard->baseline():*desktopBaseline;
                     hostCheck(!base.images.contains(centerLogoMainID)&&!base.normalMaterialNodes.contains(centerLogoMainID)&&(centerLogoGlowID.empty()||!base.hiddenNodes.contains(centerLogoGlowID))&&!materials->textureInfo("desktop.center-logo"),
                         "The Endfield logo restores the packet artwork and retires the registered pixels");
+                }
+                // Display > Pointer (setPointer): PRTS and a custom picture each give
+                // the HUD a cursor of their own with their click point; Endfield
+                // brings back the original cursor.
+                if(settingsUI&&args.resources&&!args.resources("common.pointers").empty()&&!args.resources("common.centerLogos").empty()){
+                    const auto choose=[&](const std::function<void(ehud::data::Settings&)>&change){
+                        auto next=settingsUI->controller().committed();change(next);
+                        settingsUI->controller().update(std::move(next),time);present(time,true);drainUtility(time);present(time+1./60,true);time+=.1;};
+                    const auto hotspot=[&]()->std::optional<std::pair<unsigned,unsigned>>{
+                        ICONINFO info{};if(!pointerCursor.handle()||!GetIconInfo(static_cast<HICON>(pointerCursor.handle()),&info))return std::nullopt;
+                        if(info.hbmColor)DeleteObject(info.hbmColor);if(info.hbmMask)DeleteObject(info.hbmMask);
+                        return std::pair{unsigned(info.xHotspot),unsigned(info.yHotspot)};};
+                    const auto prts=gpu::decodePRTSPointer(args.resources("common.pointers"));
+                    choose([](ehud::data::Settings&s){s.set("pointerStyle","prts");});
+                    hostCheck(prts&&hotspot()==std::pair{prts->hotspotX,prts->hotspotY},"PRTS gives the HUD a cursor of its own that clicks at its tip");
+                    const auto revision=gpu::importCenterLogo(args.resources("common.centerLogos")/"babel.png",args.dataRoot/"Pointer",true);
+                    const auto picture=gpu::decodeCenterLogoRevision(args.dataRoot/"Pointer",revision);
+                    const auto custom=picture?modules::customPointerArt(*picture,.5,1):std::nullopt;
+                    choose([&](ehud::data::Settings&s){s.set("pointerStyle","custom");s.set("pointerRevision",revision);s.set("pointerClickX",.5);s.set("pointerClickY",1.);});
+                    hostCheck(custom&&hotspot()==std::pair{custom->hotspotX,custom->hotspotY},"A custom picture gives the HUD a cursor that clicks at its chosen point");
+                    choose([](ehud::data::Settings&s){s.set("pointerStyle","endfield");});
+                    hostCheck(!pointerCursor.handle(),"The Endfield pointer brings back the original cursor");
                 }
                 // The desktop clock (SystemHUDView.clockPoint): hover, a style
                 // indicator, a horizontal swipe and the Work Mode click.

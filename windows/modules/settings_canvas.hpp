@@ -49,6 +49,9 @@ struct SettingsCanvasHooks {
     // HUDSettingsInteraction: the colour wheel (seeded with the current
     // accent), the logo import panel, and a preset pick that cancels an import.
     std::function<void()> chooseColor,chooseLogo,logoSelection;
+    // Display > Pointer: the custom pointer's import panel, and a preset pick
+    // that cancels an import (onChoosePointer, onPointerSelection).
+    std::function<void()> choosePointer,pointerSelection;
     // onEditOverlay: Display > HUD elements > Edit position and size places
     // the HUD's title, Sanity gauge and alert tags on the HUD itself (the
     // host's app/hud_elements_editor). Unset, the row does nothing.
@@ -62,6 +65,10 @@ struct SettingsCanvasHooks {
     // decoded yet or unreadable (the tile stays empty, the field shows the
     // title). The host calls SettingsCanvas::artworkChanged when one arrives.
     std::function<std::optional<SettingsLogoImage>(std::string_view logo,std::string_view revision,design::Size fitting)> logoArtwork;
+    // The pointer's picture as the cursor shows it (pointerArtwork: endfield
+    // and prts by id, "custom" with its revision), fitted the same way; the
+    // host calls artworkChanged when one arrives.
+    std::function<std::optional<SettingsLogoImage>(std::string_view style,std::string_view revision,design::Size fitting)> pointerArtwork;
     // The language the host applies with a record (its next appearance, the
     // overlay's Context first): a change of it re-renders the shown page once,
     // in that language, when it arrives, instead of first in the old one.
@@ -99,6 +106,7 @@ public:
     // imported logo revision, an import failure (toast).
     void setCustomColor(std::array<double,3>);
     void setCustomLogo(std::string revision);
+    void setCustomPointer(std::string revision);
     void showImportError(std::string);
     bool capturingShortcut()const noexcept;
     void cancelCapture();
@@ -191,6 +199,8 @@ private:
     design::RowPlate& paletteRow(design::Page&);
     void buildBattery(design::Page&);std::string shownDisplayMode()const;void hintNoBattery();
     design::RowPlate& logoRow(design::Page&);void openLogoMenu(const design::Dropdown&);void refreshLogoMenu();
+    design::RowPlate& pointerRow(design::Page&);void openPointerMenu(const design::Dropdown&);void refreshPointerMenu();
+    std::string pointerTitle(std::string_view style)const;
     void buildIcons(design::Page&);void buildHotkeys(design::Page&);
     void buildAbout(design::Page&);void buildCredits(design::Page&);design::Layer& aboutHero(design::Page&);
     void checkForUpdates();void scheduleCheckStep();void renderUpdateStrip(bool animated);

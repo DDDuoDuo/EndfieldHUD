@@ -121,26 +121,31 @@ std::optional<CenterLogoArtwork> centerLogoArtwork(const CenterLogoBitmap& image
     return out;
 }
 
-CenterLogoBitmap centerLogoChooserImage(const CenterLogoArtwork& art, double width, double height, double scale, unsigned maximumSide) {
-    need(art.width > 0 && art.height > 0 && art.texturePixels.size() == std::size_t(art.width) * art.height * 4, "Invalid center logo artwork");
+namespace {
+// HUDMenu.Icon.raster: `pixel(u, v)` is the straight RGBA of the source's
+// top-left pixel (u, v); aspect-fit into width x height box px at max(1,
+// min(8, ceil(scale))) pixels per box px, the longer side bounded by
+// `maximumSide`, resampled with a box filter on premultiplied pixels.
+template <class Pixel>
+CenterLogoBitmap fitted(unsigned sourceWidth, unsigned sourceHeight, Pixel pixel, double width, double height, double scale, unsigned maximumSide) {
     need(std::isfinite(width) && std::isfinite(height) && width > 0 && height > 0 && maximumSide > 0, "Invalid center logo chooser size");
-    const double ratio = std::min(width / art.width, height / art.height);
+    const double ratio = std::min(width / sourceWidth, height / sourceHeight);
     const double pixels = std::max(1., std::min(8., std::isfinite(scale) ? std::ceil(scale) : 2.));
-    double w = std::max(1., std::round(art.width * ratio * pixels)), h = std::max(1., std::round(art.height * ratio * pixels));
+    double w = std::max(1., std::round(sourceWidth * ratio * pixels)), h = std::max(1., std::round(sourceHeight * ratio * pixels));
     if (const double over = std::max(w, h) / maximumSide; over > 1) { w = std::max(1., std::round(w / over)); h = std::max(1., std::round(h / over)); }
     CenterLogoBitmap out{unsigned(w), unsigned(h), std::vector<std::uint8_t>(std::size_t(w) * std::size_t(h) * 4)};
-    const double sx = double(art.width) / w, sy = double(art.height) / h;
+    const double sx = double(sourceWidth) / w, sy = double(sourceHeight) / h;
     for (unsigned y = 0; y < out.height; ++y)
         for (unsigned x = 0; x < out.width; ++x) {
             // The source area this pixel covers, weighted by coverage (box filter), premultiplied.
             const double x0 = x * sx, x1 = (x + 1) * sx, y0 = y * sy, y1 = (y + 1) * sy;
             std::array<double, 4> sum{};
             double area = 0;
-            for (unsigned v = unsigned(y0); v < std::min<unsigned>(art.height, unsigned(std::ceil(y1))); ++v)
-                for (unsigned u = unsigned(x0); u < std::min<unsigned>(art.width, unsigned(std::ceil(x1))); ++u) {
+            for (unsigned v = unsigned(y0); v < std::min<unsigned>(sourceHeight, unsigned(std::ceil(y1))); ++v)
+                for (unsigned u = unsigned(x0); u < std::min<unsigned>(sourceWidth, unsigned(std::ceil(x1))); ++u) {
                     const double weight = (std::min(x1, u + 1.) - std::max(x0, double(u))) * (std::min(y1, v + 1.) - std::max(y0, double(v)));
                     if (weight <= 0) continue;
-                    const auto* p = &art.texturePixels[(std::size_t(art.height - 1 - v) * art.width + u) * 4]; // bottom-origin rows
+                    const std::uint8_t* p = pixel(u, v);
                     const double a = p[3] / 255.;
                     for (unsigned k = 0; k < 3; ++k) sum[k] += weight * a * p[k];
                     sum[3] += weight * p[3];
@@ -154,6 +159,17 @@ CenterLogoBitmap centerLogoChooserImage(const CenterLogoArtwork& art, double wid
         }
     return out;
 }
+} // namespace
+CenterLogoBitmap centerLogoChooserImage(const CenterLogoArtwork& art, double width, double height, double scale, unsigned maximumSide) {
+    need(art.width > 0 && art.height > 0 && art.texturePixels.size() == std::size_t(art.width) * art.height * 4, "Invalid center logo artwork");
+    return fitted(art.width, art.height, [&](unsigned u, unsigned v) { return &art.texturePixels[(std::size_t(art.height - 1 - v) * art.width + u) * 4]; }, // bottom-origin rows
+        width, height, scale, maximumSide);
+}
+CenterLogoBitmap centerLogoRaster(const CenterLogoBitmap& image, double width, double height, double scale, unsigned maximumSide) {
+    need(image.width > 0 && image.height > 0 && image.rgba.size() == std::size_t(image.width) * image.height * 4, "Invalid center logo bitmap");
+    return fitted(image.width, image.height, [&](unsigned u, unsigned v) { return &image.rgba[(std::size_t(v) * image.width + u) * 4]; },
+        width, height, scale, maximumSide);
+}
 CenterLogoBitmap centerLogoWordmark(const CenterLogoBitmap& source) {
     need(source.width > 0 && source.height > 0 && source.rgba.size() == std::size_t(source.width) * source.height * 4, "Invalid center logo bitmap");
     const double unit = double(source.width) / 430;
@@ -164,12 +180,14 @@ CenterLogoBitmap centerLogoWordmark(const CenterLogoBitmap& source) {
     out.rgba.assign(source.rgba.begin() + std::ptrdiff_t(std::size_t(top) * source.width * 4), source.rgba.begin() + std::ptrdiff_t(std::size_t(bottom) * source.width * 4));
     return out;
 }
-std::string centerLogoErrorText(CenterLogoError error, core::Language language, std::string_view detail) {
+std::string centerLogoErrorText(CenterLogoError error, core::Language language, std::string_view detail, bool pointer) {
+    if (error == CenterLogoError::persistence && pointer) return core::localized("The pointer could not be saved: ", "无法保存鼠标指针：", language) + std::string(detail);
     switch (error) {
     case CenterLogoError::invalidImage: return core::localized("Choose a readable image file", "请选择可读取的图片文件", language);
     case CenterLogoError::imageTooLarge: return core::localized("Choose an image no larger than 32 MB", "请选择不超过 32 MB 的图片", language);
     case CenterLogoError::imageDimensionsTooLarge:
         return core::localized("Choose an image no larger than 64 megapixels or 16,384 pixels on either side", "请选择不超过 6400 万像素、且单边不超过 16,384 像素的图片", language);
+    case CenterLogoError::noVisiblePixels: return core::localized("Choose an image with visible pixels", "请选择有可见内容的图片", language);
     case CenterLogoError::persistence: return core::localized("The center logo could not be saved: ", "无法保存中心标志：", language) + std::string(detail);
     }
     return {};

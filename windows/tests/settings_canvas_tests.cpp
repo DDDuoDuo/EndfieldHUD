@@ -72,6 +72,8 @@ struct World {
         hooks0.chooseColor = [this] { hooks.emplace_back("chooseColor"); };
         hooks0.chooseLogo = [this] { hooks.emplace_back("chooseLogo"); };
         hooks0.logoSelection = [this] { hooks.emplace_back("logoSelection"); };
+        hooks0.choosePointer = [this] { hooks.emplace_back("choosePointer"); };
+        hooks0.pointerSelection = [this] { hooks.emplace_back("pointerSelection"); };
         for (const auto module : modules) canvases[module] = std::make_unique<m::SettingsCanvas>(module, context, *controller, hooks0);
     }
     void appearance(bool reduceMotion = true) {
@@ -160,6 +162,12 @@ void replay(const Json& data, const Json& manifest) {
         const auto found = logoPixels.find(std::string(logo) + "|" + RecordedMeasurer::number(fitting.width) + "x" + RecordedMeasurer::number(fitting.height));
         if (found == logoPixels.end()) return std::nullopt;
         return m::SettingsLogoImage{{d::ImageSource::Kind::memory, "settings.logo." + std::string(logo), {}, 1}, found->second};
+    };
+    // The Pointer field shows the Endfield pointer, a 58 x 58 picture, fitted at the oracle's render scale 2.
+    hooks.pointerArtwork = [](std::string_view style, std::string_view, d::Size fitting) -> std::optional<m::SettingsLogoImage> {
+        if (style != "endfield") return std::nullopt;
+        const double side = std::round(std::min(fitting.width, fitting.height) * 2);
+        return m::SettingsLogoImage{{d::ImageSource::Kind::memory, "settings.pointer.endfield", {}, 1}, {side, side}};
     };
     for (const auto& [key, icon] : manifest["icons"].object())
         if (key.starts_with("module:")) hooks.moduleGlyphs.emplace(key.substr(7), icon["tree"]);
@@ -693,6 +701,32 @@ void contracts() {
     {
         std::vector<d::AccessibilityItem> items; w[M::display].accessibilityItems(items);
         check(std::none_of(items.begin(), items.end(), [](const auto& i) { return i.id == "logo:custom"; }), "An imported logo never gets a tile");
+    }
+    w[M::display].closeMenu();
+    // Display > Pointer (Mac 59413264): Endfield and PRTS tiles, then Choose
+    // custom pointer; the click point's sliders wait greyed out until Custom
+    // is chosen, and an import starts clicking at the top left.
+    check(!w.control(M::display, "pointerX").enabled() && !w.control(M::display, "pointerY").enabled(), "The click point waits greyed out for a custom pointer");
+    w.activate(M::display, "pointer");
+    {
+        std::vector<std::string> ids; std::vector<d::AccessibilityItem> items; w[M::display].accessibilityItems(items);
+        for (const auto& i : items) if (i.role == d::AccessibilityRole::menuItem) ids.push_back(i.id);
+        check(ids == std::vector<std::string>{"pointer:endfield", "pointer:prts", "pointer:import"}, "The pointer menu: Endfield and PRTS tiles, then Choose custom pointer");
+    }
+    check(w[M::display].performAccessibilityAction("pointer:prts", w.now) && committed().pointerStyle() == "prts" && w.hooks.back() == "pointerSelection",
+          "PRTS is chosen (an import in flight is dropped)");
+    w.activate(M::display, "pointer");
+    check(w[M::display].performAccessibilityAction("pointer:import", w.now) && w.hooks.back() == "choosePointer", "Choose custom pointer opens the picker");
+    w.update([](Settings& s) { s.set("pointerClickX", .4); });
+    w[M::display].setCustomPointer("9D7E1C9E-3D0A-4E44-9B0F-3D3D0A0A0A0B");
+    check(committed().pointerStyle() == "custom" && committed().pointerRevision() == std::optional<std::string>("9D7E1C9E-3D0A-4E44-9B0F-3D3D0A0A0A0B") &&
+          committed().pointerClickX() == 0 && committed().pointerClickY() == 0 && w.control(M::display, "pointerX").enabled() && w.control(M::display, "pointerY").enabled(),
+          "An import selects the custom pointer, clicking at its top left, and the click point can move");
+    check(w[M::display].adjustAccessibilitySlider("pointerY", 100, w.now) && committed().pointerClickY() == 1, "Click point Y moves a custom pointer's click point");
+    w.activate(M::display, "pointer");
+    {
+        std::vector<d::AccessibilityItem> items; w[M::display].accessibilityItems(items);
+        check(std::none_of(items.begin(), items.end(), [](const auto& i) { return i.id == "pointer:custom"; }), "An imported pointer never gets a tile");
     }
     w[M::display].closeMenu();
     w[M::display].showImportError("Synthetic decode failure");

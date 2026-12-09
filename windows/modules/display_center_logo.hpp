@@ -72,11 +72,16 @@ std::optional<CenterLogoArtwork> centerLogoArtwork(const CenterLogoBitmap&);
 // raster is then a little softer than the Mac's). Resampled with a box filter
 // on premultiplied pixels (the Mac's high-quality CGContext draw).
 CenterLogoBitmap centerLogoChooserImage(const CenterLogoArtwork&, double width, double height, double scale, unsigned maximumSide);
+// The same HUDMenu.Icon.raster of a plain picture (top-left rows): the
+// Pointer chooser's tiles and field, and the custom and PRTS pointers.
+CenterLogoBitmap centerLogoRaster(const CenterLogoBitmap&, double width, double height, double scale, unsigned maximumSide);
 // HUDSettingsCanvas.endfieldWordmark: the default ENDFIELD INDUSTRIES
 // lettering is the band y 142...225 (in a 430-unit-wide source, rounded
 // outward) of Resources/EndfieldIndustriesSource.png.
 CenterLogoBitmap centerLogoWordmark(const CenterLogoBitmap& source);
-// HUDCenterLogoError.errorDescription.
-enum class CenterLogoError : std::uint8_t { invalidImage, imageTooLarge, imageDimensionsTooLarge, persistence };
-std::string centerLogoErrorText(CenterLogoError, core::Language, std::string_view persistenceDetail = {});
+// HUDCenterLogoError.errorDescription. noVisiblePixels: a custom pointer
+// shows nothing (the Pointer store only). A persistence error names the
+// center logo, or the pointer when `pointer` is set.
+enum class CenterLogoError : std::uint8_t { invalidImage, imageTooLarge, imageDimensionsTooLarge, noVisiblePixels, persistence };
+std::string centerLogoErrorText(CenterLogoError, core::Language, std::string_view persistenceDetail = {}, bool pointer = false);
 } // namespace endfield::modules

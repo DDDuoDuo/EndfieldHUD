@@ -1,5 +1,6 @@
 // Settings > Display host routes of the Application owner: the center logo
 // (HUDSourceWatchView.setDesktopCenterLogo, HUDCenterLogoStore import), the
+// pointer (HUDSourceWatchView.setPointer and its custom picture import), the
 // Theme color picker (HUDSettingsInteraction.chooseColor) and the desktop
 // clock's style indicators and Work Mode click (SystemHUDView.clockPoint).
 // Content events only: nothing here runs per frame except one retirement
@@ -125,43 +126,100 @@ void Application::Impl::applyCenterLogo(const modules::CenterLogoArtwork* art) {
 void Application::Impl::retireCenterLogo() {
     if (centerLogoRetire && materials && materials->unregisterTexture(centerLogoTexture)) centerLogoRetire = false;
 }
-// HUDSettingsInteraction.chooseLogo: one image through the shared dialog,
-// imported on the shared executor; the result applies only while the same
-// selection and revision are still shown.
-void Application::Impl::chooseCenterLogo() {
+// HUDSettingsInteraction.chooseImage: one image through the shared dialog for
+// the custom center logo or pointer, imported on the shared executor into that
+// kind's own store; the result applies only while the same choice and revision
+// are still shown.
+Application::Impl::LogoImport Application::Impl::importedChoice(bool pointer) const {
+    if (pointer) return {0, configuration.pointerStyle(), configuration.pointerRevision().value_or(std::string{})};
+    const auto& stored = configuration.fields["centerLogoRevision"];
+    return {0, configuration.string("centerLogo"), stored.isString() ? stored.string() : std::string{}};
+}
+void Application::Impl::choosePicture(bool pointer) {
     if (!settingsUI || stopping || closing || !ready) return;
-    if (!visibleMode()) { ++logoRequests; return; } // hidden coverage never opens a dialog
+    if (!visibleMode()) { ++(pointer ? pointerRequests : logoRequests); return; } // hidden coverage never opens a dialog
     if (pickerOwner != PickerOwner::none || !mediaPicker || themeColorSession.open()) return;
     const auto l = settingsLanguage(configuration);
-    mediaPicker->setLabels({core::localized("Center logo", "中心标志", l), core::localized("Open", "打开", l), core::localized("Open", "打开", l),
+    const auto title = pointer ? core::localized("Pointer", "鼠标指针", l) : core::localized("Center logo", "中心标志", l);
+    mediaPicker->setLabels({title, core::localized("Open", "打开", l), core::localized("Open", "打开", l),
         gpu::ShelfPickerMode::singleFile, std::string(core::translated(core::imageFilesFilter, l)), narrow(gpu::profileImageFilterSpec())});
     if (!mediaPicker->request()) return;
-    const auto& stored = configuration.fields["centerLogoRevision"];
-    pendingLogoImport = LogoImport{++logoImportGeneration, configuration.string("centerLogo"), stored.isString() ? stored.string() : std::string{}};
-    pickerOwner = PickerOwner::logo; host.capturePointer(false);
+    auto request = importedChoice(pointer);
+    request.generation = ++(pointer ? pointerImportGeneration : logoImportGeneration);
+    (pointer ? pendingPointerImport : pendingLogoImport) = std::move(request);
+    pickerOwner = pointer ? PickerOwner::pointer : PickerOwner::logo; host.capturePointer(false);
 }
-void Application::Impl::importCenterLogoFile(std::string path, LogoImport request) {
+void Application::Impl::importPictureFile(std::string path, LogoImport request, bool pointer) {
     if (!utility || stopping) return;
     if (!logoImportRoute) logoImportRoute = utility->makeRoute();
     auto revision = std::make_shared<std::string>();
     auto failure = std::make_shared<std::optional<std::pair<modules::CenterLogoError, std::string>>>();
-    const auto store = args.dataRoot / "CenterLogo";
-    const bool accepted = utility->submit(logoImportRoute, [path = std::move(path), store, revision, failure] {
-        try { *revision = gpu::importCenterLogo(utf8Path(path), store); }
+    const auto store = args.dataRoot / (pointer ? "Pointer" : "CenterLogo");
+    const auto stage = pointer ? "pointer" : "center logo";
+    const bool accepted = utility->submit(logoImportRoute, [path = std::move(path), store, pointer, revision, failure] {
+        try { *revision = gpu::importCenterLogo(utf8Path(path), store, pointer); }
         catch (const gpu::CenterLogoImportError& e) { *failure = std::pair{e.error, e.detail}; }
         catch (const std::exception&) { *failure = std::pair{modules::CenterLogoError::invalidImage, std::string{}}; }
-    }, [this, request, revision, failure](std::exception_ptr) {
-        if (stopping || !settingsUI || request.generation != logoImportGeneration) return;
-        const auto& stored = configuration.fields["centerLogoRevision"];
-        if (configuration.string("centerLogo") != request.selection || (stored.isString() ? stored.string() : std::string{}) != request.previous) return;
+    }, [this, request, revision, failure, pointer, stage](std::exception_ptr) {
+        if (stopping || !settingsUI || request.generation != (pointer ? pointerImportGeneration : logoImportGeneration)) return;
+        const auto now = importedChoice(pointer);
+        if (now.selection != request.selection || now.previous != request.previous) return;
         const auto time = areaClock();
-        isolate(settingsModuleOwner, "center logo", [&] {
-            if (failure->has_value()) settingsUI->showImportError(modules::centerLogoErrorText((*failure)->first, settingsLanguage(configuration), (*failure)->second), time);
-            else if (!revision->empty()) settingsUI->setCustomLogo(*revision, time);
+        isolate(settingsModuleOwner, stage, [&] {
+            if (failure->has_value()) settingsUI->showImportError(modules::centerLogoErrorText((*failure)->first, settingsLanguage(configuration), (*failure)->second, pointer), time);
+            else if (revision->empty()) return;
+            else if (pointer) settingsUI->setCustomPointer(*revision, time);
+            else settingsUI->setCustomLogo(*revision, time);
         });
         refresh(time);
     });
-    if (!accepted) isolate(settingsModuleOwner, "center logo", [&] { settingsUI->showImportError(std::string(core::translated(core::filePickerBusy, settingsLanguage(configuration))), areaClock()); });
+    if (!accepted) isolate(settingsModuleOwner, stage, [&] { settingsUI->showImportError(std::string(core::translated(core::filePickerBusy, settingsLanguage(configuration))), areaClock()); });
+}
+
+// Display > Pointer (HUDSourceWatchView.setPointer): the cursor switches to
+// the chosen picture as soon as it is decoded, without waiting for the
+// pointer to move. A PRTS or custom picture that does not load shows the
+// Endfield pointer, so the HUD always keeps a pointer. Windows draws no
+// pointer of its own over the hidden cursor: the cursor is the pointer.
+void Application::Impl::updatePointer() {
+    if (stopping || !ready) return; // the first call follows the initial cursor (ready)
+    const auto style = modules::pointerStyle(configuration.pointerStyle()).value_or(modules::PointerStyle::endfield);
+    const auto revision = configuration.pointerRevision().value_or(std::string{});
+    const double x = configuration.pointerClickX(), y = configuration.pointerClickY();
+    auto key = style == modules::PointerStyle::custom ? "custom:" + revision + ":" + std::to_string(x) + "," + std::to_string(y)
+                                                       : std::string(modules::pointerIdentifier(style));
+    // The configuration also arrives with every battery reading.
+    if (key == pointerKey) return;
+    if (style == modules::PointerStyle::endfield || !utility) {
+        pointerKey = std::move(key); ++pointerGeneration;
+        applyPointer(nullptr);
+        return;
+    }
+    if (!pointerRoute) pointerRoute = utility->makeRoute();
+    const auto folder = args.resources ? args.resources("common.pointers") : fs::path{};
+    const auto store = args.dataRoot / "Pointer";
+    auto result = std::make_shared<std::optional<modules::PointerArt>>();
+    const auto generation = pointerGeneration + 1;
+    const bool accepted = utility->submit(pointerRoute, [style, revision, x, y, folder, store, result] {
+        if (style == modules::PointerStyle::prts) { if (!folder.empty()) *result = gpu::decodePRTSPointer(folder); }
+        else if (const auto bitmap = gpu::decodeCenterLogoRevision(store, revision)) *result = modules::customPointerArt(*bitmap, x, y);
+    }, [this, generation, result](std::exception_ptr error) {
+        if (stopping || generation != pointerGeneration) return;
+        applyPointer(!error && result->has_value() ? &**result : nullptr);
+    });
+    // A full queue retries on the next utility completion, never on a timer.
+    if (!accepted) { pointerRetry = true; return; }
+    pointerKey = std::move(key); pointerGeneration = generation; pointerRetry = false;
+}
+void Application::Impl::applyPointer(const modules::PointerArt* art) {
+    gpu::SourceCursor next;
+    if (art) try {
+        next = gpu::SourceCursor::fromPixels(art->image.width, art->image.height, art->hotspotX, art->hotspotY, modules::pointerCursorPixels(art->image));
+    } catch (const std::exception&) {}
+    // The host takes the new cursor before the previous custom one is released.
+    host.setCursor(next.handle() ? next.handle() : cursor.handle());
+    pointerCursor = std::move(next);
+    if (ready && !stopping) host.refreshCursor();
 }
 
 // --- Theme color -----------------------------------------------------------------
@@ -202,6 +260,7 @@ void Application::Impl::chooseThemeColor() {
 void Application::Impl::deactivateDisplayPanels() {
     if (themeColorSession.open()) { themeColorDismissed = true; themeColorSession.cancel(); }
     ++logoImportGeneration; pendingLogoImport.reset();
+    ++pointerImportGeneration; pendingPointerImport.reset();
 }
 
 // --- Desktop clock -------------------------------------------------------------

@@ -492,7 +492,7 @@ void Application::Impl::openAfterConcealed(){
 // each module's queue-capacity callback runs under its own.
 void Application::Impl::utilityCompleted(){
     const FatalStage stage("utility completion");
-    if(utility)utility->drain();if(centerLogoRetry)updateCenterLogo();if(longWork)longWork->drain();
+    if(utility)utility->drain();if(centerLogoRetry)updateCenterLogo();if(pointerRetry)updatePointer();if(longWork)longWork->drain();
     if(activityProbe)activityProbe->submitPending();syncActivityTelemetry(now());if(systemServices)systemServices->clipboard_queue_capacity_available();
     // Storage and Activity Monitor take their completions in the broadcast
     // below (their design owners' hostEvent).
@@ -709,11 +709,12 @@ std::optional<std::intptr_t> Application::Impl::onAppMessage(const NativeMessage
             host.suspendCursor(true);mediaPicker->handleMessage(m.wParam,m.lParam);host.suspendCursor(false);
             if(auto result=mediaPicker->drain(m.wParam)){
                 const auto owner=std::exchange(pickerOwner,PickerOwner::none);auto action=std::move(pendingArchivePicker);pendingArchivePicker.reset();auto readerAction=std::move(pendingReaderPicker);pendingReaderPicker.reset();auto projectionAction=std::exchange(pendingProjectionPicker,{});const auto time=now();
-                if(owner==PickerOwner::logo){
-                    // HUDSettingsInteraction.chooseLogo: one image, imported on the shared executor.
-                    auto request=std::exchange(pendingLogoImport,std::nullopt);
-                    if(request&&request->generation==logoImportGeneration&&!result->canceled()&&SUCCEEDED(result->result)&&result->paths.size()==1)importCenterLogoFile(result->paths.front(),std::move(*request));
-                    else if(request&&!result->canceled()&&FAILED(result->result)&&settingsUI)isolate(settingsModuleOwner,"center logo",[&]{settingsUI->showImportError(modules::centerLogoErrorText(modules::CenterLogoError::invalidImage,settingsLanguage(configuration)),hostTime(time));});
+                if(owner==PickerOwner::logo||owner==PickerOwner::pointer){
+                    // HUDSettingsInteraction.chooseImage: one image, imported on the shared executor.
+                    const bool pointer=owner==PickerOwner::pointer;
+                    auto request=std::exchange(pointer?pendingPointerImport:pendingLogoImport,std::nullopt);
+                    if(request&&request->generation==(pointer?pointerImportGeneration:logoImportGeneration)&&!result->canceled()&&SUCCEEDED(result->result)&&result->paths.size()==1)importPictureFile(result->paths.front(),std::move(*request),pointer);
+                    else if(request&&!result->canceled()&&FAILED(result->result)&&settingsUI)isolate(settingsModuleOwner,pointer?"pointer":"center logo",[&]{settingsUI->showImportError(modules::centerLogoErrorText(modules::CenterLogoError::invalidImage,settingsLanguage(configuration)),hostTime(time));});
                 }else if(owner==PickerOwner::area){
                     ApplicationFileResult area;area.cancelled=result->canceled();area.invalidSelection=!area.cancelled&&result->invalidSelection();
                     area.failed=!area.cancelled&&!area.invalidSelection&&FAILED(result->result);

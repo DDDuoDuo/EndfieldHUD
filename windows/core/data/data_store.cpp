@@ -188,7 +188,7 @@ void validateSettings(const Settings& value) {
     for(const auto& [key,expected]:defaults.fields.object()) {
         // Additive 1.3.1+ keys are read by their typed accessors (a wrong type
         // is the default), never rejected with the whole file.
-        if(key=="showsCloseHint"||key=="levelHUD"||key=="clipboardHistorySize") continue;
+        if(key=="showsCloseHint"||key=="levelHUD"||key=="clipboardHistorySize"||key.starts_with("pointer")) continue;
         const auto& actual=value.fields[key];
         require(expected.isNull() || (expected.isString()&&actual.isString()) || (expected.isNumber()&&actual.isNumber()) ||
             (expected.isBool()&&actual.isBool()) || (expected.isObject()&&actual.isObject()),"Invalid setting value type");
@@ -237,6 +237,10 @@ Settings saved(Settings value,const CharacterPrefix& characters) {
     if(!std::as_const(value.fields)["showsCloseHint"].isBool()) value.set("showsCloseHint",value.showsCloseHint());
     if(!std::as_const(value.fields)["levelHUD"].isBool()) value.set("levelHUD",value.levelHUD());
     value.setClipboardHistorySize(value.clipboardHistorySize());
+    // ConfigurationStore.update writes the pointer's style, revision and click point as read.
+    value.set("pointerStyle",value.pointerStyle());
+    if(const auto revision=value.pointerRevision()) value.set("pointerRevision",*revision); else value.set("pointerRevision",nullptr);
+    value.set("pointerClickX",value.pointerClickX());value.set("pointerClickY",value.pointerClickY());
     if(value.fields.contains("bootLogExtension")) value.setBootLog(value.bootLog());
     if(value.fields.contains("lowPowerVisualModeExtension")) value.setLowPowerVisualMode(value.lowPowerVisualMode());
     // HUDOverlayLayout.save: written normalized with its text cut to 24
@@ -317,6 +321,7 @@ Settings Settings::defaults() {
         {"openOnActiveDisplay",true},{"hudDisplayUUID",nullptr},{"hudDisplayName",nullptr},{"launchAtLogin",true},
         {"batteryAlertsEnabled",true},{"devicePopupEnabled",true},{"lowPowerVisualMode",false},{"applicationIcon","endfield"},
         {"clockFormat","twentyFourHour"},{"clockStyle","digital"},{"centerLogo","endfield"},{"centerLogoRevision",nullptr},{"alertMetric","battery"},
+        {"pointerStyle","endfield"},{"pointerRevision",nullptr},{"pointerClickX",0},{"pointerClickY",0},
         {"summonShortcut",Json::Object{{"keyCode",50},{"modifiers",1}}},
         {"summonHotkeyEnabled",true},{"recordingMode",false},{"dailyBootLog",true},{"facilityAlerts",true},{"showsCloseHint",true},
         {"clipboardHistorySize",static_cast<double>(clipboardHistorySizes.front())}
@@ -339,9 +344,12 @@ Json typedSetting(std::string_view key,const Settings& settings) {
     const std::string text=raw.isString()?raw.string():std::string();
     if(key=="accentHex") return normalizedThemeHex(text).value_or(defaults["accentHex"].string());
     for(const auto& [name,choices]:{std::pair{"clockStyle",std::span<const std::string_view>(SettingsChoices::clockStyles)},
-            {"centerLogo",SettingsChoices::centerLogos},{"alertMetric",SettingsChoices::alertMetrics},{"displayMode",SettingsChoices::displayModes}})
+            {"centerLogo",SettingsChoices::centerLogos},{"alertMetric",SettingsChoices::alertMetrics},{"displayMode",SettingsChoices::displayModes},
+            {"pointerStyle",SettingsChoices::pointerStyles}})
         if(key==name) return std::string(knownOr(text,choices));
-    if(key=="hudDisplayUUID"||key=="centerLogoRevision") {const auto id=raw.isString()?canonicalUUID(text):std::nullopt;return id?Json(*id):Json(nullptr);}
+    // AppConfiguration.normalized: a finite click point clamped to 0...1, anything else 0.
+    if(key=="pointerClickX"||key=="pointerClickY") return raw.isNumber()&&std::isfinite(raw.number())?std::clamp(raw.number(),0.,1.):0.;
+    if(key=="hudDisplayUUID"||key=="centerLogoRevision"||key=="pointerRevision") {const auto id=raw.isString()?canonicalUUID(text):std::nullopt;return id?Json(*id):Json(nullptr);}
     if(key=="hudDisplayName") {
         if(!typedSetting("hudDisplayUUID",settings).isString()||!raw.isString()) return nullptr;
         auto name=trimmed(text,[](char32_t c){return swiftWhitespace(c)||swiftNewline(c);});
@@ -407,6 +415,13 @@ void Settings::setLowPowerVisualMode(LowPowerMode mode) {
 bool Settings::facilityAlerts() const {return flag(fields,"facilityAlerts",true);}
 bool Settings::showsCloseHint() const {return flag(fields,"showsCloseHint",true);}
 bool Settings::levelHUD() const {return flag(fields,"levelHUD",false);}
+std::string Settings::pointerStyle() const {return typedSetting("pointerStyle",*this).string();}
+std::optional<std::string> Settings::pointerRevision() const {
+    const auto value=typedSetting("pointerRevision",*this);
+    return value.isString()?std::optional(value.string()):std::nullopt;
+}
+double Settings::pointerClickX() const {return typedSetting("pointerClickX",*this).number();}
+double Settings::pointerClickY() const {return typedSetting("pointerClickY",*this).number();}
 std::size_t Settings::clipboardHistorySize() const {
     const auto& value=fields["clipboardHistorySize"];
     if(value.isNumber()) for(const auto size:clipboardHistorySizes) if(value.number()==static_cast<double>(size)) return size;
@@ -587,7 +602,11 @@ ProjectionSettings Settings::projection() const {return decodeProjectionSettings
 void Settings::setProjection(const ProjectionSettings& value) {set("projection.settings.v1",encodeProjectionSettings(value));}
 std::int64_t Settings::orbipomBestScore() const {const auto& value=fields["orbipom.bestScore.v1"];return value.isNumber()?std::max<std::int64_t>(0,value.integer()):0;}
 std::string Settings::string(std::string_view key) const {return fields[key].string();}
-double Settings::number(std::string_view key) const {return fields[key].number();}
+double Settings::number(std::string_view key) const {
+    // The click point's sliders read the typed value (another build may have saved anything there).
+    if(key=="pointerClickX"||key=="pointerClickY") return typedSetting(key,*this).number();
+    return fields[key].number();
+}
 bool Settings::boolean(std::string_view key) const {return fields[key].boolean();}
 void Settings::set(std::string key,Json value) {fields[std::move(key)]=std::move(value);}
 SettingsStore::SettingsStore(const std::filesystem::path& root,CharacterPrefix characters):characters_(std::move(characters)) {

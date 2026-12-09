@@ -3,6 +3,7 @@
 #include "core/data/file_io.hpp"
 #include "native/display_center_logo.hpp"
 #include "native/layer_image_source.hpp"
+#include "native/source_cursor.hpp"
 #include "native/watch_appearance.hpp"
 #include <algorithm>
 #include <cmath>
@@ -40,6 +41,10 @@ struct SettingsPreview::Impl {
         std::optional<m::CenterLogoArtwork> art;
         bool pending{}, failed{};
     };
+    struct Pointer {
+        std::optional<m::CenterLogoBitmap> image;
+        bool pending{}, failed{};
+    };
     struct Raster {
         std::shared_ptr<const gpu::LayerMemoryImage> image; // kept alive while the canvas may name it
         d::Size pixels;
@@ -53,6 +58,7 @@ struct SettingsPreview::Impl {
     DesignOwnerCore* core{};
     std::array<m::SettingsCanvas*, 4> canvases{};
     std::map<std::string, Logo, std::less<>> logos;
+    std::map<std::string, Pointer, std::less<>> pointers;
     std::map<std::string, Raster, std::less<>> rasters;
     std::uint64_t serial{};                              // memory image revisions
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
@@ -78,12 +84,58 @@ struct SettingsPreview::Impl {
         if (const auto found = rasters.find(rasterKey); found != rasters.end())
             return m::SettingsLogoImage{{d::ImageSource::Kind::memory, found->second.image->key(), {}, found->second.image->revision()}, found->second.pixels};
         if (!entry.art) { request(key, logo, canonical.value_or(std::string())); return std::nullopt; }
-        const auto bitmap = m::centerLogoChooserImage(*entry.art, fitting.width, fitting.height, scale, logoSide);
-        auto image = images.publish("settings.logo." + rasterKey, ++serial, bitmap.width, bitmap.height, bitmap.rgba);
+        return publish("settings.logo." + rasterKey, rasterKey, m::centerLogoChooserImage(*entry.art, fitting.width, fitting.height, scale, logoSide));
+    }
+    std::optional<m::SettingsLogoImage> publish(const std::string& imageKey, const std::string& rasterKey, const m::CenterLogoBitmap& bitmap) {
+        auto image = images.publish(imageKey, ++serial, bitmap.width, bitmap.height, bitmap.rgba);
         if (!image) return std::nullopt;
         const d::Size pixels{double(bitmap.width), double(bitmap.height)};
         rasters[rasterKey] = {image, pixels};
         return m::SettingsLogoImage{{d::ImageSource::Kind::memory, image->key(), {}, image->revision()}, pixels};
+    }
+    // HUDSettingsCanvas.pointerArtwork: the picture as the cursor shows it
+    // (never tinted), decoded once on the utility executor, then rasterized
+    // per size and render scale (only the current custom revision stays).
+    std::optional<m::SettingsLogoImage> pointerArtwork(std::string_view style, std::string_view revision, d::Size fitting) {
+        const auto which = m::pointerStyle(style);
+        if (!which) return std::nullopt;
+        const bool custom = *which == m::PointerStyle::custom;
+        std::optional<std::string> canonical;
+        if (custom) { canonical = m::centerLogoRevision(revision); if (!canonical) return std::nullopt; }
+        const std::string key = "pointer." + std::string(style) + (custom ? ":" + *canonical : std::string());
+        if (custom) {
+            std::erase_if(pointers, [&](const auto& e) { return e.first.starts_with("pointer.custom:") && e.first != key; });
+            std::erase_if(rasters, [&](const auto& e) { return e.first.starts_with("pointer.custom:") && !e.first.starts_with(key + "|"); });
+        }
+        auto& entry = pointers[key];
+        const std::string rasterKey = key + "|" + std::to_string(fitting.width) + "x" + std::to_string(fitting.height) + "@" + std::to_string(context.boxScale());
+        if (const auto found = rasters.find(rasterKey); found != rasters.end())
+            return m::SettingsLogoImage{{d::ImageSource::Kind::memory, found->second.image->key(), {}, found->second.image->revision()}, found->second.pixels};
+        if (!entry.image) { requestPointer(key, *which, canonical.value_or(std::string())); return std::nullopt; }
+        return publish("settings." + rasterKey, rasterKey, m::centerLogoRaster(*entry.image, fitting.width, fitting.height, context.boxScale(), logoSide));
+    }
+    void requestPointer(const std::string& key, m::PointerStyle style, std::string revision) {
+        auto& entry = pointers[key];
+        if (entry.pending || entry.failed || !options.submit) return;
+        auto result = std::make_shared<std::optional<m::CenterLogoBitmap>>();
+        const auto endfield = options.endfieldPointer, folder = options.pointerPictures, store = options.pointerStore;
+        const bool accepted = options.submit([style, revision, endfield, folder, store, result] {
+            if (style == m::PointerStyle::endfield) *result = gpu::decodePinnedPicture(endfield, gpu::originalCursorSHA256);
+            else if (style == m::PointerStyle::prts) { if (auto art = gpu::decodePRTSPointer(folder)) *result = std::move(art->image); }
+            else if (const auto bitmap = gpu::decodeCenterLogoRevision(store, revision)) {
+                if (auto art = m::customPointerArt(*bitmap, 0, 0)) *result = std::move(art->image);
+            }
+        }, [this, weak = std::weak_ptr<bool>(alive), key, result](std::exception_ptr error) {
+            if (weak.expired()) return;
+            auto& done = pointers[key];
+            done.pending = false;
+            // The presets stay offered even if their picture is unreadable (an empty tile).
+            if (error || !result->has_value()) { done.failed = true; return; }
+            done.image = std::move(**result);
+            if (auto* display = canvas(core::Module::display)) display->artworkChanged();
+            if (context.invalidate) context.invalidate();
+        });
+        entry.pending = accepted; // a full queue retries on the next request
     }
     void request(const std::string& key, std::string_view logo, std::string revision) {
         auto& entry = logos[key];
@@ -133,6 +185,7 @@ SettingsPreview::SettingsPreview(gpu::LayerRasterizer& raster, d::Context& conte
         for (const auto module : ehud::data::ModuleLayout::configurable)
             o.hooks.moduleGlyphs.emplace(std::string(module), rooted(o.appearance->icon("module:" + std::string(module), false)));
     o.hooks.logoArtwork = [&i](std::string_view logo, std::string_view revision, d::Size fitting) { return i.logoArtwork(logo, revision, fitting); };
+    o.hooks.pointerArtwork = [&i](std::string_view style, std::string_view revision, d::Size fitting) { return i.pointerArtwork(style, revision, fitting); };
     o.owner.raster.memoryImages = &i.images;
     i.controller = std::make_unique<m::SettingsController>(o.initial, o.callbacks, o.language);
     // Appearance: the Context already took it (the overlay owner goes first);
@@ -180,6 +233,11 @@ void SettingsPreview::setCustomLogo(std::string revision, double time) {
     need(m::centerLogoRevision(revision).has_value(), "Invalid explicit logo import revision");
     impl_->context.env().now = std::max(impl_->context.env().now, time);
     canvas(core::Module::display).setCustomLogo(std::move(revision));
+}
+void SettingsPreview::setCustomPointer(std::string revision, double time) {
+    need(m::centerLogoRevision(revision).has_value(), "Invalid explicit pointer import revision");
+    impl_->context.env().now = std::max(impl_->context.env().now, time);
+    canvas(core::Module::display).setCustomPointer(std::move(revision));
 }
 void SettingsPreview::showImportError(std::string error, double time) {
     impl_->context.env().now = std::max(impl_->context.env().now, time);

@@ -497,6 +497,7 @@ void restoreScopes131() {
              {"openOnActiveDisplay", false}, {"hudDisplayUUID", makeUUID()}, {"hudDisplayName", "Fixture"}, {"launchAtLogin", false},
              {"batteryAlertsEnabled", false}, {"lowPowerVisualMode", true}, {"applicationIcon", "babel"}, {"clockFormat", "twelveHour"},
              {"clockStyle", "dial"}, {"centerLogo", "custom"}, {"centerLogoRevision", makeUUID()}, {"alertMetric", "gpu"}, {"recordingMode", true},
+             {"pointerStyle", "custom"}, {"pointerRevision", makeUUID()}, {"pointerClickX", .3}, {"pointerClickY", .7},
              {"dailyBootLog", false}, {"facilityAlerts", false}, {"showsCloseHint", false}, {"summonShortcut", Json::Object{{"keyCode", 12}, {"modifiers", 3}}},
              {"summonHotkeyEnabled", false}, {"devicePopupEnabled", false}, {"windowsDisplayID", "DISPLAY-B"}, {"windowsDisplayName", "Studio"},
              {"windowsSummonShortcut", Json::Object{{"virtualKey", 0x77}, {"modifiers", 3}}}, {"storageVolume", "D:"}, {"orbipom.bestScore.v1", 71},
@@ -533,8 +534,10 @@ void restoreScopes131() {
           !display.fields.contains("hudModuleOrder") && display.applicationIcon() == "endfield" && display.showsCloseHint() && !display.levelHUD() && display.facilityAlerts() &&
           display.bootLog() == BootLogMode::daily && !display.fields.contains("bootLogExtension") &&
           display.lowPowerVisualMode() == LowPowerMode::off && !display.fields.contains("lowPowerVisualModeExtension") &&
+          display.pointerStyle() == "endfield" && !display.pointerRevision() && display.pointerClickX() == 0 && display.pointerClickY() == 0 &&
+          system.pointerStyle() == "custom" && system.pointerClickY() == .7 &&
           display.string("language") == "english" && display.string("windowsDisplayID") == "DISPLAY-B" &&
-          display.fields["customScreenID"].isNull(), "Display resets Open on, Modules, HUD elements, the bar, the icon, Boot log, Low Power and the close hint; System stays");
+          display.fields["customScreenID"].isNull(), "Display resets Open on, Modules, HUD elements, the bar, the icon, Boot log, Low Power, the close hint and the pointer; System stays");
     auto onlyOpenOn = defaults;OverlayLayout chosen;chosen.openModule = "map";onlyOpenOn.setOverlayLayout(chosen);
     check(onlyOpenOn.isDefault(S::hudElements) && !onlyOpenOn.isDefault(S::display), "Open on alone is a Display change, not a HUD elements change");
 
@@ -735,6 +738,31 @@ void settingsVersion131() {
         auto next = store.value(); next.set("recordingMode", true);
         check(store.update(next) && settingsFile(root.path)["settings"]["levelHUD"] == Json(false) && store.value().fields["levelHUD"] == Json(false),
               "The next save normalizes levelHUD to its Boolean");
+    }
+    // Display > Pointer (Mac 59413264): the Endfield pointer clicking at its top
+    // left by default; an unknown style reads as Endfield, a revision is
+    // canonical or none, a click point is clamped to 0...1 and anything else
+    // reads as 0, and the next save stores them as read.
+    {
+        Settings value = Settings::defaults();
+        check(value.pointerStyle() == "endfield" && !value.pointerRevision() && value.pointerClickX() == 0 && value.pointerClickY() == 0,
+              "The Endfield pointer clicks at its top left by default");
+        value.set("pointerStyle", "futureStyle"); value.set("pointerRevision", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d");
+        value.set("pointerClickX", 1.5); value.set("pointerClickY", "x");
+        check(value.pointerStyle() == "endfield" && value.pointerRevision() == std::optional<std::string>("0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D") &&
+              value.pointerClickX() == 1 && value.pointerClickY() == 0 && value.number("pointerClickY") == 0,
+              "Unknown styles read as Endfield, revisions are canonical, click points are clamped and a non-number reads as 0");
+        value.set("pointerRevision", "not a revision");
+        check(!value.pointerRevision(), "A revision that is not a UUID is none");
+    }
+    writeSettings(Json::Object{{"pointerClickX", "x"}, {"pointerStyle", 7}, {"theme", "light"}});
+    {
+        SettingsStore store(root.path);
+        check(store.value().pointerClickX() == 0 && store.value().pointerStyle() == "endfield" && store.value().string("theme") == "light",
+              "Pointer values of another type read as the defaults and the record loads");
+        auto next = store.value(); next.set("recordingMode", true);
+        check(store.update(next) && settingsFile(root.path)["settings"]["pointerClickX"] == Json(0) && settingsFile(root.path)["settings"]["pointerStyle"] == Json("endfield"),
+              "The next save stores the pointer as read");
     }
     // The Clipboard header's history size (clipboardHistorySize, Mac de76d32c):
     // 10 by default, one of 10 / 25 / 50 / 100; another type or number reads as

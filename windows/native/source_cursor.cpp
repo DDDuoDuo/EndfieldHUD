@@ -43,13 +43,13 @@ SourceCursor SourceCursor::fromPixels(unsigned width,unsigned height,unsigned x,
 SourceCursor SourceCursor::fromOriginalPNG(const std::filesystem::path&path){
     auto bytes=ehud::data::detail::readFile(path,1024*1024);need(bytes.has_value(),"Original source cursor PNG is missing");
     const auto raw=std::span(reinterpret_cast<const std::uint8_t*>(bytes->data()),bytes->size());
-    need(core::packet::sha256(raw)=="d479751c9298b9ec582dcaddb393e4f4e92c7e66511a6db19ed2e666ac9b8789","Original cursor PNG differs from pinned Mac resource");
+    need(core::packet::sha256(raw)==originalCursorSHA256,"Original cursor PNG differs from pinned Mac resource");
     ComPtr<IWICImagingFactory> factory;checked(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)),"Create cursor image decoder");
     ComPtr<IWICStream> stream;checked(factory->CreateStream(&stream),"Create cursor image stream");
     checked(stream->InitializeFromMemory(reinterpret_cast<BYTE*>(bytes->data()),DWORD(bytes->size())),"Read verified cursor image");
     ComPtr<IWICBitmapDecoder> decoder;checked(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnLoad,&decoder),"Decode source cursor PNG");
     ComPtr<IWICBitmapFrameDecode> frame;checked(decoder->GetFrame(0,&frame),"Read source cursor pixels");
-    UINT width{},height{};checked(frame->GetSize(&width,&height),"Read source cursor dimensions");need(width==58&&height==58,"Pinned cursor extent changed");
+    UINT width{},height{};checked(frame->GetSize(&width,&height),"Read source cursor dimensions");need(width==originalCursorSide&&height==originalCursorSide,"Pinned cursor extent changed");
     ComPtr<IWICFormatConverter> converted;checked(factory->CreateFormatConverter(&converted),"Create cursor pixel converter");
     checked(converted->Initialize(frame.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom),"Premultiply original cursor pixels");
     std::vector<std::uint8_t> pixels(std::size_t(width)*height*4);checked(converted->CopyPixels(nullptr,width*4,UINT(pixels.size()),pixels.data()),"Copy source cursor pixels");

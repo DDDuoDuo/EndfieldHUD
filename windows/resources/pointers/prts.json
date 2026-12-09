@@ -1,0 +1,13 @@
+{
+  "description": "HYPERGRYPH's PRTS cursor artwork (PRTS_cursorV4/normal.png), bundled byte for byte as supplied, so the supplied and bundled SHA-256 are the same: a white angular arrow pointing up-left with a soft shadow. The artwork belongs to HYPERGRYPH and is excluded from EndfieldHUD's license. The app never tints it",
+  "png_sha256": "b7314e455cea460922ecb2e8907e75ad51802bb66ae495a50b0d665a73a4ff7c",
+  "width": 181,
+  "height": 143,
+  "hotspot": {
+    "x": 14,
+    "y": 15
+  },
+  "hotspot_policy": "The arrow tip's first strongly opaque pixel (alpha 255), in the supplied picture's pixels from its top-left corner; the pixels left of and above it hold only the soft shadow",
+  "draw_scale": 0.6,
+  "draw_scale_policy": "The owner allowed the PRTS pointer 2 to 3 times the Endfield pointer's size. The app scales the picture and its hotspot once by this factor, then draws it at its pixel size over the backing scale, as it draws the Endfield pointer"
+}
