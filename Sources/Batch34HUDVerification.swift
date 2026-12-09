@@ -201,14 +201,22 @@ enum Batch34HUDVerification {
             }
             func centre(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
             func seeks() -> Int { overlay.eventLog.events.filter { $0.kind == .playbackAction && $0.metadata["action"] == "seek" }.count }
-            let buttons = ["previous", "playPause", "next", "volume", "lyrics"]
+            let buttons = ["previous", "playPause", "next", "coverFill", "volume", "lyrics"]
             check(overlay.nowPlaying.snapshot.application?.source == .music, "Injected player supplies metadata without a real app")
             check(canvas.albumCoverAvailableForVerification, "Synthetic album cover is displayed without accessing a real media library")
-            check(canvas.panelFrameForVerification == CGRect(x: 55, y: -84, width: 480, height: 480) && !canvas.showsHeader,
-                  "The 480 px cover reaches above the box and the page has no module header")
+            // The cover reaches above the box with every corner inside the shell's ring, around the disc centre
+            let cover = canvas.panelFrameForVerification
+            let disc = CGPoint(x: -HUDDesignGeometry.boxOffset.x, y: -HUDDesignGeometry.boxOffset.y)
+            let corners = [CGPoint(x: cover.minX, y: cover.minY), CGPoint(x: cover.maxX, y: cover.minY),
+                           CGPoint(x: cover.minX, y: cover.maxY), CGPoint(x: cover.maxX, y: cover.maxY)]
+            check(cover.minY < 0 && corners.allSatisfy { hypot($0.x - disc.x, $0.y - disc.y) < HUDDesignGeometry.ringRadius }
+                  && !canvas.showsHeader, "The cover reaches above the box inside the shell's ring and the page has no module header")
+            let column = canvas.columnFramesForVerification
+            check(column.count == 2 && column.allSatisfy { $0.minX == cover.minX && $0.width == cover.width && $0.minY > cover.maxY },
+                  "Lyrics and the timeline sit under the cover, one column of its x and width")
             let ids = view.designControlIDsForVerification(.nowPlaying)
             check(Set(buttons + ["seek"]).isSubset(of: ids) && !ids.contains("refresh"),
-                  "Transport, seek, volume and lyrics are live controls without a refresh button")
+                  "Transport, seek, Fill cover, volume and lyrics are live controls without a refresh button")
             view.setChargeHoveredForVerification(true)
             let charge = view.chargeViewRectForVerification
             check(buttons.compactMap(item).allSatisfy { !shown($0.rect).intersects(charge) },
@@ -230,6 +238,14 @@ enum Batch34HUDVerification {
                   "The first press outside the pop-up only closes it")
             check(overlay.audio.isRunning && !canvas.progressClockActiveForVerification, "Shared audio starts; paused media has no clock")
             check(overlay.perAppAudio.sessions.isEmpty, "Opening Now Playing creates no audio tap")
+            // Fill cover: the press is saved, and the saved setting fills the synthetic small cover with no backdrop
+            check(!canvas.fillsCover && overlay.nowPlaying.artwork?.backdrop != nil, "Fill cover starts off: the small cover is drawn whole")
+            press("coverFill")
+            check(canvas.fillsCover && overlay.settingsController?.configuration.nowPlayingFillsCover == true
+                  && overlay.nowPlaying.artwork?.backdrop == nil, "Fill cover is saved and fills the small cover")
+            press("coverFill")
+            check(!canvas.fillsCover && overlay.settingsController?.configuration.nowPlayingFillsCover == false
+                  && overlay.nowPlaying.artwork?.backdrop != nil, "A second press turns it off again")
             guard let play = item("playPause")?.rect else { fail("Play is a visible control") }
             let playPoint = view.designBoxViewPointForVerification(centre(play))
             check(view.hitTest(view.convert(playPoint, to: view.superview)) === view,

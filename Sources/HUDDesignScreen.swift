@@ -11,6 +11,8 @@ enum HUDDesignGeometry {
     static let discCentre = CGPoint(x: 500, y: 320)
     /// The box's top-left relative to the disc centre, in content px.
     static let boxOffset = CGPoint(x: -295, y: -305)
+    /// The radius of the shell's ring around the disc centre, in content px (Now Playing's cover keeps its corners inside it)
+    static let ringRadius: CGFloat = 426.5
 
     /// The content box in design coordinates for one content px = `unit`.
     static func boxRect(unit: CGFloat) -> CGRect {

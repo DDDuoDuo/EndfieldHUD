@@ -444,6 +444,7 @@ extension LocalizationCatalog {
         R("TEXT COLOR", "文字颜色", "文字顏色", "文字の色", "텍스트 색상"),
         // Now Playing
         R("No music playing", "未在播放音乐", "未在播放音樂", "再生中の音楽はありません", "재생 중인 음악 없음"),
+        R("Fill cover", "填满封面", "填滿封面", "ジャケットを全面表示", "앨범 커버 채우기"),
         // Minigame
         R("Choose custom logo", "选择自定义图标", "選擇自訂圖示", "カスタムロゴを選択", "사용자 지정 로고 선택"),
         R("Minigame", "小游戏", "小遊戲", "ミニゲーム", "미니게임"),

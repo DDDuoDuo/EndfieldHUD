@@ -160,6 +160,8 @@ struct AppConfiguration: Equatable {
     /// click outside to close" line at the bottom of the HUD. Off hides it;
     /// nothing else moves.
     var showsCloseHint = true
+    /// Now Playing's Fill cover button: a small cover fills its square instead of being drawn whole. Every Restore keeps it
+    var nowPlayingFillsCover = false
     /// Order and visibility of the right-hand list (Display > Modules).
     var moduleLayout = HUDModuleLayout()
     /// Display > HUD elements: the title, Sanity gauge and alert tags on the
@@ -276,8 +278,9 @@ enum HUDSettingsScope: CaseIterable {
     /// and the device popup has no setting to show.
     /// The clipboard history size is the Clipboard header's own choice, which no Restore takes back, so none deletes
     /// clipboard history
+    /// Now Playing's Fill cover is set on its own page, so no settings page's Restore takes it back
     static let unscopedFields = [Field(\.summonShortcut), Field(\.summonHotkeyEnabled), Field(\.devicePopupEnabled),
-                                 Field(\.clipboardHistorySize)]
+                                 Field(\.clipboardHistorySize), Field(\.nowPlayingFillsCover)]
 }
 
 extension AppConfiguration {
@@ -411,7 +414,8 @@ final class ConfigurationStore {
             recordingMode: Self.bool(defaults, "recordingMode", fallback: false),
             bootLog: Self.bool(defaults, "dailyBootLog", fallback: true) ? .daily : .off,
             facilityAlerts: Self.bool(defaults, "facilityAlerts", fallback: true),
-            showsCloseHint: Self.bool(defaults, "showsCloseHint", fallback: true)
+            showsCloseHint: Self.bool(defaults, "showsCloseHint", fallback: true),
+            nowPlayingFillsCover: Self.bool(defaults, "nowPlayingFillsCover", fallback: false)
         ).normalized
         configuration = ReleaseFallback.restore(configuration, from: defaults)
         configuration.moduleLayout = HUDModuleLayout(defaults: defaults)
@@ -477,6 +481,7 @@ final class ConfigurationStore {
         defaults.set(ReleaseFallback.bootLog(next.bootLog) == .daily, forKey: "dailyBootLog")
         defaults.set(next.facilityAlerts, forKey: "facilityAlerts")
         defaults.set(next.showsCloseHint, forKey: "showsCloseHint")
+        defaults.set(next.nowPlayingFillsCover, forKey: "nowPlayingFillsCover")
         ReleaseFallback.save(next, to: defaults)
         next.moduleLayout.save(to: defaults)
         next.overlayLayout.save(to: defaults)

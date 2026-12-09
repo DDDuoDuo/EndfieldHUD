@@ -8,7 +8,7 @@ import QuartzCore
 enum HUDIcon: String, CaseIterable {
     case check, x, power, plus, minus, copy, text, link, link2, image, file, refresh, reset, rotate
     case play, pause, prev, next, vol, mute, trash, folder, open, ext, export, todo, pen, eraser
-    case timer, watch, devices, apps, bolt, back, left, right, mirror, lyric, bookmark, gear
+    case timer, watch, devices, apps, bolt, back, left, right, mirror, lyric, coverFill, bookmark, gear
     case eye, eyeoff, user, help, grid, lock, unlock, warn, rec, pin
     case oemValleyIV, oemWuling, oemDijiang, oemEtchspace, oemLayer, oemLayerPreview, oemSatellite, filter
     case oemCollection, oemArchives, oemExploration, oemNatural, oemValuable, oemCombat, oemNpc, oemFacility, oemMob, oemBoss
@@ -78,6 +78,8 @@ enum HUDIcon: String, CaseIterable {
         case .right: return [s("M9 4l8 8-8 8", 3, square: true)]
         case .mirror: return [Part(svg: "M12 3v18", mode: .stroke(2, square: false), dash: [2, 2]), f("M10 6L3 18h7zM14 6l7 12h-7z")]
         case .lyric: return [s("M4 6h12M4 11h12M4 16h7M19 9v9"), f(Self.circlePath(17, 18, 2.6))]
+        // Now Playing's Fill cover: four corner brackets pushed out to the edges around a filled square
+        case .coverFill: return [s("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", 2.4, square: true), f(Self.rectPath(8, 8, 8, 8))]
         case .bookmark: return [s("M6 3h12v18l-6-5-6 5z")]
         case .gear: return [s(Self.circlePath(12, 12, 3.4) + "M12 2v4M12 18v4M2 12h4M18 12h4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8")]
         case .eye: return [s("M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", 2.4), f(Self.circlePath(12, 12, 3))]

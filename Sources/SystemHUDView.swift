@@ -470,6 +470,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         shelfCanvas.onShelfCleared = { eventLog.record(kind: .shelfCleared, metadata: ["count": String($0)]) }
         volumeCanvas = VolumeCanvas(context: context, controller: audio, perAppAudio: perAppAudio)
         nowPlayingCanvas = NowPlayingCanvas(context: context, controller: nowPlaying, audio: audio, perAppAudio: perAppAudio)
+        nowPlayingCanvas.setFillsCover(configuration.nowPlayingFillsCover)
         workModeController = workMode
         calendarController = calendar
         workCanvas = WorkModeCanvas(context: context, controller: workMode)
@@ -726,6 +727,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             notesCanvas.setChecklistTextSize(configuration.todoTextSize.pointSize)
         }
         headerClock.setFormat(configuration.clockFormat)
+        // Now Playing's Fill cover, saved from its own button
+        nowPlayingCanvas.setFillsCover(configuration.nowPlayingFillsCover)
         HUDRuntimeAppearance.configuration = configuration
         designContext.refreshPalette()
         sourceWatch?.refreshMotionPreferences()
@@ -4085,6 +4088,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             }
             self?.eventLog.record(kind: .playbackAction, metadata: ["action": action, "source": source.rawValue])
         }
+        // The Fill cover button saves its choice as the HUD clock style does; set(snapshot:configuration:) brings it back
+        nowPlayingCanvas.onFillsCoverChange = { [weak self] fills in self?.settingsController?.update { $0.nowPlayingFillsCover = fills } }
     }
 
     private static func documentShelfChoices(shelf: FileShelfStore?, extensions: Set<String>) -> [NotesShelfMediaChoice] {

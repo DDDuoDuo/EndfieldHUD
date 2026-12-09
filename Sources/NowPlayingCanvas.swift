@@ -2,10 +2,10 @@ import AppKit
 import QuartzCore
 
 /// Now Playing (spec §3.12): the v1.2.0 player, larger. There is no module
-/// header: the 480 px cover reaches above the box with the title shade on it,
+/// header: the 420 px cover reaches above the box with the title shade on it,
 /// three centred lyric lines and the timeline sit under it, and one button row
-/// runs level with the shell's battery chip (transport on the left, volume and
-/// lyrics on the right). Metadata, transport and lyric changes update the page
+/// runs level with the shell's battery chip (transport on the left, Fill cover,
+/// volume and lyrics on the right). Metadata, transport and lyric changes update the page
 /// in place; another track re-enters from the right (from the left after
 /// Previous). Player observation follows the host's presentation, which starts
 /// while the HUD reveals; one visible-only deadline advances the readouts at
@@ -19,31 +19,39 @@ final class NowPlayingCanvas: HUDDesignCanvas {
     private(set) var presentationStartCountForVerification = 0
     private(set) var isVolumeOpen = false
     private(set) var showsLyrics = true
+    /// Fill cover, the saved setting (`AppConfiguration.nowPlayingFillsCover`), set with `setFillsCover`
+    private(set) var fillsCover = false
+    /// The Fill cover button asks to save the other choice; the saved setting comes back through `setFillsCover`
+    var onFillsCoverChange: ((Bool) -> Void)?
     var isRequestingPermission: Bool { controller.isRequestingPermission }
     var progressClockActiveForVerification: Bool { cancelClock != nil }
     var albumCoverAvailableForVerification: Bool { controller.artworkImage != nil }
     var panelFrameForVerification: CGRect { Layout.cover }
+    /// The lyrics and the timeline as the page draws them (box px), for the UI verification run
+    var columnFramesForVerification: [CGRect] { [lyricWindow?.layer.frame, seek?.layer.superlayer?.frame].compactMap { $0 } }
     /// The permission prompt keeps the HUD up while it has focus.
     override var isPresentingPanel: Bool { isPresented && isRequestingPermission }
     override var hitBounds: CGRect { Layout.hitBounds }
     override var capturesPointer: Bool { super.capturesPointer || isVolumeOpen }
 
     private enum Layout {
-        /// Centred and 480 px (the demo's 420 enlarged): it reaches 84 px above
-        /// the box, still clear of the shell's charge readout over it.
-        static let cover = CGRect(x: 55, y: -84, width: 480, height: 480)
-        /// Lyrics and the timeline span the cover's width under it.
-        static let lyrics = CGRect(x: 55, y: 400, width: 480, height: 60)
-        static let timeline = CGRect(x: 55, y: 464, width: 480, height: 34)
+        /// Centred and 420 px (the demo's size), its bottom edge at 396: it
+        /// reaches 24 px above the box with every corner inside the shell's
+        /// ring (`HUDDesignGeometry.ringRadius`)
+        static let cover = CGRect(x: 85, y: -24, width: 420, height: 420)
+        /// Lyrics and the timeline span the cover's x and width under it
+        static let lyrics = CGRect(x: cover.minX, y: 400, width: cover.width, height: 60)
+        static let timeline = CGRect(x: cover.minX, y: 464, width: cover.width, height: 34)
         /// Previous, play and next with a 10 px gap, top 516. The spec's left
         /// −6 moves 30 px out so Next clears the shell's charge capsule
         /// (≈325 px wide, centred under the box) by 6 px, as in v1.2.0.
         static let transport = CGRect(x: -36, y: 516, width: 162, height: 54)
-        /// Volume and lyrics, 8 px apart, right −6 and top 527.
-        static let extras = CGRect(x: 528, y: 527, width: 68, height: 30)
+        /// Fill cover, volume and lyrics, 8 px apart, right −6 and top 527
+        static let extras = CGRect(x: 490, y: 527, width: 106, height: 30)
         static let popup = CGRect(x: 518, y: 364, width: 44, height: 150)
-        /// The cover above and the button row below the box.
-        static let hitBounds = CGRect(x: -36, y: -84, width: 632, height: 654)
+        /// The cover above and the button row below the box
+        static let hitBounds = CGRect(x: transport.minX, y: cover.minY,
+                                      width: extras.maxX - transport.minX, height: transport.maxY - cover.minY)
     }
 
     private let controller: NowPlayingController
@@ -85,6 +93,7 @@ final class NowPlayingCanvas: HUDDesignCanvas {
     private var nextButton: HUDIconButton?
     private var volumeButton: HUDIconButton?
     private var lyricsButton: HUDIconButton?
+    private var fillButton: HUDIconButton?
     private var popup: NowPlayingVolumePopup?
     private var trackReadout: NowPlayingTrackReadout?
 
@@ -184,6 +193,7 @@ final class NowPlayingCanvas: HUDDesignCanvas {
     override func buildPage(_ page: HUDDesignPage) {
         renderedStructure = structure
         controller.artworkPixelSize = NowPlayingArtworkLoader.pixelSize(points: Layout.cover.width, scale: env.renderScale)
+        controller.artworkFillsCover = fillsCover
         isVolumeOpen = false; popup = nil; volumeGesture = nil; displayedArt = nil; lyricsVisible = false
         let track = controller.snapshot.track
         let cover = buildCover(track)
@@ -194,11 +204,13 @@ final class NowPlayingCanvas: HUDDesignCanvas {
         let previous = HUDIconButton(id: "previous", label: L10n.text("Previous track", "上一首"), icon: .prev, round: true, big: true, env: env)
         let play = NowPlayingPlayButton(env: env)
         let next = HUDIconButton(id: "next", label: L10n.text("Next track", "下一首"), icon: .next, round: true, big: true, env: env)
+        let fillToggle = HUDIconButton(id: "coverFill", label: L10n.text("Fill cover", "填满封面"), icon: .coverFill, env: env)
         let volume = HUDIconButton(id: "volume", label: L10n.text("App volume", "应用音量"), icon: .vol, env: env)
         let lyricsToggle = HUDIconButton(id: "lyrics", label: L10n.text("Lyrics", "歌词"), icon: .lyric, env: env)
         previous.onActivate = { [weak self] in self?.previousTrack() }
         play.onActivate = { [weak self] in self?.controller.perform(.playPause) }
         next.onActivate = { [weak self] in self?.nextTrack() }
+        fillToggle.onActivate = { [weak self] in self?.requestFillsCover() }
         volume.onActivate = { [weak self] in self?.toggleVolume() }
         lyricsToggle.onActivate = { [weak self] in self?.toggleLyrics() }
         HUDMotion.perform {
@@ -206,10 +218,11 @@ final class NowPlayingCanvas: HUDDesignCanvas {
             previous.layer.frame.origin = CGPoint(x: 0, y: 5)
             play.layer.frame.origin = CGPoint(x: 54, y: 0)
             next.layer.frame.origin = CGPoint(x: 118, y: 5)
-            volume.layer.frame.origin = .zero
-            lyricsToggle.layer.frame.origin = CGPoint(x: 38, y: 0)
+            fillToggle.layer.frame.origin = .zero
+            volume.layer.frame.origin = CGPoint(x: 38, y: 0)
+            lyricsToggle.layer.frame.origin = CGPoint(x: 76, y: 0)
             [previous.layer, play.layer, next.layer].forEach(transport.addSublayer)
-            [volume.layer, lyricsToggle.layer].forEach(extras.addSublayer)
+            [fillToggle.layer, volume.layer, lyricsToggle.layer].forEach(extras.addSublayer)
             [cover, lyrics.layer, timeline, transport, extras].forEach(page.layer.addSublayer)
         }
         [cover, lyrics.layer, timeline, transport, extras].forEach(page.stagger)
@@ -217,8 +230,9 @@ final class NowPlayingCanvas: HUDDesignCanvas {
         trackReadout = readout
         page.add(readout)
         if let seek { page.add(seek) }
-        page.add([previous, play, next, volume, lyricsToggle])
-        previousButton = previous; playButton = play; nextButton = next; volumeButton = volume; lyricsButton = lyricsToggle
+        page.add([previous, play, next, fillToggle, volume, lyricsToggle])
+        previousButton = previous; playButton = play; nextButton = next
+        fillButton = fillToggle; volumeButton = volume; lyricsButton = lyricsToggle
         lyrics.setLyrics(track == nil ? nil : controller.lyrics)
         update(animated: false)
     }
@@ -310,6 +324,7 @@ final class NowPlayingCanvas: HUDDesignCanvas {
         let playLabel = playButton?.label
         playButton?.isPlaying = track?.isPlaying == true
         [playButton, previousButton, nextButton].forEach { $0?.isEnabled = transport }
+        fillButton?.isEnabled = track != nil; fillButton?.isOn = fillsCover
         volumeButton?.isEnabled = track != nil; volumeButton?.isOn = isVolumeOpen
         lyricsButton?.isEnabled = track != nil; lyricsButton?.isOn = showsLyrics
         HUDMotion.perform {
@@ -445,6 +460,19 @@ final class NowPlayingCanvas: HUDDesignCanvas {
     private func toggleLyrics() {
         showsLyrics.toggle()
         update(animated: true)
+    }
+
+    /// The Fill cover button asks to save the other choice and changes nothing itself
+    private func requestFillsCover() { onFillsCoverChange?(!fillsCover) }
+
+    /// The saved Fill cover choice: the cover decodes again if it is small, the
+    /// button lights, and the new cover cross-fades in when it is ready. A page
+    /// that is leaving keeps its look; the page a swap builds reads this choice
+    func setFillsCover(_ value: Bool) {
+        guard value != fillsCover else { return }
+        fillsCover = value
+        controller.artworkFillsCover = value
+        if renderedLanguage != nil, !isTransitioning { update(animated: true) }
     }
 
     /// Dragging previews the time and lyrics locally; release seeks once.
@@ -665,7 +693,7 @@ final class NowPlayingCanvas: HUDDesignCanvas {
         }
     }
 
-    /// Previous, play / pause, next, volume or lyrics, as a press would.
+    /// Previous, play / pause, next, Fill cover, volume or lyrics, as a press would
     func perform(actionID: String) { performAccessibilityAction(actionID) }
 
     /// Buttons and sliders of the page (box px), for the UI verification run.

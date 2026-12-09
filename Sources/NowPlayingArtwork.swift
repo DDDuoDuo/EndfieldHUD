@@ -28,6 +28,8 @@ struct NowPlayingArtworkKey: Hashable {
 /// thumbnail) is drawn whole, Lanczos-resampled to at most
 /// `maximumEnlargement` times its own size, over `backdrop`: a small blurred
 /// and darkened fill of the same picture, made once here rather than per frame.
+/// With Fill cover on (`NowPlayingArtworkLoader.fillsCover`) a small cover fills
+/// its slot instead: its centre square at the slot's own pixels, with no backdrop
 struct NowPlayingArtworkImage {
     let image: CGImage
     let native: CGSize
@@ -45,7 +47,8 @@ private final class NowPlayingArtworkToken {
 /// decoded covers (including negative results), and no timer or disk cache.
 /// Covers are decoded at the size they are drawn (`pixelSize`, the slot's
 /// pixels), never larger; a cover much smaller than its slot is enlarged at
-/// most twice, over a backdrop (`NowPlayingArtworkImage`).
+/// most twice, over a backdrop (`NowPlayingArtworkImage`), or with Fill cover
+/// on (`fillsCover`) fills the slot
 final class NowPlayingArtworkLoader {
     typealias Resolve = (NowPlayingApplication, NowPlayingTrack, @escaping () -> Bool) throws -> NowPlayingArtworkPayload?
     typealias Fetch = (URL, @escaping (Data?) -> Void) -> (() -> Void)
@@ -59,8 +62,8 @@ final class NowPlayingArtworkLoader {
     /// its art, never the track or the stream.
     static let maximumEmbeddedBytes = maximumPixelSize * maximumPixelSize * 4 + 1_024 * 1_024
     static let maximumPixels = 32_000_000
-    /// The decode size until the UI passes its slot's: about the 480-point
-    /// slot on the reference display (735 px) without decoding far beyond it.
+    /// The decode size until the UI passes its slot's: a little above the
+    /// 420-point slot on the reference display (about 644 px), without decoding far beyond it
     static let defaultPixelSize = 720
     /// A cover enlarged more than this to fill its slot is drawn whole over a
     /// backdrop instead, enlarged at most `maximumEnlargement` times.
@@ -87,6 +90,8 @@ final class NowPlayingArtworkLoader {
     /// The longest decoded side requested for the drawn cover. Change it with
     /// `setPixelSize`.
     private(set) var pixelSize: Int
+    /// Now Playing's Fill cover: a small cover fills its slot (`layout`). Change it with `setFillsCover`
+    private(set) var fillsCover = false
     var onChange: (() -> Void)?
     /// `trackKey`: the revisionless key, the same track whatever its artwork
     /// revision (the identity Catalog and Lyrics use).
@@ -98,9 +103,10 @@ final class NowPlayingArtworkLoader {
             app = application; self.track = track
         }
     }
-    /// `pixels`: the decode size this entry stands for.
+    /// `pixels` and `fills`: the decode size and Fill cover choice this entry stands for
     private struct Entry {
         let key: NowPlayingArtworkKey; let trackKey: NowPlayingArtworkKey; let artwork: NowPlayingArtworkImage?; let pixels: Int
+        let fills: Bool
         var image: CGImage? { artwork?.image }
     }
     private var cache: [Entry] = []
@@ -153,6 +159,17 @@ final class NowPlayingArtworkLoader {
         cache.removeAll { $0.image != nil && $0.image !== image && !fits($0) }
         startLatestIfNeeded()
     }
+    /// Fill cover on or off, with `setPixelSize`'s rule: the shown cover, if
+    /// drawn the other way, is decoded again and stays visible until its
+    /// replacement is ready; other cached covers drawn the other way are dropped.
+    /// A cover that fills its slot either way is not decoded again
+    func setFillsCover(_ value: Bool) {
+        precondition(Thread.isMainThread)
+        guard value != fillsCover else { return }
+        fillsCover = value
+        cache.removeAll { $0.image != nil && $0.image !== image && !fits($0) }
+        startLatestIfNeeded()
+    }
     func provideArtworkURL(_ url: URL, application: NowPlayingApplication, track: NowPlayingTrack) {
         precondition(Thread.isMainThread)
         guard Self.isAllowedRemoteURL(url) else { return }
@@ -184,62 +201,73 @@ final class NowPlayingArtworkLoader {
         let cancellation = cancelFetch; cancelFetch = nil; artwork = nil
         cancellation?()
     }
-    /// Whether an entry serves the current size: a missing cover, one decoded
-    /// for this size, or one a new decode would draw the same (a cover at its
-    /// own full size within both, or a small one at twice its size).
+    /// Whether an entry serves the current size and Fill cover choice: a
+    /// missing cover, one decoded for both, or one a new decode would draw the
+    /// same (a cover at its own full size within both, a small one at twice its
+    /// size, or one that fills its slot either way)
     private func fits(_ entry: Entry) -> Bool {
-        guard let artwork = entry.artwork, entry.pixels != pixelSize else { return true }
-        return Self.layout(native: artwork.native, pixels: entry.pixels) == Self.layout(native: artwork.native, pixels: pixelSize)
+        guard let artwork = entry.artwork, entry.pixels != pixelSize || entry.fills != fillsCover else { return true }
+        return Self.layout(native: artwork.native, pixels: entry.pixels, fills: entry.fills)
+            == Self.layout(native: artwork.native, pixels: pixelSize, fills: fillsCover)
     }
     private func startLatestIfNeeded() {
         guard token == nil, let request = desired, !cache.contains(where: { $0.key == request.key && fits($0) }) else { return }
         let token = NowPlayingArtworkToken(); self.token = token
-        let resolve = self.resolve, deliver = self.deliver, pixels = pixelSize
+        let resolve = self.resolve, deliver = self.deliver, pixels = pixelSize, fills = fillsCover
         let supplement = supplements.first { $0.0 == request.key }?.1
         work { [weak self] in
-            guard !token.cancelled else { deliver { [weak self] in self?.finish(request, token: token, artwork: nil, pixels: pixels) }; return }
+            guard !token.cancelled else {
+                deliver { [weak self] in self?.finish(request, token: token, artwork: nil, pixels: pixels, fills: fills) }; return
+            }
             let payload = (try? resolve(request.app, request.track, { token.cancelled })) ?? supplement.map(NowPlayingArtworkPayload.remote)
             if case .embedded(let data) = payload {
-                let artwork = token.cancelled ? nil : Self.decode(data, pixelSize: pixels)
-                deliver { [weak self] in self?.finish(request, token: token, artwork: artwork, pixels: pixels) }
+                let artwork = token.cancelled ? nil : Self.decode(data, pixelSize: pixels, fills: fills)
+                deliver { [weak self] in self?.finish(request, token: token, artwork: artwork, pixels: pixels, fills: fills) }
             } else if case .remote(let url) = payload, Self.isAllowedRemoteURL(url), !token.cancelled {
-                deliver { [weak self] in self?.download(Self.remoteURL(url, pixels: pixels), request: request, token: token, pixels: pixels) }
-            } else { deliver { [weak self] in self?.finish(request, token: token, artwork: nil, pixels: pixels) } }
+                deliver { [weak self] in
+                    self?.download(Self.remoteURL(url, pixels: pixels), request: request, token: token, pixels: pixels, fills: fills)
+                }
+            } else { deliver { [weak self] in self?.finish(request, token: token, artwork: nil, pixels: pixels, fills: fills) } }
         }
     }
-    private func download(_ url: URL, request: Request, token: NowPlayingArtworkToken, pixels: Int) {
-        guard self.token === token, !token.cancelled, desired?.key == request.key else { finish(request, token: token, artwork: nil, pixels: pixels); return }
+    private func download(_ url: URL, request: Request, token: NowPlayingArtworkToken, pixels: Int, fills: Bool) {
+        guard self.token === token, !token.cancelled, desired?.key == request.key else {
+            finish(request, token: token, artwork: nil, pixels: pixels, fills: fills); return
+        }
         let deliver = self.deliver, work = self.work
         let cancellation = fetch(url) { [weak self] data in
-            guard !token.cancelled else { deliver { [weak self] in self?.finish(request, token: token, artwork: nil, pixels: pixels) }; return }
+            guard !token.cancelled else {
+                deliver { [weak self] in self?.finish(request, token: token, artwork: nil, pixels: pixels, fills: fills) }; return
+            }
             work { [weak self] in
-                let artwork = token.cancelled ? nil : data.flatMap { Self.decode($0, pixelSize: pixels) }
-                deliver { [weak self] in self?.finish(request, token: token, artwork: artwork, pixels: pixels) }
+                let artwork = token.cancelled ? nil : data.flatMap { Self.decode($0, pixelSize: pixels, fills: fills) }
+                deliver { [weak self] in self?.finish(request, token: token, artwork: artwork, pixels: pixels, fills: fills) }
             }
         }
         // An injected transport can complete synchronously. Do not retain its
         // cancellation callback if that completion already retired the job.
         if self.token === token { cancelFetch = cancellation }
     }
-    private func finish(_ request: Request, token: NowPlayingArtworkToken, artwork: NowPlayingArtworkImage?, pixels: Int) {
+    private func finish(_ request: Request, token: NowPlayingArtworkToken, artwork: NowPlayingArtworkImage?, pixels: Int, fills: Bool) {
         guard self.token === token else { return }
         self.token = nil; cancelFetch = nil
         if !token.cancelled, desired?.key == request.key {
             let shown = cache.first { $0.key == request.key }?.artwork
             cache.removeAll { $0.key == request.key }
             if artwork == nil, let shown {
-                // A failed decode for a new size keeps the cover already shown,
-                // which then stands for this size: no gap and no repeated attempt.
-                cache.append(Entry(key: request.key, trackKey: request.trackKey, artwork: shown, pixels: pixelSize))
+                // A failed decode for a new size or Fill cover choice keeps the
+                // cover already shown, which then stands for both: no gap and no
+                // repeated attempt
+                cache.append(Entry(key: request.key, trackKey: request.trackKey, artwork: shown, pixels: pixelSize, fills: fillsCover))
             } else if artwork == nil, self.artwork != nil {
                 // No cover under this revision, but the same track's earlier
                 // cover is shown: record the miss and keep that cover. It is not
                 // copied in under this key, so a later cover URL can still fill it.
-                cache.append(Entry(key: request.key, trackKey: request.trackKey, artwork: nil, pixels: pixels))
+                cache.append(Entry(key: request.key, trackKey: request.trackKey, artwork: nil, pixels: pixels, fills: fills))
             } else {
                 // A new cover replaces the same track's covers of other revisions.
                 if artwork != nil { cache.removeAll { $0.image != nil && $0.trackKey == request.trackKey } }
-                cache.append(Entry(key: request.key, trackKey: request.trackKey, artwork: artwork, pixels: pixels))
+                cache.append(Entry(key: request.key, trackKey: request.trackKey, artwork: artwork, pixels: pixels, fills: fills))
                 self.artwork = artwork; onChange?()
             }
             if cache.count > 2 { cache.removeFirst(cache.count - 2) }
@@ -250,8 +278,11 @@ final class NowPlayingArtworkLoader {
     /// First frame scaled down so its longer side is at most `pixelSize`; a
     /// smaller image keeps its own size, or, if it would be enlarged more than
     /// `fillLimit` to fill the slot, is drawn whole at most `maximumEnlargement`
-    /// times its size over a backdrop (`layout`). Runs on the worker.
-    static func decode(_ data: Data, pixelSize: Int = defaultPixelSize) -> NowPlayingArtworkImage? {
+    /// times its size over a backdrop (`layout`). With `fills` (Fill cover) such
+    /// a small cover fills the slot instead: its letterbox bars trimmed, then its
+    /// centre square Lanczos-scaled to the slot's pixels, with no backdrop. Runs
+    /// on the worker
+    static func decode(_ data: Data, pixelSize: Int = defaultPixelSize, fills: Bool = false) -> NowPlayingArtworkImage? {
         let limit = boundedPixelSize(pixelSize)
         guard !data.isEmpty, data.count <= maximumEmbeddedBytes,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -266,29 +297,37 @@ final class NowPlayingArtworkLoader {
               image.width <= limit, image.height <= limit else { return nil }
         let turned = (5...8).contains((properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1)
         let native = CGSize(width: turned ? height : width, height: turned ? width : height)
-        let plan = layout(native: native, pixels: limit)
-        guard plan.small else { return NowPlayingArtworkImage(image: image, native: native, backdrop: nil) }
+        let plan = layout(native: native, pixels: limit), thumbnail = NowPlayingArtworkImage(image: image, native: native, backdrop: nil)
+        guard plan.small else { return thumbnail }
         let picture = trimmingLetterbox(image)
         let canvas = CIImage(cgImage: picture), extent = canvas.extent, clamped = canvas.clampedToExtent()
-        let factor = CGFloat(plan.side) / max(extent.width, extent.height)
         let square = min(extent.width, extent.height)
+        let centre = CGRect(x: extent.midX - square / 2, y: extent.midY - square / 2, width: square, height: square)
+        // A failed fill render gives no cover, as a failed decode does: the
+        // loader keeps a cover already shown and does not try again
+        if fills {
+            return HUDPortraitArtwork.scaledImage(clamped, region: centre, factor: CGFloat(limit) / square)
+                .map { NowPlayingArtworkImage(image: $0, native: native, backdrop: nil) }
+        }
+        let factor = CGFloat(plan.side) / max(extent.width, extent.height)
         guard let foreground = factor > 1 ? HUDPortraitArtwork.scaledImage(clamped, region: extent, factor: factor) : picture,
-              let backdrop = HUDPortraitArtwork.scaledImage(clamped,
-                  region: CGRect(x: extent.midX - square / 2, y: extent.midY - square / 2, width: square, height: square),
+              let backdrop = HUDPortraitArtwork.scaledImage(clamped, region: centre,
                   factor: CGFloat(backdropPixels) / square, finish: {
                       $0.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: backdropBlur])
                         .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: backdropExposure])
-                  }) else { return NowPlayingArtworkImage(image: image, native: native, backdrop: nil) }
+                  }) else { return thumbnail }
         return NowPlayingArtworkImage(image: foreground, native: native, backdrop: backdrop)
     }
 
     /// How a cover of `native` pixels is drawn in a slot of `pixels`: its
     /// drawn longer side, and whether it is small (filling the slot would
     /// enlarge it more than `fillLimit`, so it is drawn whole over a backdrop,
-    /// enlarged at most `maximumEnlargement` times).
-    static func layout(native: CGSize, pixels: Int) -> (small: Bool, side: Int) {
+    /// enlarged at most `maximumEnlargement` times). With `fills` (Fill cover)
+    /// such a cover is not small: it fills the slot at the slot's own pixels
+    static func layout(native: CGSize, pixels: Int, fills: Bool = false) -> (small: Bool, side: Int) {
         let long = max(native.width, native.height), short = min(native.width, native.height), slot = CGFloat(pixels)
         guard short > 0, slot / short > fillLimit else { return (false, Int(min(long, slot).rounded())) }
+        guard !fills else { return (false, pixels) }
         return (true, Int(min(slot, long * maximumEnlargement).rounded()))
     }
 

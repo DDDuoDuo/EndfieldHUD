@@ -196,6 +196,12 @@ final class NowPlayingController {
         get { artworkLoader.pixelSize }
         set { artworkLoader.setPixelSize(newValue) }
     }
+    /// Now Playing's Fill cover: a small cover fills its slot instead of being
+    /// drawn whole; a change decodes the shown cover again only when it is small
+    var artworkFillsCover: Bool {
+        get { artworkLoader.fillsCover }
+        set { artworkLoader.setFillsCover(newValue) }
+    }
     private(set) var playerVolume: Double?
     /// Why the player's own volume cannot be read or changed: a missing or
     /// declined Automation grant (or a failed request for one). It never
