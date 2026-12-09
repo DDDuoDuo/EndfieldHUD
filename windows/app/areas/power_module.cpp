@@ -149,7 +149,7 @@ public:
     PowerArea& operator=(const PowerArea&) = delete;
 
     // --- ModuleOwner ----------------------------------------------------------
-    std::string_view name() const noexcept override { return "powerCharge"; }
+    std::string_view name() const noexcept override { return PowerAreaService::ownerName; }
     app::ModuleRouting routing() const noexcept override {
         app::ModuleRouting r;
         // SystemHUDView.mouseDown routes the charge badge after the Notes
@@ -246,11 +246,12 @@ public:
         }
         badge_->upload(renderer);
     }
-    // The charge plane (SystemHUDView chargePlane inside the canvas): above
-    // the center modules and the shell, below the floating Notes workspace.
-    std::span<const gpu::LayerCompositionEntry> planeEntries() override { return badge_->entries(); }
+    // On the top layer (Mac 11128791, SystemHUDView topPlane): above the
+    // pinned Notes, the alert banner and module controls.
+    std::span<const gpu::LayerCompositionEntry> elementEntries() override { return badge_->entries(); }
     void release(gpu::Renderer& renderer) override { badge_->release(renderer); }
     bool covers(core::Point p) const override { return hudVisible_ && badge_->covers(p); }
+    bool elementCovers(core::Point p) const override { return covers(p); }
     bool pointer(const app::PointerEvent& e, double time) override {
         clock(time);
         if (!hudVisible_) return false;
@@ -738,9 +739,7 @@ void PowerArea::coverage(app::ModuleCoverage& step) {
     step.drain();
     // --- Badge on the core plane (entrance, compact hold, circle) --------------
     check(badge_->state().phase() == m::ChargeBadgeState::Phase::presented && badge_->state().stage() == m::ChargeStage::circle &&
-          !planeEntries().empty() && uploads_ > 0 && lastCenter_.has_value(), "Power area: the badge entered and settled to its circle on the HUD frames");
-    check(floatingEntries().empty() && planeEntries().data() == badge_->entries().data(),
-          "Power area: the badge composes in the core-plane slot, below the floating Notes workspace");
+          !elementEntries().empty() && uploads_ > 0 && lastCenter_.has_value(), "Power area: the badge entered and settled to its circle on the HUD frames");
     check(reading().present && reading().percentage == 63u && reading().capacity == m::BatteryReading::Capacity{32'760, 52'000, "mWh"},
           "Power area: the baseline reading carries the battery-class pair");
     check(powerAccessibilityLabel().find("63%") != std::string::npos, "Power area: the Power entry help carries the live reading");

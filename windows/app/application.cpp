@@ -2392,7 +2392,7 @@ bool Application::Impl::applySliderDragConfiguration(double time){
     if(delta->backgroundDarkness)backdropState.backgroundDarkness=configuration.number("backgroundDarkness");
     if(delta->blurAmount)backdropState.blurAmount=configuration.number("blurAmount");
     if(delta->displayDuration){
-        if(auto*power=externalOwner("powerCharge"))
+        if(auto*power=externalOwner(power::PowerAreaService::ownerName))
             (void)registry.guard(*power,[&]{(void)power->hostEvent({HostEvent::Kind::settingsChanged,0},hostTime(time));},"settings change");
         else if(batteryModuleOwner)
             (void)registry.guard(*batteryModuleOwner,[&]{(void)batteryModuleOwner->hostEvent({HostEvent::Kind::settingsChanged,0},hostTime(time));},"settings change");
@@ -2560,22 +2560,28 @@ void Application::Impl::publishNative(){
     moduleEntryCount=ordered.size()-moduleEntryBegin;
     // SystemHUDView layer order above the module host: the shared overlay
     // (dim 15 < confirm 20 < toast 25) is the core plane's last content; the
-    // charge plane is a later depth plane; the status panel (the header
-    // sanity wallet) and the facility banner (z 1000, with the boot log 30 of
-    // the overlay above the confirm bar) are the canvas's; the Notes
-    // workspace (pinned notes) is the view's own layer above the canvas, so
-    // pinned notes draw over the confirm bar while it still takes every
-    // press and key (its capture routes first, as SystemHUDView.mouseDown /
-    // keyDown ask the overlay before the notes workspace).
+    // facility banner (z 1000, with the boot log 30 of the overlay above the
+    // confirm bar) is the canvas's; the Notes workspace (pinned notes) is the
+    // view's own layer above the canvas, so pinned notes draw over the
+    // confirm bar while it still takes every press and key (its capture
+    // routes first, as SystemHUDView.mouseDown / keyDown ask the overlay
+    // before the notes workspace).
     if(designOverlay)(void)registry.guard(*designOverlay,[&]{for(const auto&e:designOverlay->modalEntries())ordered.push_back(e);},"publish");
-    registry.forEach([&](ModuleOwner&o){for(const auto&e:o.planeEntries())ordered.push_back(e);},"publish");
-    registry.forEach([&](ModuleOwner&o){if(&o!=notesModuleOwner.get())for(const auto&e:o.floatingEntries())ordered.push_back(e);},"publish");
     if(facilityOwner)(void)registry.guard(*facilityOwner,[&]{for(const auto&e:facilityOwner->modalEntries())ordered.push_back(e);},"publish");
     if(notesModuleOwner)(void)registry.guard(*notesModuleOwner,[&]{for(const auto&e:notesModuleOwner->floatingEntries())ordered.push_back(e);},"publish");
-    // The top layer (SystemHUDView topPlane, b58f2e0): the HUD elements strip
-    // and its marks and the Sanity recovery menu, above the clock, the
-    // footer, the alert banner and pinned notes, below the modal cards.
+    // The top layer (SystemHUDView topPlane, Mac 11128791 and b58f2e0), above
+    // the clock, the footer, the alert banner, module controls and pinned
+    // notes, below the modal cards: the facility alert tags < the title and
+    // the Sanity gauge < the power bar < the Sanity recovery menu and the
+    // HUD elements strip with its marks; a pinned note's formatting menu
+    // above them all (notesMenuPlane).
+    if(facilityOwner)(void)registry.guard(*facilityOwner,[&]{for(const auto&e:facilityOwner->elementEntries())ordered.push_back(e);},"publish");
+    if(chrome)if(auto*title=chrome->titleScene())ordered.push_back({title,{}});
+    ModuleOwner*bar{};
+    registry.forEach([&](ModuleOwner&o){if(&o==facilityOwner)return;if(o.name()==power::PowerAreaService::ownerName){bar=&o;return;}for(const auto&e:o.elementEntries())ordered.push_back(e);},"publish");
+    if(bar)(void)registry.guard(*bar,[&]{for(const auto&e:bar->elementEntries())ordered.push_back(e);},"publish");
     registry.forEach([&](ModuleOwner&o){for(const auto&e:o.topEntries())ordered.push_back(e);},"publish");
+    registry.forEach([&](ModuleOwner&o){for(const auto&e:o.topMenuEntries())ordered.push_back(e);},"publish");
     // Modal cards of module areas stay above everything.
     registry.forEach([&](ModuleOwner&o){if(&o!=designOverlay.get()&&&o!=facilityOwner)for(const auto&e:o.modalEntries())ordered.push_back(e);},"publish");
     // A language event can leave equal captions/numbers in retained scenes.

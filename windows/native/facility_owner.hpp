@@ -15,9 +15,11 @@
 //    term is 0), scaled by the design unit; composed in modalEntries, which
 //    the host composes after the shared overlay (app/application.cpp
 //    publishNative): the canvas's z 1000 is above the core plane;
-//  - tags: on the CORE plane under the header (they tilt with it): anchored
-//    at their top-right corner at (header.minX - 8, header.minY + 50) =
-//    (262, 52) design units, scaled by the unit; composed in planeEntries;
+//  - tags: in the core plane's pose under the header (they tilt with it):
+//    anchored at their top-right corner at (header.minX - 8, header.minY +
+//    50) = (262, 52) design units, scaled by the unit; composed in
+//    elementEntries, the top layer's first (under the title and Sanity, above
+//    the banner and pinned notes, Mac 11128791);
 //  - boot log: on the content box at (10, 30) px (a sublayer of the Mac's
 //    overlay, HUDLayerOrder.bootLog 30 above the toast 25 and the confirm
 //    bar 20), composed in modalEntries below the banner, above the overlay.
@@ -121,7 +123,8 @@ public:
     std::optional<double> nextWakeTime(double) const override;
     bool deadline(double) override;
     void upload(native::Renderer&) override;
-    std::span<const native::LayerCompositionEntry> planeEntries() override;
+    std::span<const native::LayerCompositionEntry> elementEntries() override;
+    bool elementCovers(core::Point) const override; // an alert tag control
     std::span<const native::LayerCompositionEntry> modalEntries() override;
     void collected(native::Renderer&) override;
     void release(native::Renderer&) override;

@@ -41,9 +41,11 @@ void run(const std::filesystem::path&referencePath,const std::filesystem::path&p
     check(colored["header"]["children"].array()[0]["text"]["fontWeight"].integer()==600&&colored["header"]["children"].array()[0]["text"]["font"]["familyName"].string()=="HarmonyOS Sans"&&
           colored["footer"]["children"].array()[0]["text"]["font"]["familyName"].string()=="HarmonyOS Sans","Chrome texts use the standard faces");
     const auto combined=NativeChromePresentation::combinedReferenceRoot(root,reference);layers.load(combined,options);
-    check(layers.report().surfaces==4,"Header, footer text, status and the record dot are four local surfaces");
+    check(layers.report().surfaces==3,"Footer text, status and the record dot are three local surfaces");
     check(layers.report().unsupported.empty(),"Actual source chrome layer effects are supported; font substitutions are reported separately");
     NativeChromePresentation bridge(projection,layers,reference,options,raster);
+    // The title draws on the HUD's top layer (Mac 11128791): a scene of its own.
+    check(bridge.titleScene()&&bridge.titleScene()->report().surfaces==1&&bridge.titleScene()->report().unsupported.empty(),"The title is the one surface of its own scene");
     DesktopChromeContent content;content.uppercaseShortcut="CTRL+SPACE";content.localizedClose="CLICK OUTSIDE TO CLOSE";
     check(bridge.setContent(content),"First explicit content sample refreshes status and footer only");
     const auto initial=raster.stats();const auto epoch=layers.contentRevision();

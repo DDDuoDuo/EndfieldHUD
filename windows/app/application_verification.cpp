@@ -1107,8 +1107,8 @@ int Application::Impl::runAnimationTrace(){
 }
 
 // The top layer (SystemHUDView topPlane, Mac b58f2e0) as last composed:
-// every entry is drawn, after every floating entry (the pinned notes last)
-// and before every area's modal card.
+// every entry is drawn, after every floating entry (the pinned notes) and
+// every HUD element, and before every area's modal card.
 bool Application::Impl::composedOnTopLayer(std::span<const gpu::LayerCompositionEntry> entries){
     const auto at=[&](const gpu::LayerCompositionEntry&e)->std::optional<std::size_t>{
         for(std::size_t n=0;n<ordered.size();++n)if(ordered[n].scene==e.scene)return n;
@@ -1119,6 +1119,7 @@ bool Application::Impl::composedOnTopLayer(std::span<const gpu::LayerComposition
     bool inOrder=true;
     registry.forEach([&](ModuleOwner&o){
         for(const auto&e:o.floatingEntries())if(const auto n=at(e);n&&*n>=first)inOrder=false;
+        for(const auto&e:o.elementEntries())if(const auto n=at(e);n&&*n>=first)inOrder=false;
         if(&o!=designOverlay.get()&&&o!=facilityOwner)for(const auto&e:o.modalEntries())if(const auto n=at(e);n&&*n<=last)inOrder=false;
     },"verify");
     return inOrder;
@@ -2771,7 +2772,7 @@ int Application::Impl::runHiddenVerification(){
                 peerProbe(core::Module::minigame,gameModuleOwner.get(),{{"rules",[&]{return game->rulesPresented();}},{"popover.close",[&]{return !game->rulesPresented();}}});
                 // The Power navigation entry (powerCharge presents no module):
                 // its group is named Power and its help is the live reading.
-                if(auto*power=areaOwner("powerCharge");power&&registry.enabled(*power)&&powerArea()){
+                if(auto*power=areaOwner(power::PowerAreaService::ownerName);power&&registry.enabled(*power)&&powerArea()){
                     selectModule(core::Module::notes,time);for(unsigned frame=0;frame<40;++frame)present(time+double(frame)/60,true);time+=1;
                     HudAutomation uia(host.hwnd(),automationSource());(void)uia.refresh();
                     ComPtr<IRawElementProviderFragment>entry;
@@ -2910,6 +2911,19 @@ int Application::Impl::runHiddenVerification(){
                     // The top layer (b58f2e0): after the pinned notes, before the areas' modal cards.
                     hostCheck(notesModuleOwner&&!notesModuleOwner->floatingEntries().empty(),"Pinned notes are composed while placing on Notes");
                     hostCheck(composedOnTopLayer(hudElements->topEntries()),"The strip and its marks draw on the top layer, above the pinned notes and below the modal cards");
+                    {   // Mac 11128791: the HUD elements draw after the pinned notes, in the order
+                        // tags < title < Sanity < power bar, and before the strip.
+                        const auto at=[&](const gpu::LayerScene*scene)->std::optional<std::size_t>{for(std::size_t n=0;n<ordered.size();++n)if(ordered[n].scene==scene)return n;return std::nullopt;};
+                        std::size_t lastNote{};for(const auto&e:notesModuleOwner->floatingEntries())if(const auto n=at(e.scene))lastNote=std::max(lastNote,*n);
+                        std::optional<std::size_t>firstStrip;for(const auto&e:hudElements->topEntries())if(const auto n=at(e.scene);n&&(!firstStrip||*n<*firstStrip))firstStrip=n;
+                        std::vector<std::size_t>order;
+                        const auto first=[&](std::span<const gpu::LayerCompositionEntry>entries){for(const auto&e:entries)if(const auto n=at(e.scene)){order.push_back(*n);return true;}return false;};
+                        auto*bar=externalOwner(power::PowerAreaService::ownerName);ModuleOwner*gauge{};
+                        registry.forEach([&](ModuleOwner&o){if(&o!=bar&&&o!=facilityOwner&&!o.elementEntries().empty())gauge=&o;},"verify");
+                        const bool title=chrome&&chrome->titleScene()&&at(chrome->titleScene());if(title)order.push_back(*at(chrome->titleScene()));
+                        const bool drawn=title&&gauge&&first(gauge->elementEntries())&&bar&&first(bar->elementEntries());
+                        hostCheck(drawn&&firstStrip&&std::is_sorted(order.begin(),order.end())&&order.front()>lastNote&&order.back()<*firstStrip,
+                            "The title, the Sanity gauge and the power bar draw in that order above the pinned notes and below the strip");}
                     if(clockBody)hostCheck(!clockPress({PointerKind::down,PointerButton::left,clockBody->x,clockBody->y},time),"The clock refuses its press while placing");
                     {std::vector<HudButtonPeer> peers;navigationPeers(peers);
                         hostCheck(!peers.empty()&&std::none_of(peers.begin(),peers.end(),[&](const HudButtonPeer&peer){return navigationPress(peer);}),"The module, Quit and scroll buttons are refused while placing");}
@@ -3644,7 +3658,7 @@ int Application::Impl::runHiddenVerification(){
                     closeCheck(exitLength>.3&&fade.duration==source::DesktopChromeTiming::openingDuration&&closingFrames>=10&&onCurve&&falling&&last>0&&last<canvasCapturedOpacity,
                         ("Every closing frame's canvas opacity follows the reversed fade ending with the exit ("+std::to_string(closingFrames)+" frames, last "+std::to_string(last)+")").c_str());
                     t=run(t+1.6,.4);
-                    closeCheck(lifecycle.phase()==core::SystemOverlayPhase::closed&&!chromeContent.clockHovered&&(!facilityOwner||(facilityOwner->planeEntries().empty()&&facilityOwner->modalEntries().empty()&&!facilityOwner->requiresFrames(t)))&&
+                    closeCheck(lifecycle.phase()==core::SystemOverlayPhase::closed&&!chromeContent.clockHovered&&(!facilityOwner||(facilityOwner->elementEntries().empty()&&facilityOwner->modalEntries().empty()&&!facilityOwner->requiresFrames(t)))&&
                         (!hudElements||hudElements->topEntries().empty()),"Hidden: the shell composes nothing and asks for no frame");
                     perform(lifecycle.reopen(),t);t=run(t,1.2);closeCheck(lifecycle.phase()==core::SystemOverlayPhase::open,"The HUD reopens after the checked close");
                 }
@@ -3786,9 +3800,9 @@ int Application::Impl::runHiddenVerification(){
                         closeShow(core::Module::notes);
                         std::vector<gpu::NotesAutomationElement>elements;notes->automationElements(elements);std::string note;
                         for(const auto&e:elements)if(e.enabled&&e.id.starts_with("note:")&&e.id.ends_with(":edit")){note=e.id.substr(5,e.id.size()-10);break;}
-                        // The pop-up's draws: its scene's surfaces, or the group output a fade
-                        // draws them through (notes.desk.N.group). -1 when none is composed.
-                        const auto menuOpacity=[&]{double most=-1;for(const auto&e:notes->entries()){if(e.scene)for(const auto&d:e.scene->draws())if(d.sourceID.find("notes.desk.")!=std::string::npos)most=std::max(most,double(d.opacity));
+                        // The pop-up's draws (its own pass above the HUD elements): its scene's surfaces,
+                        // or the group output a fade draws them through (notes.desk.N.group). -1 when none is composed.
+                        const auto menuOpacity=[&]{double most=-1;for(const auto&e:notes->menuEntries()){if(e.scene)for(const auto&d:e.scene->draws())if(d.sourceID.find("notes.desk.")!=std::string::npos)most=std::max(most,double(d.opacity));
                             for(const auto&d:e.after)if(d.sourceID.find("notes.desk.")!=std::string::npos)most=std::max(most,double(d.opacity));}return most;};
                         const auto formatMenu=[&]{return menuOpacity()>=0;};
                         const auto menuControls=[&]{std::vector<gpu::NotesAutomationElement>peers;notes->automationElements(peers);

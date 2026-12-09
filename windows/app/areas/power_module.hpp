@@ -47,6 +47,9 @@ namespace endfield::power {
 class PowerAreaService {
 public:
     static constexpr std::string_view key = "power.charge";
+    // The area's owner name (ModuleOwner::name): the host composes the power
+    // bar last among the HUD elements.
+    static constexpr std::string_view ownerName = "powerCharge";
     // Tray "Preview charging effect" (AppDelegate.preview): the current
     // reading, or the 75 % charging demo without a battery.
     virtual void preview(double time) = 0;

@@ -307,13 +307,16 @@ public:
         if (world_) observePrewarm();
     }
     Entries entries(core::Module m) override { return m == core::Module::account ? owner_->moduleEntries() : Entries{}; }
-    Entries floatingEntries() override { return owner_->headerEntries(); }
+    // The gauge draws on the HUD's top layer (Mac 11128791), above pinned
+    // notes, between the title and the power bar.
+    Entries elementEntries() override { return owner_->headerEntries(); }
     // The recovery menu draws on the HUD's top layer (b58f2e0), above the
     // clock and pinned notes, on the gauge's position and size.
     Entries topEntries() override { return owner_->recoveryEntries(); }
     void collected(native::Renderer& r) override { owner_->collected(r); }
     void release(native::Renderer& r) override { owner_->release(r); }
     bool covers(core::Point p) const override { return owner_->covers(p); }
+    bool elementCovers(core::Point p) const override { return owner_->gaugeCovers(p); }
     bool pointerLocked() const override { return owner_->pointerLocked(); }
     bool capturesPointer() const override { return owner_->capturesPointer(); }
     bool capturesWheel() const override { return owner_->capturesWheel(); }

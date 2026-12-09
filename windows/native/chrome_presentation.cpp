@@ -128,6 +128,7 @@ Json transitionPage(const Json&page,const std::string&id){
     copy["position"]=Json::Array{NativeChromePresentation::pageWidth*.5,61};copy["frame"]=Json::Array{0,0,NativeChromePresentation::pageWidth,122};return copy;
 }
 constexpr std::string_view transitionRootID="hud.clock.transition";
+constexpr std::string_view titleRootID="hud.chrome.title";
 std::string transitionSurfaceID(bool incoming){return std::string(transitionRootID)+(incoming?"/incoming":"/outgoing");}
 void validContent(const DesktopChromeContent&c){
     auto valid=[](const std::string&s,std::size_t maximum){return s.size()<=maximum&&Json::validUtf8(s);};
@@ -152,7 +153,7 @@ Json desktopChromeAppearanceReference(const Json&reference,const DesktopChromeAp
 }
 Json NativeChromePresentation::combinedReferenceRoot(const Json&nativeRoot,const Json&reference){
     const auto retained=retainedReference(reference);Json root=nativeRoot;auto children=root["children"].array();
-    children.push_back(retained["header"]);children.push_back(panel(retained,false));children.push_back(retained["footer"]["children"].array()[0]);
+    children.push_back(panel(retained,false));children.push_back(retained["footer"]["children"].array()[0]);
     children.push_back(dotContent({.45,.45,.45,1}));
     // This synthetic non-drawing grouping node owns no geometry. A neutral
     // camera must not make the entire HUD eligible for one large raster group.
@@ -166,9 +167,13 @@ NativeChromePresentation::NativeChromePresentation(DesktopChromeProjectionPlan&p
      artwork_([this](std::string_view text,double size,int weight,bool tabular){return measureText(text,size,weight,tabular);}),
      raster_(&rasterizer){
     headerID_=reference_["header"]["id"].string();footer_=reference_["footer"]["children"].array()[0];footerID_=footer_["id"].string();statusID_=panel(reference_,false)["id"].string();
-    unsigned index=0;for(const auto&id:{headerID_,footerID_,statusID_,std::string(recordDotID)}){const auto surface=layers_->surfaceIndex(id);need(surface.has_value(),"Original chrome surface was not installed in LayerScene");surfaces_[index]=*surface;placements_[index].surface=*surface;++index;}
+    unsigned index=0;for(const auto&id:{footerID_,statusID_,std::string(recordDotID)}){const auto surface=layers_->surfaceIndex(id);need(surface.has_value(),"Original chrome surface was not installed in LayerScene");surfaces_[index]=*surface;placements_[index].surface=*surface;++index;}
     for(auto&placement:placements_)placement.opacity=0;
     layers_->setPlacements(placements_);sceneRevision_=layers_->contentRevision();
+    titleLayers_=std::make_unique<LayerScene>(rasterizer);
+    titleLayers_->load(Json::Object{{"id",std::string(titleRootID)},{"bounds",Json::Array{0,0,0,0}},{"children",Json::Array{reference_["header"]}}},options_);
+    const auto header=titleLayers_->surfaceIndex(headerID_);need(header.has_value(),"Original chrome header was not installed in its LayerScene");
+    titlePlacement_[0].surface=*header;titlePlacement_[0].opacity=0;titleLayers_->setPlacements(titlePlacement_);
 }
 double NativeChromePresentation::measureText(std::string_view text,double size,int weight,bool tabular)const{
     if(text.empty())return 0;
@@ -241,18 +246,18 @@ bool NativeChromePresentation::setContent(const DesktopChromeContent&content){
     // Display > HUD elements: the title's text, size and place (the header
     // surface), and Show title (its placement alone).
     if(!previous||previous->title.title!=content.title.title||previous->title.subtitle!=content.title.subtitle||previous->title.size!=content.title.size){
-        if(layers_->updateLocalContent(headerID_,++headerRevision_,titleHeader(content.title),options_))changed=true;
+        if(titleLayers_->updateLocalContent(headerID_,++headerRevision_,titleHeader(content.title),options_))changed=true;
     }
     if(previousWorlds_&&(!previous||previous->title.origin!=content.title.origin||previous->title.shown!=content.title.shown)){
-        placements_[0].world=previousWorlds_->front()=titleWorld_*Matrix4::translation(content.title.origin.x,content.title.origin.y);
-        placements_[0].opacity=headerOpacity(previousOpacity_);layers_->setPlacements(placements_);changed=true;
+        titlePlacement_[0].world=previousWorlds_->front()=titleWorld_*Matrix4::translation(content.title.origin.x,content.title.origin.y);
+        titlePlacement_[0].opacity=headerOpacity(previousOpacity_);titleLayers_->setPlacements(titlePlacement_);changed=true;
     }
     // Close hint (SystemHUDView: hintLabel.isHidden): the footer line is its
     // own surface below the design box, so hiding it is its placement alone;
     // no other surface, raster or bound changes (the Mac's projected raster
     // stops unioning in the label's frame; here nothing unions it).
-    if(previousWorlds_&&placements_[1].opacity!=footerOpacity(previousOpacity_)){
-        placements_[1].opacity=footerOpacity(previousOpacity_);layers_->setPlacements(placements_);changed=true;
+    if(previousWorlds_&&placements_[0].opacity!=footerOpacity(previousOpacity_)){
+        placements_[0].opacity=footerOpacity(previousOpacity_);layers_->setPlacements(placements_);changed=true;
     }
     ++stats_.contentUpdates;return changed;
 }
@@ -267,7 +272,7 @@ bool NativeChromePresentation::setAppearance(const DesktopChromeAppearance&a){
     bool changed=layers_->updateLocalContent(statusID_,++statusRevision_,status,options_);
     changed=layers_->updateLocalContent(footerID_,++footerRevision_,footer,options_)||changed;
     reference_=std::move(reference);footer_=reference_["footer"]["children"].array()[0];
-    changed=layers_->updateLocalContent(headerID_,++headerRevision_,titleHeader(content_?content_->title:DesktopChromeTitle{}),options_)||changed;++stats_.contentUpdates;++stats_.statusRasterChanges;++stats_.footerRasterChanges;return changed;
+    changed=titleLayers_->updateLocalContent(headerID_,++headerRevision_,titleHeader(content_?content_->title:DesktopChromeTitle{}),options_)||changed;++stats_.contentUpdates;++stats_.statusRasterChanges;++stats_.footerRasterChanges;return changed;
 }
 bool NativeChromePresentation::update(const SourceWatchFrame&frame,const CameraFrame&camera,const DesktopChromeSettings&settings,float opacity){
     need(layers_->contentRevision()==sceneRevision_,"Recreate chrome bindings after structural LayerScene reload");
@@ -279,8 +284,9 @@ bool NativeChromePresentation::update(const SourceWatchFrame&frame,const CameraF
         layout.statusToScreen,layout.statusToScreen*Matrix4::translation(dot.x,dot.y)};
     const auto dotOpacity=static_cast<float>(dotOpacity_);
     if(previousWorlds_==worlds&&previousOpacity_==opacity&&placedDot_==dotOpacity)return false;
-    for(unsigned i=0;i<4;++i){placements_[i].world=worlds[i];placements_[i].opacity=i==3?opacity*dotOpacity:i==1?footerOpacity(opacity):i==0?headerOpacity(opacity):opacity;}
-    layers_->setPlacements(placements_);previousWorlds_=worlds;previousOpacity_=opacity;placedDot_=dotOpacity;++stats_.placementUpdates;
+    titlePlacement_[0].world=worlds[0];titlePlacement_[0].opacity=headerOpacity(opacity);
+    for(unsigned i=1;i<4;++i){placements_[i-1].world=worlds[i];placements_[i-1].opacity=i==3?opacity*dotOpacity:i==1?footerOpacity(opacity):opacity;}
+    layers_->setPlacements(placements_);titleLayers_->setPlacements(titlePlacement_);previousWorlds_=worlds;previousOpacity_=opacity;placedDot_=dotOpacity;++stats_.placementUpdates;
     if(transition_)placeTransition();
     return true;
 }
@@ -342,7 +348,7 @@ std::optional<std::array<double,2>> NativeChromePresentation::transitionOffsets(
 }
 void NativeChromePresentation::placeTransition(){
     if(!transition_||!transitionLayers_)return;const auto offsets=*transitionOffsets();
-    const bool placed=previousWorlds_.has_value();const auto world=placed?placements_[2].world:Matrix4{};
+    const bool placed=previousWorlds_.has_value();const auto world=placed?placements_[1].world:Matrix4{};
     transitionMask_[0]={core::source::inverseSourceMatrix(world),pageViewport,0};
     for(unsigned i=0;i<2;++i){auto&placement=transitionPlacements_[i];placement.surface=transitionSurfaces_[i];
         placement.world=world*Matrix4::translation(offsets[i],0);placement.opacity=placed?previousOpacity_:0.f;placement.masks=transitionMask_;}
@@ -350,7 +356,7 @@ void NativeChromePresentation::placeTransition(){
 }
 std::optional<Point> NativeChromePresentation::statusPoint(Point client,const Matrix4& camera,std::uint32_t pixelWidth,std::uint32_t pixelHeight,double scale)const{
     if(!previousWorlds_||!(previousOpacity_>0)||!pixelWidth||!pixelHeight||!(scale>0)||!std::isfinite(client.x)||!std::isfinite(client.y))return std::nullopt;
-    const auto plane=Projection::viewport(camera*placements_[2].world,pixelWidth,pixelHeight);
+    const auto plane=Projection::viewport(camera*placements_[1].world,pixelWidth,pixelHeight);
     const auto local=plane.unproject({client.x*scale,client.y*scale});
     if(!local||!DesktopClockArtwork::hitBounds.contains(*local))return std::nullopt;
     return local;

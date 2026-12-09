@@ -214,6 +214,7 @@ void AccountLinkingOwner::setShowsHeaderGauge(bool value,double t) {
 void AccountLinkingOwner::collected(gpu::Renderer& r) {auto& i=*impl_;i.page->collected(r);i.gauge->collected(r);}
 void AccountLinkingOwner::release(gpu::Renderer& r) {auto& i=*impl_;i.page->release(r);i.gauge->release(r);}
 bool AccountLinkingOwner::covers(core::Point p) const {const auto& i=*impl_;return i.gauge->covers(p)||i.page->covers(p);}
+bool AccountLinkingOwner::gaugeCovers(core::Point p) const {return impl_->gauge->covers(p);}
 bool AccountLinkingOwner::pointerLocked() const {return impl_->page->pointerLocked();}
 bool AccountLinkingOwner::capturesPointer() const {const auto& i=*impl_;return i.gauge->capturesPointer()||i.page->capturesPointer();}
 bool AccountLinkingOwner::capturesWheel() const {const auto& i=*impl_;return i.gauge->capturesPointer()||i.page->capturesWheel();}

@@ -206,18 +206,18 @@ void run(const fs::path& shader) {
         owner->prewarm({center, chrome, sample, 0.f, .5, false});
         owner->upload(renderer);
         const auto preloaded = renderer.stats().textureUploads;
-        check(preloaded == texturesBefore + 17 && owner->planeEntries().empty() && !owner->nextWakeTime(.5) && !owner->requiresFrames(.5) &&
+        check(preloaded == texturesBefore + 17 && owner->elementEntries().empty() && !owner->nextWakeTime(.5) && !owner->requiresFrames(.5) &&
               !ownAlertWindow() && !service->telemetryDemand() && host.frames == framesBefore,
               "The launch prewarm installs the hidden badge's artwork without composing, waking, presenting or creating an alert device");
         host.visible = true;
         owner->setOverlayVisible(true, 1);
         frame(1);
         const auto reveal = owner->nextWakeTime(1);
-        check(owner->planeEntries().empty() && owner->floatingEntries().empty() && reveal && std::abs(*reveal - 1.58) < 1e-9 && !owner->requiresFrames(1.2),
+        check(owner->elementEntries().empty() && reveal && std::abs(*reveal - 1.58) < 1e-9 && !owner->requiresFrames(1.2),
               "The badge reveal is one wake 0.58 s after the HUD opens");
         check(!owner->deadline(1.3) && owner->deadline(1.58), "Only the due reveal asks the host for a frame");
         frames(1.58, 3.2);
-        check(owner->planeEntries().size() == 1 && owner->floatingEntries().empty() && owner->covers(middle) && owner->covers(edge),
+        check(owner->elementEntries().size() == 1 && owner->covers(middle) && owner->covers(edge),
               "The compact capsule holds after the entrance, composed in the core-plane slot");
         check(renderer.stats().textureUploads == preloaded, "After the prewarm the badge's reveal and entrance upload nothing");
         frames(3.2, 6.8);
@@ -267,7 +267,7 @@ void run(const fs::path& shader) {
         check(owner->message({window.h, notice, 0, 0}, 7.65) && host.closes == 1, "One close per request");
         owner->overlayClosing(7.7);
         frames(7.7, 8.35);
-        check(owner->planeEntries().empty() && !owner->covers(middle), "The badge retracts with the HUD close");
+        check(owner->elementEntries().empty() && !owner->covers(middle), "The badge retracts with the HUD close");
         host.visible = false;
         check(owner->hostEvent({Kind::overlayConcealed, 0}, 8.4) && service->editingPosition() && editing == std::vector<bool>{false, true},
               "Concealment begins the queued edit and notifies the observer");

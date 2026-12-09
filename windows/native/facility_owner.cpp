@@ -337,15 +337,23 @@ struct FacilityOwner::Impl {
         if (!s.posed) return std::nullopt;
         return s.projection.unproject({logical.x * metrics.scale, logical.y * metrics.scale});
     }
-    d::Control* hit(core::Point logical) const {
+    // The tags draw above the banner on the top layer (Mac 11128791): a tag
+    // takes the press and the hover first.
+    d::Control* tagAt(core::Point logical) const {
         if (!allowsInputBesidePlacement()) return nullptr;
-        if (banner.isShowing()) if (const auto p = local(bannerSurface, logical)) if (auto* c = bannerRouter.control(*p, banner.layer())) return c;
         if (const auto p = local(tagSurface, logical)) return tagRouter.control(*p, tags.layer());
+        return nullptr;
+    }
+    d::Control* hit(core::Point logical) const {
+        if (auto* tag = tagAt(logical)) return tag;
+        if (!allowsInputBesidePlacement()) return nullptr;
+        if (banner.isShowing()) if (const auto p = local(bannerSurface, logical)) return bannerRouter.control(*p, banner.layer());
         return nullptr;
     }
     void hover(std::optional<core::Point> logical) {
         const auto at = [&](const Surface& s) { return logical ? local(s, *logical) : std::nullopt; };
-        d::updateHighlights(banner.layer(), allowsInputBesidePlacement() && banner.isShowing() ? at(bannerSurface) : std::nullopt, pressed);
+        const bool underTag = logical && tagAt(*logical);
+        d::updateHighlights(banner.layer(), allowsInputBesidePlacement() && banner.isShowing() && !underTag ? at(bannerSurface) : std::nullopt, pressed);
         d::updateHighlights(tags.layer(), allowsInputBesidePlacement() ? at(tagSurface) : std::nullopt, pressed);
     }
     void cancelPointer() {
@@ -519,7 +527,7 @@ void FacilityOwner::upload(gpu::Renderer& r) {
     auto& i = *impl_;
     for (auto* s : {&i.bannerSurface, &i.tagSurface, &i.bootSurface}) if (s->composed) s->scene.uploadAnimations(r);
 }
-std::span<const gpu::LayerCompositionEntry> FacilityOwner::planeEntries() {
+std::span<const gpu::LayerCompositionEntry> FacilityOwner::elementEntries() {
     auto& i = *impl_;
     if (!i.tagSurface.composed) return {};
     return i.tagSurface.scene.entries();
@@ -544,6 +552,7 @@ void FacilityOwner::release(gpu::Renderer& r) {
     auto& i = *impl_;
     for (auto* s : {&i.bannerSurface, &i.tagSurface, &i.bootSurface}) need(s->scene.releaseResources(r), "Facility artwork still published at teardown");
 }
+bool FacilityOwner::elementCovers(core::Point p) const { return !impl_->bootShows() && impl_->tagAt(p) != nullptr; }
 bool FacilityOwner::covers(core::Point p) const {
     const auto& i = *impl_;
     if (i.bootShows()) return true;
@@ -562,8 +571,9 @@ bool FacilityOwner::capturesPointer() const {
 }
 bool FacilityOwner::capturesKeys() const { return impl_->bootInput(); }
 bool FacilityOwner::suppressesKeyFilters() const { return impl_->bootInput(); }
-// mouseDown (:1511-1524): the boot log skips on any press; then the banner
-// router, then the tag router (with their own hover pass, :1441-1449).
+// mouseDown (:1511-1524): the boot log skips on any press; then the tag
+// router, then the banner router (with their own hover pass, :1441-1449;
+// the tags draw above the banner since Mac 11128791).
 bool FacilityOwner::pointer(const app::PointerEvent& e, double t) {
     auto& i = *impl_;
     i.clock(t);
@@ -586,11 +596,11 @@ bool FacilityOwner::pointer(const app::PointerEvent& e, double t) {
         return i.tracking != nullptr;
     case app::PointerKind::down: case app::PointerKind::doubleClick: {
         if (!left) return false;
-        if (i.banner.isShowing()) if (const auto q = i.local(i.bannerSurface, p); q && i.bannerRouter.pointerDown(*q, i.banner.layer())) {
-            i.tracking = &i.bannerRouter; i.pressed = true; i.hover(p); return true;
-        }
         if (const auto q = i.local(i.tagSurface, p); q && i.tagRouter.pointerDown(*q, i.tags.layer())) {
             i.tracking = &i.tagRouter; i.pressed = true; i.hover(p); return true;
+        }
+        if (i.banner.isShowing()) if (const auto q = i.local(i.bannerSurface, p); q && i.bannerRouter.pointerDown(*q, i.banner.layer())) {
+            i.tracking = &i.bannerRouter; i.pressed = true; i.hover(p); return true;
         }
         return false;
     }

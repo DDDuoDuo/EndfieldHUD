@@ -37,9 +37,10 @@
 //   flush(time)                         bounded durable drain at quit/session end
 //   hostEvent(event, time)              application broadcasts (HostEvent below)
 //   coverage(step)                      hidden coverage steps (ModuleCoverage below)
-//   planeEntries()                      core-plane layers (after the center module,
-//                                       below every floatingEntries(), e.g. the
-//                                       Power charge badge under pinned Notes)
+//   elementEntries()                    the HUD elements on the top layer, above
+//                                       pinned Notes (alert tags, Sanity, power bar)
+//   topMenuEntries()                    above the top layer (a pinned note's
+//                                       formatting menu)
 //   drop(paths, point, time)            a file drop on the HUD while this owner
 //                                       presents the selected module (the host's
 //                                       one OLE drop target; copy effect only)
@@ -331,22 +332,34 @@ public:
 
     virtual void upload(native::Renderer&) {}
     virtual std::span<const native::LayerCompositionEntry> entries(core::Module) { return {}; }
-    // Core-plane slot: composed after the center module entries and before
-    // every owner's floatingEntries() (Mac SystemHUDView canvas order: the
-    // charge plane sits inside the canvas, below notesWorkspace).
-    virtual std::span<const native::LayerCompositionEntry> planeEntries() { return {}; }
     virtual std::span<const native::LayerCompositionEntry> floatingEntries() { return {}; }
+    // The HUD elements on the top layer (Mac 11128791, SystemHUDView topPlane):
+    // composed after the pinned Notes and before every topEntries(), so pinned
+    // notes, the clock, the close hint, the alert banner and module controls
+    // draw under them. The host composes the facility alert tags first, then
+    // the title (its own), then the other owners' (the Sanity gauge), then
+    // the power bar. Posed with the core plane.
+    virtual std::span<const native::LayerCompositionEntry> elementEntries() { return {}; }
     // The HUD's top layer (Mac SystemHUDView topPlane, b58f2e0): composed after
-    // the pinned Notes and before the areas' modal cards, so the clock, the
+    // the HUD elements and before the areas' modal cards, so the clock, the
     // footer, the alert banner and pinned notes never cover it. The owner
     // poses it with the core plane (the HUD elements placement strip and its
     // marks, the Sanity recovery menu).
     virtual std::span<const native::LayerCompositionEntry> topEntries() { return {}; }
+    // Above every topEntries() (Mac notesMenuPlane): a pinned note's
+    // formatting menu stays on top of the HUD elements and their editor.
+    virtual std::span<const native::LayerCompositionEntry> topMenuEntries() { return {}; }
     virtual std::span<const native::LayerCompositionEntry> modalEntries() { return {}; }
     virtual void collected(native::Renderer&) {}
     virtual void release(native::Renderer&) {}
 
     virtual bool covers(core::Point) const { return false; }
+    // The owner's HUD element on the top layer (elementEntries: an alert tag
+    // control, the Sanity gauge, the power bar) is under the point. The host
+    // routes such a press, release and hover to this owner before the other
+    // owners (only an open menu, pop-over or confirm bar comes first), and
+    // nothing under the element hovers (Mac 11128791).
+    virtual bool elementCovers(core::Point) const { return false; }
     // The installed screen runs under the source shell's Storage and Activity
     // Monitor plates (Mac HUDDesignCanvas.drawsUnderShellPlates, 94716dfe):
     // the host cuts those plates' contours out of the centre and its contrast.

@@ -7,9 +7,10 @@
 // Evergreen runtime is installed), the Account page (modules::AccountCanvas,
 // the Mac 1.3.0 HUDAccountCanvas, on the design library: a DesignOwnerCore
 // over the HUD's one design Context, marked as a design screen) and the
-// header sanity / Work Mode wallet with its recovery popover. The wallet and
-// popover are composed through floatingEntries() above module content; the
-// page is the presented Module::account. Profile sync reaches the Personal
+// header sanity / Work Mode wallet with its recovery popover. The wallet is
+// composed through elementEntries() (the top layer, above pinned notes) and
+// the popover through topEntries() above it; the page is the presented
+// Module::account. Profile sync reaches the Personal
 // Profile area through AccountProfileLink (app/areas/account_profile_link.hpp);
 // the daily boot log's SANITY line reads this area's controller
 // (modules::boot::BootLogSources::sanity).

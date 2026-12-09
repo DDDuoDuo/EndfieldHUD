@@ -106,6 +106,8 @@ public:
     bool deadline(double t) override { return n_.deadline(t); }
     void upload(gpu::Renderer& r) override { n_.upload(r); }
     Entries floatingEntries() override { return n_.entries(); }
+    // A pinned note's formatting menu stays above the HUD elements (Mac 11128791).
+    Entries topMenuEntries() override { return n_.menuEntries(); }
     void collected(gpu::Renderer& r) override { n_.collected(r); }
     void release(gpu::Renderer& r) override { n_.release(r); }
     bool covers(core::Point p) const override { return n_.covers(p); }

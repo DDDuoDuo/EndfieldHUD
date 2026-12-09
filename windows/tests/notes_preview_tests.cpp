@@ -129,6 +129,7 @@ struct Fixture final {
     std::unique_ptr<tools::NotesPreview> preview;
     gpu::LayerComposition composition;
     std::vector<Published> published;
+    std::vector<gpu::LayerCompositionEntry> entries; // reused: a steady frame allocates nothing
     source::DesktopChromeSettings settings;
     core::Matrix4 design, camera{gpu::layerViewportProjection(1280, 800)}, workspace;
     double time{};
@@ -162,7 +163,10 @@ struct Fixture final {
     void frame() {
         preview->update(workspace * design, settings, 1, time, true);
         preview->upload(renderer);
-        const auto entries = preview->entries();
+        // The cards, then a card's formatting menu above them (the host draws
+        // the HUD elements between the two).
+        entries.assign(preview->entries().begin(), preview->entries().end());
+        for (const auto& e : preview->menuEntries()) entries.push_back(e);
         bool changed = entries.size() != published.size();
         if (!changed) for (std::size_t i = 0; i < entries.size(); ++i) {
             const auto& entry = entries[i];

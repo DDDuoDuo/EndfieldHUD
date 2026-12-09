@@ -208,13 +208,15 @@ public:
     bool deadline(double t)override{audit_->time(t,"deadline");return inner_->deadline(t);}
     void upload(gpu::Renderer&r)override{++audit_->uploads;inner_->upload(r);}
     std::span<const gpu::LayerCompositionEntry>entries(core::Module m)override{return inner_->entries(m);}
-    std::span<const gpu::LayerCompositionEntry>planeEntries()override{return inner_->planeEntries();}
+    std::span<const gpu::LayerCompositionEntry>elementEntries()override{return inner_->elementEntries();}
     std::span<const gpu::LayerCompositionEntry>floatingEntries()override{return inner_->floatingEntries();}
     std::span<const gpu::LayerCompositionEntry>topEntries()override{return inner_->topEntries();}
+    std::span<const gpu::LayerCompositionEntry>topMenuEntries()override{return inner_->topMenuEntries();}
     std::span<const gpu::LayerCompositionEntry>modalEntries()override{return inner_->modalEntries();}
     void collected(gpu::Renderer&r)override{inner_->collected(r);}
     void release(gpu::Renderer&r)override{++audit_->releases;inner_->release(r);}
     bool covers(core::Point p)const override{return inner_->covers(p);}
+    bool elementCovers(core::Point p)const override{return inner_->elementCovers(p);}
     bool pointerLocked()const override{return inner_->pointerLocked();}
     bool capturesPointer()const override{return inner_->capturesPointer();}
     bool capturesWheel()const override{return inner_->capturesWheel();}

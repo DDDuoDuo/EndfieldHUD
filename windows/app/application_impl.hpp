@@ -663,6 +663,23 @@ struct Application::Impl {
     void beginOverlayPlacement(double time);
     void overlayLayoutChanged();   // the shown layout moved: revision, title, frame
     void applyOverlayTitle();      // the chrome's title from the shown layout
+    // The title's drawn frame on the core plane while it shows (design
+    // points), for its press over a pinned note.
+    std::optional<core::Rect> titleFrame;
+    // SystemHUDView.topElementCovers (Mac 11128791): the HUD element on the
+    // top layer under a client point, in press order: the power bar, the
+    // Sanity gauge, the title over a pinned note (owner null: its press does
+    // nothing), then an alert tag. None while a menu, pop-over or confirm
+    // bar takes the pointer, a card's formatting menu is open, or placing.
+    struct TopElement { ModuleOwner* owner{}; };
+    std::optional<TopElement> topElementAt(core::Point client);
+    // Routes a hover, press, drag or release to the element under the
+    // pointer (or the one that took the press); true when it was the
+    // element's. Entering an element clears every hover under it.
+    bool elementPointer(const PointerEvent&, core::Point, double time);
+    std::optional<ModuleOwner*> elementPress; // the press an element took (null: the title)
+    ModuleOwner* hoveredElement{};             // the element owner the last hover went to
+    bool pointerOnElement{};
     // overlayNatural: an element's size at 100 % in core-plane points.
     core::OverlaySize overlayNatural(core::OverlayGeometry::Element, const ehud::data::OverlayLayout&);
     struct TitleNatural { std::string title, subtitle; double size{}; core::Language language{}; core::OverlaySize natural; };

@@ -106,7 +106,12 @@ public:
     std::optional<core::Point> statusPoint(core::Point client,const core::Matrix4& camera,
         std::uint32_t pixelWidth,std::uint32_t pixelHeight,double scale)const;
     // The placed status panel's world (status local -> logical client), if any.
-    std::optional<core::Matrix4> statusWorld()const{return previousWorlds_?std::optional<core::Matrix4>(placements_[2].world):std::nullopt;}
+    std::optional<core::Matrix4> statusWorld()const{return previousWorlds_?std::optional<core::Matrix4>(placements_[1].world):std::nullopt;}
+    // The title (the header surface) in a scene of its own, posed with the
+    // core plane: the host composes it on the HUD's top layer, above pinned
+    // notes and under the Sanity gauge (Mac 11128791), while the clock, the
+    // footer and the status panel stay in the chrome scene.
+    LayerScene* titleScene()noexcept{return titleLayers_.get();}
     // SystemHUDView: clockPage.transition(forward:animated:) right after the
     // style change that setContent just applied (false: no style change was
     // pending). Content event: rasterizes the two pages once and the status
@@ -139,13 +144,17 @@ private:
     LayerRasterOptions options_;
     core::source::Json reference_,footer_;
     std::string headerID_,footerID_,statusID_;
-    std::array<std::size_t,4> surfaces_{};
+    // The chrome scene's surfaces and placements: the footer line, the status
+    // panel and the record dot; the title has its own scene.
+    std::array<std::size_t,3> surfaces_{};
     core::source::DesktopClockArtworkPlan artwork_;
     std::optional<DesktopChromeContent> content_;
     std::uint64_t statusRevision_{},footerRevision_{},headerRevision_{};
     std::optional<DesktopChromeAppearance> appearance_;
     std::uint64_t sceneRevision_{};
-    std::array<LayerPlacement,4> placements_;
+    std::array<LayerPlacement,3> placements_;
+    std::unique_ptr<LayerScene> titleLayers_;
+    std::array<LayerPlacement,1> titlePlacement_;
     std::optional<std::array<core::Matrix4,4>> previousWorlds_;
     core::Matrix4 titleWorld_; // the last frame's centre plane (the title moves on it between frames)
     float previousOpacity_{};

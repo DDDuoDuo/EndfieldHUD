@@ -172,6 +172,9 @@ public:
     bool requiresFrames(double time)const;
     bool pointerLocked()const;
     bool covers(core::Point logicalClientPoint)const;
+    // A card's formatting menu is open: it takes the next press first, above
+    // the HUD elements (the first press anywhere closes it).
+    bool menuOpen()const noexcept;
     // The pointer cursor (ModuleOwner::cursorAt): the I-beam over the open
     // field where a press places the caret (NativeNotesWorkspace::editorAt),
     // as HUDProjectedTextView.projectedCursor; none while a formatting pop-up
@@ -217,7 +220,10 @@ public:
     // Diagnostics: a drawing card's ink painting (samples planned, regions painted).
     native::NativeNotesDrawingStats drawingStats(std::string_view noteID)const;
     void upload(native::Renderer&);
+    // The pinned cards (and a card's deletion) under the HUD elements, and
+    // the open card's formatting menu above them (Mac notesMenuPlane).
     std::span<const native::LayerCompositionEntry> entries();
+    std::span<const native::LayerCompositionEntry> menuEntries();
     void collected(native::Renderer&);
     void release(native::Renderer&); // only after shared composition is detached
 private:

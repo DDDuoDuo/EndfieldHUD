@@ -66,6 +66,8 @@ ModuleCursor Application::Impl::cursorAt(core::Point p){
     // Arrange on HUD: the closed hand from the press on a module tile until
     // its release, wherever the pointer goes.
     if(arrangingModules&&arrangeDrag)return ModuleCursor::closedHand;
+    // A HUD element keeps the source cursor over a text editor under it.
+    if(topElementAt(p))return ModuleCursor::source;
     chosen.reset();bool covered=false;
     (void)registry.first(C::pointer,[&](ModuleOwner&o,const ModuleRouting&){chosen=o.cursorAt(p);covered=!chosen&&o.covers(p);return chosen.has_value()||covered;},"cursor");
     // The open hand over a module tile wherever a press would drag it
@@ -73,6 +75,53 @@ ModuleCursor Application::Impl::cursorAt(core::Point p){
     // and no owner answers a cursor (a module's own drag or editor keeps its).
     if(!chosen&&arrangeableModule(p))return ModuleCursor::openHand;
     return chosen.value_or(ModuleCursor::source);
+}
+
+std::optional<Application::Impl::TopElement> Application::Impl::topElementAt(core::Point p){
+    if(closing||!session||!session->inputEnabled()||placingOverlay()||(notes&&notes->menuOpen()))return std::nullopt;
+    if(registry.any([](ModuleOwner&o){return o.capturesPointer();},"hit test"))return std::nullopt;
+    ModuleOwner*bar=externalOwner(power::PowerAreaService::ownerName);
+    if(bar&&registry.enabled(*bar)&&bar->elementCovers(p))return TopElement{bar};
+    ModuleOwner*gauge{};
+    registry.forEach([&](ModuleOwner&o){if(!gauge&&&o!=bar&&&o!=facilityOwner&&o.elementCovers(p))gauge=&o;},"hit test");
+    if(gauge)return TopElement{gauge};
+    // The title over a pinned note: its press does nothing (owner 2026-12-08);
+    // elsewhere a press on the title reaches what lies under it.
+    if(titleFrame&&notesModuleOwner&&registry.enabled(*notesModuleOwner)&&notesModuleOwner->covers(p))
+        if(const auto q=coreDesignPoint(p);q&&q->x>=titleFrame->x&&q->x<=titleFrame->x+titleFrame->width&&q->y>=titleFrame->y&&q->y<=titleFrame->y+titleFrame->height)return TopElement{};
+    if(facilityOwner&&registry.enabled(*facilityOwner)&&facilityOwner->elementCovers(p))return TopElement{facilityOwner};
+    return std::nullopt;
+}
+bool Application::Impl::elementPointer(const PointerEvent&e,core::Point p,double time){
+    const bool ends=e.kind==PointerKind::up||e.kind==PointerKind::leave||e.kind==PointerKind::captureLost;
+    if(elementPress){
+        // The press an element took keeps its drag and release.
+        auto*owner=*elementPress;
+        if(ends)elementPress.reset();
+        if(owner&&!registry.enabled(*owner)){elementPress.reset();return false;}
+        if(!owner)return e.kind!=PointerKind::leave&&e.kind!=PointerKind::captureLost;
+        (void)routePointer(*owner,owner->routing().pointerPolicy,e,time,p);
+        return e.kind!=PointerKind::leave&&e.kind!=PointerKind::captureLost;
+    }
+    if(e.kind==PointerKind::leave||e.kind==PointerKind::captureLost){pointerOnElement=false;hoveredElement=nullptr;return false;}
+    // Another owner's press keeps its drag and its release.
+    if(e.kind==PointerKind::up||(e.kind==PointerKind::move&&(e.modifiers&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON))))return false;
+    const auto element=topElementAt(p);
+    // Leaving an element: its owner still sees the move off it (and drops its
+    // hover by its own rules), whatever lies under the pointer now.
+    if(e.kind==PointerKind::move&&hoveredElement&&(!element||element->owner!=hoveredElement)){
+        auto*left=std::exchange(hoveredElement,nullptr);
+        if(registry.enabled(*left))(void)registry.guard(*left,[&]{(void)left->pointer(e,time);},"pointer");}
+    if(!element){pointerOnElement=false;return false;}
+    // Entering an element: nothing under it keeps its hover.
+    if(e.kind==PointerKind::move&&!std::exchange(pointerOnElement,true))clearControlHighlights(time);
+    if(e.kind==PointerKind::move)hoveredElement=element->owner;
+    // A right press on an element does nothing (it draws above the note and
+    // module content under it); the title over a note takes nothing.
+    auto*owner=e.button==PointerButton::right?nullptr:element->owner;
+    if(e.kind==PointerKind::down||e.kind==PointerKind::doubleClick)elementPress=owner;
+    if(owner)(void)routePointer(*owner,owner->routing().pointerPolicy,e,time,p);
+    return true;
 }
 
 void Application::Impl::onResize(const ClientMetrics&value){
@@ -132,13 +181,17 @@ bool Application::Impl::onPointer(const PointerEvent&e){
     // shelfHide). To clear them on the first move instead, call
     // clearControlHighlights for a move here too.
     if(e.kind==PointerKind::move||e.kind==PointerKind::leave){
-        if(!closing)clockHover(e);
+        // Nothing under a HUD element hovers, the clock included.
+        if(!closing){if(e.kind==PointerKind::move&&topElementAt(p))setClockHovered(false);else clockHover(e);}
         else if(e.kind==PointerKind::leave)clearControlHighlights(hostTime(time));
     }
     // Exclusive captures (the design confirm bar, the modal Settings card, Minigame rules, Calendar
     // and Reader menus, Map drag, Archive selection) run before floating Notes.
     // A guarded failure inside routePointer leaves the chain to continue.
     if(registry.first(C::pointerCapture,[&](ModuleOwner&o,const ModuleRouting&r){return o.capturesPointer()&&routePointer(o,r.pointerPolicy,e,hostTime(time),p);},"pointer"))return true;
+    // The HUD elements on the top layer (Mac 11128791) take the pointer before
+    // the alert banner, pinned notes, module controls and the clock.
+    if(elementPointer(e,p,hostTime(time)))return true;
     // Arrange on HUD: below pointer captures, above the owners (a pinned note
     // or the charge capsule over a tile keeps its press: rightRowTarget).
     if(session->inputEnabled()&&arrangePointer(e,p,hostTime(time)))return true;

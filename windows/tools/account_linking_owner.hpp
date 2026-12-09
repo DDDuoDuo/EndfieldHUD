@@ -133,6 +133,7 @@ public:
     void release(native::Renderer&);
 
     bool covers(core::Point) const;
+    bool gaugeCovers(core::Point) const; // the header wallet alone
     bool pointerLocked() const;
     bool capturesPointer() const;                       // open recovery popover, open page menu, a tracked press
     bool capturesWheel() const;

@@ -683,6 +683,7 @@ void NotesPreview::update(const Matrix&center,const core::source::DesktopChromeS
 bool NotesPreview::requiresFrames(double t)const{const auto&i=*impl_;t=i.queryTime(t);return i.modules.requiresFrames()||!i.tracks.empty()||i.workspace->requiresFrames(t)||i.desktop->requiresFrames(t)||i.popup->requiresFrames(t)||i.editorChromeAnimating(t);}
 bool NotesPreview::diagnosticEditing(bool enabled,double t){auto&i=*impl_;const Impl::TimeScope event(i,t);if(!enabled)return i.finish();if(i.state->notes().empty())return false;i.beginField(i.state->notes().front().id);return i.workspace->editor()!=nullptr;}
 bool NotesPreview::pointerLocked()const{return impl_->state->dragging()||impl_->workspace->mediaSeeking()||impl_->workspace->drawingActive();}
+bool NotesPreview::menuOpen()const noexcept{return impl_->popup->open();}
 bool NotesPreview::covers(core::Point p)const{const auto&i=*impl_;if(!i.hasPose||!i.moduleInput)return false;p={p.x*i.metrics.scale,p.y*i.metrics.scale};
     if(i.popup->open()){const auto q=i.workspaceProjection.unproject(p);if(q&&i.popup->contains(*q))return true;}
     if(i.confirmationAt(p))return true;
@@ -803,7 +804,8 @@ void NotesPreview::upload(native::Renderer&r){auto&i=*impl_;need(!i.mediaRendere
 // confirmation (z 1,000,001) and the formatting pop-up (z 2,000,000).
 std::span<const native::LayerCompositionEntry>NotesPreview::entries(){auto&i=*impl_;i.composed.clear();
     i.workspace->compose(i.composed,[&i](std::uint64_t card,std::vector<native::LayerCompositionEntry>&out){i.desktop->decorate(card,out);});
-    for(const auto&e:i.desktop->deletionEntries())i.composed.push_back(e);for(const auto&e:i.popup->entries())i.composed.push_back(e);return i.composed;}
+    for(const auto&e:i.desktop->deletionEntries())i.composed.push_back(e);return i.composed;}
+std::span<const native::LayerCompositionEntry>NotesPreview::menuEntries(){return impl_->popup->entries();}
 void NotesPreview::collected(native::Renderer&r){auto&i=*impl_;need(i.workspace->collectRetired(r),"Detached Notes assets must retire after publication");i.desktop->collected(r);i.popup->collected(r);}
 void NotesPreview::release(native::Renderer&r){auto&i=*impl_;i.cancelImport();need(i.workspace->releaseResources(r),"Notes workspace remains published during teardown");need(i.desktop->release(r)&&i.popup->release(r),"Notes controls remain published during teardown");}
 }

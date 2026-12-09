@@ -176,7 +176,7 @@ void run(const std::filesystem::path& shader) {
         overlay.update(f); owner->update(f);
         overlay.upload(renderer); owner->upload(renderer);
         std::vector<gpu::LayerCompositionEntry> entries;
-        for (const auto& e : owner->planeEntries()) entries.push_back(e);
+        for (const auto& e : owner->elementEntries()) entries.push_back(e);
         const auto modal = owner->modalEntries();
         for (const auto& e : modal) entries.push_back(e);
         for (const auto& e : overlay.modalEntries()) entries.push_back(e);
@@ -184,7 +184,7 @@ void run(const std::filesystem::path& shader) {
         composition.present(renderer);
         renderer.draw(false);
         owner->collected(renderer); overlay.collected(renderer);
-        return std::pair{owner->planeEntries().size(), modal.size()};
+        return std::pair{owner->elementEntries().size(), modal.size()};
     };
 
     // --- Today's first opening: the log ------------------------------------------

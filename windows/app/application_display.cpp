@@ -357,6 +357,7 @@ void Application::Impl::applyOverlayTitle() {
     auto& title = chromeContent.title;
     title.title = layout.shownTitle(); title.subtitle = layout.shownSubtitle();
     title.size = placed.size; title.origin = {frame.x, frame.y}; title.shown = layout.showsTitle;
+    titleFrame = layout.showsTitle ? std::optional(core::Rect{frame.x, frame.y, frame.width, frame.height}) : std::nullopt;
     if (chrome->setContent(chromeContent) && ready && !stopping) host.invalidate();
 }
 // SystemHUDView.clearControlHighlights: every owner on the pointer routes
