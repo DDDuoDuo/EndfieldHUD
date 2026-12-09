@@ -76,7 +76,10 @@ struct ClipboardItem {
     ClipboardPayload payload;
     ClipboardOrigin origin;
 };
-enum class ClipboardInsertResult { inserted, moved, duplicate, excluded, invalid, full };
+// full: only pinned records are left and they fill the size (or the byte limit);
+// pinnedOverSize: more records are pinned than the size (ClipboardStore.capture's
+// second notice, Mac de76d32c), so one unpin is not enough.
+enum class ClipboardInsertResult { inserted, moved, duplicate, excluded, invalid, full, pinnedOverSize };
 
 // No OS access, file copies, disk persistence or timers. Newest item is first.
 // Image bytes preserve the accepted clipboard format, including its alpha data.
@@ -100,6 +103,10 @@ public:
     ClipboardInsertResult ingest(ClipboardPayload payload, bool excluded = false, ClipboardOrigin origin = {});
     bool erase(std::uint64_t id);
     bool pin(std::uint64_t id, bool pinned);
+    // ClipboardStore.setCapacity (Mac de76d32c): the Clipboard header's size applies
+    // at once. The oldest unpinned records beyond it go and pinned ones always stay,
+    // so the history can hold more than the size. False only when the size is
+    // unchanged or outside 1...maximum_capacity.
     bool set_capacity(std::size_t capacity);
     void clear(bool keep_pinned = true);
     static bool valid(const ClipboardPayload& payload) noexcept;
@@ -159,7 +166,7 @@ struct ClipboardReadResult {
     unsigned nextImage{};
     std::int32_t nativeError{};
 };
-enum class ClipboardCaptureState { idle,pending,changed,unchanged,empty,excluded,busy,stale,invalid,full,unavailable };
+enum class ClipboardCaptureState { idle,pending,changed,unchanged,empty,excluded,busy,stale,invalid,full,pinnedOverSize,unavailable };
 class ClipboardCapture final {
 public:
     static constexpr std::array imageFormats{ClipboardImageFormat::png,ClipboardImageFormat::tiff,ClipboardImageFormat::dib_v5,ClipboardImageFormat::dib};

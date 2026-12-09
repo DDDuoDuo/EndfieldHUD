@@ -1,5 +1,6 @@
 #include "modules/clipboard_canvas.hpp"
 #include "modules/hud_design_badges.hpp"
+#include "core/data/data_store.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -152,8 +153,12 @@ void ClipboardCanvas::buildPage(d::Page& page) {
     clear.place({0, 0});
     clear.setEnabled(std::any_of(snapshot_.items.begin(), snapshot_.items.end(), [](const auto& r) { return !r.pinned; }));
     clear.onActivate = [this] { confirmClear(); };
+    // How many records the history keeps, as Storage picks its disk: kept by every Restore
+    auto& size = page.make<d::Dropdown>("clipboard.size", text("Clipboard history size", "剪贴板记录条数"), sizeTitle(snapshot_.capacity),
+        std::nullopt, d::Dropdown::Height::compact);
+    size.onActivate = [this, &size] { openSizeMenu(size); };
     header().configure({"CLIPBOARD"}, "MOD-03", title("Clipboard", "剪贴板缓存"),
-        d::format::pad2(std::int64_t(snapshot_.items.size())) + "/" + d::format::pad2(std::int64_t(snapshot_.capacity)), false, {&clear});
+        d::format::pad2(std::int64_t(snapshot_.items.size())) + "/" + d::format::pad2(std::int64_t(snapshot_.capacity)), false, {&size, &clear});
 
     auto& tabs = page.makeTabs("clipboard.filter", {{text("All", "全部"), std::nullopt}, {text("Text", "文字"), std::nullopt},
         {text("Link", "链接"), std::nullopt}, {text("Image", "图片"), std::nullopt}, {text("File", "文件"), std::nullopt}},
@@ -260,6 +265,28 @@ void ClipboardCanvas::remove(std::uint64_t id) {
         }
     }
     if (actions_.remove && actions_.remove(id)) storeChanged();
+}
+std::string ClipboardCanvas::sizeTitle(std::size_t records) const {
+    const std::string count = std::to_string(records);
+    const std::array<std::string_view, 1> args{count};
+    return text("{0} records", "{0} 条记录", args);
+}
+void ClipboardCanvas::openSizeMenu(const d::Dropdown& anchor) {
+    if (menuOpen()) { closeMenu(); return; }
+    std::vector<d::Menu::Item> items;
+    for (const auto size : ehud::data::clipboardHistorySizes) {
+        d::Menu::Item item; item.id = std::to_string(size); item.title = sizeTitle(size); item.selected = size == snapshot_.capacity;
+        items.push_back(std::move(item));
+    }
+    openMenu("clipboard.size", std::move(items), anchor, std::nullopt, [this](const d::Menu::Item& item) {
+        for (const auto size : ehud::data::clipboardHistorySizes) if (item.id == std::to_string(size)) chooseHistorySize(size);
+    });
+}
+void ClipboardCanvas::chooseHistorySize(std::size_t size) {
+    const auto& sizes = ehud::data::clipboardHistorySizes;
+    if (std::find(sizes.begin(), sizes.end(), size) == sizes.end() || size == snapshot_.capacity || !actions_.chooseHistorySize) return;
+    actions_.chooseHistorySize(size);
+    storeChanged();
 }
 void ClipboardCanvas::confirmClear() {
     const auto removable = std::count_if(snapshot_.items.begin(), snapshot_.items.end(), [](const auto& r) { return !r.pinned; });

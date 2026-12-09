@@ -34,6 +34,7 @@ std::string_view clipboardEventKind(ClipboardKind)noexcept;
 namespace clipboard_status {
 inline constexpr std::int32_t pending=std::int32_t(0x8000000Au);                 // E_PENDING: image validation running (no message)
 inline constexpr std::int32_t cacheFull=std::int32_t(0x80070008u);               // ERROR_NOT_ENOUGH_MEMORY: full of pinned items
+inline constexpr std::int32_t pinnedOverSize=std::int32_t(0x80070718u);          // ERROR_NOT_ENOUGH_QUOTA: more pinned than the history size
 inline constexpr std::int32_t textTooLarge=std::int32_t(0x800700DFu);            // ERROR_FILE_TOO_LARGE: text over 1 MB
 inline constexpr std::int32_t imageTooLarge=std::int32_t(0x8007006Fu);           // ERROR_BUFFER_OVERFLOW: image over 64 MB
 inline constexpr std::int32_t imageDimensionsTooLarge=std::int32_t(0x80070216u); // ERROR_ARITHMETIC_OVERFLOW: over 100 megapixels

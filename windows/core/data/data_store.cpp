@@ -186,9 +186,9 @@ Json encodeProfile(const Profile& profile) {
 void validateSettings(const Settings& value) {
     require(value.fields.isObject(),"Invalid settings object");const auto defaults=Settings::defaults();
     for(const auto& [key,expected]:defaults.fields.object()) {
-        // Additive 1.3.1+ Boolean keys are read by their typed accessors (a
-        // wrong type is the default), never rejected with the whole file.
-        if(key=="showsCloseHint"||key=="levelHUD") continue;
+        // Additive 1.3.1+ keys are read by their typed accessors (a wrong type
+        // is the default), never rejected with the whole file.
+        if(key=="showsCloseHint"||key=="levelHUD"||key=="clipboardHistorySize") continue;
         const auto& actual=value.fields[key];
         require(expected.isNull() || (expected.isString()&&actual.isString()) || (expected.isNumber()&&actual.isNumber()) ||
             (expected.isBool()&&actual.isBool()) || (expected.isObject()&&actual.isObject()),"Invalid setting value type");
@@ -236,6 +236,7 @@ Settings saved(Settings value,const CharacterPrefix& characters) {
     if(value.fields.contains("chargeBarLength")) value.setChargeBarLength(value.chargeBarLength());
     if(!std::as_const(value.fields)["showsCloseHint"].isBool()) value.set("showsCloseHint",value.showsCloseHint());
     if(!std::as_const(value.fields)["levelHUD"].isBool()) value.set("levelHUD",value.levelHUD());
+    value.setClipboardHistorySize(value.clipboardHistorySize());
     if(value.fields.contains("bootLogExtension")) value.setBootLog(value.bootLog());
     if(value.fields.contains("lowPowerVisualModeExtension")) value.setLowPowerVisualMode(value.lowPowerVisualMode());
     // HUDOverlayLayout.save: written normalized with its text cut to 24
@@ -317,7 +318,8 @@ Settings Settings::defaults() {
         {"batteryAlertsEnabled",true},{"devicePopupEnabled",true},{"lowPowerVisualMode",false},{"applicationIcon","endfield"},
         {"clockFormat","twentyFourHour"},{"clockStyle","digital"},{"centerLogo","endfield"},{"centerLogoRevision",nullptr},{"alertMetric","battery"},
         {"summonShortcut",Json::Object{{"keyCode",50},{"modifiers",1}}},
-        {"summonHotkeyEnabled",true},{"recordingMode",false},{"dailyBootLog",true},{"facilityAlerts",true},{"showsCloseHint",true}
+        {"summonHotkeyEnabled",true},{"recordingMode",false},{"dailyBootLog",true},{"facilityAlerts",true},{"showsCloseHint",true},
+        {"clipboardHistorySize",static_cast<double>(clipboardHistorySizes.front())}
     };return result;
 }
 namespace {
@@ -405,6 +407,15 @@ void Settings::setLowPowerVisualMode(LowPowerMode mode) {
 bool Settings::facilityAlerts() const {return flag(fields,"facilityAlerts",true);}
 bool Settings::showsCloseHint() const {return flag(fields,"showsCloseHint",true);}
 bool Settings::levelHUD() const {return flag(fields,"levelHUD",false);}
+std::size_t Settings::clipboardHistorySize() const {
+    const auto& value=fields["clipboardHistorySize"];
+    if(value.isNumber()) for(const auto size:clipboardHistorySizes) if(value.number()==static_cast<double>(size)) return size;
+    return clipboardHistorySizes.front();
+}
+void Settings::setClipboardHistorySize(std::size_t size) {
+    if(std::find(clipboardHistorySizes.begin(),clipboardHistorySizes.end(),size)==clipboardHistorySizes.end()) size=clipboardHistorySizes.front();
+    set("clipboardHistorySize",static_cast<double>(size));
+}
 double Settings::appliedParallaxIntensity() const {return levelHUD()?0:number("parallaxIntensity");}
 double Settings::appliedPerspectiveIntensity() const {return levelHUD()?0:number("perspectiveIntensity");}
 std::string Settings::applicationIcon() const {

@@ -30,6 +30,7 @@ d::KeyInput keyOf(std::uint32_t vk, char32_t c = 0, bool shift = false, bool con
 }
 d::Control* control(d::Canvas& canvas, std::string_view id) {
     for (d::Control* c : canvas.page().controls()) if (c->id() == id) return c;
+    for (d::Control* c : canvas.header().controls()) if (c->id() == id) return c;
     return nullptr;
 }
 bool hasText(const d::Layer& layer, std::string_view text) {
@@ -62,6 +63,7 @@ struct World {
 struct ClipboardModel {
     m::ClipboardSnapshot state;
     std::vector<std::uint64_t> copies;
+    std::vector<std::size_t> sizes; // the header's history size choices, as the host saves them
     bool failCopy{};
     m::ClipboardActions actions() {
         m::ClipboardActions a;
@@ -70,6 +72,7 @@ struct ClipboardModel {
         a.togglePin = [this](std::uint64_t id) { for (auto& r : state.items) if (r.id == id) { r.pinned = !r.pinned; return true; } return false; };
         a.remove = [this](std::uint64_t id) { return std::erase_if(state.items, [&](const auto& r) { return r.id == id; }) > 0; };
         a.clearUnpinned = [this] { return std::erase_if(state.items, [](const auto& r) { return !r.pinned; }) > 0; };
+        a.chooseHistorySize = [this](std::size_t size) { sizes.push_back(size); state.capacity = size; };
         return a;
     }
     static m::ClipboardRecord text(std::uint64_t id, std::string preview, bool pinned = false, double created = 1000) {
@@ -186,6 +189,24 @@ void clipboardCanvas() {
     canvas.togglePin(21);
     const auto* moved = control(canvas, "clip:1");
     check(moved && moved->layer().animating(w.now), "Pinning slides the moved cards to their rows (0.3 s)");
+    // The header's history size picker (Mac de76d32c): a compact dropdown before
+    // Clear showing the size; its menu lists the four sizes with the current one
+    // selected, and a new size goes to the host, which the page then follows.
+    const auto* size = dynamic_cast<const d::Dropdown*>(control(canvas, "clipboard.size"));
+    check(size && size->valueText() == "10 records" && size->label == "Clipboard history size", "The header shows the history size beside Clear");
+    check(canvas.performAccessibilityAction("clipboard.size", w.now) && canvas.activeMenu() && canvas.activeMenu()->id() == "clipboard.size",
+          "The history size dropdown opens its menu");
+    std::vector<std::string> sizeTitles;std::vector<bool> sizeSelected;
+    for (const auto& item : canvas.activeMenu()->items()) { sizeTitles.push_back(item.title); sizeSelected.push_back(item.selected); }
+    check(sizeTitles == std::vector<std::string>{"10 records", "25 records", "50 records", "100 records"} &&
+          sizeSelected == std::vector<bool>{true, false, false, false}, "The menu lists 10 / 25 / 50 / 100 records with the current size selected");
+    canvas.closeMenu();
+    canvas.chooseHistorySize(10); canvas.chooseHistorySize(30);
+    check(model.sizes.empty(), "The current size or one outside the choices goes nowhere");
+    canvas.chooseHistorySize(50); w.show(canvas);
+    const auto* chosen = dynamic_cast<const d::Dropdown*>(control(canvas, "clipboard.size"));
+    check(model.sizes == std::vector<std::size_t>{50} && canvas.header().counterText().ends_with("/50") && chosen && chosen->valueText() == "50 records",
+          "A new size goes to the host and the counter and the dropdown follow");
 }
 
 // --- Event Log ---------------------------------------------------------------------------

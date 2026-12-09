@@ -166,6 +166,9 @@ void statuses() {
     namespace s = n::clipboard_status; using L = endfield::core::Language;
     check(!n::clipboardStatusText(0, L::english) && !n::clipboardStatusText(1, L::english) && !n::clipboardStatusText(s::pending, L::korean), "Success and a pending image validation show no status");
     check(n::clipboardStatusText(s::cacheFull, L::english) == "The cache is full of pinned items. Unpin or remove an item to capture more", "A cache full of pinned items uses the source message");
+    check(n::clipboardStatusText(s::pinnedOverSize, L::english) == "More records are pinned than the history keeps. Unpin some or choose a larger size" &&
+          n::clipboardStatusText(s::pinnedOverSize, L::korean) == "고정된 기록이 기록 개수보다 많습니다. 일부 기록의 고정을 해제하거나 더 큰 개수를 선택하세요" &&
+          s::pinnedOverSize != s::cacheFull, "More records pinned than the history size has its own notice (Mac de76d32c)");
     check(n::clipboardStatusText(s::textTooLarge, L::simplifiedChinese) == "已跳过超过 1 MB 的文本", "Oversized text uses the source message");
     check(n::clipboardStatusText(s::imageTooLarge, L::japanese) == "64 MBを超える画像はスキップしました", "An image over 64 MB uses the catalog translation");
     check(n::clipboardStatusText(s::imageDimensionsTooLarge, L::korean) == "1억 픽셀을 초과하는 이미지를 건너뛰었습니다", "An image over 100 megapixels uses the catalog translation");

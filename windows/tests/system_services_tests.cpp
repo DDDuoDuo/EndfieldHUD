@@ -99,6 +99,31 @@ void notification() {
     check(excludes_clipboard({false,true,{}}),"malformed privacy metadata fails closed");
     check(excludes_clipboard({false,false,0})&&!excludes_clipboard({false,false,1}),"Windows history opt-out honored");
 }
+// The Clipboard header's history size (ClipboardStore.setCapacity, Mac de76d32c):
+// it always applies, the oldest unpinned records beyond it go, pinned ones stay
+// (the counter can read 12/10), and while more are pinned than the size a copy
+// is skipped with its own result.
+void clipboardHistorySize() {
+    ClipboardHistory history(25);
+    for (int n = 0; n < 20; ++n) history.ingest(text(u"record " + std::u16string(1, char16_t(u'A' + n))));
+    std::vector<std::uint64_t> ids;for (const auto& item : history.items()) ids.push_back(item.id); // newest first
+    for (const auto k : {19, 18, 17, 4}) history.pin(ids[std::size_t(k)], true);                     // the three oldest and a newer one
+    check(history.set_capacity(10)&&history.capacity()==10&&history.items().size()==10,"a smaller size applies at once");
+    std::vector<std::uint64_t> kept;for (const auto& item : history.items()) kept.push_back(item.id);
+    check(kept==std::vector<std::uint64_t>{ids[0],ids[1],ids[2],ids[3],ids[4],ids[5],ids[6],ids[17],ids[18],ids[19]},
+          "it keeps every pinned record and drops the oldest unpinned ones");
+    check(history.set_capacity(50)&&history.items().size()==10,"a larger size drops nothing");
+    for (const auto id : kept) history.pin(id, true);
+    check(history.ingest(text(u"after"))==ClipboardInsertResult::inserted&&history.items().size()==11,"a larger size takes new records");
+    history.pin(history.items()[0].id, true);
+    check(history.set_capacity(10)&&history.items().size()==11&&history.capacity()==10,"pinned records stay beyond a smaller size (11 of 10)");
+    check(history.ingest(text(u"skipped"))==ClipboardInsertResult::pinnedOverSize&&history.items().size()==11,"more pinned than the size skips a copy with the second notice");
+    history.pin(history.items()[0].id, false);
+    check(history.ingest(text(u"at the size"))==ClipboardInsertResult::full&&history.items().size()==11,
+          "pinned records exactly at the size skip a copy with the first notice and drop nothing");
+    history.pin(history.items()[1].id, false);
+    check(history.ingest(text(u"taken"))==ClipboardInsertResult::inserted&&history.items().size()==10,"pinned records under the size let a copy in");
+}
 void clipboard() {
     ClipboardHistory history(2);
     check(history.items().empty()&&history.capacity()==2&&history.retained_bytes()==0,"session history starts empty");
@@ -112,12 +137,11 @@ void clipboard() {
     check(history.retained_bytes()==20,"retain budget tracks UTF-16 storage");
     const auto third=history.items()[0].id;history.pin(third,true);
     check(history.ingest(text(u"fourth"))==ClipboardInsertResult::full&&history.items().size()==2,"pinned full history never loses data");
-    check(!history.set_capacity(1)&&history.capacity()==2,"cannot reduce below pinned count");
     history.clear();check(history.items().size()==2,"ordinary clear keeps pins");
     history.pin(third,false);check(history.set_capacity(1)&&!history.find(third)&&history.find(first),"capacity evicts unpinned only");
     history.clear(false);check(history.items().empty()&&history.retained_bytes()==0,"explicit clear all releases payloads");
     check(!history.erase(first)&&!history.pin(first,true),"missing item mutation is no-op");
-    check(!history.set_capacity(0)&&!history.set_capacity(ClipboardHistory::maximum_capacity+1),"bounded capacity");
+    check(!history.set_capacity(0)&&!history.set_capacity(ClipboardHistory::maximum_capacity+1)&&!history.set_capacity(1),"bounded capacity; the same size changes nothing");
     check(!ClipboardHistory::valid(text(u"")),"empty text rejected");
     check(!ClipboardHistory::valid(text(std::u16string{0xd800})),"unpaired surrogate rejected");
     check(!ClipboardHistory::valid(text(std::u16string{u'a',0,u'b'})),"embedded nul rejected");
@@ -383,7 +407,7 @@ void services(){
 }
 #endif
 int main() {
-    try {battery();notification();clipboard();clipboard_image_limits();capture();stereo();interrupted_capture();
+    try {battery();notification();clipboard();clipboardHistorySize();clipboard_image_limits();capture();stereo();interrupted_capture();
 #ifdef _WIN32
         drops();services();
 #endif

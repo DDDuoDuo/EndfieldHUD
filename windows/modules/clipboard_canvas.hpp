@@ -53,6 +53,10 @@ struct ClipboardActions {
     std::function<ClipboardSnapshot()> snapshot;
     std::function<bool(std::uint64_t)> copy, togglePin, remove;
     std::function<bool()> clearUnpinned;
+    // The header's history size picker chose another size (ClipboardCanvas.
+    // onChooseHistorySize, Mac de76d32c): the host saves it, which sets the
+    // history's size, and the page follows the history.
+    std::function<void(std::size_t)> chooseHistorySize;
 };
 
 class ClipboardCanvas final : public design::Canvas {
@@ -76,6 +80,8 @@ public:
     void selectFilter(Filter);
     void moveFocus(int step);
     void copyVisible(std::size_t index);         // 1-6: the cards in view, top to bottom
+    // The header's history size menu chose `size` (one of data::clipboardHistorySizes).
+    void chooseHistorySize(std::size_t size);
 
     // Formatting (:306-347), exposed for the contract suites.
     static design::ListCard::Kind cardKind(ClipboardRecordKind) noexcept;
@@ -128,6 +134,8 @@ private:
     void refreshAges();
     void scheduleAges();
     void confirmClear();
+    std::string sizeTitle(std::size_t records) const; // "{0} records"
+    void openSizeMenu(const design::Dropdown&);
     void setFocus(std::optional<std::uint64_t>);
 };
 } // namespace endfield::modules

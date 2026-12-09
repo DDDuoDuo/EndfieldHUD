@@ -500,7 +500,7 @@ void restoreScopes131() {
              {"dailyBootLog", false}, {"facilityAlerts", false}, {"showsCloseHint", false}, {"summonShortcut", Json::Object{{"keyCode", 12}, {"modifiers", 3}}},
              {"summonHotkeyEnabled", false}, {"devicePopupEnabled", false}, {"windowsDisplayID", "DISPLAY-B"}, {"windowsDisplayName", "Studio"},
              {"windowsSummonShortcut", Json::Object{{"virtualKey", 0x77}, {"modifiers", 3}}}, {"storageVolume", "D:"}, {"orbipom.bestScore.v1", 71},
-             {"dailyBootLogLastDay", "2026-11-07"}, {"futurePrivatePreference", 42}})
+             {"dailyBootLogLastDay", "2026-11-07"}, {"clipboardHistorySize", 50}, {"futurePrivatePreference", 42}})
         everything.set(key, value);
     everything.setChargeBarLength(.7);everything.setProjection({0x22A6F2, 30, true, false});
     everything.setBootLog(BootLogMode::everyOpen);everything.setLowPowerVisualMode(LowPowerMode::onBattery);
@@ -518,9 +518,9 @@ void restoreScopes131() {
     }
     auto keptOnly = defaults;
     for (const auto key : {"summonShortcut", "summonHotkeyEnabled", "devicePopupEnabled", "windowsSummonShortcut", "storageVolume", "projection.settings.v1",
-                           "orbipom.bestScore.v1", "dailyBootLogLastDay", "futurePrivatePreference"}) keptOnly.set(key, std::as_const(everything.fields)[key]);
-    check(everything.restoring(S::system).restoring(S::display) == keptOnly,
-          "System and Display together restore every setting except the hotkey, the device popup and the keys outside AppConfiguration");
+                           "orbipom.bestScore.v1", "dailyBootLogLastDay", "clipboardHistorySize", "futurePrivatePreference"}) keptOnly.set(key, std::as_const(everything.fields)[key]);
+    check(everything.restoring(S::system).restoring(S::display) == keptOnly && keptOnly.clipboardHistorySize() == 50,
+          "System and Display together restore every setting except the hotkey, the device popup, the clipboard history size and the keys outside AppConfiguration");
     const auto system = everything.restoring(S::system), display = everything.restoring(S::display), elements = everything.restoring(S::hudElements);
     check(system.string("language") == "system" && system.fields["windowsDisplayID"].isNull() && !system.fields.contains("windowsDisplayName") &&
           system.fields["hudDisplayUUID"].isNull() && system.moduleLayout() == everything.moduleLayout() && system.string("theme") == "light",
@@ -735,6 +735,26 @@ void settingsVersion131() {
         auto next = store.value(); next.set("recordingMode", true);
         check(store.update(next) && settingsFile(root.path)["settings"]["levelHUD"] == Json(false) && store.value().fields["levelHUD"] == Json(false),
               "The next save normalizes levelHUD to its Boolean");
+    }
+    // The Clipboard header's history size (clipboardHistorySize, Mac de76d32c):
+    // 10 by default, one of 10 / 25 / 50 / 100; another type or number reads as
+    // 10 and the record loads; the next save stores the size read.
+    {
+        Settings value = Settings::defaults();
+        check(value.clipboardHistorySize() == 10, "The clipboard history keeps 10 records by default");
+        value.setClipboardHistorySize(25);check(value.clipboardHistorySize() == 25, "A chosen size reads back");
+        value.setClipboardHistorySize(30);check(value.clipboardHistorySize() == 10, "A size outside the choices stores 10");
+    }
+    writeSettings(Json::Object{{"clipboardHistorySize", "25"}, {"theme", "light"}});
+    {
+        SettingsStore store(root.path);
+        check(store.value().clipboardHistorySize() == 10 && store.value().string("theme") == "light" &&
+              settingsFile(root.path)["settings"]["clipboardHistorySize"] == Json("25"),
+              "A history size that is not a number reads as 10, the record loads and nothing is written");
+        auto next = store.value(); next.set("recordingMode", true);
+        check(store.update(next) && settingsFile(root.path)["settings"]["clipboardHistorySize"] == Json(10), "The next save stores the size read");
+        next = store.value(); next.setClipboardHistorySize(100);
+        check(store.update(next) && SettingsStore(root.path).value().clipboardHistorySize() == 100, "A chosen size is saved and read back");
     }
     overlayLayout131(writeSettings, root.path);
     // applicationIcon: a saved "battery" reads as the watch, loads unchanged

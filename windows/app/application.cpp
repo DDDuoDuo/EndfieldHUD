@@ -1397,7 +1397,15 @@ void Application::Impl::constructClipboard(){
     actions.togglePin=[synthetic](std::uint64_t id){for(auto&r:synthetic->items)if(r.id==id){r.pinned=!r.pinned;return true;}return false;};
     actions.remove=[synthetic](std::uint64_t id){return std::erase_if(synthetic->items,[&](const auto&r){return r.id==id;})!=0;};
     actions.clearUnpinned=[synthetic]{return std::erase_if(synthetic->items,[](const auto&r){return !r.pinned;})!=0;};
+    // The synthetic records follow the header's size as the history does (ClipboardStore.setCapacity).
+    actions.chooseHistorySize=[synthetic](std::size_t size){synthetic->capacity=size;
+        for(auto n=synthetic->items.size();synthetic->items.size()>size&&n;){--n;if(!synthetic->items[n].pinned)synthetic->items.erase(synthetic->items.begin()+std::ptrdiff_t(n));}};
     }
+    // The header's history size is saved with the other settings (SystemHUDView
+    // onChooseHistorySize); applyConfiguration then sets the history's size.
+    actions.chooseHistorySize=[this,apply=std::move(actions.chooseHistorySize)](std::size_t size){
+        if(apply)apply(size);
+        if(areaHost)(void)areaHost->updateSettings([size](ehud::data::Settings&s){s.setClipboardHistorySize(size);});};
     ModuleRouting routing;routing.pointer=9;routing.wheel=5;routing.key=5;
     auto options=designOwnerOptions("clipboard",routing);if(clipboardProvider)options.raster.memoryImages=&clipboardProvider->images();
     auto core=std::make_unique<tools::DesignOwnerCore>(rasterizer,designOverlay->context(),std::move(options));
@@ -2400,6 +2408,9 @@ void Application::Impl::applyConfiguration(double time){
     if(visibleMode()){BOOL animations=TRUE;if(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0))systemAnimationsOff=animations==FALSE;}
     settings={configuration.boolean("reduceMotion")||systemAnimationsOff,configuration.boolean("ambientAnimation"),effectiveLowPower(),configuration.appliedParallaxIntensity(),configuration.appliedPerspectiveIntensity(),configuration.number("hudScale"),{configuration.number("hudOffsetX"),configuration.number("hudOffsetY")},configuration.levelHUD()};
     session->setSettings(settings,time);
+    // The Clipboard header's history size (AppDelegate, Mac de76d32c), at start
+    // and on change: a smaller size drops the oldest unpinned records at once.
+    if(systemServices)(void)systemServices->set_clipboard_capacity(configuration.clipboardHistorySize());
     // A HUD scale, offset or Reduce Motion change while closed: the next opening's density (cached per layout).
     if(session->phase()==core::VisibilityPhase::concealed)holdDesignDensity();
     watchAppearance.language=settingsLanguage(configuration);

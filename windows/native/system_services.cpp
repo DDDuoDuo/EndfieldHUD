@@ -642,7 +642,8 @@ ClipboardInsertResult ClipboardHistory::ingest(ClipboardPayload payload, bool ex
         --index;
         if (!items_[index].pinned) { evicted.push_back(index); retained -= payload_bytes(items_[index].payload); --count; }
     }
-    if (count >= capacity_ || retained > maximum_retained_bytes - bytes) return ClipboardInsertResult::full;
+    if (count >= capacity_ || retained > maximum_retained_bytes - bytes)
+        return count > capacity_ ? ClipboardInsertResult::pinnedOverSize : ClipboardInsertResult::full;
     items_.reserve(items_.size() + 1); // Allocation failure leaves old history intact.
     for (const auto index : evicted) items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(index));
     if (!(origin.created > 0)) origin.created = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -661,8 +662,7 @@ bool ClipboardHistory::pin(std::uint64_t id, bool pinned) {
     it->pinned = pinned; return true;
 }
 bool ClipboardHistory::set_capacity(std::size_t capacity) {
-    if (!capacity || capacity > maximum_capacity || capacity == capacity_ ||
-        std::size_t(std::count_if(items_.begin(), items_.end(), [](const auto& item) { return item.pinned; })) > capacity) return false;
+    if (!capacity || capacity > maximum_capacity || capacity == capacity_) return false;
     for (std::size_t index = items_.size(); items_.size() > capacity && index;) {
         --index;
         if (!items_[index].pinned) { retained_bytes_ -= payload_bytes(items_[index].payload); items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(index)); }
@@ -682,7 +682,7 @@ struct ClipboardCapture::Impl : std::enable_shared_from_this<Impl> {
     ClipboardOrigin origin; // the read's origin, kept while its image validates
     Impl(ClipboardHistory&h,Reader r,Sequence s,Changed c):history(h),reader(std::move(r)),sequence(std::move(s)),changed(std::move(c)){}
     void status(ClipboardCaptureState value,std::int32_t native=0){const bool different=current!=value||error!=native;current=value;error=native;auto callback=changed;if(alive&&callback&&(different||value==ClipboardCaptureState::changed))callback(value,native);}
-    void accept(ClipboardPayload payload){if(!alive||sequence()!=expected){status(ClipboardCaptureState::stale);return;}const auto inserted=history.ingest(std::move(payload),false,origin);switch(inserted){case ClipboardInsertResult::inserted:case ClipboardInsertResult::moved:status(ClipboardCaptureState::changed);break;case ClipboardInsertResult::full:status(ClipboardCaptureState::full);break;case ClipboardInsertResult::invalid:status(ClipboardCaptureState::invalid);break;default:status(ClipboardCaptureState::unchanged);break;}}
+    void accept(ClipboardPayload payload){if(!alive||sequence()!=expected){status(ClipboardCaptureState::stale);return;}const auto inserted=history.ingest(std::move(payload),false,origin);switch(inserted){case ClipboardInsertResult::inserted:case ClipboardInsertResult::moved:status(ClipboardCaptureState::changed);break;case ClipboardInsertResult::full:status(ClipboardCaptureState::full);break;case ClipboardInsertResult::pinnedOverSize:status(ClipboardCaptureState::pinnedOverSize);break;case ClipboardInsertResult::invalid:status(ClipboardCaptureState::invalid);break;default:status(ClipboardCaptureState::unchanged);break;}}
     void readNext(){while(alive){if(!expected||sequence()!=expected){status(ClipboardCaptureState::stale);return;}auto result=reader(expected,next);if(result.state!=ClipboardReadState::busy&&result.sequence!=expected){status(ClipboardCaptureState::stale);return;}
         switch(result.state){case ClipboardReadState::busy:status(ClipboardCaptureState::busy,result.nativeError);return;case ClipboardReadState::stale:status(ClipboardCaptureState::stale);return;case ClipboardReadState::excluded:status(ClipboardCaptureState::excluded);return;case ClipboardReadState::empty:status(ClipboardCaptureState::empty);return;case ClipboardReadState::invalid:status(ClipboardCaptureState::invalid,result.nativeError);return;case ClipboardReadState::payload:break;}
         origin=std::move(result.origin);
@@ -1231,7 +1231,7 @@ public:
     }
     void capture_changed(ClipboardCaptureState state,std::int32_t native){
         HRESULT status=S_OK;
-        switch(state){case ClipboardCaptureState::pending:status=E_PENDING;break;case ClipboardCaptureState::busy:status=native?static_cast<HRESULT>(native):HRESULT_FROM_WIN32(ERROR_BUSY);break;case ClipboardCaptureState::invalid:status=native?static_cast<HRESULT>(native):HRESULT_FROM_WIN32(ERROR_INVALID_DATA);break;case ClipboardCaptureState::full:status=HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);break;case ClipboardCaptureState::unavailable:status=HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);break;case ClipboardCaptureState::stale:return;default:break;}
+        switch(state){case ClipboardCaptureState::pending:status=E_PENDING;break;case ClipboardCaptureState::busy:status=native?static_cast<HRESULT>(native):HRESULT_FROM_WIN32(ERROR_BUSY);break;case ClipboardCaptureState::invalid:status=native?static_cast<HRESULT>(native):HRESULT_FROM_WIN32(ERROR_INVALID_DATA);break;case ClipboardCaptureState::full:status=HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);break;case ClipboardCaptureState::pinnedOverSize:status=HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);break;case ClipboardCaptureState::unavailable:status=HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);break;case ClipboardCaptureState::stale:return;default:break;}
         if(state==ClipboardCaptureState::busy&&clipboard_retry_available&&route){clipboard_retry_available=false;route->post(clipboard_retry_event);}
         const bool different=clipboard_error!=status;clipboard_error=status;if(state==ClipboardCaptureState::changed||different)notify(ServiceChange::clipboard);
     }
@@ -1246,7 +1246,7 @@ public:
         if(result.state==ClipboardReadState::stale)return S_FALSE;if(result.state==ClipboardReadState::invalid)return set_clipboard_error(static_cast<HRESULT>(result.nativeError));
         if(result.state!=ClipboardReadState::payload)return set_clipboard_error(S_OK);
         if(result.payload.kind==ClipboardKind::image)return set_clipboard_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
-        const auto inserted=clipboard.ingest(std::move(result.payload),false,std::move(result.origin));if(inserted==ClipboardInsertResult::invalid)return set_clipboard_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA));if(inserted==ClipboardInsertResult::full)return set_clipboard_error(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY));
+        const auto inserted=clipboard.ingest(std::move(result.payload),false,std::move(result.origin));if(inserted==ClipboardInsertResult::invalid)return set_clipboard_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA));if(inserted==ClipboardInsertResult::full)return set_clipboard_error(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY));if(inserted==ClipboardInsertResult::pinnedOverSize)return set_clipboard_error(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
         const bool recovered=clipboard_error!=S_OK;clipboard_error=S_OK;if(inserted==ClipboardInsertResult::inserted||inserted==ClipboardInsertResult::moved||recovered)notify(ServiceChange::clipboard);return inserted==ClipboardInsertResult::inserted||inserted==ClipboardInsertResult::moved?S_OK:S_FALSE;
     }
     HRESULT set_clipboard_error(HRESULT status) {
@@ -1441,6 +1441,8 @@ bool SystemServices::pin_clipboard_item(std::uint64_t id, bool pinned) {
 }
 bool SystemServices::set_clipboard_capacity(std::size_t capacity) {
     if (!impl_->owner_thread() || !impl_->clipboard.set_capacity(capacity)) return false;
+    // ClipboardStore.setCapacity clears the status message: a notice about the old size goes.
+    if (impl_->clipboard_error != E_PENDING) impl_->clipboard_error = S_OK;
     impl_->notify(ServiceChange::clipboard); return true;
 }
 void SystemServices::clear_clipboard(bool keep_pinned) {
