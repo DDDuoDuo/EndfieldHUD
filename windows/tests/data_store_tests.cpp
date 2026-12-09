@@ -506,7 +506,7 @@ void restoreScopes131() {
     everything.setChargeBarLength(.7);everything.setProjection({0x22A6F2, 30, true, false});
     everything.setBootLog(BootLogMode::everyOpen);everything.setLowPowerVisualMode(LowPowerMode::onBattery);
     auto modules = everything.moduleLayout();modules.move(modules.order[0], 1);everything.setModuleLayout(modules);
-    auto overlay = everything.overlayLayout();overlay.showsSanity = false;overlay.openModule = "hotkeys";overlay.title = {30, 4, 1.2};everything.setOverlayLayout(overlay);
+    auto overlay = everything.overlayLayout();overlay.showsSanity = false;overlay.showsChargeBadge = false;overlay.openModule = "hotkeys";overlay.title = {30, 4, 1.2};everything.setOverlayLayout(overlay);
     for (const auto scope : {S::system, S::display, S::hudElements}) check(!everything.isDefault(scope), "Each scope reports settings to restore");
     // Restoring a scope never touches a key outside it.
     for (const auto scope : {S::system, S::display, S::hudElements}) {
@@ -591,7 +591,7 @@ void overlayLayout131(const std::function<void(const Json&)>& writeSettings, con
     const L defaults;
     check(Settings::defaults().overlayLayout() == defaults && defaults.isDefault() && !Settings::defaults().fields.contains("hudOverlayLayout") &&
           defaults.shownTitle() == "ENDFIELDHUD" && defaults.shownSubtitle() == "SYSTEM INTERFACE" && !defaults.openModule &&
-          defaults.title == L::Placement{0, 0, 1} && defaults.showsTitle && defaults.showsSanity, "The layout's defaults; no key");
+          defaults.title == L::Placement{0, 0, 1} && defaults.showsTitle && defaults.showsSanity && defaults.showsChargeBadge, "The layout's defaults; no key");
     // cleanText: one line, trimmed, at most 24 Characters.
     check(L::cleanText("  Rhodes \n\n\t Island  \r\n") == "Rhodes Island" && L::cleanText(" \n \u3000") == "" &&
           L::cleanText("a\xE2\x80\xA8" "b\xC2\x85" "c") == "a b c" && L::cleanText("\xC2\xA0x\xC2\xA0") == "x",
@@ -612,7 +612,9 @@ void overlayLayout131(const std::function<void(const Json&)>& writeSettings, con
     check(!read(Json::Object{{"openModule", "addApp"}}).openModule && !read(Json::Object{{"openModule", "teleporter"}}).openModule &&
           read(Json::Object{{"openModule", "activityMonitor"}}).openModule == std::optional<std::string>("activityMonitor"),
           "Open on keeps an openable module; Add App and unknown names read as Last opened");
-    for (const auto& bad : {Json(Json::Object{{"showsTitle", 1}}), Json(Json::Object{{"title", Json::Object{{"x", "4"}}}}), Json(Json::Object{{"sanity", 2}}),
+    check(!read(Json::Object{{"showsChargeBadge", false}}).showsChargeBadge && read(Json::Object{{"showsChargeBadge", nullptr}}).showsChargeBadge,
+          "Show power bar reads from showsChargeBadge; missing or null shows the bar");
+    for (const auto& bad : {Json(Json::Object{{"showsTitle", 1}}), Json(Json::Object{{"showsChargeBadge", "off"}}), Json(Json::Object{{"title", Json::Object{{"x", "4"}}}}), Json(Json::Object{{"sanity", 2}}),
                             Json(Json::Object{{"titleText", Json::Array{}}}), Json(Json::Object{{"openModule", 3}}), Json("layout"), Json(Json::Array{})}) {
         auto mixed = bad;if (mixed.isObject()) mixed["showsSanity"] = false;
         check(read(mixed) == defaults, "A wrong-typed field drops the whole layout to the defaults");
@@ -621,8 +623,10 @@ void overlayLayout131(const std::function<void(const Json&)>& writeSettings, con
     auto layout = defaults;layout.alerts = {-20, 30, 3};layout.subtitleText = "\n  RHODES  ";layout.openModule = "addApp";
     value.setOverlayLayout(layout);
     check(value.fields["hudOverlayLayout"] == Json(Json::Object{{"title", Json::Object{{"x", 0}, {"y", 0}, {"size", 1}}}, {"sanity", Json::Object{{"x", 0}, {"y", 0}, {"size", 1}}},
-              {"alerts", Json::Object{{"x", -20}, {"y", 30}, {"size", 2}}}, {"showsTitle", true}, {"showsSanity", true}, {"titleText", ""}, {"subtitleText", "RHODES"}}),
+              {"alerts", Json::Object{{"x", -20}, {"y", 30}, {"size", 2}}}, {"showsTitle", true}, {"showsSanity", true}, {"showsChargeBadge", true}, {"titleText", ""}, {"subtitleText", "RHODES"}}),
           "Every field is written normalized, except a nil Open on");
+    auto hidden = defaults;hidden.showsChargeBadge = false;value.setOverlayLayout(hidden);
+    check(value.fields["hudOverlayLayout"]["showsChargeBadge"] == Json(false) && !value.overlayLayout().showsChargeBadge, "Show power bar off keeps a layout key");
     layout.openModule = "map";value.setOverlayLayout(layout);
     check(value.fields["hudOverlayLayout"]["openModule"] == Json("map"), "Open on is written when chosen");
     auto blank = defaults;blank.titleText = " \n ";blank.title.size = std::nan("");

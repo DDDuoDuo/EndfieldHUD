@@ -59,14 +59,20 @@ public:
     void animateEntrance(double time, std::uint64_t flickerSeed) noexcept;
     void animateExit(double time, std::uint64_t flickerSeed) noexcept;
     void setHovered(bool hovered, bool animated, double time) noexcept;
+    // Display > HUD elements > Show power bar (HUDChargeBadge.isShown). Off
+    // hides the bar at once and it takes no hover or press, while its stages
+    // keep running: on again, it shows the stage it reached meanwhile, with
+    // no new entrance. True when the value changed (the hit region with it).
+    bool setShown(bool shown, double time) noexcept;
+    bool shown() const noexcept { return shown_; }
     void cancel(double time) noexcept;
     // Runs due badge and renderer steps at their scheduled times, in order.
     Events advance(double time) noexcept;
     std::optional<double> nextDeadline() const noexcept;
     bool requiresFrames(double time) const noexcept;
     ChargeIndicatorPose sample(double time) const noexcept;
-    // Presentation capsule in HUD design coordinates; empty while hidden,
-    // waiting for the delayed reveal, or retracting.
+    // Presentation capsule in HUD design coordinates; empty while hidden (or
+    // switched off), waiting for the delayed reveal, or retracting.
     core::Rect hitRect(double time) const noexcept;
     bool contains(core::Point designPoint, double time) const noexcept;
     // contains() as if the badge's hover were `hovered` (HUDChargeBadge.contains
@@ -80,7 +86,7 @@ public:
 private:
     ChargeIndicatorTimeline renderer_;
     Phase phase_{Phase::hidden};
-    bool compactDeadlinePassed_{}, hovered_{}, reduced_{};
+    bool compactDeadlinePassed_{}, hovered_{}, reduced_{}, shown_{true};
     std::optional<double> entranceAt_, compactAt_;
     std::optional<DeploymentFlickerSequence> flicker_;
     double flickerStart_{};
@@ -89,5 +95,8 @@ private:
     ChargeColor border_{}, hoveredBorder_{};
     void cancelAnimations(double time) noexcept;
     void scheduleCompactDeadline(double time) noexcept;
+    void applyHover(bool hovered, bool animated, double time) noexcept;
+    // Shown, past its delayed reveal and not leaving: it takes hover and presses.
+    bool interactive() const noexcept { return shown_ && phase_ != Phase::hidden && phase_ != Phase::waiting && phase_ != Phase::exiting; }
 };
 } // namespace endfield::modules

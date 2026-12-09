@@ -126,6 +126,13 @@ void ChargeBadgePreview::animateExit(double now, std::uint64_t seed) {
     i.pointerDesign.reset();
     i.state.animateExit(i.time, seed);
 }
+bool ChargeBadgePreview::setShown(bool shown, double now) {
+    auto& i = *impl_;
+    i.clock(now);
+    if (!i.state.setShown(shown, i.time)) return false;
+    if (!shown) { i.pressed = false; i.hoverUnresolved = false; }
+    return true;
+}
 void ChargeBadgePreview::cancel(double now) {
     auto& i = *impl_;
     i.clock(now);
@@ -181,7 +188,7 @@ std::size_t ChargeBadgePreview::retainedBytes() const noexcept { return impl_->s
 bool ChargeBadgePreview::uploadPending() const noexcept { return impl_->scene.uploadPending(); }
 bool ChargeBadgePreview::requiresFrames(double now) const {
     const auto& i = *impl_;
-    return i.visible && i.state.requiresFrames(std::max(now, i.time));
+    return i.visible && i.state.shown() && i.state.requiresFrames(std::max(now, i.time));
 }
 std::optional<double> ChargeBadgePreview::nextWakeTime() const { return impl_->state.nextDeadline(); }
 bool ChargeBadgePreview::exitFinished() const noexcept { return impl_->state.phase() == m::ChargeBadgeState::Phase::hidden; }
@@ -276,9 +283,9 @@ bool ChargeBadgePreview::telemetryDemand() const noexcept {
     return impl_->visible && m::chargeMetricRequiresTelemetry(impl_->content.metric);
 }
 const m::ChargeBadgeState& ChargeBadgePreview::state() const noexcept { return impl_->state; }
-void ChargeBadgePreview::upload(gpu::Renderer& renderer) { if (impl_->visible) impl_->scene.upload(renderer); }
+void ChargeBadgePreview::upload(gpu::Renderer& renderer) { if (impl_->visible && impl_->state.shown()) impl_->scene.upload(renderer); }
 std::span<const gpu::LayerCompositionEntry> ChargeBadgePreview::entries() {
-    return impl_->visible ? std::span<const gpu::LayerCompositionEntry>(impl_->composed) : std::span<const gpu::LayerCompositionEntry>{};
+    return impl_->visible && impl_->state.shown() ? std::span<const gpu::LayerCompositionEntry>(impl_->composed) : std::span<const gpu::LayerCompositionEntry>{};
 }
 void ChargeBadgePreview::collected(gpu::Renderer&) {}
 void ChargeBadgePreview::release(gpu::Renderer& renderer) {

@@ -556,7 +556,7 @@ std::optional<OverlayLayout> OverlayLayout::decode(const Json& stored) {
             *target=object[field].number();
         }
     }
-    for(const auto& [name,target]:{std::pair{"showsTitle",&value.showsTitle},{"showsSanity",&value.showsSanity}}) {
+    for(const auto& [name,target]:{std::pair{"showsTitle",&value.showsTitle},{"showsSanity",&value.showsSanity},{"showsChargeBadge",&value.showsChargeBadge}}) {
         if(!present(stored,name)) continue;
         if(!stored[name].isBool()) return std::nullopt;
         *target=stored[name].boolean();
@@ -575,7 +575,7 @@ std::optional<OverlayLayout> OverlayLayout::decode(const Json& stored) {
 Json OverlayLayout::encode() const {
     const auto placement=[](const Placement& value){return Json(Json::Object{{"x",value.x},{"y",value.y},{"size",value.size}});};
     Json::Object out{{"title",placement(title)},{"sanity",placement(sanity)},{"alerts",placement(alerts)},
-        {"showsTitle",showsTitle},{"showsSanity",showsSanity},{"titleText",titleText},{"subtitleText",subtitleText}};
+        {"showsTitle",showsTitle},{"showsSanity",showsSanity},{"showsChargeBadge",showsChargeBadge},{"titleText",titleText},{"subtitleText",subtitleText}};
     if(openModule) out["openModule"]=*openModule;
     return out;
 }

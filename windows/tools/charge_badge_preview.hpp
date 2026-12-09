@@ -47,6 +47,10 @@ public:
     void setStable(bool visible, double time);
     void animateExit(double time, std::uint64_t flickerSeed);
     void cancel(double time);
+    // Display > HUD elements > Show power bar (ChargeBadgeState::setShown):
+    // off, nothing composes or takes the pointer while the stages keep
+    // running. True when the value changed.
+    bool setShown(bool shown, double time);
     // center: HUD design (1000 x 640) -> world points, sharing the core
     // plane's tilt/deployment (ModuleFrame.center). opacity: shell opacity.
     modules::ChargeBadgeState::Events update(const core::Matrix4& center, float opacity, double time);

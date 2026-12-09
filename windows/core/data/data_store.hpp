@@ -107,7 +107,8 @@ struct ProjectionSettings {
 using CharacterPrefix = std::function<std::string(std::string_view, std::size_t)>;
 // Mac HUDOverlayLayout (Sources/HUDOverlayLayout.swift): Display > HUD
 // elements (the title, the Sanity gauge and the facility alert tags: their
-// place, size, Show switches and the title's text) and Display > Open on.
+// place, size, Show switches and the title's text; the power bar's Show
+// switch) and Display > Open on.
 // Stored as one object under "hudOverlayLayout", removed while it holds the
 // defaults. Reading mirrors Swift JSONDecoder on its Stored form: every field
 // is optional and null reads as missing, but a field of the wrong type (or a
@@ -129,7 +130,7 @@ struct OverlayLayout {
     static constexpr std::size_t textLimit{24};
     static constexpr std::string_view defaultTitle{"ENDFIELDHUD"}, defaultSubtitle{"SYSTEM INTERFACE"};
     Placement title, sanity, alerts;
-    bool showsTitle{true}, showsSanity{true};
+    bool showsTitle{true}, showsSanity{true}, showsChargeBadge{true};
     std::string titleText, subtitleText; // one string for every language; empty shows the default
     std::optional<std::string> openModule; // nil opens on the module last opened
     Placement& operator[](Element) noexcept;

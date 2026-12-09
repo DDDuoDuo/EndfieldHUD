@@ -159,6 +159,17 @@ void run(const std::filesystem::path& shader) {
     for (double start = now, time = now; time < start + 0.4; time += 1.0 / 60) frame(time);
     check(badge.state().stage() == m::ChargeStage::circle && !badge.requiresFrames(now), "The released badge settles to the circle");
     check(renderer.stats().textureUploads == uploads, "Morphs and hover reuse every texture");
+    // Display > HUD elements > Show power bar off: nothing composes or takes
+    // the pointer; on again, the circle comes back with no entrance.
+    check(badge.pointer({a::PointerKind::move, a::PointerButton::none, middle.x, middle.y}, now) && badge.hovered() && badge.setShown(false, now) &&
+          !badge.hovered() && !badge.setShown(false, now), "Show power bar off drops the hover");
+    frame(now + 0.01);
+    check(badge.entries().empty() && !badge.covers(middle) && !badge.clientHitBounds() && !badge.requiresFrames(now) &&
+          !badge.pointer({a::PointerKind::down, a::PointerButton::left, middle.x, middle.y}, now), "A hidden bar composes nothing and takes no press");
+    check(badge.setShown(true, now + 0.02), "Show power bar on");
+    frame(now + 0.02);
+    check(badge.entries().size() == 1 && badge.covers(middle) && badge.state().stage() == m::ChargeStage::circle && !badge.requiresFrames(now + 0.02),
+          "On again, the circle shows at once with no new entrance");
     check(badge.accessibilityLabel() == "EndfieldHUD, Battery: 75%, Charging", "Power entry accessibility help");
     // Content event: unplugged reading updates the label once.
     reading.pluggedIn = reading.charging = false;

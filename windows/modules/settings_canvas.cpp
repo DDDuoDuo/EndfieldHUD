@@ -38,13 +38,20 @@ int indexOf(std::string_view value, std::span<const std::string_view> values) {
     return found == values.end() ? 0 : int(found - values.begin());
 }
 std::string stringOr(const Settings& s, std::string_view key) { const auto& v = s.fields[key]; return v.isString() ? v.string() : std::string(); }
-// The HUD elements switches (\.overlayLayout.showsTitle / .showsSanity),
-// named by their place in the record: fields of the hudOverlayLayout object.
-constexpr std::string_view overlayShowsTitle{"hudOverlayLayout.showsTitle"}, overlayShowsSanity{"hudOverlayLayout.showsSanity"};
+// The HUD elements switches (\.overlayLayout.showsTitle / .showsSanity /
+// .showsChargeBadge), named by their place in the record: fields of the
+// hudOverlayLayout object.
+constexpr std::string_view overlayShowsTitle{"hudOverlayLayout.showsTitle"}, overlayShowsSanity{"hudOverlayLayout.showsSanity"},
+    overlayShowsChargeBadge{"hudOverlayLayout.showsChargeBadge"};
+bool ehud::data::OverlayLayout::* overlaySwitch(std::string_view key) {
+    if (key == overlayShowsTitle) return &ehud::data::OverlayLayout::showsTitle;
+    if (key == overlayShowsSanity) return &ehud::data::OverlayLayout::showsSanity;
+    if (key == overlayShowsChargeBadge) return &ehud::data::OverlayLayout::showsChargeBadge;
+    return nullptr;
+}
 // AppConfiguration's Bool keys (the 1.3.0 ones through their typed readers).
 bool flag(const Settings& s, std::string_view key) {
-    if (key == overlayShowsTitle) return s.overlayLayout().showsTitle;
-    if (key == overlayShowsSanity) return s.overlayLayout().showsSanity;
+    if (const auto field = overlaySwitch(key)) return s.overlayLayout().*field;
     if (key == "summonHotkeyEnabled") return s.summonHotkeyEnabled();
     if (key == "recordingMode") return s.recordingMode();
     if (key == "facilityAlerts") return s.facilityAlerts();
@@ -55,9 +62,10 @@ bool flag(const Settings& s, std::string_view key) {
     return v.isBool() && v.boolean();
 }
 void setFlag(Settings& s, std::string_view key, bool on, const ehud::data::CharacterPrefix& characters) {
-    if (key != overlayShowsTitle && key != overlayShowsSanity) { s.set(std::string(key), on); return; }
+    const auto field = overlaySwitch(key);
+    if (!field) { s.set(std::string(key), on); return; }
     auto layout = s.overlayLayout(characters);
-    (key == overlayShowsTitle ? layout.showsTitle : layout.showsSanity) = on;
+    layout.*field = on;
     s.setOverlayLayout(layout, characters);
 }
 // URL.host / URL.path of an explicit https link (SettingsController::openLink refuses others).
@@ -805,9 +813,9 @@ void SettingsCanvas::buildDisplay(d::Page& page) {
     header().configure({"DISPLAY"}, "SYS-02", title("Display", "显示"), d::format::pad2(std::int64_t(rows.size())), false);
 }
 // MARK: HUD elements (Display > HUD elements, :583-629)
-// The HUD's title, Sanity gauge and facility alert tags: whether each shows,
-// the title's text, their places and sizes (set on the HUD itself), and a
-// Restore for this page only.
+// The HUD's title, Sanity gauge, power bar and facility alert tags: whether
+// each shows, the title's text, the places and sizes of all but the power bar
+// (set on the HUD itself), and a Restore for this page only.
 void SettingsCanvas::buildOverlay(d::Page& page) {
     auto& scroll = page.scrollArea("overlay", {0, d::metric::headerHeight, d::metric::boxWidth, d::metric::bodyHeight});
     std::vector<d::RowPlate*> rows;
@@ -815,6 +823,7 @@ void SettingsCanvas::buildOverlay(d::Page& page) {
     rows.push_back(&overlayTextRow("overlayTitleText", text("Title text", "标题文字"), ehud::data::OverlayLayout::defaultTitle, &ehud::data::OverlayLayout::titleText, page));
     rows.push_back(&overlayTextRow("overlaySubtitleText", text("Subtitle text", "副标题文字"), ehud::data::OverlayLayout::defaultSubtitle, &ehud::data::OverlayLayout::subtitleText, page));
     rows.push_back(&toggleRow("overlaySanity", text("Show Sanity", "显示理智"), std::string(overlayShowsSanity), page));
+    rows.push_back(&toggleRow("overlayCharge", text("Show power bar", "显示电量条"), std::string(overlayShowsChargeBadge), page));
     // The former Display > Facility alerts switch: off also stops the monitor.
     rows.push_back(&toggleRow("facility", text("Show facility alerts", "显示设施警报"), "facilityAlerts", page, [this](std::function<void()> commit) { confirmFacilityOff(std::move(commit)); }));
     rows.push_back(&navRow("overlayEdit", text("Edit position and size", "编辑位置和大小"), page, [this] { if (hooks_.editOverlay) hooks_.editOverlay(); }, "↗"));

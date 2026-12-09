@@ -95,15 +95,25 @@ void ChargeBadgeState::animateEntrance(double time, std::uint64_t flickerSeed) n
     entranceAt_ = time + entranceDelay;
 }
 void ChargeBadgeState::animateExit(double time, std::uint64_t flickerSeed) noexcept {
-    const bool hadVisibleContent = phase_ != Phase::hidden && phase_ != Phase::waiting;
+    const bool hadVisibleContent = shown_ && phase_ != Phase::hidden && phase_ != Phase::waiting;
     cancelAnimations(time);
     phase_ = Phase::exiting;
-    // Closing before the delayed reveal must not summon a new circle.
+    // Closing before the delayed reveal must not summon a new circle, and a
+    // hidden bar has nothing to play.
     if (!hadVisibleContent) { phase_ = Phase::hidden; renderer_.setStage(ChargeStage::hidden, false, time); return; }
     renderer_.animateExit(time);
     if (!reduced_) { flicker_ = deploymentFlickerSequence(false, 0.11, 0.07, flickerSeed); flickerStart_ = time; }
 }
 void ChargeBadgeState::setHovered(bool hovered, bool animated, double time) noexcept {
+    if (shown_) applyHover(hovered, animated, time);
+}
+bool ChargeBadgeState::setShown(bool shown, double time) noexcept {
+    if (shown_ == shown) return false;
+    if (!shown) applyHover(false, false, time);
+    shown_ = shown;
+    return true;
+}
+void ChargeBadgeState::applyHover(bool hovered, bool animated, double time) noexcept {
     if (phase_ == Phase::hidden || phase_ == Phase::waiting || phase_ == Phase::exiting || hovered_ == hovered) return;
     hovered_ = hovered;
     if (phase_ == Phase::presented && compactDeadlinePassed_)
@@ -138,7 +148,9 @@ ChargeBadgeState::Events ChargeBadgeState::advance(double time) noexcept {
             compactAt_.reset();
             if (phase_ == Phase::presented) {
                 compactDeadlinePassed_ = true;
-                if (!hovered_) renderer_.morphEmbedded(ChargeStage::circle, true, next);
+                // Hidden, the circle lands at once: on again, the bar shows
+                // it with no morph left to play.
+                if (!hovered_) renderer_.morphEmbedded(ChargeStage::circle, shown_, next);
                 events.hitRegionChanged = true;
             }
         }
@@ -161,14 +173,14 @@ ChargeIndicatorPose ChargeBadgeState::sample(double time) const noexcept {
     return pose;
 }
 core::Rect ChargeBadgeState::hitRect(double time) const noexcept {
-    if (phase_ == Phase::hidden || phase_ == Phase::waiting || phase_ == Phase::exiting) return {};
+    if (!interactive()) return {};
     const auto body = renderer_.sample(time).bodyRect();
     const auto f = frame();
     return {f.x + body.x * rendererScale, f.y + body.y * rendererScale, body.width * rendererScale, body.height * rendererScale};
 }
 bool ChargeBadgeState::contains(core::Point p, double time) const noexcept { return contains(p, time, hovered_); }
 bool ChargeBadgeState::contains(core::Point p, double time, bool hovered) const noexcept {
-    if (phase_ == Phase::hidden || phase_ == Phase::waiting || phase_ == Phase::exiting) return false;
+    if (!interactive()) return false;
     if (!std::isfinite(p.x) || !std::isfinite(p.y)) return false;
     // Once acquired, the complete capsule remains a hover target during its
     // expansion; the 2.5-point allowance prevents edge jitter reversals.

@@ -607,8 +607,8 @@ void contracts() {
     {
         std::vector<std::string> ids;
         for (auto* c : w[M::display].page().controls()) if (dynamic_cast<d::RowPlate*>(c)) ids.push_back(c->id());
-        check(ids == std::vector<std::string>{"row:overlayTitle", "row:overlayTitleText", "row:overlaySubtitleText", "row:overlaySanity", "row:facility", "overlayEdit", "row:overlayRestore"}
-            && w[M::display].header().counterText() == "07", "HUD elements: seven rows in the Mac order, counter 07");
+        check(ids == std::vector<std::string>{"row:overlayTitle", "row:overlayTitleText", "row:overlaySubtitleText", "row:overlaySanity", "row:overlayCharge", "row:facility", "overlayEdit", "row:overlayRestore"}
+            && w[M::display].header().counterText() == "08", "HUD elements: eight rows in the Mac order, counter 08");
     }
     check(!w.control(M::display, "overlayRestore").enabled(), "Its Restore is disabled at the defaults");
     w.activate(M::display, "overlayTitle");
@@ -616,8 +616,10 @@ void contracts() {
         "Show title off saves hudOverlayLayout.showsTitle and enables Restore");
     w.activate(M::display, "overlaySanity");
     check(!committed().overlayLayout().showsSanity && committed().fields["hudOverlayLayout"]["showsSanity"] == Json(false), "Show Sanity off saves hudOverlayLayout.showsSanity");
-    w.activate(M::display, "overlayTitle"); w.activate(M::display, "overlaySanity");
-    check(!committed().fields.contains("hudOverlayLayout") && !w.control(M::display, "overlayRestore").enabled(), "Both on again: the layout key is removed");
+    w.activate(M::display, "overlayCharge");
+    check(!committed().overlayLayout().showsChargeBadge && committed().fields["hudOverlayLayout"]["showsChargeBadge"] == Json(false), "Show power bar off saves hudOverlayLayout.showsChargeBadge");
+    w.activate(M::display, "overlayTitle"); w.activate(M::display, "overlaySanity"); w.activate(M::display, "overlayCharge");
+    check(!committed().fields.contains("hudOverlayLayout") && !w.control(M::display, "overlayRestore").enabled(), "All on again: the layout key is removed");
     // The text fields: 220 x 30, at most 24 characters, the default text as
     // the placeholder; a commit is cleaned and the field shows what was kept.
     {
@@ -1028,7 +1030,7 @@ void contracts() {
     w.activate(M::display, "overlay");
     w.update([](Settings& s) {
         s.set("facilityAlerts", false); s.set("reduceMotion", true); s.set("closeOnFocusLost", false);
-        auto l = s.overlayLayout(); l.showsSanity = false; l.openModule = "map"; s.setOverlayLayout(l);
+        auto l = s.overlayLayout(); l.showsSanity = false; l.showsChargeBadge = false; l.openModule = "map"; s.setOverlayLayout(l);
     });
     check(!committed().isDefault(Settings::Scope::hudElements), "Facility alerts off differs from HUD elements' defaults");
     w.activate(M::display, "overlayRestore");
@@ -1039,7 +1041,7 @@ void contracts() {
     check(toastTitle() == "HUD elements restored" && committed().facilityAlerts() && committed().isDefault(Settings::Scope::hudElements),
         "Confirmed: HUD elements is at its defaults, with its own toast");
     check(committed().boolean("reduceMotion") && !committed().boolean("closeOnFocusLost") && committed().overlayLayout().openModule == std::optional<std::string>("map")
-        && committed().overlayLayout().showsSanity, "Display, System and Open on are kept");
+        && committed().overlayLayout().showsSanity && committed().overlayLayout().showsChargeBadge, "Display, System and Open on are kept; Show power bar is on again");
     check(!w.control(M::display, "overlayRestore").enabled(), "At its defaults, HUD elements' Restore is disabled");
     w.update([](Settings& s) { auto l = s.overlayLayout(); l.openModule.reset(); s.setOverlayLayout(l); });
     w.clear();

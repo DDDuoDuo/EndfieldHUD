@@ -145,6 +145,50 @@ void contracts() {
     }
 }
 
+// Display > HUD elements > Show power bar (HUDChargeBadgeTests
+// hiddenHoldWithMotion, hiddenHoverWithMotion, hiddenEntranceWithMotion).
+void hiding() {
+    const core::Point beside{ChargeBadgeState::center.x + 100, ChargeBadgeState::center.y};
+    {
+        ChargeBadgeState state;
+        state.animateEntrance(0, 1);
+        (void)state.advance(ChargeBadgeState::entranceDuration);
+        check(state.phase() == ChargeBadgeState::Phase::presented && state.stage() == ChargeStage::compact, "The bar holds its compact capsule");
+        check(state.setShown(false, 1) && !state.setShown(false, 1) && !state.shown(), "Show power bar off is one change");
+        const double deadline = ChargeBadgeState::entranceDuration + ChargeBadgeState::compactHoldDuration;
+        (void)state.advance(deadline);
+        check(state.stage() == ChargeStage::circle && !state.requiresFrames(deadline), "Hidden, the hold ends in the circle at once, with no morph to play");
+        check(state.setShown(true, deadline + 1) && state.phase() == ChargeBadgeState::Phase::presented && state.stage() == ChargeStage::circle &&
+              !state.requiresFrames(deadline + 1) && state.contains(ChargeBadgeState::center, deadline + 1),
+              "On again, the bar shows the stage it reached, with no new entrance");
+    }
+    {
+        ChargeBadgeState state;
+        state.setStable(true, 0);
+        (void)state.advance(ChargeBadgeState::compactHoldDuration + 1);
+        state.setHovered(true, true, 10);
+        (void)state.advance(11);
+        check(state.hovered() && state.stage() == ChargeStage::compact && state.contains(beside, 11), "Hover expands the shown bar");
+        (void)state.setShown(false, 12);
+        check(!state.hovered() && state.stage() == ChargeStage::circle && !state.requiresFrames(12), "Off drops the hover at once, without animation");
+        state.setHovered(true, true, 13);
+        check(!state.hovered() && !state.contains(ChargeBadgeState::center, 13) && state.hitRect(13).width == 0, "A hidden bar takes no hover and no press");
+        (void)state.setShown(true, 14);
+        check(!state.hovered() && state.contains(ChargeBadgeState::center, 14) && !state.contains(beside, 14), "On again, the circle takes the pointer");
+    }
+    {
+        ChargeBadgeState state;
+        state.animateEntrance(0, 1);
+        (void)state.setShown(false, 0.1);
+        (void)state.advance(ChargeBadgeState::entranceDuration);
+        check(state.phase() == ChargeBadgeState::Phase::presented && state.hitRect(ChargeBadgeState::entranceDuration).width == 0,
+              "The entrance runs on while hidden, and the hidden bar has no hit area");
+        state.animateExit(ChargeBadgeState::entranceDuration + .1, 2);
+        check(state.phase() == ChargeBadgeState::Phase::hidden && state.stage() == ChargeStage::hidden && !state.requiresFrames(ChargeBadgeState::entranceDuration + .2),
+              "A close while hidden completes at once");
+    }
+}
+
 void flicker(const Json& rows) {
     unsigned compared{};
     for (const auto& row : rows.array()) {
@@ -179,6 +223,7 @@ int main(int argc, char** argv) {
         constants(root["badge"]);
         phases(root["badge"]);
         contracts();
+        hiding();
         flicker(root["flicker"]);
         std::cout << "Charge badge: " << checks << " original-source checks passed\n";
         return 0;

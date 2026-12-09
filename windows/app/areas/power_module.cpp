@@ -107,6 +107,7 @@ public:
         seed_ = mode_ == Mode::hiddenCoverage ? 0x5eedc4a26eull : (std::uint64_t(std::random_device{}()) << 32) ^ std::random_device{}();
         badge_ = std::make_unique<tools::ChargeBadgePreview>(context.rasterizer, [this] { host_.selectModule(core::Module::power); });
         placeBadge(); // the first content rasterizes at the rest-pose density
+        applyOverlayLayout(0); // Show power bar before the first opening
         tools::PowerOwnerCallbacks callbacks;
         callbacks.recordEvent = [this](m::EventKind kind, const m::EventMetadata& metadata) { recordEvent(kind, metadata); };
         callbacks.readingChanged = [this](const m::BatteryReading& reading) { readingChanged(reading); };
@@ -180,6 +181,7 @@ public:
         // OverlayController.toggleSystemOverlay: the alert yields to the HUD.
         power_->systemOverlayOpening(time_);
         alertChanged();
+        applyOverlayLayout(time_);
         // SystemHUDView.animateSourceEntrance (Reduce Motion: showStable).
         if (appearance_.reduceMotion) badge_->setStable(true, time_);
         else badge_->animateEntrance(time_, splitmix(seed_));
@@ -194,6 +196,7 @@ public:
     void update(const app::ModuleFrame& frame) override {
         clock(frame.time);
         lastCenter_ = frame.center;
+        applyOverlayLayout(time_);
         // SystemHUDView.updateHover: hoveredTarget == .module(.power) also
         // for the source navigation's Power entry. The host routed the
         // pointer (and its session hover) before this frame; the query reads
@@ -209,6 +212,7 @@ public:
     void prewarm(const app::ModuleFrame& frame) override {
         clock(frame.time);
         prewarmed_ = true;
+        applyOverlayLayout(time_);
         badge_->prewarm(frame.center, time_);
         preloadBadge_ = true;
     }
@@ -455,6 +459,8 @@ private:
     bool constructed_{}; // badge content is applied once construction finished
     bool prewarmed_{}, preloadBadge_{}, preloaded_{};
     unsigned uploads_{}, recordedEvents_{};
+    bool overlayApplied_{};
+    std::uint64_t overlayRevision_{};
 
     static bool validMetrics(const app::ClientMetrics& metrics) noexcept {
         return metrics.pixelWidth && metrics.pixelHeight && std::isfinite(metrics.scale) && metrics.scale > 0;
@@ -614,8 +620,18 @@ private:
         return hudVisible_ && host_.overlayVisible() && !terminating_ && !suspended_ &&
                phase != core::SystemOverlayPhase::opening && phase != core::SystemOverlayPhase::closing;
     }
+    // SystemHUDView.applyOverlayLayout for Show power bar
+    // (chargeBadge.isShown), only when the shown layout moved. The Power
+    // entry for screen readers goes and comes back with the bar (the host
+    // lists the fragments again after every applied settings change).
+    void applyOverlayLayout(double time) {
+        const auto revision = host_.overlayLayoutRevision();
+        if (overlayApplied_ && revision == overlayRevision_) return;
+        overlayApplied_ = true; overlayRevision_ = revision;
+        (void)badge_->setShown(host_.shownOverlayLayout().showsChargeBadge, time);
+    }
     std::optional<gpu::PowerAutomationElement> navigationElement() const {
-        if (!hudVisible_) return std::nullopt;
+        if (!hudVisible_ || !badge_->state().shown()) return std::nullopt;
         const auto language = applied_ ? applied_->language : core::Language::english;
         gpu::PowerAutomationElement e;
         e.name = core::localized("Power / Device Battery", "电源 / 设备电量", language); // HUDModule.power.navigationTitle
