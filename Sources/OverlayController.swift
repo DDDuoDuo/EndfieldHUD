@@ -169,13 +169,15 @@ final class OverlayController: NSObject {
     private lazy var shelfStore: Result<FileShelfStore, Error> = Result { try FileShelfStore(directory: FileShelfStore.applicationDirectory()) }
     private var pendingShelfDropPresentation: Set<UUID>?
     private lazy var appShortcutStore: Result<AppShortcutStore, Error> = Result { try AppShortcutStore(directory: AppShortcutStore.applicationDirectory()) }
-    private var pendingAppLaunch: (name: String, url: URL)?
+    private var pendingAppLaunch: (name: String, url: URL, isFolder: Bool)?
     private var pendingShelfReveal: ShelfFileAccess?
     var revealShelfFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     private var appLaunchInFlight = false
     private var appLaunchGeneration = 0
     private var appLaunchError: String?
     var launchAppShortcut: (URL, @escaping (Result<NSRunningApplication, Error>) -> Void) -> Void = AppShortcutLauncher.launch
+    /// A folder shortcut opens in Finder through this, as an application launches through `launchAppShortcut`
+    var openFolderShortcut: (URL, @escaping (Result<Void, Error>) -> Void) -> Void = AppShortcutLauncher.openFolder
     // History belongs to the app session, so closing or changing HUD sections
     // never restarts monitoring or discards captured items.
     let clipboard: ClipboardWatcher
@@ -1138,19 +1140,20 @@ final class OverlayController: NSObject {
             guard let item = store.items.first(where: { $0.id == id }) else { return }
             let url = try store.resolvedURL(for: id)
             appLaunchError = nil
-            pendingAppLaunch = (item.name, url)
+            pendingAppLaunch = (item.name, url, item.isFolder)
             systemView?.engageAppShortcut(id)
             closeSystemOverlay()
         } catch { systemView?.showAppShortcutError(error.localizedDescription) }
     }
 
-    private func completeAppShortcutHandoff(_ request: (name: String, url: URL)) {
+    private func completeAppShortcutHandoff(_ request: (name: String, url: URL, isFolder: Bool)) {
         // Both the animation completion and deadline converge on one teardown.
         // The panel is already unordered and its content released at this point.
         appLaunchGeneration &+= 1
         let token = appLaunchGeneration
         appLaunchInFlight = true
-        launchAppShortcut(request.url) { [weak self] result in
+        // A folder opens in Finder and an application launches; both report through this one result
+        let finish: (Result<Void, Error>) -> Void = { [weak self] result in
             guard let self, self.appLaunchGeneration == token else { return }
             self.appLaunchInFlight = false
             switch result {
@@ -1167,6 +1170,8 @@ final class OverlayController: NSObject {
                 self.performSystemAction(self.systemState.toggle())
             }
         }
+        if request.isFolder { openFolderShortcut(request.url, finish) }
+        else { launchAppShortcut(request.url) { finish($0.map { _ in }) } }
     }
 
     private func performShelfDragAction(_ action: ShelfDragPresentationState.Action) {

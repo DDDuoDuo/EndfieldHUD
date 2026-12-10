@@ -4412,7 +4412,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private func acceptsAppShortcutDrop(_ sender: NSDraggingInfo) -> Bool {
         guard activeDesignCanvas === appShortcutCanvas,
               centreContains(convert(sender.draggingLocation, from: nil), module: .addApp) else { return false }
-        return AppShortcutCanvas.acceptsApplications(sender.draggingPasteboard)
+        return AppShortcutCanvas.acceptsShortcutItem(sender.draggingPasteboard)
     }
 
     /// Files a document module takes from a drop: Archive inserts into the open

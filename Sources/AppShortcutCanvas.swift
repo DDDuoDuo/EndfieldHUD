@@ -5,8 +5,9 @@ import UniformTypeIdentifiers
 /// The App Shortcuts screen of the redesign (spec §3.23): one row per saved
 /// launcher with its grip (drag to reorder, press for the item menu), its icon
 /// tile (Change icon), an editable name, Open and Remove; Add App chooses an
-/// application. Launching is delegated to the overlay owner (`onLaunch`) so
-/// the HUD can finish closing first. The list order is the right-hand order.
+/// application and Add Folder a plain folder. Launching is delegated to the
+/// overlay owner (`onLaunch`) so the HUD can finish closing first. The list
+/// order is the right-hand order
 final class AppShortcutCanvas: HUDDesignCanvas {
     var onLaunch: ((UUID) -> Void)?
     var onSaved: ((AppShortcut) -> Void)?
@@ -60,8 +61,8 @@ final class AppShortcutCanvas: HUDDesignCanvas {
 
     func showError(_ message: String) { toast(icon: .warn, "Notice", "提示", detail: message) }
 
-    /// An application dragged over the screen (the host forwards file drags);
-    /// the plane holds still while it is over the drop target.
+    /// An application or a folder dragged over the screen (the host forwards
+    /// file drags); the plane holds still while it is over the drop target
     func setDropTarget(_ value: Bool) {
         let next = value && isActive && chooser == nil
         guard next != isDropTarget else { return }
@@ -70,24 +71,36 @@ final class AppShortcutCanvas: HUDDesignCanvas {
         if renderedLanguage != nil { rerender() }
     }
 
-    /// A drop holds exactly one application.
-    static func acceptsApplications(_ pasteboard: NSPasteboard) -> Bool {
-        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        return urls.count == 1 && urls[0].pathExtension.lowercased() == "app"
+    /// A drop holds exactly one application or one plain folder
+    static func acceptsShortcutItem(_ pasteboard: NSPasteboard) -> Bool {
+        let urls = fileURLs(pasteboard)
+        return urls.count == 1 && isShortcutItem(urls[0])
     }
 
-    /// The application dropped on the screen.
+    /// The applications and plain folders of a paste or a drop
+    static func shortcutURLs(_ pasteboard: NSPasteboard) -> [URL] { fileURLs(pasteboard).filter(isShortcutItem) }
+
+    private static func fileURLs(_ pasteboard: NSPasteboard) -> [URL] {
+        pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
+    /// An application by its name, or a folder the store takes (never a package or a file)
+    private static func isShortcutItem(_ url: URL) -> Bool {
+        url.pathExtension.lowercased() == "app" || (try? AppShortcutStore.folderMetadata(at: url)) != nil
+    }
+
+    /// The application or folder dropped on the screen
     @discardableResult func importPasteboard(_ pasteboard: NSPasteboard) -> Bool {
-        guard isActive, chooser == nil else { return false }
-        let urls = Self.applicationURLs(pasteboard)
+        guard isActive, chooser == nil, !isTransitioning else { return false }
+        let urls = Self.shortcutURLs(pasteboard)
         return !urls.isEmpty && importURLs(urls)
     }
 
-    /// Adds the one application in `urls` (chooser, drop or paste).
+    /// Adds the one application or folder in `urls` (chooser, drop or paste)
     @discardableResult func importURLs(_ urls: [URL]) -> Bool {
         guard let store else { showError(L10n.text("Shortcut storage is unavailable", "快捷方式存储不可用")); return false }
         guard urls.count == 1, let url = urls.first else {
-            showError(L10n.text("Choose one application to customize", "请选择一个应用进行设置")); return false
+            showError(L10n.text("Choose one app or folder", "请选择一个应用或文件夹")); return false
         }
         do {
             let candidate = try store.inspect(url: url)
@@ -95,7 +108,9 @@ final class AppShortcutCanvas: HUDDesignCanvas {
             revealsEnd = true
             reload()
             onSaved?(saved)
-            toast(icon: .plus, "App added", "已添加到右侧列表", detail: L10n.text("Click the icon to change it", "点击图标即可更换"))
+            let hint = L10n.text("Click the icon to change it", "点击图标即可更换")
+            if saved.isFolder { toast(icon: .plus, "Folder added", "已添加到右侧列表", detail: hint) }
+            else { toast(icon: .plus, "App added", "已添加到右侧列表", detail: hint) }
             return true
         } catch { showError(error.localizedDescription); return false }
     }
@@ -107,9 +122,14 @@ final class AppShortcutCanvas: HUDDesignCanvas {
         let add = HUDButton(id: "apps:add", title: L10n.text("Add App", "添加应用"), icon: .plus, kind: .primary, size: .small, env: env)
         add.place(at: .zero)
         add.isEnabled = store != nil
-        add.onActivate = { [weak self] in self?.chooseApplication() }
+        add.onActivate = { [weak self] in self?.choose(.application) }
+        let addFolder = HUDButton(id: "apps:addFolder", title: L10n.text("Add Folder", "添加文件夹"), icon: .folder, kind: .secondary,
+                                  size: .small, env: env)
+        addFolder.place(at: .zero)
+        addFolder.isEnabled = store != nil
+        addFolder.onActivate = { [weak self] in self?.choose(.folder) }
         header.configure(crumbs: ["SHORTCUTS"], code: "MOD-18", title: HUDModuleTitle("Shortcuts", "应用快捷方式"),
-                         counter: HUDFormat.pad2(items.count), showsBack: false, actions: [add])
+                         counter: HUDFormat.pad2(items.count), showsBack: false, actions: [add, addFolder])
         let top = HUDMetric.headerHeight
         if items.isEmpty {
             let empty = HUDEmptyState.make(title: "NO SHORTCUTS", env: env)
@@ -281,9 +301,11 @@ final class AppShortcutCanvas: HUDDesignCanvas {
     }
 
     /// Choose icon: every preset as the tile it would make, in an icon grid.
+    /// A folder's own icon is Finder's, so its first choice says so
     private func openIconMenu(_ item: AppShortcut, anchor: HUDControl) {
         let choices = AppShortcutIcon.allCases.map {
-            HUDMenu.Item(id: $0.rawValue, title: $0.title, selected: $0 == item.iconPreset, icon: artwork($0, for: item))
+            HUDMenu.Item(id: $0.rawValue, title: $0 == .original && item.isFolder ? L10n.text("Finder icon", "访达图标") : $0.title,
+                         selected: $0 == item.iconPreset, icon: artwork($0, for: item))
         }
         openMenu(id: "apps:iconMenu", items: choices, anchor: anchor, minimumWidth: 0) { [weak self] picked in
             guard let self, let preset = AppShortcutIcon(rawValue: picked.id), preset != item.iconPreset else { return }
@@ -314,32 +336,45 @@ final class AppShortcutCanvas: HUDDesignCanvas {
     }
 
     private func confirmRemove(_ item: AppShortcut) {
+        let message = item.isFolder ? L10n.text("The folder itself stays where it is", "文件夹本身不会被删除")
+            : L10n.text("The app itself stays installed", "应用本身不会被卸载")
         confirm(HUDConfirmRequest(id: "apps:remove", title: L10n.text("Remove \(item.name)?", "移除 \(item.name)？"),
-                                  message: L10n.text("The app itself stays installed", "应用本身不会被卸载"),
+                                  message: message,
                                   confirmTitle: L10n.text("Remove", "移除"), danger: true, icon: .trash)) { [weak self] in
             guard let self, let store = self.store else { return }
             do {
                 try store.remove(id: item.id)
                 self.reload()
                 self.onRemoved?(item.name)
-                self.toast(icon: .trash, "Shortcut removed", "应用未被卸载")
+                if item.isFolder { self.toast(icon: .trash, "Shortcut removed", "文件夹未被删除") }
+                else { self.toast(icon: .trash, "Shortcut removed", "应用未被卸载") }
             } catch { self.showError(error.localizedDescription) }
         }
     }
 
-    // MARK: Application chooser
+    // MARK: Chooser
 
-    private func chooseApplication() {
+    /// Add App starts in /Applications and takes one application; Add Folder starts
+    /// in the home folder and takes one folder, where packages show as files and cannot be chosen
+    private func choose(_ kind: AppShortcutKind) {
         guard store != nil, chooser == nil, let window = context.host?.window else { return }
         endEditing(commit: true)
         let panel = NSOpenPanel()
-        panel.title = L10n.text("Choose an application", "选择应用")
         panel.prompt = L10n.text("Choose", "选择")
-        panel.canChooseFiles = true; panel.canChooseDirectories = false
         panel.treatsFilePackagesAsDirectories = false; panel.allowsMultipleSelection = false
-        panel.allowsOtherFileTypes = false; panel.resolvesAliases = true
-        if #available(macOS 11.0, *) { panel.allowedContentTypes = [.applicationBundle] } else { panel.allowedFileTypes = ["app"] }
-        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.resolvesAliases = true
+        switch kind {
+        case .application:
+            panel.title = L10n.text("Choose an application", "选择应用")
+            panel.canChooseFiles = true; panel.canChooseDirectories = false
+            panel.allowsOtherFileTypes = false
+            if #available(macOS 11.0, *) { panel.allowedContentTypes = [.applicationBundle] } else { panel.allowedFileTypes = ["app"] }
+            panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        case .folder:
+            panel.title = L10n.text("Choose a folder", "选择文件夹")
+            panel.canChooseFiles = false; panel.canChooseDirectories = true
+            panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        }
         panel.level = NSWindow.Level(rawValue: max(panel.level.rawValue, window.level.rawValue + 1))
         dialogGeneration += 1
         let token = dialogGeneration
@@ -361,11 +396,11 @@ final class AppShortcutCanvas: HUDDesignCanvas {
         let panel = chooser; chooser = nil; panel?.cancel(nil)
     }
 
-    /// ⌘V adds an application copied in Finder.
+    /// ⌘V adds an application or a folder copied in Finder
     override func handleKey(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option, .shift]) == [.command],
-              event.charactersIgnoringModifiers?.lowercased() == "v", chooser == nil else { return false }
-        let urls = Self.applicationURLs(.general)
+              event.charactersIgnoringModifiers?.lowercased() == "v", chooser == nil, !isTransitioning else { return false }
+        let urls = Self.shortcutURLs(.general)
         guard !urls.isEmpty else { return false }
         importURLs(urls)
         return true
@@ -381,11 +416,6 @@ final class AppShortcutCanvas: HUDDesignCanvas {
         HUDListReorder<UUID>.simulate(from: start, slots: slot - (items.firstIndex { $0.id == id } ?? 0), pitch: Self.pitch) {
             dragRow(id, phase: $0, at: $1)
         }
-    }
-
-    static func applicationURLs(_ pasteboard: NSPasteboard) -> [URL] {
-        (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
-            .filter { $0.pathExtension.lowercased() == "app" }
     }
 
     // MARK: Icons

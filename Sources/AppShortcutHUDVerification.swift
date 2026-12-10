@@ -231,6 +231,59 @@ enum AppShortcutHUDVerification {
             check(url == target, "The chosen app installation is passed through")
             observedCompletion = completion
         }
+        // A folder shortcut goes to the folder opener only, never to the application launcher, and the
+        // application above never reaches the folder opener. Nothing opens in Finder: the opener is a stand-in
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("EndfieldHUD-ShortcutFolder-\(UUID().uuidString)", isDirectory: true)
+        var folderOpens = 0
+        var folderCompletion: ((Result<Void, Error>) -> Void)?
+        overlay.openFolderShortcut = { url, completion in
+            folderOpens += 1
+            check(overlay.systemPhase == .closed && overlay.systemShellIdentity == nil,
+                  "A folder opens only after the HUD has closed and released its presentation")
+            check(url.path == folder.resolvingSymlinksInPath().path, "The saved folder is passed through")
+            folderCompletion = completion
+        }
+        func openedEvents() -> Int { overlay.eventLog.events.filter { $0.kind == .appShortcutOpened }.count }
+        // Open on the folder's tile: the HUD closes, the folder opener gets it, the event log says Opened; a failed
+        // open returns to Shortcuts with the error, as an application's does
+        func verifyFolderShortcut(_ done: @escaping () -> Void) {
+            // Saved last, so the application checks above still see their own tile as the last shortcut
+            let folderItem: AppShortcut
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                folderItem = try overlay.addAppShortcutForVerification(folder)
+            } catch { preconditionFailure("Folder shortcut fixture: \(error)") }
+            let launchesBefore = launches, eventsBefore = openedEvents()
+            _ = overlay.toggleSystemOverlay(snapshot: .unavailable, configuration: .defaults)
+            later(SystemHUDView.entranceDuration + 0.3) {
+                check(Array(overlay.appNavigationTargetsForVerification.suffix(2)) == [.appShortcut(folderItem.id), .module(.addApp)],
+                      "The folder has its own right-hand tile, before the final Add App tile")
+                overlay.activateAppNavigationForVerification(folderItem.id)
+                later(SystemHUDView.exitDuration + 0.3) {
+                    check(folderOpens == 1 && launches == launchesBefore && overlay.systemPhase == .closed,
+                          "Open on a folder closes the HUD and hands the folder to the folder opener only")
+                    folderCompletion?(.success(()))
+                    check(openedEvents() == eventsBefore + 1, "An opened folder adds the Opened event")
+                    _ = overlay.toggleSystemOverlay(snapshot: .unavailable, configuration: .defaults)
+                    later(SystemHUDView.entranceDuration + 0.3) {
+                        overlay.activateAppNavigationForVerification(folderItem.id)
+                        later(SystemHUDView.exitDuration + 0.3) {
+                            check(folderOpens == 2, "A second Open hands the folder over again")
+                            folderCompletion?(.failure(AppShortcutStoreError.folderChanged))
+                            later(SystemHUDView.entranceDuration + 0.3) {
+                                check(overlay.systemPhase == .open && overlay.systemSelectedModule == .addApp
+                                      && overlay.systemAppLaunchErrorForVerification == AppShortcutStoreError.folderChanged.localizedDescription,
+                                      "A failed folder open returns to Shortcuts with the folder error")
+                                overlay.forceCloseSystemOverlay()
+                                try? FileManager.default.removeItem(at: folder)
+                                done()
+                            }
+                        }
+                    }
+                }
+            }
+        }
         _ = overlay.toggleSystemOverlay(snapshot: .unavailable, configuration: .defaults)
         later(SystemHUDView.entranceDuration + 0.3) {
             verifyMapButtonCutouts()
@@ -282,8 +335,11 @@ enum AppShortcutHUDVerification {
                                                 overlay.forceCloseSystemOverlay()
                                                 observedCompletion?(.failure(NSError(domain: "ShortcutFixture", code: 2)))
                                                 check(overlay.systemPhase == .closed, "A stale launch callback cannot reopen after shutdown")
-                                                print("PASS: \(assertions) app-shortcut HUD assertions; shared shell, close-first launch, duplicate-click gate, cancellation, errors and retry")
-                                                NSApp.terminate(nil)
+                                                check(folderOpens == 0, "Applications never reach the folder opener")
+                                                verifyFolderShortcut {
+                                                    print("PASS: \(assertions) app-shortcut HUD assertions; shared shell, close-first launch, duplicate-click gate, cancellation, errors and retry, folder shortcuts")
+                                                    NSApp.terminate(nil)
+                                                }
                                             }
                                         }
                                     }

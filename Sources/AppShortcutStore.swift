@@ -24,10 +24,16 @@ enum AppShortcutIcon: String, Codable, CaseIterable {
     }
 }
 
+/// What a shortcut opens: an application, or a plain folder in Finder
+enum AppShortcutKind: String, Codable {
+    case application, folder
+}
+
 struct AppShortcutCandidate {
     let url: URL
     let name: String
     let bundleIdentifier: String?
+    let kind: AppShortcutKind
     let icon: NSImage?
 }
 
@@ -41,10 +47,14 @@ struct AppShortcut: Identifiable, Codable, Equatable {
     fileprivate var bookmark: Data
     fileprivate var securityScoped: Bool
     fileprivate var lastKnownPath: String
+    /// Saved for folders only: an application record keeps the keys 1.3.2 and older read
+    let kind: AppShortcutKind?
+    var isFolder: Bool { kind == .folder }
 }
 
 enum AppShortcutStoreError: LocalizedError {
     case invalidApplication, invalidName, duplicate, missingItem, applicationChanged
+    case duplicateFolder, folderChanged, unreadableFolder, folderUnavailable(String)
     case invalidRecord, newerVersion, changedOnDisk
     case unavailable(String), persistence(String)
 
@@ -60,6 +70,14 @@ enum AppShortcutStoreError: LocalizedError {
             return L10n.text("This app shortcut is no longer available", "此应用快捷方式已不存在")
         case .applicationChanged:
             return L10n.text("A different application now occupies this location. Choose the application again", "此位置的应用已更改，请重新选择应用")
+        case .duplicateFolder:
+            return L10n.text("This folder is already saved. Edit its existing shortcut instead", "此文件夹已添加，请编辑现有快捷方式")
+        case .folderChanged:
+            return L10n.text("This location is no longer a folder. Choose the folder again", "此位置已不是文件夹，请重新选择文件夹")
+        case .unreadableFolder:
+            return L10n.text("This folder cannot be read. Choose another folder", "无法读取此文件夹，请选择其他文件夹")
+        case .folderUnavailable(let detail):
+            return L10n.text("The folder is unavailable: ", "文件夹不可用：") + detail
         case .invalidRecord:
             return L10n.text("The saved app shortcuts could not be read. The original data has been preserved", "无法读取应用快捷方式，原始数据已保留")
         case .newerVersion:
@@ -114,9 +132,13 @@ final class AppShortcutStore {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let url = url.standardizedFileURL.resolvingSymlinksInPath()
-        let metadata = try Self.applicationMetadata(at: url)
+        // An .app path is an application; any other path must be a plain folder
+        let kind: AppShortcutKind = url.pathExtension.lowercased() == "app" ? .application : .folder
+        let metadata: (name: String, bundleIdentifier: String?)
+        if kind == .folder { metadata = try (Self.folderMetadata(at: url), nil) }
+        else { metadata = try Self.applicationMetadata(at: url) }
         return AppShortcutCandidate(url: url, name: metadata.name,
-                                    bundleIdentifier: metadata.bundleIdentifier,
+                                    bundleIdentifier: metadata.bundleIdentifier, kind: kind,
                                     icon: NSWorkspace.shared.icon(forFile: url.path))
     }
 
@@ -133,14 +155,17 @@ final class AppShortcutStore {
         guard verified.bundleIdentifier == candidate.bundleIdentifier else { throw AppShortcutStoreError.applicationChanged }
         for item in items where item.id != editingID {
             if Self.canonical(URL(fileURLWithPath: item.lastKnownPath)) == verified.url
-                || (try? resolve(item).url) == verified.url { throw AppShortcutStoreError.duplicate }
+                || (try? resolve(item).url) == verified.url {
+                throw verified.kind == .folder ? AppShortcutStoreError.duplicateFolder : AppShortcutStoreError.duplicate
+            }
         }
-        let bookmark = try createBookmark(at: verified.url)
+        let bookmark = try createBookmark(at: verified.url, folder: verified.kind == .folder)
         let previous = items.first { $0.id == editingID }
         let result = AppShortcut(id: previous?.id ?? UUID(), name: name, originalName: verified.name,
                                  bundleIdentifier: verified.bundleIdentifier, iconPreset: iconPreset,
                                  createdAt: previous?.createdAt ?? Date(), bookmark: bookmark.data,
-                                 securityScoped: bookmark.scoped, lastKnownPath: verified.url.path)
+                                 securityScoped: bookmark.scoped, lastKnownPath: verified.url.path,
+                                 kind: verified.kind == .folder ? .folder : nil)
         var next = items
         if let index = next.firstIndex(where: { $0.id == result.id }) { next[index] = result }
         else { next.append(result) }
@@ -175,7 +200,7 @@ final class AppShortcutStore {
         if result.stale || result.url.path != item.lastKnownPath {
             let scoped = result.url.startAccessingSecurityScopedResource()
             defer { if scoped { result.url.stopAccessingSecurityScopedResource() } }
-            let bookmark = try createBookmark(at: result.url)
+            let bookmark = try createBookmark(at: result.url, folder: item.isFolder)
             var next = items
             next[index].bookmark = bookmark.data
             next[index].securityScoped = bookmark.scoped
@@ -206,11 +231,37 @@ final class AppShortcutStore {
             let scoped = bookmarked.startAccessingSecurityScopedResource()
             defer { if scoped { bookmarked.stopAccessingSecurityScopedResource() } }
             let url = Self.canonical(bookmarked)
+            if item.isFolder {
+                _ = try Self.folderMetadata(at: url)
+                return (url, stale)
+            }
             let metadata = try Self.applicationMetadata(at: url)
             guard metadata.bundleIdentifier == item.bundleIdentifier else { throw AppShortcutStoreError.applicationChanged }
             return (url, stale)
         } catch let error as AppShortcutStoreError { throw error }
-        catch { throw AppShortcutStoreError.unavailable(error.localizedDescription) }
+        catch {
+            throw item.isFolder ? AppShortcutStoreError.folderUnavailable(error.localizedDescription)
+                : AppShortcutStoreError.unavailable(error.localizedDescription)
+        }
+    }
+
+    /// Shared with the folder opener and the drop filter, as `applicationMetadata`
+    /// is with the launcher: a plain folder, never an application, another package
+    /// or a file, and readable. Its name is Finder's, without control characters
+    /// and cut to the 128 characters a shortcut name may have; a name with nothing
+    /// left to show reads as the Folder title, so a saved record always has one
+    static func folderMetadata(at url: URL) throws -> String {
+        guard url.isFileURL, url.pathExtension.lowercased() != "app" else { throw AppShortcutStoreError.folderChanged }
+        do {
+            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isReadableKey, .localizedNameKey])
+            guard values.isDirectory == true, values.isPackage == false else { throw AppShortcutStoreError.folderChanged }
+            guard values.isReadable == true else { throw AppShortcutStoreError.unreadableFolder }
+            let shown = values.localizedName ?? url.lastPathComponent
+            let visible = String(String.UnicodeScalarView(shown.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))
+            let name = String(visible.trimmingCharacters(in: .whitespacesAndNewlines).prefix(nameLength))
+            return name.isEmpty ? AppShortcutIcon.folder.title : name
+        } catch let error as AppShortcutStoreError { throw error }
+        catch { throw AppShortcutStoreError.folderUnavailable(error.localizedDescription) }
     }
 
     /// Shared with the launcher so a saved path cannot silently become a file,
@@ -263,15 +314,17 @@ final class AppShortcutStore {
         return wrapped
     }
 
-    private func createBookmark(at url: URL) throws -> (data: Data, scoped: Bool) {
+    private func createBookmark(at url: URL, folder: Bool) throws -> (data: Data, scoped: Bool) {
         let keys: Set<URLResourceKey> = [.fileResourceIdentifierKey, .volumeUUIDStringKey, .nameKey]
+        // A folder that cannot be bookmarked gets the folder text, an application the application's
+        let unavailable: (String) -> AppShortcutStoreError = { folder ? .folderUnavailable($0) : .unavailable($0) }
         do {
             return (try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
                                          includingResourceValuesForKeys: keys, relativeTo: nil), true)
         } catch {
-            guard !Self.isSandboxed else { throw AppShortcutStoreError.unavailable(error.localizedDescription) }
+            guard !Self.isSandboxed else { throw unavailable(error.localizedDescription) }
             do { return (try url.bookmarkData(options: [], includingResourceValuesForKeys: keys, relativeTo: nil), false) }
-            catch { throw AppShortcutStoreError.unavailable(error.localizedDescription) }
+            catch { throw unavailable(error.localizedDescription) }
         }
     }
 
@@ -281,8 +334,10 @@ final class AppShortcutStore {
     }
 
     private static func canonical(_ url: URL) -> URL { url.standardizedFileURL.resolvingSymlinksInPath() }
+    /// The longest shortcut name, in characters
+    private static let nameLength = 128
     private static func validName(_ name: String) -> Bool {
-        !name.isEmpty && name.count <= 128 && name.rangeOfCharacter(from: .controlCharacters) == nil
+        !name.isEmpty && name.count <= nameLength && name.rangeOfCharacter(from: .controlCharacters) == nil
     }
 
     private func commit(_ next: [AppShortcut]) throws {
@@ -307,7 +362,9 @@ final class AppShortcutStore {
               Set(archive.items.map(\.id)).count == archive.items.count,
               archive.items.allSatisfy({ validName($0.name) && !$0.originalName.isEmpty
                   && !$0.bookmark.isEmpty && $0.lastKnownPath.hasPrefix("/")
-                  && URL(fileURLWithPath: $0.lastKnownPath).pathExtension.lowercased() == "app"
+                  // A folder record has no bundle identity and never an .app path; an application record keeps the .app rule
+                  && ($0.kind == .folder ? $0.bundleIdentifier == nil && URL(fileURLWithPath: $0.lastKnownPath).pathExtension.lowercased() != "app"
+                      : URL(fileURLWithPath: $0.lastKnownPath).pathExtension.lowercased() == "app")
                   && $0.createdAt.timeIntervalSinceReferenceDate.isFinite }) else { throw AppShortcutStoreError.invalidRecord }
         return archive.items
     }

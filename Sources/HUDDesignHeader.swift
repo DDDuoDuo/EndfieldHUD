@@ -3,7 +3,8 @@ import QuartzCore
 
 /// A module's title. English UIs show the English title alone (no other
 /// language appears in English); zh, ja and ko show their title with the
-/// English subtitle, as the game does (spec §1.1, guide §4). A title that
+/// English subtitle, as the game does (spec §1.1, guide §4); the header drops
+/// that subtitle when its actions need the room. A title that
 /// reads the same in the UI language (OEM's own name, D10) shows once.
 struct HUDModuleTitle: Equatable {
     let english: String
@@ -97,12 +98,15 @@ final class HUDModuleHeader {
             title.text = lines.title; title.language = lines.titleLanguage
             subtitle.text = lines.subtitle; subtitle.language = lines.subtitleLanguage
             let titleX = Self.titleX(showsBack: showsBack)
+            // The English subtitle steps aside when the actions need its room (Shortcuts in Japanese)
+            let actionsLeft = controls.reduce(Self.width) { $0 - $1.layer.bounds.width - Self.actionGap }
+            if titleX + Self.titleGroupWidth(title.preferredWidth, subtitle.preferredWidth) > actionsLeft { subtitle.text = "" }
             let titleWidth = title.preferredWidth, subtitleWidth = subtitle.preferredWidth
             // Baselines align: both line boxes share the title row's baseline.
             let titleMetrics = HUDText.metrics(HUDType.moduleTitle, language: lines.titleLanguage ?? HUDTextLanguage.tag())
             let subMetrics = HUDText.metrics(HUDType.titleSubtitle, language: lines.subtitleLanguage ?? HUDTextLanguage.tag())
             let baseline = 35 - titleMetrics.height / 2 + titleMetrics.baseline
-            titleGroup.frame = CGRect(x: titleX, y: 20, width: titleWidth + 12 + subtitleWidth + 4, height: 30)
+            titleGroup.frame = CGRect(x: titleX, y: 20, width: Self.titleGroupWidth(titleWidth, subtitleWidth), height: 30)
             title.lineFrame = CGRect(x: 0, y: 15 - titleMetrics.height / 2, width: titleWidth + 1, height: titleMetrics.height)
             subtitle.lineFrame = CGRect(x: titleWidth + 12, y: baseline - 20 - subMetrics.baseline,
                                         width: subtitleWidth + 1, height: subMetrics.height)
@@ -115,7 +119,7 @@ final class HUDModuleHeader {
                 right -= size.width
                 control.layer.frame = CGRect(x: right, y: Self.actionMidY - size.height / 2, width: size.width, height: size.height)
                 actions.addSublayer(control.layer)
-                right -= 8
+                right -= Self.actionGap
             }
             actions.frame = layer.bounds
         }
@@ -125,6 +129,10 @@ final class HUDModuleHeader {
 
     /// The actions stand centred on the title row.
     private static let actionMidY: CGFloat = 35
+    /// The room between two actions, and between the title and the first action
+    private static let actionGap: CGFloat = 8
+    /// The title, the gap before its subtitle, the subtitle and its end room
+    private static func titleGroupWidth(_ title: CGFloat, _ subtitle: CGFloat) -> CGFloat { title + 12 + subtitle + 4 }
 
     /// The breadcrumb path and Back in place, for a level that changes
     /// without a new page (the Map module's countries and assignments): the
