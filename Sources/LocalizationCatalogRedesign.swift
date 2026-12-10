@@ -624,6 +624,9 @@ extension LocalizationCatalog {
         R("Minutes", "分钟", "分鐘", "分", "분"),
         R("Custom {0}", "自定义 {0}", "自訂 {0}", "カスタム {0}", "사용자 지정 {0}"),
         R("Session complete", "专注结束", "專注結束", "集中終了", "집중 종료"),
+        // The banner from macOS when a countdown ends while the HUD is closed (its title is Session complete)
+        R("{0} countdown finished", "{0} 倒计时已结束", "{0} 倒數計時已結束", "{0} のカウントダウンが終了しました", "{0} 카운트다운이 끝났습니다"),
+        R("Operation {0} focus finished", "作战 {0} 专注已结束", "作戰 {0} 專注已結束", "作戦 {0} の集中が終了しました", "작전 {0} 집중이 끝났습니다"),
         // The map's saved files (`WorldMapStoreError`)
         R("The saved map could not be read. The original data has been preserved", "无法读取已保存的地图，原始数据已保留",
           "無法讀取已儲存的地圖，原始資料已保留", "保存済みのマップを読み込めませんでした。元のデータは保持されています",

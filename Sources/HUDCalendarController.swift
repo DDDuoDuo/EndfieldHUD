@@ -30,9 +30,8 @@ struct HUDCalendarReminder: Equatable {
     }
 }
 
-enum HUDCalendarPermission { case unknown, authorized, denied, unavailable }
 protocol HUDCalendarNotificationScheduling: AnyObject {
-    func authorization(request: Bool, completion: @escaping (HUDCalendarPermission) -> Void)
+    func authorization(request: Bool, completion: @escaping (HUDNotificationPermission) -> Void)
     func reconcile(_ reminders: [HUDCalendarReminder], zone: TimeZone, completion: @escaping (Result<Void, Error>) -> Void)
     func cancelObsolete(keepingIDs: Set<String>, completion: @escaping () -> Void)
 }
@@ -40,17 +39,9 @@ protocol HUDCalendarNotificationScheduling: AnyObject {
 /// Own only Calendar identifiers. The existing app notification delegate keeps
 /// ownership of foreground delivery/update actions; no second delegate/service.
 final class HUDCalendarNativeNotifications: HUDCalendarNotificationScheduling {
-    func authorization(request: Bool, completion: @escaping (HUDCalendarPermission) -> Void) {
-        let center = UNUserNotificationCenter.current()
-        center.getNotificationSettings { settings in
-            switch settings.authorizationStatus {
-            case .authorized, .provisional: completion(.authorized)
-            case .notDetermined where request:
-                center.requestAuthorization(options: [.alert, .sound]) { allowed, error in completion(error != nil ? .unavailable : allowed ? .authorized : .denied) }
-            case .notDetermined: completion(.unknown)
-            default: completion(.denied)
-            }
-        }
+    private let notices = HUDNativeNotices()
+    func authorization(request: Bool, completion: @escaping (HUDNotificationPermission) -> Void) {
+        notices.authorization(request: request, completion: completion)
     }
     func cancelObsolete(keepingIDs: Set<String>, completion: @escaping () -> Void) {
         let center = UNUserNotificationCenter.current()
@@ -104,7 +95,7 @@ final class HUDCalendarNativeNotifications: HUDCalendarNotificationScheduling {
 /// notification center, displays a permission prompt, or schedules a real alert.
 final class HUDCalendarNoopNotifications: HUDCalendarNotificationScheduling {
     func cancelObsolete(keepingIDs: Set<String>, completion: @escaping () -> Void) { completion() }
-    func authorization(request: Bool, completion: @escaping (HUDCalendarPermission) -> Void) { completion(.unavailable) }
+    func authorization(request: Bool, completion: @escaping (HUDNotificationPermission) -> Void) { completion(.unavailable) }
     func reconcile(_ reminders: [HUDCalendarReminder], zone: TimeZone, completion: @escaping (Result<Void, Error>) -> Void) { completion(.success(())) }
 }
 
@@ -124,7 +115,7 @@ final class HUDCalendarController {
     private var loaded = false
     private(set) var events: [HUDCalendarEvent] = []
     private(set) var active = false, busy = false
-    private(set) var permission = HUDCalendarPermission.unknown
+    private(set) var permission = HUDNotificationPermission.unknown
     private(set) var error: String?
     // Reminder/validation failures are visible without blocking a durable quit.
     private var persistenceError: Error?
@@ -140,7 +131,7 @@ final class HUDCalendarController {
         }
     }
     convenience init() {
-        let diagnostic = HUDCalendarStore.isDiagnostic || ProcessInfo.processInfo.processName.contains("Tests")
+        let diagnostic = HUDUserNotifications.isDiagnostic()
         let directory = diagnostic ? HUDCalendarStore.applicationDirectory(arguments: ["--ui-test"]) : HUDCalendarStore.applicationDirectory()
         self.init(loadStore: { try HUDCalendarStore(directory: directory) }, hasStoredData: { HUDCalendarStore.exists(at: directory) },
             scheduler: diagnostic ? HUDCalendarNoopNotifications() : HUDCalendarNativeNotifications(), observeSystemChanges: !diagnostic)

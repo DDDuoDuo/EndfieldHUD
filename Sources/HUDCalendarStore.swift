@@ -91,7 +91,6 @@ final class HUDCalendarStore {
     static let maximumBytes = 3 * 1024 * 1024
     static let notificationPrefix = "EndfieldHUD.Calendar."
     private static let diagnosticDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("EndfieldHUD-Calendar-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)")
-    static var isDiagnostic: Bool { CommandLine.arguments.contains { $0 == "--ui-test" || $0.hasSuffix("smoke-test") || $0.hasPrefix("--render-") } }
     static func applicationDirectory(arguments: [String] = CommandLine.arguments) -> URL {
         if arguments.contains(where: { $0 == "--ui-test" || $0.hasSuffix("smoke-test") || $0.hasPrefix("--render-") }) { return diagnosticDirectory }
         return (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first

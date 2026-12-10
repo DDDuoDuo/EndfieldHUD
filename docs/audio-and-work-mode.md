@@ -10,4 +10,6 @@ Experimental per-app volume needs macOS 14.2 or newer and System Audio Recording
 
 Choose Countdown or Stopwatch. Countdown has 5-, 30- and 60-minute presets and a custom duration. Start, Pause, Resume and Reset control the session. Timers continue while the HUD is hidden, and completed work time appears on your personal card.
 
+When a countdown ends while the HUD is closed, macOS shows one banner for it. EndfieldHUD asks for notification permission when you first start a countdown. If Work Mode turned on a Focus, the banner waits until that Focus has ended. macOS notification and Focus settings affect delivery
+
 Automatic macOS Focus uses Accessibility permission and recognizable Control Center controls. The timer works without Focus automation. An existing Focus is preserved. If the controls are unavailable, configured macOS Shortcuts can provide a fallback on macOS 13 or newer.

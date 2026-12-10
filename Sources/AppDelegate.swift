@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let batteryMenuItem = NSMenuItem(title: "Reading battery…", action: nil, keyEquivalent: "")
     private let workMenuItem = NSMenuItem(title: "Work Mode", action: nil, keyEquivalent: "")
     private var workObserver: UUID?
+    /// A countdown that ends while the HUD is not open or opening: a banner from macOS
+    private var workNotifier: WorkModeCompletionNotifier?
     private var workFocus: WorkModeFocusController?
     private var focusObserver: UUID?
     private var focusTerminationPending = false
@@ -224,6 +226,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !self.overlay.holdsSystemFocus { self.workFocus?.receive(self.overlay.workMode.snapshot) }
             self.appUpdater?.environmentDidChange()
         }
+        // Diagnostic runs get the poster that never reaches macOS's notification center
+        workNotifier = WorkModeCompletionNotifier(controller: overlay.workMode, focus: workFocus, poster: HUDUserNotifications.poster()) { [weak self] in
+            guard let phase = self?.overlay.systemPhase else { return false }
+            return phase == .open || phase == .opening
+        }
         appliedConfiguration = store.configuration
         hudSettings.onConfigurationChange = { [weak self] configuration in self?.configurationChanged(configuration) }
         monitor.onChange = { [weak self] snapshot in self?.receive(snapshot) }
@@ -362,6 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.appActivity.deactivate()
         if let workObserver { overlay.workMode.removeObserver(workObserver) }
         workObserver = nil
+        workNotifier = nil
         if let focusObserver { workFocus?.removeObserver(focusObserver) }
         focusObserver = nil
         overlay.forceCloseSystemOverlay()
