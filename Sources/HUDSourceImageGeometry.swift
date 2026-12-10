@@ -153,6 +153,43 @@ enum HUDSourceImageGeometry {
         return mesh
     }
 
+    /// A desktop addition, not from Unity's Image.cs: the side of a line an
+    /// image keeps, in the image's own local (rect) space, as the rim meters
+    /// cut a rail across its arc. A point p is kept where dot(normal, p) >= offset
+    struct HalfPlane: Equatable {
+        let normal: SIMD2<Double>
+        let offset: Double
+    }
+
+    /// A desktop addition, not from Unity's Image.cs: `mesh` with only the
+    /// part on the kept side of `plane`. Each triangle is cut by the line, its
+    /// positions and uv found together at each crossing (exact, as an image
+    /// quad's uv is affine in its position), and fanned in its own order, so
+    /// every kept triangle keeps the source's winding
+    static func clipped(_ mesh: HUDSourceImageMesh, keeping plane: HalfPlane) -> HUDSourceImageMesh {
+        var result = HUDSourceImageMesh()
+        func side(_ p: SIMD4<Float>) -> Double { plane.normal.x * Double(p.x) + plane.normal.y * Double(p.y) - plane.offset }
+        for start in stride(from: 0, to: mesh.indices.count - mesh.indices.count % 3, by: 3) {
+            let corners = mesh.indices[start..<start + 3].map { Int($0) }
+            var positions: [SIMD4<Float>] = [], uv: [SIMD2<Float>] = []
+            for (offset, index) in corners.enumerated() {
+                let next = corners[(offset + 1) % 3]
+                let here = side(mesh.positions[index]), there = side(mesh.positions[next])
+                if here >= 0 { positions.append(mesh.positions[index]); uv.append(mesh.uv[index]) }
+                guard (here >= 0) != (there >= 0) else { continue }
+                let t = Float(here / (here - there))
+                positions.append(mesh.positions[index] + (mesh.positions[next] - mesh.positions[index]) * t)
+                uv.append(mesh.uv[index] + (mesh.uv[next] - mesh.uv[index]) * t)
+            }
+            guard positions.count >= 3 else { continue }
+            let first = UInt32(result.positions.count)
+            result.positions.append(contentsOf: positions)
+            result.uv.append(contentsOf: uv)
+            for k in 1..<UInt32(positions.count - 1) { result.indices.append(contentsOf: [first, first + k, first + k + 1]) }
+        }
+        return result
+    }
+
     private static func drawingPoints(sprite: Sprite, rect: HUDSourceRect, pivot: SIMD2<Double>, preserveAspect: Bool) -> [SIMD2<Double>] {
         var origin = rect.origin, size = rect.size
         if preserveAspect {

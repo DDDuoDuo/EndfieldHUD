@@ -104,6 +104,10 @@ final class HUDSourceWatchView: NSView {
     /// Left icons share one box; each glyph's visible bottom sits this far
     /// above the top of its caption (captions are top-aligned in their box).
     static let desktopLeftIconSide = 80.0, desktopLeftIconGap = 5.0
+    /// The depth of the content projected onto the source planes over the
+    /// Metal shell (captions, icons and the rim meters' cue); Arrange on HUD's
+    /// corner marks sit one above
+    static let projectedOverlayDepth: CGFloat = 10
     private struct DesktopLabelClip {
         let points: [CGPoint]
         let path: CGPath?
@@ -230,6 +234,22 @@ final class HUDSourceWatchView: NSView {
     private var lastDesktopCenterBounds: CGRect?
     private lazy var desktopStatusID = document.scene.nodes.first { $0.name == "BannerNode" && $0.path.contains("/RightBottomNode/") }?.id
     private var lastDesktopStatusProjection: (world: simd_double4x4, rect: HUDSourceRect, bounds: CGRect)?
+    /// The frame builder's desktop properties come from two writers, the
+    /// profile card and the rim meters (`applyDesktopProperties`)
+    private var desktopProfileProperties: [HUDSourceID: [String: Double]] = [:]
+    private var desktopRimProperties: [HUDSourceID: [String: Double]] = [:]
+    /// The rim meters' readings, geometry and point-sized tokens in ring units
+    private(set) var rimReadings: [HUDSourceRimMeters.Kind: HUDSourceRimMeters.Reading] = [:]
+    private lazy var rimMeters: HUDSourceRimMeters? = desktopMode ? HUDSourceRimMeters(document: document) : nil
+    /// Ring units per point on the reference display, so the rim's cue and
+    /// press band keep their size against the rail on every display
+    private lazy var rimUnitsPerPoint: Double? = {
+        guard let meters = self.rimMeters,
+              let pixels = try? self.restingCenter(screen: HUDSourceWatchCamera.referenceScreenSize)?.pixelsPerUnit else { return nil }
+        return meters.ringUnitsPerPoint(centrePixelsPerUnit: pixels)
+    }()
+    /// The window moved to another screen (the host's brightness meter follows the HUD's screen)
+    var onWindowScreenChange: (() -> Void)?
     var pointerIsAnimatingForVerification: Bool { gyro.isAnimating }
     /// Preview captures only: holds the shell hover on the profile card as if
     /// the pointer rested there, without moving the pointer or the camera.
@@ -617,6 +637,7 @@ final class HUDSourceWatchView: NSView {
                         self.refreshBackdropGeometry()
                         self.refreshSourceCursor()
                         self.refreshPlaybackScheduling()
+                        if note.name == NSWindow.didChangeScreenNotification { self.onWindowScreenChange?() }
                     }
                 })
             }
@@ -1178,6 +1199,7 @@ final class HUDSourceWatchView: NSView {
                 try updateDesktopCenterPlane(frame: frame, camera: camera)
                 updateDesktopBottomSilhouettes(frame: frame, camera: camera)
                 updateDesktopStatusPlane(frame: frame, camera: camera)
+                updateRimCues(frame: frame, camera: camera)
             }
             // Native AX clients request exact current geometry on demand.
             // Ordinary pointer frames do not need to project and polygon-clip
@@ -1722,14 +1744,21 @@ final class HUDSourceWatchView: NSView {
         else if inputEnabled, event.keyCode == 53 { onClose?() } else { super.keyDown(with: event) }
     }
     override func scrollWheel(with event: NSEvent) {
+        if !continueListScroll(with: event) { super.scrollWheel(with: event) }
+    }
+    /// The right-hand list's wheel: over the list, or a gesture (and its
+    /// momentum) that began there and drifts off it, it scrolls the list and
+    /// returns true. False leaves the event to others (the shell's super, or
+    /// the host over a rim meter, which calls this without passing the event
+    /// back here); a new gesture outside the list still settles the list first
+    @discardableResult
+    func continueListScroll(with event: NSEvent) -> Bool {
         guard inputEnabled, playback.phase == .visible, let frame = renderedFrame,
               let camera = renderedCamera, let scroll = frame.layoutReport.scroll,
-              scroll.hiddenLength > 0, let node = frame.node(scroll.viewportID), let rect = node.rect else {
-            super.scrollWheel(with: event); return
-        }
+              scroll.hiddenLength > 0, let node = frame.node(scroll.viewportID), let rect = node.rect else { return false }
         let inside = camera.camera.hit(point(event), world: camera.worldRoot * node.worldMatrix, rect: rect, viewport: bounds) != nil
         guard inside || (desktopMode && (desktopScrollMotion.isGestureActive
-            || (desktopScrollMotion.ownsMomentum && !event.momentumPhase.isEmpty))) else { super.scrollWheel(with: event); return }
+            || (desktopScrollMotion.ownsMomentum && !event.momentumPhase.isEmpty))) else { return false }
         let delta = event.hasPreciseScrollingDeltas ? Double(event.scrollingDeltaY) : Double(event.scrollingDeltaY) * 10
         if desktopMode {
             func phase(_ value: NSEvent.Phase) -> HUDSourceDesktopScrollMotion.Phase {
@@ -1741,7 +1770,7 @@ final class HUDSourceWatchView: NSView {
             if event.phase.contains(.began) && event.momentumPhase.isEmpty && !inside {
                 desktopScrollMotion.reset(to: verticalNormalizedPosition, at: now)
                 verticalNormalizedPosition = desktopScrollMotion.position
-                refreshPlaybackScheduling(); super.scrollWheel(with: event); return
+                refreshPlaybackScheduling(); return false
             }
             desktopScrollMotion.gesture(by: delta * sourceScrollUnitsPerPoint(node: node, rect: rect, camera: camera) / max(1, scroll.hiddenLength),
                 hiddenLength: scroll.hiddenLength, at: now, phase: phase(event.phase), momentum: phase(event.momentumPhase),
@@ -1750,10 +1779,11 @@ final class HUDSourceWatchView: NSView {
             refreshDesktopScrollIndicators()
             if timer == nil || HUDRuntimeAppearance.reduceMotion { refreshPlaybackScheduling() }
         } else {
-            guard inside else { super.scrollWheel(with: event); return }
+            guard inside else { return false }
             verticalNormalizedPosition = HUDSourceWatchLayout(document: document).scrolledPosition(verticalNormalizedPosition, delta: delta, info: scroll)
             render(at: now)
         }
+        return true
     }
 
     func setDesktopCenterLogo(_ choice: HUDCenterLogo, revision: String?) {
@@ -1826,16 +1856,24 @@ final class HUDSourceWatchView: NSView {
         frameBuilder.desktopGraphicStyles = styles
     }
 
+    /// Every source control the shell keeps for itself: the visible ones
+    /// and the right-hand list's viewport
     private func sourceControlContains(_ point: CGPoint) -> Bool {
+        sourceVisibleControlContains(point) || sourceViewportContains(point)
+    }
+    /// The list's scroll arrows, the industry logo and the source cards
+    private func sourceVisibleControlContains(_ point: CGPoint) -> Bool {
         if desktopScrollDirection(at: point) != nil || industryLogoContains(point) { return true }
         guard let frame = renderedFrame, let camera = renderedCamera else { return true }
         // Disabled or deploying source cards must still consume their region;
         // the ordinary source path separately gates their actions on input.
-        if mapFilteredButton(frame.button(at: point, camera: camera.camera, viewport: bounds), at: point) != nil { return true }
-        guard let scroll = frame.layoutReport.scroll,
+        return mapFilteredButton(frame.button(at: point, camera: camera.camera, viewport: bounds), at: point) != nil
+    }
+    /// The right-hand list's viewport: empty gaps between cards still belong to it
+    private func sourceViewportContains(_ point: CGPoint) -> Bool {
+        guard let frame = renderedFrame, let camera = renderedCamera, let scroll = frame.layoutReport.scroll,
               let viewport = frame.node(scroll.viewportID), viewport.activeInHierarchy,
               let rect = viewport.rect else { return false }
-        // Empty gaps between cards still belong to the scroll viewport.
         return camera.camera.hit(point, world: camera.worldRoot * viewport.worldMatrix,
                                  rect: rect, viewport: bounds) != nil
     }
@@ -2052,7 +2090,7 @@ final class HUDSourceWatchView: NSView {
                 else {
                     let container = CALayer(), content = CALayer(), vector = CAShapeLayer(), image = CALayer(), clip = CAShapeLayer()
                     container.name = "desktop.watch.icon." + iconID.rawValue
-                    container.zPosition = 10; container.addSublayer(content); container.mask = clip
+                    container.zPosition = Self.projectedOverlayDepth; container.addSublayer(content); container.mask = clip
                     content.anchorPoint = .zero; content.position = .zero
                     content.bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
                     vector.frame = content.bounds; image.frame = content.bounds
@@ -2107,7 +2145,7 @@ final class HUDSourceWatchView: NSView {
             else {
                 let container = CALayer(), text = HUDStandardTextLayer(), clip = CAShapeLayer()
                 container.name = "desktop.watch.label." + label.nodeID.rawValue
-                container.zPosition = 10; container.masksToBounds = false
+                container.zPosition = Self.projectedOverlayDepth; container.masksToBounds = false
                 container.addSublayer(text); container.mask = clip
                 text.anchorPoint = .zero; text.position = .zero
                 text.weight = .medium; text.fontSize = 22
@@ -2162,7 +2200,7 @@ final class HUDSourceWatchView: NSView {
             if let existing = desktopLabels[id] { layers = existing }
             else {
                 let container = CALayer(), text = HUDStandardTextLayer(), clip = CAShapeLayer()
-                container.name = "desktop.profile." + binding; container.zPosition = 10
+                container.name = "desktop.profile." + binding; container.zPosition = Self.projectedOverlayDepth
                 container.addSublayer(text); container.mask = clip; layer?.addSublayer(container)
                 text.anchorPoint = .zero; text.position = .zero
                 text.truncationMode = .end
@@ -2235,9 +2273,303 @@ final class HUDSourceWatchView: NSView {
                 }
             }
         } catch { desktopProfileKey = nil; diagnostics.append("Profile artwork: " + String(describing: error)) }
-        frameBuilder.desktopProperties = properties
+        desktopProfileProperties = properties
+        applyDesktopProperties()
         settledRenderPacket = nil; lastDesktopProjection = nil
         refreshPlaybackScheduling()
+    }
+
+    /// The profile card's and the rim meters' entries share the frame
+    /// builder's desktop properties; their nodes never overlap
+    private func applyDesktopProperties() {
+        frameBuilder.desktopProperties = desktopProfileProperties.merging(desktopRimProperties) { _, rim in rim }
+    }
+
+    /// Display > Volume on the rim and Brightness on the rim: the meters'
+    /// readings (a kind with none looks as today). A change takes one full
+    /// frame at once, also under Reduce Motion; it changes no desktop label,
+    /// so the label projection is kept
+    func setRimReadings(_ readings: [HUDSourceRimMeters.Kind: HUDSourceRimMeters.Reading]) {
+        guard desktopMode, readings != rimReadings, let meters = rimMeters else { return }
+        let entries = meters.overrides(readings)
+        rimReadings = readings
+        desktopRimProperties = entries.properties
+        applyDesktopProperties()
+        frameBuilder.desktopCuts = entries.cuts
+        settledRenderPacket = nil
+        refreshPlaybackScheduling()
+    }
+
+    /// The rim meter whose band holds a view point: while the shell takes
+    /// input in its resting phase, for a meter with a reading, and never over
+    /// a visible source control (the right-hand list's empty gaps lose to it)
+    func rimMeter(at point: CGPoint) -> HUDSourceRimMeters.Kind? {
+        guard desktopMode, inputEnabled, playback.phase == .visible, isOnScreen, !rimReadings.isEmpty,
+              !sourceVisibleControlContains(point), let meters = rimMeters, let unitsPerPoint = rimUnitsPerPoint,
+              let ringPoint = rimRingPoint(point),
+              let kind = meters.meter(at: ringPoint, margin: Double(HUDMetric.rimPressMargin) * unitsPerPoint),
+              rimReadings[kind] != nil else { return nil }
+        return kind
+    }
+
+    /// The meter's share under a view point, anywhere on the ring's plane
+    /// (a drag may leave the rail and the window)
+    func rimFraction(_ kind: HUDSourceRimMeters.Kind, at point: CGPoint) -> Double? {
+        rimRingPoint(point).flatMap { point in rimMeters?.fraction(kind, ringPoint: point) }
+    }
+
+    /// A ring-space box on screen, in view coordinates: the box around its
+    /// projected corners (the VoiceOver frame of a meter)
+    func rimViewRect(_ ringRect: CGRect) -> CGRect? {
+        guard let world = rimRingWorld(), let camera = renderedCamera else { return nil }
+        let corners = [CGPoint(x: ringRect.minX, y: ringRect.minY), CGPoint(x: ringRect.maxX, y: ringRect.minY),
+                       CGPoint(x: ringRect.maxX, y: ringRect.maxY), CGPoint(x: ringRect.minX, y: ringRect.maxY)].compactMap {
+            camera.camera.project(SIMD3(Double($0.x), Double($0.y), 0), world: world, viewport: bounds)?.point
+        }
+        guard corners.count == 4 else { return nil }
+        let xs = corners.map(\.x), ys = corners.map(\.y)
+        return CGRect(x: xs.min() ?? 0, y: ys.min() ?? 0, width: (xs.max() ?? 0) - (xs.min() ?? 0),
+                      height: (ys.max() ?? 0) - (ys.min() ?? 0))
+    }
+
+    /// A meter's band with the press margin, as a ring-space box: its
+    /// VoiceOver frame, which rimViewRect projects through the drawn ring
+    func rimBounds(_ kind: HUDSourceRimMeters.Kind) -> CGRect? {
+        guard let meters = rimMeters, let unitsPerPoint = rimUnitsPerPoint else { return nil }
+        return meters.bounds(kind, margin: Double(HUDMetric.rimPressMargin) * unitsPerPoint)
+    }
+
+    /// The rim's geometry as the ui-test measures it (where each rail starts and ends along a meter)
+    var rimMetersForVerification: HUDSourceRimMeters? { rimMeters }
+    /// The right-hand list's scroll position, and whether it holds more than fits (ui-test)
+    var desktopListPositionForVerification: Double { verticalNormalizedPosition }
+    var desktopListScrollsForVerification: Bool { (renderedFrame?.layoutReport.scroll?.hiddenLength ?? 0) > 0 }
+    /// The whole percents of a meter whose centre-line point lies in the list's empty viewport gaps (ui-test)
+    func rimListGapPercentsForVerification(_ kind: HUDSourceRimMeters.Kind) -> [Int] {
+        let range = HUDSlider.Range.percent
+        return stride(from: range.minimum, through: range.maximum, by: range.step).compactMap { percent -> Int? in
+            guard let point = rimPointForVerification(kind, percent: percent),
+                  sourceViewportContains(point), !sourceVisibleControlContains(point) else { return nil }
+            return Int(percent)
+        }
+    }
+    /// A growth of the meter's thumb is under way (HUDMotion.animate's key for transform.scale.y)
+    func rimThumbAnimatesForVerification(_ kind: HUDSourceRimMeters.Kind) -> Bool {
+        rimCues[kind]?.thumb.layer.animation(forKey: "hud.transform.scale.y") != nil
+    }
+
+    /// The ring's complete world in the drawn frame (gyro, Level HUD and the clips' spin included)
+    private func rimRingWorld() -> simd_double4x4? {
+        guard let meters = rimMeters, let ring = renderedFrame?.node(meters.ringID), let camera = renderedCamera else { return nil }
+        return camera.worldRoot * ring.worldMatrix
+    }
+
+    private func rimRingPoint(_ point: CGPoint) -> SIMD2<Double>? {
+        guard let world = rimRingWorld(), let camera = renderedCamera else { return nil }
+        return HUDSourceRimMeters.ringPoint(point, camera: camera.camera, ringWorld: world, viewport: bounds)
+    }
+
+    /// The projected centre-line point of a meter at `percent` (ui-test)
+    func rimPointForVerification(_ kind: HUDSourceRimMeters.Kind, percent: Double) -> CGPoint? {
+        guard let meters = rimMeters, let world = rimRingWorld(), let camera = renderedCamera else { return nil }
+        let point = meters.cue(kind, percent: percent).point
+        return camera.camera.project(SIMD3(point.x, point.y, 0), world: world, viewport: bounds)?.point
+    }
+
+    /// The whole percents of a meter whose centre-line point lies on a visible
+    /// source control, in the drawn frame (the harness's band reachability)
+    func rimCoveredPercentsForVerification(_ kind: HUDSourceRimMeters.Kind) -> [Int] {
+        let range = HUDSlider.Range.percent
+        return stride(from: range.minimum, through: range.maximum, by: range.step).compactMap { percent -> Int? in
+            guard let point = rimPointForVerification(kind, percent: percent) else { return Int(percent) }
+            return sourceVisibleControlContains(point) ? Int(percent) : nil
+        }
+    }
+
+    /// One meter's value cue (Display > Volume on the rim, value cue Option 2):
+    /// the app's slider thumb at the end of the white, and scale ticks fixed to
+    /// the track that show on hover and while a press holds the meter. Plain
+    /// colour layers on a plane laid over the ring's own plane, so whatever
+    /// covers the rail covers the cue too. `content` runs as the screen does
+    /// (x right, y down): its point (x, y) is the ring point (box.maxX - x,
+    /// box.maxY - y), the ring being turned half a turn about Y
+    private final class RimCue {
+        let container = CALayer(), content = HUDLayer.plain("rim.cue"), anchor = HUDLayer.plain("rim.cue.anchor")
+        let ticks = HUDLayer.plain("rim.cue.ticks")
+        let thumb: HUDSliderThumb
+        /// The cue's plane: a ring-space box around the meter that holds every part of the cue
+        let box: CGRect
+        /// The ticks' fixed fractions along the meter, one layer each
+        let fractions: [Double]
+        let tickLayers: [CALayer]
+        var emphasized = false
+
+        init(box: CGRect, fractions: [Double], unitsPerPoint: Double) {
+            self.box = box; self.fractions = fractions
+            let scale = CGFloat(unitsPerPoint)
+            thumb = HUDSliderThumb(size: CGSize(width: HUDMetric.rimThumb.width * scale, height: HUDMetric.rimThumb.height * scale),
+                                   cut: HUDMetric.rimThumbCut * scale, face: HUDColor.lightFace, core: HUDColor.nearBlack,
+                                   anchorPoint: CGPoint(x: 0.5, y: 0))
+            tickLayers = fractions.map { _ in HUDLayer.plain("rim.cue.tick") }
+            HUDMotion.perform {
+                container.name = "rim.cue.plane"
+                container.zPosition = HUDSourceWatchView.projectedOverlayDepth
+                content.anchorPoint = .zero; content.position = .zero
+                content.bounds = CGRect(origin: .zero, size: box.size)
+                // Centred on the rail at rest; the outer edge stays put as it grows inward
+                thumb.layer.position = CGPoint(x: 0, y: -HUDMetric.rimThumb.height * scale / 2)
+                anchor.addSublayer(thumb.layer)
+                ticks.opacity = 0
+                for tick in tickLayers {
+                    tick.bounds = CGRect(x: 0, y: 0, width: HUDMetric.rimTickSize.width * scale, height: HUDMetric.rimTickSize.height * scale)
+                    tick.anchorPoint = CGPoint(x: 0.5, y: 0)
+                    tick.backgroundColor = HUDColor.sliderTick
+                    ticks.addSublayer(tick)
+                }
+                content.addSublayer(ticks); content.addSublayer(anchor)
+                container.addSublayer(content)
+                func smooth(_ layer: CALayer) { layer.allowsEdgeAntialiasing = true; layer.sublayers?.forEach(smooth) }
+                smooth(content)
+            }
+        }
+
+        func contentPoint(_ ring: SIMD2<Double>) -> CGPoint { CGPoint(x: box.maxX - CGFloat(ring.x), y: box.maxY - CGFloat(ring.y)) }
+        /// A ring-space direction in `content`, both axes reversed
+        func contentDirection(_ ring: SIMD2<Double>) -> CGPoint { CGPoint(x: -ring.x, y: -ring.y) }
+        /// A layer's x along the rail and y toward the ring centre, at a cue point
+        func turn(_ layer: CALayer, to cue: HUDSourceRimMeters.Cue, at point: CGPoint) {
+            let along = contentDirection(cue.along), inward = contentDirection(cue.inward)
+            layer.position = point
+            layer.transform = CATransform3DMakeAffineTransform(CGAffineTransform(a: along.x, b: along.y, c: inward.x, d: inward.y,
+                                                                                 tx: 0, ty: 0))
+        }
+    }
+    private var rimCues: [HUDSourceRimMeters.Kind: RimCue] = [:]
+    private struct RimCueKey: Equatable {
+        let world: simd_double4x4
+        let bounds: CGRect
+        let readings: [HUDSourceRimMeters.Kind: HUDSourceRimMeters.Reading]
+        let opacity: [HUDSourceRimMeters.Kind: Float]
+    }
+    private var lastRimCueKey: RimCueKey?
+    /// Each rim rail's inherited alpha at rest after the entrance: the cue
+    /// shows at full strength there and follows the rail's flicker and fades
+    private var rimRestingAlpha: [HUDSourceID: Double] = [:]
+    /// The host's pointer over a meter, and the meter a press holds: the
+    /// thumb grows inward and the ticks show, as the app's slider does
+    var rimHovered: HUDSourceRimMeters.Kind? { didSet { if rimHovered != oldValue { refreshRimEmphasis() } } }
+    var rimHeld: HUDSourceRimMeters.Kind? { didSet { if rimHeld != oldValue { refreshRimEmphasis() } } }
+    /// The host's design environment, so the cue's motion follows its Reduce Motion
+    var rimEnvironment = HUDDesignEnvironment()
+
+    private func refreshRimEmphasis() {
+        for (kind, cue) in rimCues {
+            let emphasized = rimHovered == kind || rimHeld == kind
+            guard cue.emphasized != emphasized else { continue }
+            cue.emphasized = emphasized
+            cue.thumb.setGrown(emphasized, env: rimEnvironment)
+            HUDMotion.animate(cue.ticks, "opacity", to: Float(emphasized ? 1 : 0), duration: HUDDuration.hover,
+                              timing: HUDEasing.ease, env: rimEnvironment)
+        }
+    }
+
+    private func rimCue(_ kind: HUDSourceRimMeters.Kind, meters: HUDSourceRimMeters, unitsPerPoint: Double) -> RimCue {
+        if let existing = rimCues[kind] { return existing }
+        let reach = Double(HUDMetric.rimTickInset + HUDMetric.rimTickSize.height) * unitsPerPoint
+        let cue = RimCue(box: meters.bounds(kind, margin: reach),
+                         fractions: meters.ticks(kind, spacing: Double(HUDMetric.rimTickSpacing) * unitsPerPoint),
+                         unitsPerPoint: unitsPerPoint)
+        HUDMotion.perform {
+            for (tick, fraction) in zip(cue.tickLayers, cue.fractions) {
+                let place = meters.cue(kind, percent: fraction * HUDSlider.Range.percent.maximum)
+                let outerEnd = place.point + Double(HUDMetric.rimTickInset) * unitsPerPoint * place.inward
+                cue.turn(tick, to: place, at: cue.contentPoint(outerEnd))
+            }
+            cue.emphasized = rimHovered == kind || rimHeld == kind
+            cue.thumb.layer.setValue(cue.emphasized ? HUDSliderThumb.growth : 1, forKeyPath: "transform.scale.y")
+            cue.ticks.opacity = cue.emphasized ? 1 : 0
+        }
+        layer?.addSublayer(cue.container)
+        rimCues[kind] = cue
+        return cue
+    }
+
+    /// The cue of every meter with a reading, laid on the ring's plane as
+    /// drawn; nothing to do while the ring, the view, the readings and the
+    /// rails' strength stay as they were
+    private func updateRimCues(frame: HUDSourceWatchFrameBuilder.Frame, camera: HUDSourceWatchCamera.Frame) {
+        // The geometry is read only once a meter has a reading
+        guard !rimReadings.isEmpty || rimCues.values.contains(where: { !$0.container.isHidden }),
+              let meters = rimMeters, let unitsPerPoint = rimUnitsPerPoint else { return }
+        if rimRestingAlpha.isEmpty, let rest = try? document.animation.pose(entranceTime: document.animation.entrance.lastKeyTime,
+            ambientTime: nil, exitTime: nil, canvasResolution: camera.layout.canvasSize) {
+            let alpha = document.inheritedAlpha(pose: rest)
+            for kind in HUDSourceRimMeters.Kind.allCases {
+                for rail in meters.meter(kind).rails { rimRestingAlpha[rail.id] = alpha[rail.id] ?? 1 }
+            }
+        }
+        guard let ring = frame.node(meters.ringID) else { return }
+        let world = camera.worldRoot * ring.worldMatrix
+        var opacity: [HUDSourceRimMeters.Kind: Float] = [:]
+        for (kind, reading) in rimReadings {
+            let rail = meters.cue(kind, percent: reading.percent).rail
+            let resting = rimRestingAlpha[rail] ?? 1
+            let shown = resting > 0 ? min(1, max(0, (frame.inheritedAlpha[rail] ?? 0) / resting)) : 0
+            opacity[kind] = Float(shown) * (reading.dimmed ? HUDMetric.disabledOpacity : 1)
+        }
+        let key = RimCueKey(world: world, bounds: bounds, readings: rimReadings, opacity: opacity)
+        guard key != lastRimCueKey else { return }
+        lastRimCueKey = key
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for kind in HUDSourceRimMeters.Kind.allCases {
+            guard let reading = rimReadings[kind], let alpha = opacity[kind] else {
+                rimCues[kind]?.container.isHidden = true
+                continue
+            }
+            let cue = rimCue(kind, meters: meters, unitsPerPoint: unitsPerPoint)
+            let box = cue.box
+            // The content's corners (0, 0), (w, 0), (w, h), (0, h) are these ring points
+            let corners = [(box.maxX, box.maxY), (box.minX, box.maxY), (box.minX, box.minY), (box.maxX, box.minY)]
+                .compactMap { camera.camera.project(SIMD3(Double($0.0), Double($0.1), 0), world: world, viewport: bounds)?.point }
+            guard corners.count == 4,
+                  abs((corners[1].x-corners[0].x)*(corners[3].y-corners[0].y)
+                      - (corners[1].y-corners[0].y)*(corners[3].x-corners[0].x)) > 0.001 else {
+                cue.container.isHidden = true
+                continue
+            }
+            if cue.container.frame != bounds { cue.container.frame = bounds }
+            cue.container.isHidden = false
+            cue.container.opacity = alpha
+            cue.content.transform = Self.projectiveTextTransform(corners, size: box.size)
+            let place = meters.cue(kind, percent: reading.percent)
+            cue.turn(cue.anchor, to: place, at: cue.contentPoint(place.point))
+            let arc = meters.arcLength(kind), spacing = Double(HUDMetric.rimTickSpacing) * unitsPerPoint
+            for (tick, fraction) in zip(cue.tickLayers, cue.fractions) {
+                tick.opacity = HUDSourceRimMeters.tickOpacity(abs(fraction - HUDSourceRimMeters.share(reading.percent)) * arc / spacing)
+            }
+        }
+    }
+
+    /// The cue as a ui-test reads it: the thumb face's corners in view points
+    /// (outer edge first), its model growth, and the ticks' model opacity
+    func rimCueForVerification(_ kind: HUDSourceRimMeters.Kind)
+        -> (face: [CGPoint], growth: CGFloat, ticks: Float, opacity: Float)? {
+        guard let cue = rimCues[kind], !cue.container.isHidden, let reading = rimReadings[kind], let meters = rimMeters,
+              let unitsPerPoint = rimUnitsPerPoint else { return nil }
+        let growth = (cue.thumb.layer.value(forKeyPath: "transform.scale.y") as? NSNumber).map { CGFloat($0.doubleValue) } ?? 1
+        let place = meters.cue(kind, percent: reading.percent)
+        let along = HUDMetric.rimThumb.width * CGFloat(unitsPerPoint) / 2, across = HUDMetric.rimThumb.height * CGFloat(unitsPerPoint)
+        let a = cue.contentDirection(place.along), n = cue.contentDirection(place.inward), origin = cue.contentPoint(place.point)
+        let t = cue.content.transform
+        func view(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            let p = CGPoint(x: origin.x + x * a.x + y * n.x, y: origin.y + x * a.y + y * n.y)
+            let w = p.x * t.m14 + p.y * t.m24 + t.m44
+            return CGPoint(x: (p.x * t.m11 + p.y * t.m21 + t.m41) / w, y: (p.x * t.m12 + p.y * t.m22 + t.m42) / w)
+        }
+        let outer = -across / 2, inner = outer + across * growth
+        return ([view(-along, outer), view(along, outer), view(along, inner), view(-along, inner)], growth,
+                cue.ticks.opacity, cue.container.opacity)
     }
 
     private func profileBackgroundArtwork(_ card: HUDSourceDesktopProfileCard) throws -> CGImage {
@@ -2467,7 +2799,7 @@ final class HUDSourceWatchView: NSView {
         }
         var value: CGFloat = 1
         if size.width > 0, size.height > 0, let here = ratio(size),
-           let reference = ratio(CGSize(width: 1470, height: 956)), reference > 0, (here / reference).isFinite {
+           let reference = ratio(HUDSourceWatchCamera.referenceScreenSize), reference > 0, (here / reference).isFinite {
             value = CGFloat(min(3, max(1, here / reference)))
         }
         desktopContentScaleCache = (size, value)
@@ -2602,7 +2934,7 @@ final class HUDSourceWatchView: NSView {
             return result
         }
         func present(_ container: CALayer, mask: CAShapeLayer, clip: DesktopLabelClip, opacity: Float,
-                     z: CGFloat = 10, raised: Bool = false) {
+                     z: CGFloat = HUDSourceWatchView.projectedOverlayDepth, raised: Bool = false) {
             if container.frame != bounds { container.frame = bounds }
             if container.isHidden { container.isHidden = false }
             if mask.frame != bounds { mask.frame = bounds }
@@ -2702,13 +3034,13 @@ final class HUDSourceWatchView: NSView {
             else {
                 let container = CALayer(), marks = CAShapeLayer(), mask = CAShapeLayer()
                 container.name = "desktop.watch.arrange." + buttonID.rawValue
-                container.zPosition = 11; container.addSublayer(marks); container.mask = mask
+                container.zPosition = Self.projectedOverlayDepth + 1; container.addSublayer(marks); container.mask = mask
                 marks.anchorPoint = .zero; marks.position = .zero
                 layer?.addSublayer(container)
                 layers = (container, marks, mask); desktopArrangeMarks[buttonID] = layers
             }
             present(layers.container, mask: layers.clip, clip: projectedClip, opacity: Float(frame.inheritedAlpha[buttonID] ?? 1),
-                    z: 11, raised: buttonID == raisedButton)
+                    z: Self.projectedOverlayDepth + 1, raised: buttonID == raisedButton)
             let size = CGSize(width: max(1, hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y)),
                               height: max(1, hypot(corners[3].x - corners[0].x, corners[3].y - corners[0].y)))
             let box = CGRect(origin: .zero, size: size)
@@ -2732,6 +3064,10 @@ final class HUDSourceWatchView: NSView {
         for layers in desktopIcons.values where !layers.container.isHidden {
             Self.renderProjectedContent(layers.content, opacity: layers.container.opacity, clip: layers.clip.path,
                                         flippedRaster: layers.image.isHidden, in: context)
+        }
+        // Plain colour layers, laid out with y down as on screen
+        for cue in rimCues.values where !cue.container.isHidden {
+            Self.renderProjectedContent(cue.content, opacity: cue.container.opacity, clip: nil, flippedRaster: true, in: context)
         }
     }
 

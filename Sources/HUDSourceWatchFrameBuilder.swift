@@ -79,6 +79,11 @@ final class HUDSourceWatchFrameBuilder {
     var desktopProperties: [HUDSourceID: [String: Double]] = [:] {
         didSet { if oldValue != desktopProperties { cacheGeneration &+= 1 } }
     }
+    /// The rim meters' cuts (HUDSourceRimMeters): each of these images keeps
+    /// one side of a line in its own local space
+    var desktopCuts: [HUDSourceID: HUDSourceImageGeometry.HalfPlane] = [:] {
+        didSet { if oldValue != desktopCuts { cacheGeneration &+= 1 } }
+    }
     /// Only explicitly replaced desktop plates use the ordinary alpha UI shader.
     var desktopNormalMaterialNodes: Set<HUDSourceID> = [] {
         didSet { if oldValue != desktopNormalMaterialNodes { cacheGeneration &+= 1 } }
@@ -339,6 +344,7 @@ final class HUDSourceWatchFrameBuilder {
         let fill: Double?
         let sprite: String?
         let desktopUV: Bool
+        let cut: HUDSourceImageGeometry.HalfPlane?
     }
     private struct CachedImageMesh {
         let key: ImageMeshKey
@@ -349,6 +355,8 @@ final class HUDSourceWatchFrameBuilder {
     private var imageMeshes: [HUDSourceID: CachedImageMesh] = [:]
     private(set) var reusedImageMeshCount = 0
     private(set) var rebuiltImageMeshCount = 0
+    /// The cached local mesh of one image component, in its own rect space
+    func imageMeshForVerification(component id: HUDSourceID) -> HUDSourceImageMesh? { imageMeshes[id]?.mesh }
     private var textMeshes: [HUDSourceID: (key: [Double], literal: String, mesh: HUDSourceTextGeometry.Mesh)] = [:]
     private var sourceMaterialVectors: [HUDSourceID: [String: [Float]]] = [:]
     private let buttonIDs: Set<HUDSourceID>
@@ -759,9 +767,10 @@ final class HUDSourceWatchFrameBuilder {
                     // A proportionally sized desktop logo owns its complete
                     // rectangle; the original sprite's trim must not crop it.
                     let sizedReplacement = desktopImages[id]?.displaySize != nil
+                    let cut = desktopCuts[id]
                     let mesh = try localImage(component: component, sprite: sizedReplacement ? nil : selectedSprite,
                         spriteID: sizedReplacement ? nil : spriteID,
-                        rect: rect, pivot: pivot, fill: fill, desktopUV: desktopImages[id] != nil, forceRebuild: forceRebuild)
+                        rect: rect, pivot: pivot, fill: fill, desktopUV: desktopImages[id] != nil, cut: cut, forceRebuild: forceRebuild)
                     localPositions = mesh.positions; indices = mesh.indices; uv = mesh.uv
                     if let replacement = desktopImages[id] {
                         // Preserve the authored sprite mesh and ordering; only
@@ -770,6 +779,8 @@ final class HUDSourceWatchFrameBuilder {
                         textureSizes[textureID] = replacement.size
                     } else { textureID = selectedSprite?.textureID ?? "__white" }
                     key.append(fill)
+                    // The registered geometry changes with the cut, as the local mesh does
+                    if let cut { key.append(contentsOf: [cut.normal.x, cut.normal.y, cut.offset]) }
                 }
                 let colorPrefix = isText ? "m_fontColor" : "m_Color"
                 for (axis, suffix) in ["r", "g", "b", "a"].enumerated() {
@@ -1513,10 +1524,12 @@ final class HUDSourceWatchFrameBuilder {
         return value
     }
 
+    /// `cut`: the rim meters' cut of a UIImage (`desktopCuts`), applied after the source geometry
     private func localImage(component: HUDSourceWatchComponent, sprite: HUDSourceImageGeometry.Sprite?,
                             spriteID: String?, rect: HUDSourceRect, pivot: SIMD2<Double>, fill: Double?,
-                            desktopUV: Bool, forceRebuild: Bool) throws -> HUDSourceImageMesh {
-        let key = ImageMeshKey(rect: rect, pivot: pivot, fill: fill, sprite: spriteID, desktopUV: desktopUV)
+                            desktopUV: Bool, cut: HUDSourceImageGeometry.HalfPlane? = nil,
+                            forceRebuild: Bool) throws -> HUDSourceImageMesh {
+        let key = ImageMeshKey(rect: rect, pivot: pivot, fill: fill, sprite: spriteID, desktopUV: desktopUV, cut: cut)
         if !forceRebuild, let cached = imageMeshes[component.id], cached.key == key {
             reusedImageMeshCount += 1
             return cached.mesh
@@ -1536,6 +1549,7 @@ final class HUDSourceWatchFrameBuilder {
                 mesh.uv = mesh.positions.map { p in SIMD2((p.x - Float(rect.origin.x)) / Float(rect.size.x),
                                                          (p.y - Float(rect.origin.y)) / Float(rect.size.y)) }
             }
+            if let cut { mesh = HUDSourceImageGeometry.clipped(mesh, keeping: cut) }
         }
         rebuiltImageMeshCount += 1
         // forceRebuild deliberately executes the original generator. The

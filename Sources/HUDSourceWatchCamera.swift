@@ -87,6 +87,10 @@ struct HUDSourceWatchCamera {
         }
     }
 
+    /// The desktop's reference display: the native content keeps its share of
+    /// the shell as it has here, and the rim meters' point-sized cue is sized here
+    static let referenceScreenSize = CGSize(width: 1470, height: 956)
+
     let worldRootID: HUDSourceID
     let gyro: Gyro
     let cameraWorld: simd_double4x4
