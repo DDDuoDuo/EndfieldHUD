@@ -9,6 +9,9 @@ import QuartzCore
 /// presents them and updates its controls in place.
 final class VolumeCanvas: HUDDesignCanvas {
     private let controller: AudioDeviceController
+    /// The shared device watch: this page holds a lease on it while it is the active module
+    private let audio: AudioDeviceLeases
+    private var lease: UUID?
     private let perAppAudio: PerAppAudioController
     private var observers: (devices: UUID?, routes: UUID?) = (nil, nil)
     /// 0 Devices, 1 App volume; kept across visits (spec §2.9).
@@ -42,8 +45,8 @@ final class VolumeCanvas: HUDDesignCanvas {
                       height: rows * Self.appRowHeight + (rows - 1) * HUDMetric.rowGap)
     }
 
-    init(context: HUDDesignContext, controller: AudioDeviceController, perAppAudio: PerAppAudioController = .fixture()) {
-        self.controller = controller; self.perAppAudio = perAppAudio
+    init(context: HUDDesignContext, audio: AudioDeviceLeases, perAppAudio: PerAppAudioController = .fixture()) {
+        self.audio = audio; self.controller = audio.controller; self.perAppAudio = perAppAudio
         super.init(module: .volume, context: context)
         observers = (controller.observe { [weak self] in self?.changed() }, perAppAudio.observe { [weak self] in self?.changed() })
     }
@@ -53,19 +56,19 @@ final class VolumeCanvas: HUDDesignCanvas {
         if let id = observers.routes { perAppAudio.removeObserver(id) }
         // Device observation ends here; enabled per-app routes deliberately
         // survive leaving or destroying the Volume surface.
-        if isActive { controller.stop() }
+        if let lease { audio.release(lease) }
     }
 
     // MARK: Lifecycle
 
     override func didActivate() {
-        controller.start()
+        if lease == nil { lease = audio.acquire() }
         lastStatus = controller.statusMessage
         changed()
     }
 
     override func didDeactivate() {
-        controller.stop()
+        if let lease { audio.release(lease); self.lease = nil }
         gesture = nil; panOrigin = nil
     }
 

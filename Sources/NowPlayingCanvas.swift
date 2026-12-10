@@ -56,6 +56,9 @@ final class NowPlayingCanvas: HUDDesignCanvas {
 
     private let controller: NowPlayingController
     private let audio: AudioDeviceController
+    /// The shared device watch: this page holds a lease on it while presented
+    private let audioLeases: AudioDeviceLeases
+    private var audioLease: UUID?
     private let perAppAudio: PerAppAudioController
     private let now: () -> TimeInterval
     private let scheduleDisplayUpdate: DisplaySchedule
@@ -97,10 +100,11 @@ final class NowPlayingCanvas: HUDDesignCanvas {
     private var popup: NowPlayingVolumePopup?
     private var trackReadout: NowPlayingTrackReadout?
 
-    init(context: HUDDesignContext, controller: NowPlayingController, audio: AudioDeviceController,
+    init(context: HUDDesignContext, controller: NowPlayingController, audio leases: AudioDeviceLeases,
          perAppAudio: PerAppAudioController, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          scheduleDisplayUpdate: DisplaySchedule? = nil) {
-        self.controller = controller; self.audio = audio; self.perAppAudio = perAppAudio; self.now = now
+        self.controller = controller; self.audioLeases = leases; self.audio = leases.controller
+        self.perAppAudio = perAppAudio; self.now = now
         self.scheduleDisplayUpdate = scheduleDisplayUpdate ?? { delay, action in
             let timer = Timer(timeInterval: delay, repeats: false) { _ in action() }
             timer.tolerance = min(0.01, delay * 0.1)
@@ -119,7 +123,8 @@ final class NowPlayingCanvas: HUDDesignCanvas {
         if let id = observers.player { controller.removeObserver(id) }
         if let id = observers.audio { audio.removeObserver(id) }
         if let id = observers.routes { perAppAudio.removeObserver(id) }
-        if isPresented { controller.deactivate(); audio.stop() }
+        if isPresented { controller.deactivate() }
+        if let audioLease { audioLeases.release(audioLease) }
     }
 
     // MARK: Presentation
@@ -131,7 +136,8 @@ final class NowPlayingCanvas: HUDDesignCanvas {
         isPresented = value
         if value {
             presentationStartCountForVerification += 1
-            audio.start(); controller.activate(); refresh()
+            if audioLease == nil { audioLease = audioLeases.acquire() }
+            controller.activate(); refresh()
         } else {
             // The volume pop-up stays drawn to leave with the page.
             stopClock(); closeVolume(keepingDrawn: true); seek?.cancelDrag()
@@ -140,7 +146,8 @@ final class NowPlayingCanvas: HUDDesignCanvas {
             // fades); a finite entrance finishes under the module's leave, and
             // a track change's page swap in flight finishes leaving.
             Self.removeAnimations(in: page.layer)
-            controller.deactivate(); audio.stop()
+            controller.deactivate()
+            if let audioLease { audioLeases.release(audioLease); self.audioLease = nil }
         }
     }
 

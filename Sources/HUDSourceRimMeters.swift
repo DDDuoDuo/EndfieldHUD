@@ -117,6 +117,14 @@ struct HUDSourceRimMeters {
         return min(1, max(0, (percent - range.minimum) / (range.maximum - range.minimum)))
     }
 
+    /// A share from 0 to 1 (an output's volume, a screen's brightness, a press
+    /// along the meter) as the whole percent the meter shows; `share` undone
+    static func percent(share: Double) -> Double {
+        let range = HUDSlider.Range.percent
+        guard share.isFinite else { return range.minimum }
+        return range.clamp(range.minimum + share * (range.maximum - range.minimum))
+    }
+
     /// `angle` moved by whole turns to within half a turn of `middle`
     static func unwrapped(_ angle: Double, around middle: Double) -> Double {
         angle - 2 * .pi * ((angle - middle) / (2 * .pi)).rounded()

@@ -383,11 +383,11 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                   notesStore: Result { try NotesStore(directory: NotesStore.applicationDirectory()) },
                   shelfStore: Result { try FileShelfStore(directory: FileShelfStore.applicationDirectory()) },
                   clipboard: ClipboardWatcher(store: ClipboardStore(), pasteboard: .withUniqueName()),
-                  audio: .fixture(), perAppAudio: .fixture(), workMode: WorkModeController())
+                  audio: AudioDeviceLeases(controller: .fixture()), perAppAudio: .fixture(), workMode: WorkModeController())
     }
 
     init(frame frameRect: NSRect, notesStore: Result<NotesStore, Error>, shelfStore: Result<FileShelfStore, Error>,
-         clipboard: ClipboardWatcher, audio: AudioDeviceController, perAppAudio: PerAppAudioController,
+         clipboard: ClipboardWatcher, audio: AudioDeviceLeases, perAppAudio: PerAppAudioController,
          workMode: WorkModeController, eventLog: SystemEventLog = SystemEventLog(), nowPlaying: NowPlayingController = .fixture(),
          storage: StorageController = .fixture(), activity: SystemActivityMonitor = .fixture(), appActivity: AppActivityMonitor = .fixture(),
          appShortcuts: Result<AppShortcutStore, Error> = Result { try AppShortcutStore(directory: AppShortcutStore.applicationDirectory()) },
@@ -468,7 +468,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         }
         shelfCanvas.onItemRemoved = { eventLog.record(kind: .shelfRemoved, metadata: ["filename": $0]) }
         shelfCanvas.onShelfCleared = { eventLog.record(kind: .shelfCleared, metadata: ["count": String($0)]) }
-        volumeCanvas = VolumeCanvas(context: context, controller: audio, perAppAudio: perAppAudio)
+        volumeCanvas = VolumeCanvas(context: context, audio: audio, perAppAudio: perAppAudio)
         nowPlayingCanvas = NowPlayingCanvas(context: context, controller: nowPlaying, audio: audio, perAppAudio: perAppAudio)
         nowPlayingCanvas.setFillsCover(configuration.nowPlayingFillsCover)
         workModeController = workMode
@@ -2830,8 +2830,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // A close leaves the notes, the modules and the confirm bar drawn
         // (beginClosingExits); the hidden HUD's deactivation ends them.
         if !retracting { notesInteraction?.setActive(notesWorkspaceIsInteractive) }
-        // Presentation changes come first: Now Playing retires the shared audio
-        // observer before Volume's page, activated below, starts its own.
+        // Presentation changes come first. Now Playing and Volume's page, activated
+        // below, each hold their own lease on the shared device watch, so this
+        // order no longer decides whether the watch keeps running
         if !retracting {
             let presenting = window != nil && modulePresentationAllowed
             nowPlayingCanvas.setPresented(presenting && selectedModule == .nowPlaying)

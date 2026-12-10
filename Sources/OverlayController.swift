@@ -182,6 +182,8 @@ final class OverlayController: NSObject {
     // never restarts monitoring or discards captured items.
     let clipboard: ClipboardWatcher
     let audio: AudioDeviceController
+    /// Volume, Now Playing and the rim share `audio`'s device watch through these
+    let audioLeases: AudioDeviceLeases
     let perAppAudio: PerAppAudioController
     let nowPlaying: NowPlayingController
     let storage: StorageController
@@ -409,7 +411,9 @@ final class OverlayController: NSObject {
                                                      systemAccount: diagnostic ? nil : .current) }
         clipboard = ClipboardWatcher(store: ClipboardStore(),
                                      pasteboard: diagnostic ? .withUniqueName() : .general)
-        audio = diagnostic ? .fixture() : AudioDeviceController()
+        let devices: AudioDeviceController = diagnostic ? .fixture() : AudioDeviceController()
+        audio = devices
+        audioLeases = AudioDeviceLeases(controller: devices)
         perAppAudio = diagnostic ? .fixture() : PerAppAudioController()
         nowPlaying = diagnostic ? .fixture() : NowPlayingController()
         storage = diagnostic ? .fixture() : StorageController()
@@ -1032,7 +1036,7 @@ final class OverlayController: NSObject {
             let requested = initialModuleRequest != nil
             let view = SystemHUDView(frame: NSRect(origin: .zero, size: screen.frame.size),
                                      notesStore: notesStore, shelfStore: shelfStore, clipboard: clipboard,
-                                     audio: audio, perAppAudio: perAppAudio, workMode: workMode, eventLog: eventLog, nowPlaying: nowPlaying,
+                                     audio: audioLeases, perAppAudio: perAppAudio, workMode: workMode, eventLog: eventLog, nowPlaying: nowPlaying,
                                      storage: storage, activity: activity, appActivity: appActivity, appShortcuts: appShortcutStore,
                                      settings: settingsController, profile: profileStore,
                                      archive: archiveController, reader: readerController,
