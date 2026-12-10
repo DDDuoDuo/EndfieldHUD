@@ -112,7 +112,8 @@ final class VolumeCanvas: HUDDesignCanvas {
         if let gesture, gesture.output != snapshot.defaultOutputID { cancelSliderGestures() }
         // A route starting under a drag changes the list's status line; the
         // rebuild waits for the release so the gesture is never cut off.
-        if structure != renderedStructure, !isSliding { rerender() } else { binders.forEach { $0() } }
+        // During a sub-page swap the leaving page keeps its state: the page that lands is built from the latest snapshot
+        if structure != renderedStructure, !isSliding { rerender() } else if !isTransitioning { binders.forEach { $0() } }
         guard isActive else { return }
         let status = controller.statusMessage
         if let status, status != lastStatus { toast(icon: .warn, "Notice", "提示", detail: status) }
