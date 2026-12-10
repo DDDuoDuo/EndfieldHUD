@@ -184,6 +184,10 @@ final class OverlayController: NSObject {
     let audio: AudioDeviceController
     /// Volume, Now Playing and the rim share `audio`'s device watch through these
     let audioLeases: AudioDeviceLeases
+    /// Display > Brightness on the rim: the HUD screen's brightness. Diagnostic
+    /// runs use the fixture, so no check ever changes the real brightness;
+    /// otherwise DisplayServices loads when a meter first needs it
+    let brightness: HUDBrightnessController
     let perAppAudio: PerAppAudioController
     let nowPlaying: NowPlayingController
     let storage: StorageController
@@ -414,6 +418,8 @@ final class OverlayController: NSObject {
         let devices: AudioDeviceController = diagnostic ? .fixture() : AudioDeviceController()
         audio = devices
         audioLeases = AudioDeviceLeases(controller: devices)
+        brightness = diagnostic ? .fixture()
+            : HUDBrightnessController(makeBackend: { DisplayServicesBrightness(framework: HUDPrivateFramework(path: DisplayServicesBrightness.path)) })
         perAppAudio = diagnostic ? .fixture() : PerAppAudioController()
         nowPlaying = diagnostic ? .fixture() : NowPlayingController()
         storage = diagnostic ? .fixture() : StorageController()
@@ -479,7 +485,7 @@ final class OverlayController: NSObject {
             systemScreenID = HUDDisplayPolicy.displayID(for: screen)
             reposition()
             systemView?.animateDisplayArrival()
-        } else if geometryChanged || isEditingPosition { reposition() }
+        } else if geometryChanged || isEditingPosition { reposition(screenChanged: false) }
     }
 
     /// Explicit previews replay the entrance even if an always-visible HUD is already on screen.
@@ -571,7 +577,9 @@ final class OverlayController: NSObject {
         }
     }
 
-    func reposition() {
+    /// `screenChanged`: the displays changed (their parameters, a wake, the HUD's display), so an open HUD's rim reads
+    /// its screen's brightness again; the battery bar's own geometry changes pass false
+    func reposition(screenChanged: Bool = true) {
         if isProjectionActive, !isSystemOverlayActive {
             if let screen = NSScreen.screens.first(where: { HUDDisplayPolicy.displayID(for: $0) == projectionScreenID })
                 ?? HUDDisplayPolicy.targetScreen(configuration: configuration) {
@@ -590,6 +598,7 @@ final class OverlayController: NSObject {
                 systemScreenID = HUDDisplayPolicy.displayID(for: screen)
                 panel.setFrame(screen.frame, display: false)
                 systemView?.frame = NSRect(origin: .zero, size: screen.frame.size)
+                if screenChanged { systemView?.rimScreenChanged() }
             } else { forceCloseSystemOverlay() }
             return
         }
@@ -1037,6 +1046,7 @@ final class OverlayController: NSObject {
             let view = SystemHUDView(frame: NSRect(origin: .zero, size: screen.frame.size),
                                      notesStore: notesStore, shelfStore: shelfStore, clipboard: clipboard,
                                      audio: audioLeases, perAppAudio: perAppAudio, workMode: workMode, eventLog: eventLog, nowPlaying: nowPlaying,
+                                     brightness: brightness,
                                      storage: storage, activity: activity, appActivity: appActivity, appShortcuts: appShortcutStore,
                                      settings: settingsController, profile: profileStore,
                                      archive: archiveController, reader: readerController,

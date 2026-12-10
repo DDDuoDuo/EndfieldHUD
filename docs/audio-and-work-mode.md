@@ -4,6 +4,8 @@
 
 Choose an output or input device, then adjust volume, mute and stereo balance where the device supports them. Some external outputs have fixed volume and must be adjusted on the device itself.
 
+The lower right rails of the HUD's ring also show the output volume and set it when you press or drag along them (Display > Volume on the rim). Switching between Devices and App volume leaves the page you are leaving as it was; the page that arrives shows the current values
+
 Experimental per-app volume needs macOS 14.2 or newer and System Audio Recording permission. Lowering a supported app's slider starts its audio route; returning it to 100% keeps that route running at full volume. See [per-app audio](per-app-audio.md) for the supported devices.
 
 ## Work Mode

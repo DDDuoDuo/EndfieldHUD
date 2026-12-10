@@ -108,6 +108,10 @@ struct AppConfiguration: Equatable {
     var perspectiveIntensity: Double = 1
     /// Display > Level HUD: the HUD faces the viewer squarely, with no pointer tilt and none of the Watch's own lean-back, yaw or roll
     var levelHUD = false
+    /// Display > Volume on the rim: the ring's lower right rails show and set the output volume
+    var volumeOnRim = true
+    /// Display > Brightness on the rim: the ring's left middle rail shows and sets the HUD screen's brightness
+    var brightnessOnRim = true
     /// Stored as dimming opacity for compatibility; settings expose its inverse.
     var backgroundDarkness: Double = 0.63
     var blurAmount: Double = 0.75
@@ -254,7 +258,8 @@ enum HUDSettingsScope: CaseIterable {
                     Field(\.openOnActiveDisplay), Field(\.hudDisplayUUID), Field(\.hudDisplayName)]
         case .display:
             return [Field(\.hudScale), Field(\.hudOffsetX), Field(\.hudOffsetY), Field(\.parallaxIntensity),
-                    Field(\.perspectiveIntensity), Field(\.levelHUD), Field(\.backgroundDarkness), Field(\.blurAmount), Field(\.theme),
+                    Field(\.perspectiveIntensity), Field(\.levelHUD), Field(\.volumeOnRim), Field(\.brightnessOnRim),
+                    Field(\.backgroundDarkness), Field(\.blurAmount), Field(\.theme),
                     Field(\.clockFormat), Field(\.clockStyle), Field(\.centerLogo), Field(\.centerLogoRevision),
                     Field(\.pointerStyle), Field(\.pointerRevision), Field(\.pointerClickX), Field(\.pointerClickY),
                     Field(\.todoTextSize),
@@ -380,6 +385,8 @@ final class ConfigurationStore {
             parallaxIntensity: Self.double(defaults, "parallaxIntensity", fallback: 1),
             perspectiveIntensity: Self.double(defaults, "perspectiveIntensity", fallback: 1),
             levelHUD: Self.bool(defaults, "levelHUD", fallback: false),
+            volumeOnRim: Self.bool(defaults, "volumeOnRim", fallback: true),
+            brightnessOnRim: Self.bool(defaults, "brightnessOnRim", fallback: true),
             backgroundDarkness: Self.double(defaults, "backgroundDarkness", fallback: AppConfiguration.defaults.backgroundDarkness),
             blurAmount: Self.double(defaults, "blurAmount", fallback: AppConfiguration.defaults.blurAmount),
             reduceMotion: Self.bool(defaults, "reduceMotion", fallback: false),
@@ -450,6 +457,8 @@ final class ConfigurationStore {
         defaults.set(next.parallaxIntensity, forKey: "parallaxIntensity")
         defaults.set(next.perspectiveIntensity, forKey: "perspectiveIntensity")
         defaults.set(next.levelHUD, forKey: "levelHUD")
+        defaults.set(next.volumeOnRim, forKey: "volumeOnRim")
+        defaults.set(next.brightnessOnRim, forKey: "brightnessOnRim")
         defaults.set(next.backgroundDarkness, forKey: "backgroundDarkness")
         defaults.set(next.blurAmount, forKey: "blurAmount")
         defaults.set(next.reduceMotion, forKey: "reduceMotion")

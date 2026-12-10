@@ -20,6 +20,9 @@ final class HUDNotesInteraction: NSObject, NSTextViewDelegate {
     var onToggle: (() -> Void)?
     var isDark: (() -> Bool)?
     var onChooseShelfMedia: ((CGPoint) -> Void)?
+    /// A formatting menu opened or the last one closed: the host offers the
+    /// rim's VoiceOver sliders only while none is open
+    var onMenuChange: (() -> Void)?
     private var active = false
     private var dragging = false
     private var externalDrag = false
@@ -28,7 +31,9 @@ final class HUDNotesInteraction: NSObject, NSTextViewDelegate {
     private var editorScroll: NSScrollView?
     private var projectedEditor: HUDProjectedTextEditor?
     private var chooser: NSOpenPanel?
-    private var formatting: NotesDesktopPopup?
+    private var formatting: NotesDesktopPopup? {
+        didSet { if (formatting == nil) != (oldValue == nil) { onMenuChange?() } }
+    }
     private var formattingNoteID: UUID?
     /// Takes the first press outside an open formatting menu while editing.
     private let forwarder = NotesPressForwarder()

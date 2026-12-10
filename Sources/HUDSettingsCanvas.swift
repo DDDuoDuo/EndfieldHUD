@@ -544,6 +544,9 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         rows.append(percentRow("perspective", L10n.text("Perspective intensity", "透视强度"), maximum: 200, \.perspectiveIntensity, page,
                                enabled: tilts))
         rows.append(toggleRow("levelHUD", L10n.text("Level HUD", "界面回正"), \.levelHUD, page))
+        // The rim's rails as meters; off, a rail looks as today and takes no press
+        rows.append(toggleRow("volumeOnRim", L10n.text("Volume on the rim", "外环调节音量"), \.volumeOnRim, page))
+        rows.append(toggleRow("brightnessOnRim", L10n.text("Brightness on the rim", "外环调节亮度"), \.brightnessOnRim, page))
         rows.append(percentRow("darkness", L10n.text("Background brightness", "背景亮度"), maximum: 100, \.backgroundBrightness, page))
         rows.append(percentRow("blur", L10n.text("Blur amount", "模糊程度"), maximum: 100, \.blurAmount, page))
         let theme = dropdown("theme", L10n.text("Theme", "主题"), themeTitle(c.theme)) { [weak self] anchor in

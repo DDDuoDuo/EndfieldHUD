@@ -269,6 +269,12 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     private var discMaps: [HUDDiscMapContent] { [mapCanvas, oemCanvas] }
     private let volumeCanvas: VolumeCanvas
     private let nowPlayingCanvas: NowPlayingCanvas
+    /// Display > Volume on the rim and Brightness on the rim: the source ring's
+    /// rails as meters, presented by updateRimPresentation
+    private let rimVolume: HUDRimVolume
+    private let rimBrightness: HUDRimBrightness
+    /// The meter a press on the rim holds until its release
+    private var rimGestureKind: HUDSourceRimMeters.Kind?
     private var modulePresentationAllowed = false
     private let archiveCanvas: ArchiveCanvas
     private let mediaAssemblyCanvas: MediaAssemblyCanvas
@@ -305,6 +311,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         overlayEditor != nil || notesInteraction?.isInputLocked == true || shelfInteraction?.isInputLocked == true
             || settingsInteractions.values.contains { $0.isInputLocked } || activeDesignCanvas?.isInputLocked == true
             || arrangeDrag?.lifted == true
+            // A press on a rim meter holds the plane still, so the rail stays under the pointer
+            || rimGestureKind != nil
     }
     /// The HUD's own controls outside the placement editor: they wait while
     /// HUD elements are placed, for VoiceOver as for the pointer (`hitTest`).
@@ -389,6 +397,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     init(frame frameRect: NSRect, notesStore: Result<NotesStore, Error>, shelfStore: Result<FileShelfStore, Error>,
          clipboard: ClipboardWatcher, audio: AudioDeviceLeases, perAppAudio: PerAppAudioController,
          workMode: WorkModeController, eventLog: SystemEventLog = SystemEventLog(), nowPlaying: NowPlayingController = .fixture(),
+         brightness: HUDBrightnessController = .fixture(),
          storage: StorageController = .fixture(), activity: SystemActivityMonitor = .fixture(), appActivity: AppActivityMonitor = .fixture(),
          appShortcuts: Result<AppShortcutStore, Error> = Result { try AppShortcutStore(directory: AppShortcutStore.applicationDirectory()) },
          settings: HUDSettingsController? = nil,
@@ -471,6 +480,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         volumeCanvas = VolumeCanvas(context: context, audio: audio, perAppAudio: perAppAudio)
         nowPlayingCanvas = NowPlayingCanvas(context: context, controller: nowPlaying, audio: audio, perAppAudio: perAppAudio)
         nowPlayingCanvas.setFillsCover(configuration.nowPlayingFillsCover)
+        rimVolume = HUDRimVolume(audio: audio)
+        rimBrightness = HUDRimBrightness(controller: brightness)
         workModeController = workMode
         calendarController = calendar
         workCanvas = WorkModeCanvas(context: context, controller: workMode)
@@ -589,6 +600,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         updateContent()
         HUDStartupTrace.end("native.appearance", since: &startupPhase)
         configureSourceWatch()
+        rimVolume.onChange = { [weak self] in self?.refreshRim() }
+        rimBrightness.onChange = { [weak self] in self?.refreshRim() }
         HUDStartupTrace.end("source.view", since: &startupPhase)
         prepareInitialModule(initialModule)
         HUDStartupTrace.end("native.initialModule", since: &startupPhase)
@@ -686,6 +699,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             installSettingsCaptureMonitor()
             if interactionEnabled { scheduleVisibleMotion(); headerClock.setActive(true) }
         }
+        // Off its window the rim lets the device watch and the brightness signal go
+        updateRimPresentation()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -868,6 +883,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // Start metadata alongside deployment rather than after its completion.
         // The separate input bridge is still disabled throughout the reveal.
         modulePresentationAllowed = true
+        // The open's one read of the HUD screen's brightness: the panel has that screen's frame by now
+        updateRimPresentation(reread: true)
         nowPlayingCanvas.setPresented(window != nil && selectedModule == .nowPlaying)
         mediaAssemblyCanvas.setPresented(window != nil && selectedModule == .mediaAssembly)
         calendarCanvas.setPresented(window != nil && selectedModule == .calendar)
@@ -1594,14 +1611,17 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // A drag already running in the module (a Modules row) keeps its own cursor.
         if arrangingModules, arrangeDrag != nil { return .closedHand }
         if activeDesignCanvas?.isDragging != true, arrangeableModule(atView: location) != nil { return .openHand }
+        // A press held on a rim meter keeps the HUD's pointer wherever it goes
+        if rimGestureKind != nil { return nil }
         guard let canvas = activeDesignCanvas, !canvas.capturesPointer, !designContext.overlay.capturesInput,
               let cursor = canvas.cursor(at: designBoxPoint(location)) else { return nil }
         // The shell's controls over a module (the bottom plates, and the power
         // bar, the Sanity gauge and the title over a pinned note on the top
-        // plane) and pinned notes keep their own pointer, except during a drag
+        // plane), pinned notes and the rim's meters keep their own pointer,
+        // except during a drag
         if !canvas.isDragging, sourceWatch?.bottomButtonContains(location) == true
             || navigationTargetAtDesignPoint(designPoint(location)) != nil || notesCover(location)
-            || topElementCovers(location) { return nil }
+            || topElementCovers(location) || rimMeter(at: location) != nil { return nil }
         return cursor
     }
 
@@ -1620,6 +1640,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             identityCard.resetInteraction(animated: true)
         }
         chargeBadge.setHovered(false)
+        sourceWatch?.rimHovered = nil
         notesInteraction?.mouseMoved(at: nil)
         clearControlHighlights()
         if window != nil, interactionEnabled || transitioning, !isModuleInputLocked {
@@ -1639,6 +1660,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         let location = convert(event.locationInWindow, from: nil)
         let point = designPoint(location)
         updateControlHighlights(at: location)
+        refreshRimHover(at: location)
         let menuCapturesPointer = popupCapturesPointer
         // Under the Sanity gauge or the title over a pinned note no shell target
         // hovers; the power bar is a target itself (`navigationTargetAtDesignPoint` finds it first)
@@ -1761,6 +1783,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         if sourceWatch?.bottomButtonContains(local) == true { return sourceWatch }
         if designControlContains(local) || centreContains(local, module: selectedModule) { return self }
         if !usesSourceShell, let identity = navigationPoint(design), identityCard.target(at: identity) != nil { return self }
+        // A press on a rim meter stays with this view, so its drag and release do too
+        if rimMeter(at: local) != nil { return self }
         return sourceWatch
     }
 
@@ -1847,6 +1871,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         if let target = navigationTargetAtDesignPoint(p), target == .module(.profile) {
             activateNavigationTarget(target); return
         }
+        // A rim meter wins over a module's invisible area (a map drag starting on the arc) and the list's empty gaps
+        if let kind = rimMeter(at: location) { beginRimGesture(kind, at: location); return }
         if !usesSourceShell, allowsModuleInput, let local = navigationPoint(p),
            navigation.handleScrollClick(at: local) { return }
         if designPointerDown(at: location, event: event) { return }
@@ -2030,6 +2056,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             view.onDesktopBottomSilhouettes = { [weak self] polygons in self?.applySourceMapOcclusion(polygons) }
             view.desktopMapOcclusionEnabled = moduleContent.isPresentingShellPlateMap
             view.isDesktopPointerLocked = { [weak self] in self?.isModuleInputLocked ?? false }
+            // The rim's cue follows this view's Reduce Motion, and a move to another screen reads that screen's brightness
+            view.rimEnvironment = designContext.env
+            view.onWindowScreenChange = { [weak self] in self?.rimScreenChanged() }
             view.layer?.zPosition = -1000
             blurBackdrop.layer?.zPosition = -2000
             backdrop.zPosition = -1500
@@ -2233,6 +2262,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         let ready = sourceEntranceReady
         transitionCompletion = nil; sourceEntranceReady = nil
         sourceWatchFailureReason = reason
+        // The fallback shell has no rim: a held press ends and the meters let their watch and signal go
+        finishRimGesture(cancelled: true)
+        updateRimPresentation()
         installLegacyNavigationControlsIfNeeded()
         installLegacyArtworkIfNeeded()
         sourceCenterProjection = nil
@@ -2573,7 +2605,8 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         topPlane.content.addSublayer(accountPopoverHost)
         accountGauge.popoverHost = accountPopoverHost
         accountGauge.onRefresh = { [weak self] in self?.accountController.refresh(manual: true) }
-        accountGauge.onChange = { [weak self] in self?.layoutAccountGaugeControls() }
+        // The Sanity menu opening or closing also hides or offers the rim's VoiceOver sliders
+        accountGauge.onChange = { [weak self] in self?.layoutAccountGaugeControls(); self?.layoutRimAccessibility() }
         accountGauge.onOpenWorkMode = { [weak self] in self?.activateNavigationTarget(.module(.workMode)) }
         for index in 0..<2 {
             let button = HUDNavigationScrollButton(frame: .zero)
@@ -2838,6 +2871,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             nowPlayingCanvas.setPresented(presenting && selectedModule == .nowPlaying)
             mediaAssemblyCanvas.setPresented(presenting && selectedModule == .mediaAssembly)
             calendarCanvas.setPresented(presenting && selectedModule == .calendar)
+            updateRimPresentation()
         }
         for (module, input) in settingsInteractions {
             input.setActive(allowsModuleInput && !moduleContent.isTransitioning && selectedModule == module)
@@ -3164,6 +3198,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         input.onLock = { [weak self] in self?.lockParallaxForActiveInput() }
         input.onToggle = { [weak self] in self?.onToggle?() }
         input.isDark = { [weak self] in self?.currentDark ?? true }
+        input.onMenuChange = { [weak self] in self?.layoutRimAccessibility() }
         notesCanvas.onAction = { [weak self] action in
             self?.eventLog.record(kind: .noteAction, metadata: ["action": action.rawValue])
         }
@@ -3315,6 +3350,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         else { facilityTagStandIns.hideAll() }
         if allowsModuleInput, let editor = overlayEditor { overlayEditorStandIns.update(editor.accessibilityItems(in: overlayEditorHost)) }
         else { overlayEditorStandIns.hideAll() }
+        layoutRimAccessibility()
     }
 
     // MARK: HUD elements (Display > HUD elements)
@@ -4184,6 +4220,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     /// bar, highlights, module state) to leave with it. The hidden HUD's full
     /// deactivation (teardown, a shelf concealment) ends the rest.
     private func deactivateModuleInput(preservingNowPlayingPresentation: Bool = false, forRetraction: Bool = false) {
+        // A press held on a rim meter ends; updateHover no longer runs, so the thumb settles here
+        finishRimGesture(cancelled: true)
+        sourceWatch?.rimHovered = nil
         if forRetraction {
             // A module button's press ends with the close's exits, after this
             // cancel, so its settle is not stripped (beginClosingExits).
@@ -4236,11 +4275,177 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         navigationButtons[.module(.workMode)]?.setAccessibilityHelp(phase == .running || phase == .paused ? label : nil)
     }
 
+    // MARK: Display > Volume on the rim and Brightness on the rim
+
+    /// The VoiceOver sliders on the rim's meters
+    private lazy var rimStandIns: HUDAccessibilityStandIns = {
+        let standIns = HUDAccessibilityStandIns(host: self)
+        // Ring-space boxes projected through the drawn ring; an undrawn ring has no frame to show
+        standIns.project = { [weak self] rect in self?.sourceWatch?.rimViewRect(rect) ?? .zero }
+        standIns.onAdjust = { [weak self] id, value in
+            guard let self, self.rimAcceptsInput,
+                  let kind = HUDSourceRimMeters.Kind.allCases.first(where: { SystemHUDView.rimAccessibilityID($0) == id }) else { return }
+            self.rimControl(kind).adjust(toPercent: value)
+        }
+        return standIns
+    }()
+    /// The rim's sliders as last offered to VoiceOver (none while hidden)
+    private var rimAccessibilityItems: [HUDAccessibilityItem] = []
+
+    private static func rimAccessibilityID(_ kind: HUDSourceRimMeters.Kind) -> String {
+        switch kind {
+        case .volume: return "rim.volume"
+        case .brightness: return "rim.brightness"
+        }
+    }
+
+    private func rimControl(_ kind: HUDSourceRimMeters.Kind) -> HUDRimControl {
+        switch kind {
+        case .volume: return rimVolume
+        case .brightness: return rimBrightness
+        }
+    }
+
+    /// The meter's switch on the Display page
+    private func rimSwitchedOn(_ kind: HUDSourceRimMeters.Kind) -> Bool {
+        switch kind {
+        case .volume: return configuration.volumeOnRim
+        case .brightness: return configuration.brightnessOnRim
+        }
+    }
+
+    /// The meters run while the source shell is on its window and the HUD may
+    /// present. Once presented they stay so through the short drops of
+    /// `modulePresentationAllowed` (a File Shelf drag, an interrupted
+    /// transition), so the device watch and the brightness signal never
+    /// restart for them. `reread`: the open and screen changes read the
+    /// brightness once more; every other caller only presents, dismisses or
+    /// follows another screen
+    private func updateRimPresentation(reread: Bool = false) {
+        let wanted = window != nil && usesSourceShell && !quitCommitted
+        rimVolume.setPresented(wanted && configuration.volumeOnRim && (rimVolume.isPresented || modulePresentationAllowed))
+        if wanted && configuration.brightnessOnRim && (rimBrightness.isPresented || modulePresentationAllowed) {
+            let started = rimBrightness.present(on: window?.screen.flatMap { HUDDisplayPolicy.displayID(for: $0) })
+            if reread, !started { rimBrightness.refresh() }
+        } else { rimBrightness.dismiss() }
+        refreshRim()
+    }
+
+    /// The HUD's screen moved or changed (OverlayController.reposition): the
+    /// brightness meter follows the screen the HUD is on and reads it once
+    func rimScreenChanged() { updateRimPresentation(reread: true) }
+
+    /// The switched-on meters' readings to the shell's rails, and the
+    /// VoiceOver sliders. A closing HUD keeps its rails as they are while it leaves
+    private func refreshRim() {
+        if !retracting, usesSourceShell, let sourceWatch {
+            var readings: [HUDSourceRimMeters.Kind: HUDSourceRimMeters.Reading] = [:]
+            for kind in HUDSourceRimMeters.Kind.allCases where rimSwitchedOn(kind) { readings[kind] = rimControl(kind).reading }
+            sourceWatch.setRimReadings(readings)
+        }
+        layoutRimAccessibility()
+    }
+
+    /// The rim takes presses only while the source shell rests open with
+    /// nothing that captures the pointer: no placement, menu, pop-over,
+    /// confirm bar, module switch or boot log
+    private var rimAcceptsInput: Bool {
+        usesSourceShell && sourceOverviewPresented && allowsInputBesidePlacement && !moduleContent.isTransitioning
+            && !bootLog.isPlaying && !popupCapturesPointer
+    }
+
+    /// The rim meter a press at a view point goes to. Whatever is drawn over
+    /// the rails keeps its press: the top plane (the power bar, Sanity and the
+    /// title over a note), the alert tags and banner, pinned notes, the clock,
+    /// the bottom plates, the module's visible controls and the shell's own
+    /// (the list's tiles, arrows and logo). The rim wins over a module's
+    /// invisible area and the list's empty gaps
+    private func rimMeter(at location: CGPoint) -> HUDSourceRimMeters.Kind? {
+        // The band test comes first: it fails at once while no meter has a reading
+        guard rimAcceptsInput, let sourceWatch, let kind = sourceWatch.rimMeter(at: location),
+              rimSwitchedOn(kind), rimControl(kind).reading != nil,
+              !topElementCovers(location), !notesCover(location), clockPoint(location) == nil,
+              !sourceWatch.bottomButtonContains(location), !designControlContains(location),
+              navigationTargetAtDesignPoint(designPoint(location)) == nil, rightRowTarget(atView: location) == nil else { return nil }
+        if let point = facilityTagPoint(location), facilityTagRouter.control(at: point, in: facilityTags.layer) != nil { return nil }
+        if let point = facilityBannerPoint(location), facilityBannerRouter.control(at: point, in: facilityBanner.layer) != nil { return nil }
+        return kind
+    }
+
+    /// A press on a meter jumps there; the plane then holds still until the release
+    private func beginRimGesture(_ kind: HUDSourceRimMeters.Kind, at location: CGPoint) {
+        window?.makeFirstResponder(self)
+        guard let sourceWatch, let fraction = sourceWatch.rimFraction(kind, at: location),
+              rimControl(kind).begin(at: fraction) else { return }
+        rimGestureKind = kind
+        motion.freezeParallax()
+        sourceWatch.rimHeld = kind
+        sourceWatch.refreshSourceCursor()
+    }
+
+    /// The drag follows the pointer anywhere on the ring's plane. A gesture the
+    /// meter ended itself (another output or screen) or one the HUD no longer
+    /// takes moves nothing more, and the release still belongs to the rim
+    private func dragRimGesture(_ kind: HUDSourceRimMeters.Kind, to location: CGPoint) {
+        let control = rimControl(kind)
+        guard allowsInputBesidePlacement, !moduleContent.isTransitioning, control.isDragging else {
+            control.cancel()
+            sourceWatch?.rimHeld = nil
+            return
+        }
+        if let fraction = sourceWatch?.rimFraction(kind, at: location) { control.drag(to: fraction) }
+    }
+
+    /// The release, or an interrupted press: writes are live, so nothing is
+    /// undone, and the meter shows the system's value again
+    private func finishRimGesture(cancelled: Bool) {
+        guard let kind = rimGestureKind else { return }
+        rimGestureKind = nil
+        if cancelled { rimControl(kind).cancel() } else { rimControl(kind).end() }
+        sourceWatch?.rimHeld = nil
+    }
+
+    /// The thumb grows under the pointer, and stays grown while a press holds it
+    private func refreshRimHover(at location: CGPoint?) {
+        sourceWatch?.rimHovered = rimGestureKind ?? (isModuleInputLocked ? nil : location.flatMap { rimMeter(at: $0) })
+    }
+
+    /// A slider stand-in for each meter that takes presses; none while a
+    /// pop-up, menu or confirm bar is open or while the HUD changes
+    private func layoutRimAccessibility() {
+        guard rimAcceptsInput, let sourceWatch else {
+            rimAccessibilityItems = []
+            rimStandIns.hideAll()
+            return
+        }
+        let range = HUDSlider.Range.percent
+        rimAccessibilityItems = HUDSourceRimMeters.Kind.allCases.compactMap { kind -> HUDAccessibilityItem? in
+            let control = rimControl(kind)
+            guard rimSwitchedOn(kind), let reading = control.reading, let box = sourceWatch.rimBounds(kind) else { return nil }
+            let label = kind == .volume ? L10n.text("Output volume", "输出音量") : L10n.text("Brightness", "亮度")
+            return HUDAccessibilityItem(id: SystemHUDView.rimAccessibilityID(kind), label: label,
+                                        role: .slider(value: reading.percent, minimum: range.minimum, maximum: range.maximum,
+                                                      step: range.step, description: control.accessibilityValue),
+                                        rect: box)
+        }
+        rimStandIns.update(rimAccessibilityItems)
+    }
+
+    /// The rim as the ui-test drives it (--rim-smoke-test)
+    func rimControlForVerification(_ kind: HUDSourceRimMeters.Kind) -> HUDRimControl {
+        precondition(CommandLine.arguments.contains("--ui-test")); return rimControl(kind)
+    }
+    func rimMeterForVerification(at location: CGPoint) -> HUDSourceRimMeters.Kind? { rimMeter(at: location) }
+    var rimHeldForVerification: HUDSourceRimMeters.Kind? { rimGestureKind }
+    var rimAccessibilityItemsForVerification: [HUDAccessibilityItem] { rimAccessibilityItems }
+    var rimPresentedForVerification: (volume: Bool, brightness: Bool) { (rimVolume.isPresented, rimBrightness.isPresented) }
+
     override func mouseDragged(with event: NSEvent) {
         let location = convert(event.locationInWindow, from: nil)
         if swallowsArrangePress { return }
         if overlayEditor != nil { if allowsModuleInput { overlayPointerDragged(location) }; return }
         if arrangeDrag != nil { dragArrangedModule(to: location); return }
+        if let kind = rimGestureKind { dragRimGesture(kind, to: location); return }
         if notesWorkspaceIsInteractive, notesCanvas.isDragging, let local = notesWorkspacePoint(location) {
             notesInteraction?.mouseDraggedInWorkspace(to: local); return
         }
@@ -4264,6 +4469,13 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             if arrangeDrag?.lifted == true { dragArrangedModule(to: releaseLocation, edgeScroll: false) }
             endModuleArrangeDrag(save: true)
             refreshArrangeCursor()
+            return
+        }
+        // The canvas and the routers saw no rim press, so they get no release
+        if rimGestureKind != nil {
+            finishRimGesture(cancelled: false)
+            refreshRimHover(at: releaseLocation)
+            sourceWatch?.refreshSourceCursor()
             return
         }
         // A press made before the HUD started closing decides nothing on release.
@@ -4334,6 +4546,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // Arrange on HUD: this view takes the presses on the drawn tiles, and
         // passes their wheel on to the list they belong to.
         if usesSourceShell, let sourceWatch, rightRowTarget(atView: location) != nil { sourceWatch.scrollWheel(with: event); return }
+        // Over a rim meter (whose presses this view takes) a list gesture keeps scrolling the list; any other
+        // wheel goes on as it did there before. Never the shell's scrollWheel, whose super would hand it back here
+        if usesSourceShell, let sourceWatch, rimMeter(at: location) != nil, sourceWatch.continueListScroll(with: event) { return }
         if notesWorkspaceIsInteractive, let local = notesWorkspacePoint(location), notesCanvas.containsWorkspacePoint(local) {
             let delta = -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 12)
             // Match the actual tilted card's logical distance at this point.

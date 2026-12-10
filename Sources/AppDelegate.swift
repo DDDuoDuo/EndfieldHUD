@@ -102,6 +102,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Batch34HUDVerification.run(overlay: overlay)
             return
         }
+        if args.contains("--ui-test") && args.contains("--rim-smoke-test") {
+            configureSystemOverlay()
+            RimHUDVerification.run(overlay: overlay)
+            return
+        }
         if args.contains("--ui-test") && args.contains("--batch-two-smoke-test") {
             configureSystemOverlay()
             BatchTwoHUDVerification.run(overlay: overlay)

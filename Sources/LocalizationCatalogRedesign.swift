@@ -568,6 +568,9 @@ extension LocalizationCatalog {
           "バーを表示するには別の表示データを選んでください", "막대를 표시하려면 다른 표시 데이터를 선택하세요"),
         // Display: Level HUD, right after Perspective intensity
         R("Level HUD", "界面回正", "介面回正", "HUDの傾きを補正", "HUD 기울기 보정"),
+        // Display: the rim's two meters, right after Level HUD
+        R("Volume on the rim", "外环调节音量", "外環調節音量", "外周リングで音量を調整", "외곽 링으로 음량 조절"),
+        R("Brightness on the rim", "外环调节亮度", "外環調節亮度", "外周リングで明るさを調整", "외곽 링으로 밝기 조절"),
         // Display: Boot log and its choices (Off is the shared entry), and Low Power's On battery
         R("Boot log", "启动日志", "啟動日誌", "起動ログ", "부팅 로그"),
         R("Daily", "每日", "每日", "毎日", "매일"),
