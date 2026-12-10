@@ -12,16 +12,12 @@ final class NowPlayingMediaRemote {
     private typealias Unregister = @convention(c) () -> Void
     private typealias Send = @convention(c) (Int32, CFDictionary?) -> Bool
     private typealias Seek = @convention(c) (Double) -> Void
-    private static let handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY | RTLD_LOCAL)
+    private static let framework = HUDPrivateFramework(path: "/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote")
     private var lastApplication: NowPlayingApplication?
     private var lastTrack: NowPlayingTrack?
     private var artwork: Data?
     private var artworkRevision = 0
 
-    private static func symbol<T>(_ name: String, _: T.Type) -> T? {
-        guard let handle, let value = dlsym(handle, name) else { return nil }
-        return unsafeBitCast(value, to: T.self)
-    }
     private static func object(_ target: AnyObject?, _ name: String) -> AnyObject? {
         guard let target, let type = object_getClass(target),
               let method = class_getInstanceMethod(type, NSSelectorFromString(name)),
@@ -51,11 +47,11 @@ final class NowPlayingMediaRemote {
         var pid: Int32 = 0
         let bundle = Self.currentBundle()
         if let bundle { pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.processIdentifier ?? 0 }
-        if info?.isEmpty != false, let get = Self.symbol("MRMediaRemoteGetNowPlayingInfo", GetInfo.self) {
+        if info?.isEmpty != false, let get = Self.framework.symbol("MRMediaRemoteGetNowPlayingInfo", GetInfo.self) {
             let answer = NowPlayingRemoteAnswer()
             let group = DispatchGroup(); group.enter()
             get(.global(qos: .utility)) { value in answer.setInfo(value as? [String: Any]); group.leave() }
-            if pid == 0, let getPID = Self.symbol("MRMediaRemoteGetNowPlayingApplicationPID", GetPID.self) {
+            if pid == 0, let getPID = Self.framework.symbol("MRMediaRemoteGetNowPlayingApplicationPID", GetPID.self) {
                 group.enter(); getPID(.global(qos: .utility)) { value in answer.setPID(value); group.leave() }
             }
             guard group.wait(timeout: .now() + 1.2) == .success else { throw NowPlayingFailure.timedOut }
@@ -104,16 +100,16 @@ final class NowPlayingMediaRemote {
     func perform(_ command: NowPlayingCommand, in application: NowPlayingApplication) throws {
         guard owns(application) else { throw NowPlayingFailure.unavailable }
         if case .seek(let value) = command {
-            guard value.isFinite, value >= 0, let seek = Self.symbol("MRMediaRemoteSetElapsedTime", Seek.self) else { throw NowPlayingFailure.unsupported }
+            guard value.isFinite, value >= 0, let seek = Self.framework.symbol("MRMediaRemoteSetElapsedTime", Seek.self) else { throw NowPlayingFailure.unsupported }
             seek(value); return
         }
-        guard let send = Self.symbol("MRMediaRemoteSendCommand", Send.self) else { throw NowPlayingFailure.unsupported }
+        guard let send = Self.framework.symbol("MRMediaRemoteSendCommand", Send.self) else { throw NowPlayingFailure.unsupported }
         let code: Int32
         switch command { case .playPause: code = 2; case .next: code = 4; default: code = 5 }
         guard send(code, nil) else { throw NowPlayingFailure.unavailable }
     }
     func subscribe(_ action: @escaping () -> Void) -> (() -> Void) {
-        guard let register = Self.symbol("MRMediaRemoteRegisterForNowPlayingNotifications", Register.self) else { return {} }
+        guard let register = Self.framework.symbol("MRMediaRemoteRegisterForNowPlayingNotifications", Register.self) else { return {} }
         register(.main)
         let center = NotificationCenter.default
         let names = ["kMRMediaRemoteNowPlayingInfoDidChangeNotification", "kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
@@ -121,7 +117,7 @@ final class NowPlayingMediaRemote {
         var observed = Set<String>()
         for name in names {
             observed.insert(name); observed.insert(String(name.dropFirst()))
-            if let handle = Self.handle, let address = dlsym(handle, name) {
+            if let address = Self.framework.address(name) {
                 let value = address.assumingMemoryBound(to: Optional<CFString>.self).pointee
                 if let value { observed.insert(value as String) }
             }
@@ -130,7 +126,7 @@ final class NowPlayingMediaRemote {
         let tokens = observed.map { name in center.addObserver(forName: .init(name), object: nil, queue: .main) { _ in coalescer.signal() } }
         return {
             coalescer.cancel(); tokens.forEach(center.removeObserver)
-            Self.symbol("MRMediaRemoteUnregisterForNowPlayingNotifications", Unregister.self)?()
+            Self.framework.symbol("MRMediaRemoteUnregisterForNowPlayingNotifications", Unregister.self)?()
         }
     }
 }

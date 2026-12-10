@@ -161,3 +161,98 @@ final class HUDRimVolume: HUDRimControl {
         onChange?()
     }
 }
+
+/// Brightness on the rim: the level of the HUD's own screen, read, followed
+/// and written through the shared HUDBrightnessController
+final class HUDRimBrightness: HUDRimControl {
+    private let controller: HUDBrightnessController
+    private var observer: UUID?
+    private var gesture: HUDRimGesture?
+    private(set) var reading: HUDSourceRimMeters.Reading?
+    var onChange: (() -> Void)?
+    var isPresented: Bool { observer != nil }
+    var isDragging: Bool { gesture != nil }
+
+    init(controller: HUDBrightnessController) {
+        self.controller = controller
+    }
+
+    deinit {
+        if let observer {
+            controller.removeObserver(observer)
+            controller.deactivate()
+        }
+    }
+
+    /// Follows the brightness of `display`, the HUD's screen. True when this
+    /// call started following it, which reads it once. A gesture on another
+    /// display ends first, so a press never reaches a screen the HUD has left
+    @discardableResult func present(on display: CGDirectDisplayID?) -> Bool {
+        if observer == nil { observer = controller.observe { [weak self] in self?.publish() } }
+        if let gesture, gesture.target != display { self.gesture = nil }
+        let started = controller.activate(display: display)
+        publish()
+        return started
+    }
+
+    /// One more read of the screen the meter follows (a reopen or a screen change)
+    func refresh() { controller.refresh() }
+
+    func dismiss() {
+        guard let observer else { return }
+        gesture = nil
+        controller.removeObserver(observer); self.observer = nil
+        controller.deactivate()
+        publish()
+    }
+
+    @discardableResult func begin(at fraction: Double) -> Bool {
+        guard let current = reading, let display = controller.display else { return false }
+        gesture = HUDRimGesture(target: display, percent: current.percent)
+        write(at: fraction)
+        publish()
+        return true
+    }
+
+    func drag(to fraction: Double) {
+        guard gesture != nil else { return }
+        write(at: fraction)
+        publish()
+    }
+
+    func end() { finishGesture() }
+
+    func cancel() { finishGesture() }
+
+    func adjust(toPercent value: Double) {
+        guard reading != nil, !isDragging, value.isFinite else { return }
+        controller.set(HUDSourceRimMeters.share(HUDSlider.Range.percent.clamp(value)))
+    }
+
+    var accessibilityValue: String { reading.map { HUDValueFormat.percent.string($0.percent) } ?? "" }
+
+    private func write(at fraction: Double) {
+        guard let percent = gesture?.step(to: fraction) else { return }
+        controller.set(HUDSourceRimMeters.share(percent))
+    }
+
+    private func finishGesture() {
+        guard gesture != nil else { return }
+        gesture = nil
+        publish()
+    }
+
+    /// Nil unless the screen can be dimmed and its level is known; a gesture
+    /// cannot outlive the reading
+    private func publish() {
+        var next: HUDSourceRimMeters.Reading?
+        if isPresented, controller.canAdjust, let level = controller.level {
+            next = HUDSourceRimMeters.Reading(percent: gesture?.percent ?? HUDSourceRimMeters.percent(share: level), dimmed: false)
+        } else {
+            gesture = nil
+        }
+        guard next != reading else { return }
+        reading = next
+        onChange?()
+    }
+}
