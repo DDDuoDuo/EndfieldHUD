@@ -135,6 +135,11 @@ enum HUDColor {
     static let bracket = rgb(0x8A8B86)
     static let sliderTrack = rgb(0x252525)
     static let sliderTick = rgb(0x8D8E89)
+    /// The light face of a thumb or glyph plate on a dark surface (the dark
+    /// slider's thumb, the rim meters' thumb); `tone` takes the hex where the
+    /// face follows Theme
+    static let lightFaceHex: UInt32 = 0xEDEDED
+    static let lightFace = rgb(lightFaceHex)
     static let knobOff = rgb(0x8E8F8A)
     static var danger: CGColor { theme.danger }
 }
@@ -355,6 +360,23 @@ enum HUDMetric {
     /// A disabled control's opacity (buttons, toggles, sliders, menu items,
     /// segments, a task card whose toggle is off).
     static let disabledOpacity: Float = 0.35
+    /// The rim meters (volume and brightness on the source ring's rails), in
+    /// points on the reference display (1470 × 956); the shell turns them into
+    /// ring units once, so they keep their size against the rail on every
+    /// display. The thumb (along × across the rail) and the near-black cut
+    /// along each side of it
+    static let rimThumb = CGSize(width: 7, height: 9)
+    static let rimThumbCut: CGFloat = 1
+    /// The scale ticks on hover (along × across), how far inside the rail's
+    /// centre line each tick's outer end sits, their spacing along the rail,
+    /// and a tick's opacity at 1, 2, 3 and 4 spacings from the value
+    static let rimTickSize = CGSize(width: 1, height: 5)
+    static let rimTickInset: CGFloat = 7.5
+    static let rimTickSpacing: CGFloat = 8
+    static let rimTickOpacity: [Float] = [1, 0.8, 0.6, 0.35]
+    /// How far beside the rail and past each of its ends a press still
+    /// reaches the meter (covers the thumb's overhang at 0 % and 100 %)
+    static let rimPressMargin: CGFloat = 6
 }
 
 /// Stacking inside the tilted plane (spec §1.5).

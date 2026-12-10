@@ -1465,7 +1465,7 @@ final class OverlayController: NSObject {
                                                                     maximum: OverlayGeometry.scaleRange.upperBound * 100, step: 1),
                                              format: .percent)
         let length = HUDPlacementEditor.Slider(id: Self.editorLengthID, title: L10n.text("Length", "长度"), value: 100,
-                                               range: HUDSlider.Range(minimum: 0, maximum: 100, step: 1), format: .percent)
+                                               range: .percent, format: .percent)
         let editor = HUDPlacementEditor(id: "chargeBar", sliders: [size, length], env: canvas.env)
         editor.onChange = { [weak self] id, value, final in self?.editorChanged(id, value: value, final: final) }
         editor.onDecision = { [weak self] decision in

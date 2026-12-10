@@ -178,7 +178,7 @@ final class VolumeCanvas: HUDDesignCanvas {
             mute.isEnabled = self.snapshot.canSetOutputMute && self.snapshot.outputMuted != nil
         }
         let volume = sliderRow("volume", L10n.text("Volume", "音量"), accessibility: L10n.text("Output volume", "输出音量"),
-                               range: HUDSlider.Range(minimum: 0, maximum: 100, step: 1), format: .percent, trailing: mute,
+                               range: .percent, format: .percent, trailing: mute,
                                read: { $0.outputVolume.map { $0 * 100 } }, writable: { $0.canSetOutputVolume && $0.outputVolume != nil }) {
             [weak self] value, _ in
             guard let self else { return }
@@ -348,7 +348,7 @@ final class VolumeCanvas: HUDDesignCanvas {
         let id = "app:\(app.id)"
         let row = sliderRow(id, "", accessibility: (app.name == "PID \(app.pid)" ? app.name : app.name + " / PID \(app.pid)")
                                 + L10n.text(" volume", " 音量"),
-                            range: HUDSlider.Range(minimum: 0, maximum: 100, step: 1), format: .percent, width: width,
+                            range: .percent, format: .percent, width: width,
                             height: Self.appRowHeight,
                             read: { [weak self] _ in self.map { ($0.session(app.id)?.gain ?? 1) * 100 } },
                             writable: { [weak self] _ in self?.isRouteAdjustable(app) ?? false }) { [weak self] value, _ in

@@ -819,7 +819,7 @@ private final class NowPlayingSeekBar: HUDControl {
             fill.startPoint = CGPoint(x: 0, y: 0.5); fill.endPoint = CGPoint(x: 1, y: 0.5)
             fill.colors = [HUDColor.legible(HUDColor.yellowLow), HUDColor.accentInk]
             thumb.bounds = CGRect(x: 0, y: 0, width: 9, height: 13); thumb.position = CGPoint(x: 0, y: 9.5)
-            thumb.backgroundColor = HUDColor.tone(0xEDEDED)
+            thumb.backgroundColor = HUDColor.tone(HUDColor.lightFaceHex)
             let core = HUDLayer.plain("seek.core")
             core.frame = CGRect(x: 3.5, y: 3, width: 2, height: 7); core.backgroundColor = HUDColor.tone(0x111111)
             thumb.addSublayer(core)

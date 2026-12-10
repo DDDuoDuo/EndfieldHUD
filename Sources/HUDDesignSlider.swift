@@ -17,6 +17,9 @@ final class HUDSlider: HUDControl {
         func fraction(_ value: Double) -> CGFloat {
             maximum > minimum ? CGFloat((min(maximum, max(minimum, value)) - minimum) / (maximum - minimum)) : 0
         }
+        /// Whole percent from 0 to 100 (output volume, an app's volume, the
+        /// charge bar's length, the rim meters)
+        static let percent = Range(minimum: 0, maximum: 100, step: 1)
     }
 
     static let readoutWidth: CGFloat = 58, height: CGFloat = 30
@@ -33,8 +36,7 @@ final class HUDSlider: HUDControl {
     private let fill = HUDLayer.gradient("slider.fill")
     private let zeroMark = HUDLayer.plain("slider.zero")
     private let ticks = HUDLayer.shape("slider.ticks")
-    private let thumb = HUDLayer.plain("slider.thumb")
-    private let core = HUDLayer.plain("slider.core")
+    private let thumb: HUDSliderThumb
     private let readout = HUDTextLayer(style: HUDType.readout, alignment: .right)
     private var bubble: HUDSliderBubble?
     private var trackWidth: CGFloat = 0
@@ -43,8 +45,11 @@ final class HUDSlider: HUDControl {
          dark: Bool = false, showsReadout: Bool = true, showsTicks: Bool = true, env: HUDDesignEnvironment) {
         // Light theme: the surfaces under a `dark` slider turn pale, so it
         // takes the plate variant (dark thumb, accent core, ink readout).
-        self.range = range; self.format = format; self.dark = dark && !HUDColor.isLight
+        let darkThumb = dark && !HUDColor.isLight
+        self.range = range; self.format = format; self.dark = darkThumb
         self.value = range.clamp(value)
+        thumb = HUDSliderThumb(face: darkThumb ? HUDColor.lightFace : HUDColor.counterBackground,
+                               core: darkThumb ? HUDColor.nearBlack : HUDColor.yellow)
         super.init(id: id, label: label, env: env)
         trackWidth = max(40, width - (showsReadout ? Self.readoutWidth + 8 : 0))
         HUDMotion.perform {
@@ -58,14 +63,9 @@ final class HUDSlider: HUDControl {
             ticks.frame = CGRect(x: 0, y: 21, width: trackWidth, height: 4)
             ticks.path = HUDShape.ticks(count: 11, width: trackWidth, height: 4); ticks.fillColor = HUDColor.sliderTick
             ticks.isHidden = !showsTicks
-            thumb.bounds = CGRect(x: 0, y: 0, width: 9, height: 17)
-            thumb.backgroundColor = self.dark ? HUDColor.rgb(0xEDEDED) : HUDColor.counterBackground
-            core.frame = CGRect(x: 3.5, y: 3, width: 2, height: 11)
-            core.backgroundColor = self.dark ? HUDColor.nearBlack : HUDColor.yellow
-            thumb.addSublayer(core)
             readout.isHidden = !showsReadout
             readout.lineFrame = CGRect(x: width - Self.readoutWidth, y: 9, width: Self.readoutWidth, height: 12)
-            [track, fill, zeroMark, ticks, thumb, readout].forEach(layer.addSublayer)
+            [track, fill, zeroMark, ticks, thumb.layer, readout].forEach(layer.addSublayer)
         }
         setTarget(CGRect(x: 0, y: 0, width: trackWidth, height: Self.height))
         render()
@@ -109,7 +109,7 @@ final class HUDSlider: HUDControl {
             } else {
                 fill.frame = CGRect(x: 0, y: 11, width: x, height: 5)
             }
-            thumb.position = CGPoint(x: x, y: 13.5)
+            thumb.layer.position = CGPoint(x: x, y: 13.5)
             readout.runs = [HUDText.Run("[ ", HUDType.readoutBracket.colored(dark ? HUDColor.bracket : HUDType.readoutBracket.color)),
                             HUDText.Run(format.string(value), dark ? HUDType.readout.colored(HUDColor.textOnDark) : HUDType.readout),
                             HUDText.Run(" ]", HUDType.readoutBracket)]
@@ -151,11 +151,7 @@ final class HUDSlider: HUDControl {
     override func hoverChanged() { renderThumbGrowth() }
     override func enabledChanged() { HUDMotion.perform { layer.opacity = isEnabled ? 1 : HUDMetric.disabledOpacity } }
 
-    private func renderThumbGrowth() {
-        let grown = (isHovered || isDragging) && isEnabled
-        HUDMotion.animate(thumb, "transform.scale.y", to: grown ? 21.0 / 17.0 : 1, duration: HUDDuration.thumb,
-                          timing: HUDEasing.ease, env: env)
-    }
+    private func renderThumbGrowth() { thumb.setGrown((isHovered || isDragging) && isEnabled, env: env) }
 
     private func showBubble() {
         guard let host = bubbleHost else { return }
@@ -177,6 +173,53 @@ final class HUDSlider: HUDControl {
     }
     var readoutTextForTesting: String { readout.text }
     var fillFrameForTesting: CGRect { fill.frame }
+}
+
+/// The slider's thumb (spec §2.7): a face block with a centred core that grows
+/// across the track on hover or drag. HUDSlider draws it at its own size; the
+/// rim meters (HUDSourceWatchView) draw it at the rim's size with a near-black
+/// cut along each side, growing from its outer edge only
+final class HUDSliderThumb {
+    /// HUDSlider's face and core (along × across the track, in its canvas's
+    /// px); a thumb of another size keeps their proportions
+    static let size = CGSize(width: 9, height: 17)
+    static let coreSize = CGSize(width: 2, height: 11)
+    /// The grown thumb's across size over its resting size
+    static let growth: CGFloat = 21.0 / 17.0
+    /// The layer that grows across: the face, or the near-black backing that
+    /// shows as the cuts when there are any
+    let layer: CALayer
+
+    /// `cut`: the near-black band along each side of the face (none at 0);
+    /// `anchorPoint`: the growing layer's point that stays put as it grows
+    init(size: CGSize = HUDSliderThumb.size, cut: CGFloat = 0, face: CGColor, core: CGColor,
+         anchorPoint: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
+        let faceLayer = HUDLayer.plain(cut > 0 ? "slider.thumb.face" : "slider.thumb")
+        let coreLayer = HUDLayer.plain("slider.core")
+        layer = cut > 0 ? HUDLayer.plain("slider.thumb") : faceLayer
+        HUDMotion.perform {
+            // Multiplied before divided, so HUDSlider's own size gives its core exactly
+            let coreAlong = size.width * Self.coreSize.width / Self.size.width
+            let coreAcross = size.height * Self.coreSize.height / Self.size.height
+            faceLayer.frame = CGRect(x: cut, y: 0, width: size.width, height: size.height)
+            faceLayer.backgroundColor = face
+            coreLayer.frame = CGRect(x: (size.width - coreAlong) / 2, y: (size.height - coreAcross) / 2,
+                                     width: coreAlong, height: coreAcross)
+            coreLayer.backgroundColor = core
+            faceLayer.addSublayer(coreLayer)
+            if cut > 0 {
+                layer.bounds = CGRect(x: 0, y: 0, width: size.width + 2 * cut, height: size.height)
+                layer.backgroundColor = HUDColor.nearBlack
+                layer.addSublayer(faceLayer)
+            }
+            layer.anchorPoint = anchorPoint
+        }
+    }
+
+    func setGrown(_ grown: Bool, env: HUDDesignEnvironment) {
+        HUDMotion.animate(layer, "transform.scale.y", to: grown ? Self.growth : 1, duration: HUDDuration.thumb,
+                          timing: HUDEasing.ease, env: env)
+    }
 }
 
 /// The white value bubble (spec §2.7 `.fbub`): bottom-centred on its anchor,

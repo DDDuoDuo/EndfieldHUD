@@ -121,7 +121,7 @@ final class HUDCalendarDayCell: HUDControl {
             text.textStyle = Self.textStyle(size: fontSize, today: today, color: color)
             layer.backgroundColor = state.outside ? HUDColor.tone(0x181818) : today ? HUDColor.yellow : HUDColor.tone(0x1F1F1F)
             layer.borderWidth = selected ? 2 : (today ? 0 : 1)
-            layer.borderColor = selected ? (today ? HUDColor.nearBlack : HUDColor.tone(0xEDEDED)) : HUDColor.separator
+            layer.borderColor = selected ? (today ? HUDColor.nearBlack : HUDColor.tone(HUDColor.lightFaceHex)) : HUDColor.separator
         }
     }
 

@@ -277,7 +277,7 @@ final class HUDPill: HUDControl {
             layer.addSublayer(plate)
             let glyphRect = CGRect(x: bounds.width - 5 - 28, y: 5, width: 28, height: 28)
             glyphPlate.frame = glyphRect; glyphPlate.cornerRadius = 14
-            glyphPlate.backgroundColor = kind == .cancel ? HUDColor.tone(0xEDEDED) : (kind == .danger ? HUDColor.red : HUDColor.tone(0x1B1B1B))
+            glyphPlate.backgroundColor = kind == .cancel ? HUDColor.tone(HUDColor.lightFaceHex) : (kind == .danger ? HUDColor.red : HUDColor.tone(0x1B1B1B))
             glyph.position = CGPoint(x: 14, y: 14); glyphPlate.addSublayer(glyph)
             let labelWidth = HUDText.width(title, HUDType.pill)
             let labelX = glyphRect.minX - 10 - labelWidth
