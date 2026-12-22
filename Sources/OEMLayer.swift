@@ -1,171 +1,51 @@
 import CoreGraphics
 import Foundation
 
-// MARK: - Source
+// MARK: - SDK layers
 
-/// Where the 3D Map's files live (OEM's Layered preview): the one place
-/// that knows it.
-///
-/// - `temporaryPath`: OEM's temporary path, permitted until OEM moves the
-///   files into its data channel. JSON sits in a version folder
-///   (`OEMRules.Layer.base` + "regions/<folder>/"), the content-addressed
-///   binaries one folder up. `OEMLayerDiscovery` finds the folder.
-/// - `channel`: the files OEM names in its data channel (`stable.json`),
-///   found by the hook `OEMLayerChannelEntry`. Once OEM publishes that entry,
-///   write its decoding there, then delete `temporaryPath`,
-///   `OEMLayerDiscovery` and `OEMLayerRecord` (no fallback stays).
-enum OEMLayerSource: Equatable {
-    case temporaryPath(folder: String)
-    case channel(OEMLayerChannelEntry)
+/// One release's main levels by area and all its files by level (including interiors).
+struct OEMLayerIndex: Decodable, Equatable {
+    struct Files: Decodable, Equatable {
+        let subregion: String
+        let metadata: OEMAsset
+        let terrain: OEMAsset
+        let landmark: OEMAsset?
 
-    /// What kept files are tied to: a version folder, or the channel's index.
-    var key: String {
-        switch self {
-        case .temporaryPath(let folder): return folder
-        case .channel(let entry): return "channel:" + entry.index.sha256
+        func matches(_ level: OEMLayerLevel) -> Bool {
+            terrain.bytes == level.floorBytes && terrain.filename == level.binary
+                && landmark?.bytes == level.landmarkBytes && landmark?.filename == level.landmark?.binary
         }
     }
 
-    /// A JSON file (`index.json`, `<level>.json`).
-    func json(_ name: String) -> URL? {
-        switch self {
-        case .temporaryPath(let folder):
-            return URL(string: OEMRules.Layer.regionsFolder + folder + "/" + name, relativeTo: OEMRules.Layer.base)?.absoluteURL
-        case .channel(let entry):
-            return OEMPath.url(name == OEMRules.Layer.indexFile ? entry.index.path : entry.folder + name)
-        }
-    }
-
-    /// A mesh by its content-addressed name.
-    func binary(_ name: String) -> URL? {
-        switch self {
-        case .temporaryPath: return URL(string: OEMRules.Layer.regionsFolder + name, relativeTo: OEMRules.Layer.base)?.absoluteURL
-        case .channel(let entry): return OEMPath.url(entry.parentFolder + name)
-        }
-    }
-
-    /// An index body this source vouches for: the channel's must be its
-    /// entry's size and SHA-256 (as the 2D manifest is checked); the temporary path names none.
-    func vouches(forIndex data: Data) -> Bool {
-        switch self {
-        case .temporaryPath: return true
-        case .channel(let entry): return OEMDiskCache.matches(data, entry.index)
-        }
-    }
-}
-
-/// HOOK. OEM's entry for the 3D files in its data channel. OEM will add the
-/// Layered preview to `stable.json` once it is final (owner decision 12), but
-/// has not published the entry's format. Until then this looks for an object
-/// under `OEMRules.Layer.channelKey` in `stable.json`, then in the manifest,
-/// shaped like the channel's own manifest pointer: the `path`, `sha256` and
-/// `bytes` of the 3D index on the data host, the level JSON beside it and the
-/// meshes one folder up (the temporary path's layout). An entry this cannot
-/// read counts as none, so the temporary path keeps working. Rewrite `find`
-/// when OEM publishes the format.
-struct OEMLayerChannelEntry: Equatable {
-    let index: OEMAsset
-
-    /// The index's folder on the data host, with a trailing "/".
-    var folder: String {
-        let parts = index.path.split(separator: "/", omittingEmptySubsequences: false).dropLast()
-        return parts.joined(separator: "/") + "/"
-    }
-
-    /// The folder above it, with a trailing "/".
-    var parentFolder: String {
-        let parts = index.path.split(separator: "/", omittingEmptySubsequences: false).dropLast(2)
-        return parts.joined(separator: "/") + "/"
-    }
-
-    static func find(channel: Data, manifest: Data?) -> OEMLayerChannelEntry? {
-        for data in [channel] + (manifest.map { [$0] } ?? []) {
-            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let entry = object[OEMRules.Layer.channelKey] as? [String: Any],
-                  let path = entry["path"] as? String, let sha256 = entry["sha256"] as? String,
-                  let bytes = (entry["bytes"] as? NSNumber).flatMap({ Int(exactly: $0.doubleValue) }) else { continue }
-            let asset = OEMAsset(path: path, sha256: sha256, bytes: bytes)
-            guard asset.isValid, path.hasPrefix("/"), asset.bytes <= OEMRules.Layer.jsonMaximumBytes else { continue }
-            return OEMLayerChannelEntry(index: asset)
-        }
-        return nil
-    }
-}
-
-/// What discovery keeps (`layer/record.bin`), overwritten in place, never a
-/// history: the last folder that worked, the build id it was read from, the
-/// validators of the home page's and the main script's last answers, and
-/// when discovery last ran. Dropped once the data channel names the files.
-struct OEMLayerRecord: Codable, Equatable {
-    var folder: String?
-    /// The main script's name stem (`OEMRules.Layer.entryPattern`'s group).
-    var build: String?
-    var page = OEMTransport.Validators()
-    /// The validators of the script of `scriptBuild`, for a conditional re-read.
-    var script = OEMTransport.Validators()
-    var scriptBuild: String?
-    var checked: Date?
-}
-
-/// Finding OEM's current version folder until the data channel names it
-/// (`OEMLayerSource.temporaryPath`): OEM's home page names its main script,
-/// and the script holds the folder's address. Both are untrusted text: one
-/// regular expression each, nothing run or interpreted. Anything but exactly
-/// one answer keeps the folder already known.
-enum OEMLayerDiscovery {
-    /// The main script's address and build id, when the page names exactly one script.
-    static func entry(inPage data: Data) -> (url: URL, build: String)? {
-        let found = matches(OEMRules.Layer.entryPattern, in: data)
-        guard Set(found.map(\.whole)).count == 1, let first = found.first, let url = URL(string: first.whole),
-              OEMTransport.isAllowed(url) else { return nil }
-        return (url, first.group)
-    }
-
-    /// The version folder, when the script names exactly one.
-    static func folder(inScript data: Data) -> String? {
-        let folders = Set(matches(OEMRules.Layer.folderPattern, in: data).map(\.group))
-        return folders.count == 1 ? folders.first : nil
-    }
-
-    private static func matches(_ pattern: String, in data: Data) -> [(whole: String, group: String)] {
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let text = String(decoding: data, as: UTF8.self) as NSString
-        return expression.matches(in: text as String, range: NSRange(location: 0, length: text.length)).compactMap { match in
-            guard match.numberOfRanges == 2, match.range(at: 1).location != NSNotFound else { return nil }
-            return (text.substring(with: match.range), text.substring(with: match.range(at: 1)))
-        }
-    }
-}
-
-// MARK: - Index
-
-/// `index.json`: each area (OEM subregion) and its main level. OEM's site
-/// also insists on `WL_11`; the HUD does not.
-struct OEMLayerIndex: Equatable {
     let levels: [String: String]
+    let files: [String: Files]
+
+    static let empty = OEMLayerIndex(levels: [:], files: [:])
 
     func level(of area: String) -> String? { levels[area] }
-    func area(of level: String) -> String? { levels.first { $0.value == level }?.key }
-
-    /// A region offers the 3D Map when the index lists one of its areas.
+    func area(of level: String) -> String? { files[level]?.subregion }
     func covers(_ region: OEMRegion) -> Bool { region.subregions.contains { levels[$0.id] != nil } }
+}
 
-    static func decode(_ data: Data) throws -> OEMLayerIndex {
-        guard data.count <= OEMRules.Layer.jsonMaximumBytes else { throw OEMLoadError.tooLarge }
-        let root = try OEMLayerJSON.object(try JSONSerialization.jsonObject(with: data))
-        guard try OEMLayerJSON.integer(root["version"]) == OEMRules.Layer.formatVersion else { throw OEMLoadError.invalidData }
-        let regions = try OEMLayerJSON.object(root["regions"])
-        guard regions.count <= OEMRules.Layer.maximumItems else { throw OEMLoadError.invalidData }
-        var levels: [String: String] = [:]
-        for (area, value) in regions {
-            let level = try OEMLayerJSON.string(value)
-            guard OEMLayerJSON.matches(area, OEMRules.Layer.subregionPattern), OEMLayerJSON.matches(level, OEMRules.Layer.levelPattern) else {
-                throw OEMLoadError.invalidData
-            }
-            levels[area] = level
+extension OEMLayerIndex {
+    private enum CodingKeys: CodingKey { case version, regions, levels }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rules = OEMRules.Layer.self
+        guard try c.decode(Int.self, forKey: .version) == rules.formatVersion else { throw OEMLoadError.invalidData }
+        levels = try c.decode([String: String].self, forKey: .regions)
+        files = try c.decode([String: Files].self, forKey: .levels)
+        guard !levels.isEmpty, files.count <= rules.maximumItems else { throw OEMLoadError.invalidData }
+        for (area, level) in levels {
+            guard OEMLayerJSON.matches(area, rules.subregionPattern), files[level]?.subregion == area else { throw OEMLoadError.invalidData }
         }
-        guard Set(levels.values).count == levels.count else { throw OEMLoadError.invalidData }
-        return OEMLayerIndex(levels: levels)
+        for (level, entry) in files {
+            guard OEMLayerJSON.matches(level, rules.levelPattern), levels[entry.subregion] != nil,
+                  entry.metadata.isValid, entry.metadata.bytes <= rules.jsonMaximumBytes, entry.metadata.filename == level + ".json",
+                  entry.terrain.isValid, entry.terrain.bytes <= rules.binaryMaximumBytes,
+                  entry.landmark.map({ $0.isValid && $0.bytes <= rules.binaryMaximumBytes }) ?? true else { throw OEMLoadError.invalidData }
+        }
     }
 }
 
@@ -260,7 +140,9 @@ struct OEMLayerLevel {
         let part: Part
         let pivot: SIMD3<Double>
         let axis: SIMD3<Double>
-        let speed: Double
+        /// The SDK gives the pivot and axis but no playback speed. The HUD
+        /// draws the part at rest and validates speed whenever it is present.
+        let speed: Double?
         let motion: Motion?
     }
 
@@ -321,7 +203,7 @@ struct OEMLayerLevel {
     let subregion: String
     let binary: String
     /// The colour ramp's range (metres).
-    let elevation: ClosedRange<Double>
+    let elevation: ClosedRange<Double>?
     let batches: [Batch]
     let floors: [Floor]
     let points: [String: Point]
@@ -341,21 +223,45 @@ struct OEMLayerLevel {
 
     /// Refuses the file unless it is `level` of `subregion` in `region` (as
     /// the index, or the portal that led to it, said) and passes every check.
-    static func decode(_ data: Data, level: String, subregion: String, region: String) throws -> OEMLayerLevel {
+    static func decode(_ data: Data, level: String, subregion: String, region: String, files: OEMLayerIndex.Files? = nil) throws -> OEMLayerLevel {
         guard data.count <= OEMRules.Layer.jsonMaximumBytes else { throw OEMLoadError.tooLarge }
         typealias J = OEMLayerJSON
         let limits = OEMRules.Layer.self
-        let root = try J.object(try JSONSerialization.jsonObject(with: data))
+        var root = try J.object(try JSONSerialization.jsonObject(with: data))
+        if let files {
+            // SDK v2 supplies the mesh references separately. Atlos publishes the
+            // annotations only on the web. Never mix them with a different mesh.
+            let details = OEMBundle.app()?.atlos(level).flatMap { try? J.object(JSONSerialization.jsonObject(with: $0)) }
+            if let details, details["terrain"] as? String == files.terrain.sha256 {
+                for key in ["scene", "elevation", "labels", "portals", "names", "connections", "rockModels", "mechanisms"] where root[key] == nil {
+                    root[key] = details[key]
+                }
+            }
+            root["binary"] = files.terrain.filename
+            guard (root["landmark"] != nil) == (files.landmark != nil) else { throw OEMLoadError.invalidData }
+            if let asset = files.landmark {
+                var landmark = try J.object(root["landmark"])
+                landmark["binary"] = asset.filename
+                if let details, details["landmarkSHA"] as? String == asset.sha256, let extra = details["landmark"] as? [String: Any] {
+                    landmark.merge(extra) { sdk, _ in sdk }
+                }
+                root["landmark"] = landmark
+            }
+        }
         guard try J.integer(root["version"]) == limits.formatVersion, try J.string(root["level"]) == level,
               try J.string(root["subregion"]) == subregion, try J.string(root["regionKey"]) == region else { throw OEMLoadError.invalidData }
-        let scene = try J.string(root["scene"])
+        let scene = try J.string(root["scene"] ?? level)
         let binary = try J.string(root["binary"])
         guard J.matches(level, limits.levelPattern), OEMRelease.isSafeIdentifier(scene),
               J.matches(binary, "^" + level + "-[a-f0-9]{\(limits.hashDigits)}\\.bin$") else { throw OEMLoadError.invalidData }
-        let range = try J.array(root["elevation"])
-        guard range.count == 2 else { throw OEMLoadError.invalidData }
-        let low = try J.coordinate(range[0]), high = try J.coordinate(range[1])
-        guard high > low else { throw OEMLoadError.invalidData }
+        var elevation: ClosedRange<Double>?
+        if let value = root["elevation"] {
+            let range = try J.array(value)
+            guard range.count == 2 else { throw OEMLoadError.invalidData }
+            let low = try J.coordinate(range[0]), high = try J.coordinate(range[1])
+            guard high > low else { throw OEMLoadError.invalidData }
+            elevation = low...high
+        }
 
         var vertices = 0, indices = 0
         func count(_ part: Part) throws {
@@ -397,14 +303,14 @@ struct OEMLayerLevel {
             points[id] = Point(position: try J.position(point["position"]), floor: try resolved(point["floor"]))
         }
 
-        let labels = try J.array(root["labels"]).map { item -> Label in
+        let labels = try J.array(root["labels"] ?? []).map { item -> Label in
             let label = try J.object(item)
             return Label(id: try J.string(label["id"]), names: try J.names(label["names"]),
                          site: try label["site"].map { try J.string($0) }, floor: try resolved(label["floor"]),
                          position: try J.position(label["position"]))
         }
 
-        let portals = try J.array(root["portals"]).map { item -> Portal in
+        let portals = try J.array(root["portals"] ?? []).map { item -> Portal in
             let portal = try J.object(item)
             let target = try J.string(portal["target"]), regionKey = try J.string(portal["regionKey"])
             let subregion = try portal["subregion"].map { try J.string($0) }
@@ -418,7 +324,7 @@ struct OEMLayerLevel {
                           names: try portal["names"].map { try J.names($0) } ?? [:], arrival: try portal["arrival"].map { try J.position($0) })
         }
 
-        let links = try J.array(root["connections"]).compactMap { item -> Link? in
+        let links = try J.array(root["connections"] ?? []).compactMap { item -> Link? in
             let link = try J.object(item)
             guard let kind = LinkKind(rawValue: try J.string(link["kind"])) else {
                 guard link["surface"] == nil else { throw OEMLoadError.invalidData }
@@ -451,7 +357,7 @@ struct OEMLayerLevel {
                 let rotor = try J.object(item)
                 let part = try J.part(rotor)
                 try count(part)
-                let axis = try J.position(rotor["axis"]), speed = try J.coordinate(rotor["speed"])
+                let axis = try J.position(rotor["axis"]), speed = try rotor["speed"].map(J.coordinate)
                 guard axis != .zero, speed != 0 else { throw OEMLoadError.invalidData }
                 let motion = try rotor["motion"].map { value -> Motion in
                     let motion = try J.object(value)
@@ -526,9 +432,9 @@ struct OEMLayerLevel {
                              floors: try J.array(mechanism["floors"]).map { try resolved($0) })
         }
 
-        return OEMLayerLevel(level: level, scene: scene, regionKey: region, subregion: subregion, binary: binary, elevation: low...high,
+        return OEMLayerLevel(level: level, scene: scene, regionKey: region, subregion: subregion, binary: binary, elevation: elevation,
                              batches: batches, floors: floors, points: points, labels: labels, portals: portals,
-                             names: try J.names(root["names"]), links: links, landmark: landmark, mechanisms: mechanisms, rockModels: models)
+                             names: try J.names(root["names"] ?? [:]), links: links, landmark: landmark, mechanisms: mechanisms, rockModels: models)
     }
 }
 
@@ -690,11 +596,12 @@ struct OEMLayerMesh {
     var indexCount: Int { spans.reduce(0) { $0 + $1.part.indices } }
     var openEdgeCount: Int { openEdges.reduce(0) { $0 + $1.count / 2 } }
 
-    static func decode(_ bytes: Data, name: String, parts: [OEMLayerLevel.Part], floors: Bool) throws -> OEMLayerMesh {
+    static func decode(_ bytes: Data, name: String, parts: [OEMLayerLevel.Part], floors: Bool, sha256: String? = nil) throws -> OEMLayerMesh {
         let limits = OEMRules.Layer.self
         guard !bytes.isEmpty, bytes.count <= limits.binaryMaximumBytes, !parts.isEmpty,
-              let hash = name.range(of: "[a-f0-9]{\(limits.hashDigits)}(?=\\.bin$)", options: .regularExpression),
-              OEMDiskCache.sha256(bytes).hasPrefix(String(name[hash])) else { throw OEMLoadError.invalidData }
+              let hash = name.range(of: "[a-f0-9]{\(limits.hashDigits)}(?=\\.bin$)", options: .regularExpression) else { throw OEMLoadError.invalidData }
+        let digest = OEMDiskCache.sha256(bytes)
+        guard digest.hasPrefix(String(name[hash])), sha256 == nil || digest == sha256 else { throw OEMLoadError.invalidData }
         let data = bytes.withUnsafeBytes { Int(bitPattern: $0.baseAddress) % 4 == 0 } ? bytes : Data(Array(bytes))
         var spans: [Span] = [], offset = 0
         for part in parts {
@@ -820,23 +727,18 @@ struct OEMLayerPlace: Equatable {
 }
 
 /// Readings and levels to OEM's 3D files (OEM's `D1`, written for the HUD).
-/// Pure: the index, the manifest's regions, the area under a 2D point and the
-/// loaded levels' portals come in as values or closures.
+/// The SDK catalog maps interiors directly, even before an area opens.
 enum OEMLayerResolver {
     enum Resolution: Equatable {
         case place(OEMLayerPlace)
-        /// A portal-only level: `area`'s main level must be loaded first to
-        /// see whether it has a portal to it.
-        case needsPortals(area: String, level: String)
         /// No 3D data for this reading.
         case none
     }
 
     /// - `regionOf`: an area's region id (the manifest's).
     /// - `outlineArea`: the area whose 2D outline holds the reading (only for map01 and map02 with no level).
-    /// - `portalTargets`: the targets of an area's main level's portals into that same area, or nil while it is not loaded.
     static func resolve(mapID: String?, levelID: String?, index: OEMLayerIndex, regionOf: (String) -> String?,
-                        outlineArea: () -> String?, portalTargets: (String) -> Set<String>?) -> Resolution {
+                        outlineArea: () -> String?) -> Resolution {
         func normalized(_ value: String?) -> String { (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         var ids: [String] = []
         for id in [normalized(levelID), normalized(mapID)] where !id.isEmpty && !ids.contains(id) { ids.append(id) }
@@ -859,11 +761,7 @@ enum OEMLayerResolver {
             return place(level, area, exact: false)
         }
         if let area = index.area(of: level) { return place(level, area) }
-        guard let scene = OEMLevelTable.scenes[level], let area = scene.subregionID, index.level(of: area) != nil else { return .none }
-        guard let targets = portalTargets(area) else {
-            return region == nil || regionOf(area) == region ? .needsPortals(area: area, level: level) : .none
-        }
-        return targets.contains(level) ? place(level, area) : .none
+        return .none
     }
 
     /// OEM's rule for a guessed area (`Rm`): an exact place is taken at

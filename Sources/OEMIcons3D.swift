@@ -468,10 +468,6 @@ final class OEMSceneOverlay {
             if grouped[key] == nil { groupOrder.append(key) }
             grouped[key, default: []].append(placed)
         }
-        func look(_ members: [OEMScenePoint], tier: Int) -> OEMPointsPainter.Look {
-            OEMPointsPainter.Look(collected: members.allSatisfy { r.filter.collected.contains(r.points[$0.index].id) }, offFloor: tier != shownTier,
-                                  goal: members.count == 1 && r.filter.goals.contains(r.points[members[0].index].id))
-        }
         struct Entry {
             let anchor: SIMD3<Float>, type: String, framed: Bool, members: [Int], group: [Int], tier: Int
             let look: OEMPointsPainter.Look, badge: String?, over: Bool
@@ -479,7 +475,7 @@ final class OEMSceneOverlay {
         func single(_ placed: OEMScenePoint, at anchor: SIMD3<Float>? = nil, over: Bool = false) -> Entry? {
             guard let type = r.types[r.points[placed.index].type] else { return nil }
             return Entry(anchor: anchor ?? placed.anchor, type: type.key, framed: !type.noFrame, members: [placed.index], group: [placed.index],
-                         tier: placed.tier, look: look([placed], tier: placed.tier),
+                         tier: placed.tier, look: .marker([placed.index], points: r.points, filter: r.filter, offFloor: placed.tier != shownTier),
                          badge: placed.tier != 0 ? "floor:" + OEMFloorID.from(tier: placed.tier) : nil, over: over)
         }
         var beneath: [Entry] = [], middle: [Entry] = [], groups: [Entry] = [], raised: [Entry] = [], top: [Entry] = [], ring: [Entry] = []
@@ -506,8 +502,11 @@ final class OEMSceneOverlay {
                     continue
                 }
                 let anchor = kept.reduce(SIMD3<Float>.zero) { $0 + $1.anchor } / Float(kept.count)
-                groups.append(Entry(anchor: anchor, type: type.key, framed: !type.noFrame, members: kept.map(\.index), group: spot.map(\.index),
-                                    tier: kept[0].tier, look: look(kept, tier: kept[0].tier), badge: "count:\(kept.count):\(type.noFrame)", over: false))
+                let indices = kept.map(\.index), tier = kept[0].tier
+                let look = OEMPointsPainter.Look.marker(indices, points: r.points, filter: r.filter, offFloor: tier != shownTier)
+                let entry = Entry(anchor: anchor, type: type.key, framed: !type.noFrame, members: indices, group: spot.map(\.index),
+                                  tier: tier, look: look, badge: "count:\(indices.count):\(type.noFrame)", over: false)
+                if look.collected { beneath.append(entry) } else { groups.append(entry) }
             }
         }
         for placed in standing {

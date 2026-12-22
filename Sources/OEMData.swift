@@ -39,9 +39,11 @@ struct OEMAsset: Decodable, Hashable {
         value.count == 64 && value.unicodeScalars.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
     }
 
+    var filename: String { path.split(separator: "/").last.map(String.init) ?? path }
+
     /// The file's own name without its extension (a point file's subregion, "VL_2").
     var stem: String {
-        let name = path.split(separator: "/").last.map(String.init) ?? path
+        let name = filename
         return name.hasSuffix(".json") ? String(name.dropLast(5)) : name
     }
 }
@@ -120,10 +122,11 @@ struct OEMManifest: Decodable {
     /// The route files and how to read them, or nil when the release has
     /// none this build reads (routes are extras: the release still opens).
     let behaviors: OEMBehaviorIndex?
+    let layers: OEMLayerIndex?
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, gameVersion, gameBuild, releaseId, defaultRegionId, regions, types, pointIndex, locales, controls, fallbackLocale
-        case behaviors
+        case behaviors, layers
     }
 
     init(from decoder: Decoder) throws {
@@ -142,6 +145,13 @@ struct OEMManifest: Decodable {
         controls = try? container.decodeIfPresent([String: OEMControls].self, forKey: .controls)
         fallbackLocale = try? container.decodeIfPresent(String.self, forKey: .fallbackLocale)
         behaviors = try? container.decodeIfPresent(OEMBehaviorIndex.self, forKey: .behaviors)
+        // The bundled 2D snapshot predates layers. Only that snapshot uses
+        // the separate SDK catalog. A malformed live catalog disables 3D.
+        if !container.contains(.layers), releaseId == OEMRules.Bundle.preLayersRelease {
+            layers = OEMBundle.app()?.atlos("layers").flatMap { try? JSONDecoder().decode(OEMLayerIndex.self, from: $0) }
+        } else {
+            layers = try? container.decodeIfPresent(OEMLayerIndex.self, forKey: .layers)
+        }
     }
 
     /// Checks the schema before anything else, then the release's own fields.
@@ -292,6 +302,7 @@ struct OEMTileLayer: Equatable {
     let template: String
     let maxNativeZoom: Int
     let isSatellite: Bool
+    let origin: URL
     let coverage: [Int: [Int: [Int]]]
     let versions: [Int: [Int: [String]]]
     /// The covered tiles' extent per zoom.
@@ -305,7 +316,8 @@ struct OEMTileLayer: Equatable {
     private enum Piece: Equatable { case text(String), z, x, y }
 
     init(id: String, regionID: String, template: String, maxNativeZoom: Int, isSatellite: Bool,
-         coverage: [Int: [Int: [Int]]], versions: [Int: [Int: [String]]]) {
+         coverage: [Int: [Int: [Int]]], versions: [Int: [Int: [String]]], origin: URL = OEMRules.Channel.base) {
+        self.origin = origin
         self.id = id; self.regionID = regionID; self.template = template; self.maxNativeZoom = maxNativeZoom; self.isSatellite = isSatellite
         self.coverage = coverage; self.versions = versions
         pieces = Self.pieces(of: template)
@@ -355,7 +367,7 @@ struct OEMTileLayer: Equatable {
     /// when it has no image (an uncovered tile is never requested) or the
     /// template failed its check. Built as `OEMPath.url` builds it, without
     /// its per-call checks: the template was checked once (`pieces`).
-    func address(for tile: OEMTile, base: URL = OEMRules.Channel.base) -> (url: URL, version: String?)? {
+    func address(for tile: OEMTile, base: URL? = nil) -> (url: URL, version: String?)? {
         guard let pieces else { return nil }
         let lookup = self.lookup(tile)
         guard lookup.covered else { return nil }
@@ -371,10 +383,10 @@ struct OEMTileLayer: Equatable {
         if let version = lookup.version, let key = version.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
             path += (path.contains("?") ? "&" : "?") + "v=" + key
         }
-        return OEMPath.join(path, base: base).map { ($0, lookup.version) }
+        return OEMPath.join(path, base: base ?? origin).map { ($0, lookup.version) }
     }
 
-    func url(for tile: OEMTile, base: URL = OEMRules.Channel.base) -> URL? { address(for: tile, base: base)?.url }
+    func url(for tile: OEMTile, base: URL? = nil) -> URL? { address(for: tile, base: base)?.url }
 
     /// The covered columns of one row between `columns`, in order.
     func covered(row: Int, z: Int, columns: ClosedRange<Int>) -> [Int] {
@@ -445,6 +457,8 @@ struct OEMRegion: Decodable {
     let floors: [OEMTileLayer]
     /// The main floor's satellite view; nil when the region has none it can show (`satelliteView`).
     let satellite: OEMTileLayer?
+    let lighting: (day: OEMTileLayer, night: OEMTileLayer)?
+    var hasSatellite: Bool { lighting != nil || satellite != nil }
     let subregions: [OEMSubregion]
     let points: [OEMAsset]
     let labels: OEMAsset?
@@ -454,6 +468,30 @@ struct OEMRegion: Decodable {
         case id, name, locales, dimensions, boundsOffset, gameTransform, tileSize, minZoom, maxNativeZoom, maxZoom
         case initialView, floors, satellite, subregions, points, coverage, labels, boundaries
     }
+    /// The website publishes one version per region and identical day/night
+    /// coverage. Parse those rows once through the same checks as SDK floors.
+    private static let satellitePairs: [String: (day: OEMTileLayer, night: OEMTileLayer)] = {
+        struct Pair: Decodable {
+            let version: String
+            let coverage: [String: [String: [String: [Int]]]]
+        }
+        guard let data = OEMBundle.app()?.atlos("satellite"),
+              let regions = try? JSONDecoder().decode([String: Pair].self, from: data) else { return [:] }
+        var pairs: [String: (day: OEMTileLayer, night: OEMTileLayer)] = [:]
+        for (region, pair) in regions {
+            guard OEMRelease.isSafeIdentifier(region), OEMRelease.isSafeIdentifier(pair.version),
+                  let zoom = pair.coverage.keys.compactMap(Int.init).max() else { continue }
+            func view(_ variant: String) throws -> OEMTileLayer {
+                let template = "\(region)/\(variant)/{z}/{x}_{y}.webp?v=\(pair.version)"
+                let floor = Floor(id: variant, tileTemplate: template, tileVersions: nil, maxNativeZoom: zoom, coverage: nil)
+                let rows = pair.coverage.mapValues { [variant: $0[OEMRules.Channel.mainFloor] ?? [:]] }
+                return try layer(floor, regionID: region, coverage: rows, satellite: true, nativeZoom: zoom, origin: OEMRules.Atlos.satellite)
+            }
+            if let day = try? view("light"), !day.extents.isEmpty, let night = try? view("night") { pairs[region] = (day, night) }
+        }
+        return pairs
+    }()
+
     private struct Offset: Decodable { let x: Double; let z: Double }
     private struct Floor: Decodable {
         let id: String
@@ -495,6 +533,7 @@ struct OEMRegion: Decodable {
         initialView = try? container.decodeIfPresent(OEMView.self, forKey: .initialView)
         let layers = try floors.map { try Self.layer($0, regionID: id, coverage: coverage, satellite: false, nativeZoom: nativeZoom) }
         self.floors = layers
+        lighting = Self.satellitePairs[id]
         self.satellite = satellite.flatMap { Self.satelliteView($0, main: Self.mainFloor(of: layers), regionID: id, nativeZoom: nativeZoom) }
         subregions = (try? container.decodeIfPresent([Failable<OEMSubregion>].self, forKey: .subregions))?.compactMap(\.value) ?? []
         self.points = points
@@ -507,7 +546,7 @@ struct OEMRegion: Decodable {
     /// One floor's (or the satellite view's) images, checked: a template on the
     /// data host with {z}, {x} and {y}, even and ordered column pairs.
     private static func layer(_ floor: Floor, regionID: String, coverage source: [String: [String: [String: [Int]]]], satellite: Bool,
-                              nativeZoom: Int) throws -> OEMTileLayer {
+                              nativeZoom: Int, origin: URL = OEMRules.Channel.base) throws -> OEMTileLayer {
         let layerZoom = floor.maxNativeZoom ?? nativeZoom
         let placeholders = ["{z}", "{x}", "{y}"]
         let sample = placeholders.reduce(floor.tileTemplate) { $0.replacingOccurrences(of: $1, with: "0") }
@@ -536,7 +575,7 @@ struct OEMRegion: Decodable {
             versions[z] = keyed
         }
         return OEMTileLayer(id: floor.id, regionID: regionID, template: floor.tileTemplate, maxNativeZoom: layerZoom, isSatellite: satellite,
-                            coverage: rows, versions: versions)
+                            coverage: rows, versions: versions, origin: origin)
     }
 
     /// The main floor's satellite view, or nil when it fails its checks
@@ -1563,10 +1602,8 @@ enum OEMLabels {
 
 // MARK: - Type names
 
-/// Type and category names from Atlos, built into the app
-/// (`Resources/OEM/OEMTypeNames.json`, written by the local refresh script
-/// from the Atlos commit the release was built from); OEM's data channel
-/// publishes none. The raw text is kept and shown through `OEMText.display`
+/// Bundled ordering and offline names for releases or locales missing
+/// marker text. The live places file takes priority in OEMRelease
 /// (D11). Columns are OEM locales (zh-HK holds Atlos's zh-TW text, as Atlos
 /// reads it); another locale reads its closest column (`OEMLocale.resolve`),
 /// else en-US.
@@ -1641,12 +1678,19 @@ struct OEMRelease {
     /// A type's shown name: its own, else its category's, else its key as text
     /// (only when the table cannot be read or OEM adds a category after this build).
     func typeName(_ key: String, locale: String) -> String {
-        names?.type(key, locale: locale) ?? types[key].flatMap { names?.category($0.sub, locale: locale) } ?? OEMText.display(key)
+        markerName("key." + key, locale: locale) ?? names?.type(key, locale: locale)
+            ?? types[key].map { categoryName($0.sub, locale: locale, fallback: key) } ?? OEMText.display(key)
     }
 
     /// A sub-category's shown title: OEM's words, else its key as text.
-    func categoryName(_ sub: String, locale: String) -> String {
-        names?.category(sub, locale: locale) ?? OEMText.display(sub)
+    func categoryName(_ sub: String, locale: String, fallback: String? = nil) -> String {
+        markerName("category." + sub, locale: locale) ?? names?.category(sub, locale: locale) ?? OEMText.display(fallback ?? sub)
+    }
+
+    private func markerName(_ key: String, locale: String) -> String? {
+        guard let places, places.locale == manifest.locale(for: locale),
+              let text = places.text("markerType." + key)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
     }
 
     /// Release, region and floor IDs used as folder names and keys: 1 to 64

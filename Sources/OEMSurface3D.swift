@@ -1542,7 +1542,7 @@ final class OEMSurface3D {
     }
 
     /// The marker under `point` (box px on the disc): OEM's hit squares,
-    /// the centre nearest the point first (at equal distances a group, else
+    /// the centre nearest the point first (ties as in 2D, then
     /// the one drawn on top), skipping one a solid floor hides (one ray from
     /// its pulled anchor toward the camera, OEM's `ae`). None under a
     /// portal's name: it is drawn over the markers and takes the press.
@@ -1552,14 +1552,15 @@ final class OEMSurface3D {
 
     func markerIndex(at point: CGPoint) -> Int? {
         guard let overlay, overlay.scene === scene, let camera, point.x.isFinite, point.y.isFinite, portal(at: point) == nil else { return nil }
-        var found: [(index: Int, distance: CGFloat, group: Bool)] = []
+        var found: [OEMPointsPainter.Hit] = []
         for (index, marker) in overlay.markers.enumerated() {
             let at = camera.project(marker.anchor), box = OEMPointsPainter.hitBox(framed: marker.framed)
             let offset = CGPoint(x: point.x - at.x, y: point.y - at.y)
             guard box.contains(offset) else { continue }
-            found.append((index, hypot(offset.x - box.midX, offset.y - box.midY), marker.members.count > 1))
+            found.append(.init(index: index, distance: hypot(offset.x - box.midX, offset.y - box.midY),
+                               collected: marker.look.collected, group: marker.members.count > 1))
         }
-        found.sort { $0.distance != $1.distance ? $0.distance < $1.distance : $0.group != $1.group ? $0.group : $0.index > $1.index }
+        found.sort()
         return found.first { !isHidden(overlay.markers[$0.index]) }?.index
     }
 

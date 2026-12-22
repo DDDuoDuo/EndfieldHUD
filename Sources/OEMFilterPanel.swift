@@ -10,7 +10,7 @@ import QuartzCore
 /// Archives card also opens OEM's Intel Hub) and, when open, a grid of the
 /// region's types: icon, name and collected / total. A cell shows or hides
 /// its type; hidden cells keep OEM's look (no fill, not dimmed). The pinned
-/// footer holds OEM's three map switches in one row (Stack markers, Area
+/// footer holds the satellite dropdown beside three switches (Stack markers, Area
 /// borders, Place names: 点位聚合, 地区边界显示, 地区名称显示), each a label
 /// over its switch, and under them Hide collected and Share live location.
 ///
@@ -55,6 +55,7 @@ final class OEMFilterPanel {
         var canShare: Bool
         /// The area borders show on the map shown (not on the 3D Map): else their switch is greyed.
         var bordersApply = true
+        var hasLighting = false
     }
 
     /// One card's frames in the scroll content (box px).
@@ -130,6 +131,7 @@ final class OEMFilterPanel {
     private let stacksSwitch: HUDToggle
     private let bordersSwitch: HUDToggle
     private let namesSwitch: HUDToggle
+    let lighting: HUDDropdown
     private let hidesCollected: HUDToggle
     private let share: HUDToggle
 
@@ -162,26 +164,36 @@ final class OEMFilterPanel {
         namesSwitch = HUDToggle(id: "oem.filter.names", label: L10n.text("Place names", "地区名称显示"), isOn: model.display.showsNames, env: env)
         hidesCollected = HUDToggle(id: "oem.filter.hideCollected", label: L10n.text("Hide collected", "隐藏已收集"), isOn: model.hidesCollected, env: env)
         share = HUDToggle(id: "oem.filter.share", label: L10n.text("Share live location", "共享实时位置"), isOn: model.sharing, env: env)
+        // Size the field for its widest translation, so changing the selection
+        // never shifts the switches or truncates the saved value.
+        let widest = OEMLighting.allCases.map(\.title).max { HUDText.width($0, rowStyle) < HUDText.width($1, rowStyle) }
+        lighting = HUDDropdown(id: "oem.filter.lighting", label: L10n.text("Satellite", "卫星"),
+                               value: widest ?? model.display.lighting.title, size: .small, env: env)
+        lighting.setValue(model.display.lighting.title)
         let line = HUDLayer.plain("oem.panel.separator")
-        // The separator and the map switches: equal columns, each a label (shrunk a little before it is cut) over its switch.
+        // Reserve space for the dropdown, then split the remaining width equally between the switches.
         var rowLayers: [[CALayer]] = [[line], []]
-        let columns = CGFloat(rules.switchColumns), column = (frame.width - 2 * rules.inset - (columns - 1) * gap) / columns
-        for (index, toggle) in [stacksSwitch, bordersSwitch, namesSwitch].enumerated() {
+        let switches = [stacksSwitch, bordersSwitch, namesSwitch]
+        let width = frame.width - 2 * rules.inset
+        let field = max(lighting.layer.bounds.width, ceil(HUDText.width(lighting.label, rowStyle)))
+        let column = (width - field) / CGFloat(switches.count) - gap
+        for (index, control) in (switches as [HUDControl] + [lighting]).enumerated() {
             let left = rules.inset + CGFloat(index) * (column + gap)
+            let label = HUDTextLayer(control.label, style: rowStyle)
+            label.minimumScale = HUDMetric.lineFitMinimumScale
+            label.lineFrame = CGRect(x: left, y: switchLabelTop, width: control === lighting ? field : column, height: rowStyle.size)
+            control.layer.frame.origin = CGPoint(x: left, y: switchTop)
+            rowLayers[0] += [label, control.layer]
+        }
+        // The second row shares the first row's column edges.
+        let pairs = [(hidesCollected, stacksSwitch.layer.frame.minX, bordersSwitch.layer.frame.minX),
+                     (share, namesSwitch.layer.frame.minX, lighting.layer.frame.maxX - HUDToggle.size.width)]
+        for (toggle, left, switchLeft) in pairs {
             let label = HUDTextLayer(toggle.label, style: rowStyle)
             label.minimumScale = HUDMetric.lineFitMinimumScale
-            label.lineFrame = CGRect(x: left, y: switchLabelTop, width: column, height: rowStyle.size)
-            toggle.layer.frame.origin = CGPoint(x: left, y: switchTop)
-            rowLayers[0] += [label, toggle.layer]
-        }
-        // Then two halves, each a label and its switch.
-        let half = (frame.width - 2 * rules.inset - gap) / 2
-        for (index, toggle) in [hidesCollected, share].enumerated() {
-            let left = rules.inset + CGFloat(index) * (half + gap)
-            let label = HUDTextLayer(toggle.label, style: rowStyle)
             label.lineFrame = CGRect(x: left, y: footerTop + (HUDToggle.size.height - rowStyle.size) / 2,
-                                     width: half - HUDToggle.size.width - gap, height: rowStyle.size)
-            toggle.layer.frame.origin = CGPoint(x: left + half - HUDToggle.size.width, y: footerTop)
+                                     width: switchLeft - left - gap, height: rowStyle.size)
+            toggle.layer.frame.origin = CGPoint(x: switchLeft, y: footerTop)
             rowLayers[1] += [label, toggle.layer]
         }
         HUDMotion.perform {
@@ -248,6 +260,8 @@ final class OEMFilterPanel {
             toggle.setOn(on, animated: false); toggle.isEnabled = editable
         }
         bordersSwitch.isEnabled = editable && bordersApply
+        lighting.isEnabled = editable && model.hasLighting
+        lighting.setValue(display.lighting.title)
         share.setOn(sharing, animated: false); share.isEnabled = canShare
     }
 
@@ -452,7 +466,8 @@ final class OEMFilterPanel {
         for (section, _) in zip(model.message == nil ? model.sections : [], cards) {
             next += section.types.compactMap { cells[$0] }
         }
-        next += [stacksSwitch, bordersSwitch, namesSwitch, hidesCollected, share]
+        next += [stacksSwitch, bordersSwitch, namesSwitch, lighting, hidesCollected, share]
+        lighting.isEnabled = model.editable && model.hasLighting
         [stacksSwitch, bordersSwitch, namesSwitch, hidesCollected].forEach { $0.isEnabled = model.editable }
         bordersSwitch.isEnabled = model.editable && model.bordersApply
         share.isEnabled = model.canShare

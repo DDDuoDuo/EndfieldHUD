@@ -867,6 +867,9 @@ extension LocalizationCatalog {
         R("Stack markers", "点位聚合", "點位聚合", "マーカーをまとめる", "마커 묶기"),
         R("Area borders", "地区边界显示", "地區邊界顯示", "エリアの境界", "구역 경계"),
         R("Place names", "地区名称显示", "地區名稱顯示", "地名", "지명"),
+        R("Day", "日景", "日景", "昼景", "낮"),
+        R("Night", "夜景", "夜景", "夜景", "밤"),
+        R("Follow Theme", "跟随主题", "跟隨主題", "テーマに連動", "테마에 맞춤"),
         // A group of points on OEM's map, as VoiceOver reads it
         R("{0} points", "{0} 个点位", "{0} 個點位", "{0} 地点", "지점 {0}개"),
         R("FOLLOW", "跟随", "跟隨", "追従", "따라가기"),

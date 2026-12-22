@@ -26,7 +26,21 @@ enum OEMPointState: Equatable {
     case notCollected, goal, collected
 }
 
-/// The map switches (OEM's 点位聚合, 地区边界显示 and 地区名称显示).
+enum OEMLighting: String, Codable, CaseIterable {
+    case day, night, theme
+
+    var title: String {
+        switch self {
+        case .day: return L10n.text("Day", "日景")
+        case .night: return L10n.text("Night", "夜景")
+        case .theme: return L10n.text("Follow Theme", "跟随主题")
+        }
+    }
+
+    var usesNight: Bool { self == .night || (self == .theme && !HUDColor.isLight) }
+}
+
+/// Map display preferences, shared across regions.
 struct OEMDisplay: Equatable {
     /// One marker per type per spot with a count; off, every point is drawn on its own.
     var stacks = OEMRules.Display.stacks
@@ -34,6 +48,7 @@ struct OEMDisplay: Equatable {
     var showsBorders = OEMRules.Display.showsBorders
     /// Area and place names on the map.
     var showsNames = OEMRules.Display.showsNames
+    var lighting: OEMLighting = .theme
 }
 
 /// The header's map views (OEM's Layered preview, its map and its satellite
@@ -171,7 +186,7 @@ struct OEMProgressState: Equatable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, collected, goals, stacks, showsBorders, showsNames, hiddenTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
+        case version, collected, goals, stacks, showsBorders, showsNames, lighting, hiddenTypes, openSections, hidesCollected, sharesLiveLocation, agreedRoles
         case mapViews, hiddenLinks, hidesLandmarks, overviews
     }
 
@@ -195,7 +210,8 @@ struct OEMProgressState: Equatable, Codable {
         self.goals = goals
         display = OEMDisplay(stacks: (try? container.decodeIfPresent(Bool.self, forKey: .stacks)) ?? OEMRules.Display.stacks,
                              showsBorders: (try? container.decodeIfPresent(Bool.self, forKey: .showsBorders)) ?? OEMRules.Display.showsBorders,
-                             showsNames: (try? container.decodeIfPresent(Bool.self, forKey: .showsNames)) ?? OEMRules.Display.showsNames)
+                             showsNames: (try? container.decodeIfPresent(Bool.self, forKey: .showsNames)) ?? OEMRules.Display.showsNames,
+                             lighting: (try? container.decode(OEMLighting.self, forKey: .lighting)) ?? .theme)
         // A malformed hidden list shows every type instead of making the
         // file, and so its Collected ticks, unreadable.
         let hidden = (try? container.decodeIfPresent([String].self, forKey: .hiddenTypes)) ?? []
@@ -229,6 +245,7 @@ struct OEMProgressState: Equatable, Codable {
         try container.encode(display.stacks, forKey: .stacks)
         try container.encode(display.showsBorders, forKey: .showsBorders)
         try container.encode(display.showsNames, forKey: .showsNames)
+        try container.encode(display.lighting, forKey: .lighting)
         try container.encode(hiddenTypes, forKey: .hiddenTypes)
         try container.encodeIfPresent(openSections, forKey: .openSections)
         try container.encode(hidesCollected, forKey: .hidesCollected)

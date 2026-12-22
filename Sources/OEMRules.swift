@@ -12,7 +12,7 @@ import Foundation
 /// gold (D6); hover rings and the goal halo use `Marker.discFill`, as OEM's.
 enum OEMRules {
     /// OEM's public data channel (`channels/stable.json` names the current
-    /// release's manifest). Only this host is ever contacted, over HTTPS.
+    /// release's manifest). The SDK serves release assets over HTTPS.
     enum Channel {
         static let host = "data.opendfieldmap.org"
         static let base = URL(string: "https://data.opendfieldmap.org")!
@@ -62,6 +62,8 @@ enum OEMRules {
         static let channelFile = "channel.json"
         static let sourcesFile = "SOURCES.json"
         static let namesFile = "OEMTypeNames.json"
+        static let preLayersRelease = "atlos-fece3f7"
+        static let atlos = "Atlos/"
         static let tileZooms = 0...1
         /// Icons are kept at most this many pixels on their longest side (the map's 50 pt bare icon at 2x).
         static let iconPixels = 100
@@ -113,31 +115,16 @@ enum OEMRules {
         static let wantedLimit = 160
     }
 
-    /// OEM's Layered preview files, the 3D Map's data (`OEMLayerSource`):
-    /// read from OEM's temporary path with the OEM team's permission
-    /// (2026-11-30) until OEM names them in the data channel. A light client:
-    /// one request at a time with a gap, conditional reads, at most one
-    /// discovery a day, a pause when the server asks for one and a stop after
-    /// repeated failures. Every file is untrusted until it passes the
-    /// checks below (`OEMLayerLevel`, `OEMLayerMesh`).
+    /// Website features that OEM has not yet put in the SDK.
+    enum Atlos {
+        static let base = URL(string: "https://cdn.opendfieldmap.org/_dev/endfield/atlos/")!
+        static let satellite = base.appendingPathComponent("satellite", isDirectory: true)
+        static let tilePattern = #"^[A-Za-z0-9_]+/(light|night)/[0-9]+/-?[0-9]+_-?[0-9]+[.]webp$"#
+    }
+
+    /// SDK area data and the separate Overview packs.
     enum Layer {
-        /// The temporary path: version folders of JSON under `regions/`, the
-        /// content-addressed binaries one folder up, in `regions/` itself.
-        static let host = "cdn.opendfieldmap.org"
-        static let base = URL(string: "https://cdn.opendfieldmap.org/_dev/endfield/atlos/layer/")!
-        static let regionsFolder = "regions/"
-        /// The folder OEM's website named when this build was made (its main script, `vf`).
-        static let knownFolder = "170257f52d107aac"
-        /// OEM's main scripts on `host`, the only other path read there (discovery).
-        static let scriptPrefix = "/_dev/endfield/atlos/assets/index-"
-        /// OEM's home page (its path "/" only), which names the main script.
-        static let siteHost = "opendfieldmap.org"
-        static let siteURL = URL(string: Site.global.home)!
-        /// The main script's address in the home page; its group is the
-        /// build id (the script's name, which changes with every OEM build).
-        static let entryPattern = #"https://cdn\.opendfieldmap\.org/_dev/endfield/atlos/assets/index-([A-Za-z0-9_-]+)\.js"#
-        /// The version folder in the main script (read as text, never run).
-        static let folderPattern = #"https://cdn\.opendfieldmap\.org/_dev/endfield/atlos/layer/regions/([0-9a-f]{16})/"#
+        static let base = Atlos.base.appendingPathComponent("layer", isDirectory: true)
         /// OEM's name rules (its site's `fue` and `yb`).
         static let levelPattern = #"^(?:map0[12]_lv|indie_dg|dung01_wrdg|base01_lv)\d{3}$"#
         static let subregionPattern = #"^(?:WL|VL|ES|DJ)_\d+$"#
@@ -145,7 +132,6 @@ enum OEMRules {
         /// the first `hashDigits` hex digits of its SHA-256.
         static let landmarkInfix = "-landmarks"
         static let hashDigits = 12
-        static let indexFile = "index.json"
         static let formatVersion = 2
         /// Map ids with no level that have one 3D level (Dijiang's ship, Etchspace).
         static let mapLevels = ["base01": "base01_lv001", "dung01": "dung01_wrdg001"]
@@ -155,8 +141,6 @@ enum OEMRules {
         static let surfaceKind = "bridge"
         static let mechanismModes: Set<String> = ["return", "loop", "once"]
 
-        /// Discovery and the level files' re-check run at most this often.
-        static let discoveryInterval = Channel.checkInterval
         static let concurrency = 1
         static let requestGap: TimeInterval = 0.25
         /// A failed area is tried again at the next area change or after
@@ -172,8 +156,7 @@ enum OEMRules {
         /// A download's progress is reported at most this often.
         static let progressInterval: TimeInterval = 0.25
 
-        static let siteMaximumBytes = 256 * 1024
-        static let bundleMaximumBytes = 8 * 1024 * 1024
+        static let headerMaximumBytes = 256 * 1024
         static let jsonMaximumBytes = 4 * 1024 * 1024
         static let binaryMaximumBytes = 16 * 1024 * 1024
         /// Per area (floors, landmarks and inline models together).
@@ -195,9 +178,6 @@ enum OEMRules {
         /// Its own disk budget (`layer/`), evicted oldest-used area first:
         /// all 22 levels are 53.5 MB, with room for the Overview packs.
         static let diskBytes = 96 * 1024 * 1024
-        /// HOOK: the key under which OEM is expected to name the 3D files in
-        /// `stable.json` or its manifest (`OEMLayerChannelEntry`).
-        static let channelKey = "layer"
     }
 
     /// The 3D Map's scene (`OEMScene3D`) and its frames (`OEMSceneRenderer`),
@@ -1130,9 +1110,6 @@ enum OEMRules {
         static let inset: CGFloat = 12
         static let separator: CGFloat = 14
         static let columns = 3
-        /// The map switches (stacking, area borders, place names) side by
-        /// side in one row of the pinned footer.
-        static let switchColumns = 3
         /// The eye button's 30 plus `HUDMetric.rowGap`.
         static let headerHeight: CGFloat = 36
         static let categoryIcon: CGFloat = 16

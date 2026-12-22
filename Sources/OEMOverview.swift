@@ -3,10 +3,7 @@ import simd
 
 // MARK: - Files
 
-/// Where a region's Overview files live (OEM's Diorama on the 3D Map's
-/// temporary path, permitted with the Layered preview). HOOK: when OEM's
-/// channel entry (`OEMLayerChannelEntry`) names the Diorama's files, build
-/// these from it and delete the folder token.
+/// OEM's Diorama packs are separate from the SDK's per-area layer data.
 enum OEMOverviewSource {
     /// A region's scene file or mesh pack.
     static func file(_ name: String) -> URL? {

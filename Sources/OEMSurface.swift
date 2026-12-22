@@ -254,6 +254,7 @@ final class OEMSurface {
     private(set) var floorID = OEMRules.Channel.mainFloor
     /// The satellite view is chosen; it shows on the main floor of a region that has it.
     private(set) var satellite = false
+    private(set) var night = false
     private var types = OEMTypes(all: [:])
     private(set) var content: OEMRegionContent?
     private(set) var filter = Filter()
@@ -448,14 +449,14 @@ final class OEMSurface {
     /// images shown on that floor. Its tiles start loading; a zoom out to
     /// OEM's picture ends (`stopPictureZoom`)
     func show(region next: OEMRegion, types: OEMTypes, places: OEMPlaces?, camera start: OEMCamera? = nil, floor: String? = nil,
-              satellite chosen: Bool = false) {
+              satellite chosen: Bool = false, night: Bool = false) {
         stopPictureZoom()
         moveToken += 1; moving = false; drag = nil
         localToken += 1; standInsAsked = []; iconMisses = []; awaitingIcons = false; iconsLanded = false
         tilesAsked = false; localPending = []; localMisses = []; localImagesNoted = false
         region = next; self.types = types; self.places = places
         floorID = floor.flatMap { next.floor($0)?.id } ?? next.mainFloor.id
-        satellite = chosen
+        satellite = chosen; self.night = night
         content = nil
         contentRevision += 1; filterRevision += 1; dataRevision += 1
         hovered = nil; selected = nil; shown = nil; spread = nil
@@ -625,21 +626,29 @@ final class OEMSurface {
 
     /// The satellite view chosen or not; the camera keeps to the pan area of
     /// the images now shown (`keepInside`); a zoom out to OEM's picture ends
-    func setSatellite(_ on: Bool) {
-        guard on != satellite else { return }
-        stopPictureZoom()
-        satellite = on
-        keepInside()
+    func setSatellite(_ on: Bool, night: Bool = false) {
+        let switchesView = on != satellite
+        let switchesLight = night != self.night && showsSatellite && region?.lighting != nil
+        self.night = night
+        guard switchesView || switchesLight else { return }
+        if switchesView {
+            stopPictureZoom()
+            satellite = on
+            keepInside()
+        }
         refreshTiles()
     }
 
     /// The satellite view shows: chosen, on the main floor of a region that has it.
-    var showsSatellite: Bool { satellite && region?.satellite != nil && floorID == region?.mainFloor.id }
+    var showsSatellite: Bool { satellite && region?.hasSatellite == true && floorID == region?.mainFloor.id }
 
     /// The images the view stands on: the satellite view while it shows,
     /// else the main floor (under another floor's images too).
     private func baseLayer(of region: OEMRegion) -> OEMTileLayer {
-        if showsSatellite, let view = region.satellite { return view }
+        if showsSatellite {
+            if let pair = region.lighting { return night ? pair.night : pair.day }
+            if let view = region.satellite { return view }
+        }
         return region.mainFloor
     }
 
@@ -1476,7 +1485,7 @@ final class OEMSurface {
     /// The marker's index in the shown picture, through its hit grid. Where
     /// hit squares overlap, the one whose centre is nearest the point wins
     /// (a bare icon's wide, mostly empty square never takes a press aimed at
-    /// a framed neighbour's frame); at equal distances a group wins over a
+    /// a framed neighbour's frame); at equal distances unfinished markers come first, then a group over a
     /// single (a next goal, a route end or the card's point standing on the
     /// spot of the stack it left: the press spreads the stack, and the single,
     /// alone there once the ring opens, takes the next), else the one drawn on top.
@@ -1486,20 +1495,17 @@ final class OEMSurface {
         let reach = max(OEMRules.Marker.framedHitSize, OEMRules.Marker.bareHitSize) / k
         let low = OEMPointsPicture.Cell(plane: CGPoint(x: plane.x - reach, y: plane.y - reach), size: shown.cell)
         let high = OEMPointsPicture.Cell(plane: CGPoint(x: plane.x + reach, y: plane.y + reach), size: shown.cell)
-        var best: (index: Int, distance: CGFloat)?
+        var best: OEMPointsPainter.Hit?
         for x in low.x...high.x {
             for y in low.y...high.y {
                 for index in shown.grid[OEMPointsPicture.Cell(x: x, y: y)] ?? [] {
                     let marker = shown.markers[index], box = OEMPointsPainter.hitBox(framed: marker.framed)
                     let offset = CGPoint(x: (plane.x - marker.plane.x) * k, y: (plane.y - marker.plane.y) * k)
                     guard box.contains(offset) else { continue }
-                    let distance = hypot(offset.x - box.midX, offset.y - box.midY)
-                    if let current = best, distance >= current.distance {
-                        guard distance == current.distance else { continue }
-                        let group = marker.members.count > 1, currentGroup = shown.markers[current.index].members.count > 1
-                        if group == currentGroup ? index < current.index : currentGroup { continue }
-                    }
-                    best = (index, distance)
+                    let hit = OEMPointsPainter.Hit(index: index, distance: hypot(offset.x - box.midX, offset.y - box.midY),
+                                                   collected: marker.collected, group: marker.members.count > 1)
+                    if let current = best, current < hit { continue }
+                    best = hit
                 }
             }
         }
@@ -1927,7 +1933,7 @@ final class OEMSurface {
         let missing = wanted.filter { tiles[$0.key]?.loaded != true }, main = region?.mainFloor.id
         for (key, entry) in tiles where wanted[key] == nil {
             let standsIn = entry.loaded && missing.contains {
-                ($0.key.layer == key.layer || $0.key.satellite && key.layer == main) && $0.value.rect.intersects(entry.rect)
+                ($0.key.layer == key.layer || $0.key.satellite && (key.satellite || key.layer == main)) && $0.value.rect.intersects(entry.rect)
             }
             if !standsIn { removeTile(key) }
         }
@@ -2015,7 +2021,16 @@ final class OEMSurface {
     private var middleSettled: Bool {
         guard tilesAsked, standInsAsked.isEmpty, installQueue.isEmpty else { return false }
         let middle = OEMProjection.middle(camera, scale: scale)
-        return wanted.allSatisfy { key, item in !item.rect.intersects(middle) || tiles[key]?.loaded == true || !loader.isLoading(item.request) }
+        // A coarse tile can still show through the transparent centre while
+        // a neighbouring tile loads. Wait until pruneTiles can remove it.
+        let standIns = tiles.compactMap { key, entry in
+            wanted[key] == nil && entry.loaded && entry.rect.intersects(middle) ? entry.rect : nil
+        }
+        return wanted.allSatisfy { key, item in
+            if tiles[key]?.loaded == true { return true }
+            let affectsMiddle = item.rect.intersects(middle) || standIns.contains(where: item.rect.intersects)
+            return !affectsMiddle || !loader.isLoading(item.request)
+        }
     }
 
     // MARK: Names
@@ -2375,6 +2390,22 @@ enum OEMPointsPainter {
         let language: String
     }
 
+    /// 2D and 3D keep the nearest target. At the same spot unfinished
+    /// markers win, then stacks, then the marker drawn last.
+    struct Hit: Comparable {
+        let index: Int
+        let distance: CGFloat
+        let collected: Bool
+        let group: Bool
+
+        static func < (lhs: Hit, rhs: Hit) -> Bool {
+            if lhs.distance != rhs.distance { return lhs.distance < rhs.distance }
+            if lhs.collected != rhs.collected { return !lhs.collected }
+            if lhs.group != rhs.group { return lhs.group }
+            return lhs.index > rhs.index
+        }
+    }
+
     /// What one marker looks like (OEM's three states, and grey on another floor).
     struct Look: Hashable {
         var collected = false
@@ -2382,6 +2413,15 @@ enum OEMPointsPainter {
         /// OEM's next goal (its `selected`): the accent ring and dropped
         /// pointer with a white halo; a bare icon's colours inverted.
         var goal = false
+        /// A stack's completed fraction. Singles keep their original artwork.
+        var progress: CGFloat = 0
+
+        static func marker(_ members: [Int], points: [OEMPoint], filter: OEMSurface.Filter, offFloor: Bool) -> Look {
+            let count = members.reduce(0) { $0 + (filter.collected.contains(points[$1].id) ? 1 : 0) }
+            return Look(collected: count == members.count, offFloor: offFloor,
+                        goal: members.count == 1 && filter.goals.contains(points[members[0]].id),
+                        progress: members.count > 1 ? CGFloat(count) / CGFloat(members.count) : 0)
+        }
     }
 
     /// Worker-confined caches: the filtered points by type, the groups per
@@ -2536,9 +2576,7 @@ enum OEMPointsPainter {
         var pulled: Int?, pulledGroup: [Int] = [], selectedShown = false, ringed: [Int] = [], standing: [Int] = []
         func plane(_ position: OEMMapPoint) -> CGPoint { CGPoint(x: position.x * r.pixelScale, y: -position.z * r.pixelScale) }
         func look(_ members: [Int]) -> Look {
-            Look(collected: members.allSatisfy { r.filter.collected.contains(r.points[$0].id) },
-                 offFloor: members.allSatisfy { r.points[$0].floorID != r.floorID },
-                 goal: members.count == 1 && r.filter.goals.contains(r.points[members[0]].id))
+            Look.marker(members, points: r.points, filter: r.filter, offFloor: members.allSatisfy { r.points[$0].floorID != r.floorID })
         }
         func single(_ index: Int, at spot: CGPoint) -> (OEMPointsPicture.Marker, Look)? {
             guard let type = r.types[r.points[index].type] else { return nil }
@@ -2548,7 +2586,9 @@ enum OEMPointsPainter {
                                             badge: point.tier != 0 ? "floor:" + point.floorID : nil, look: shown), shown)
         }
         func place(_ entry: (OEMPointsPicture.Marker, Look)) {
-            if entry.0.members.count > 1 { top.append(entry) } else if entry.1.collected { beneath.append(entry) } else { middle.append(entry) }
+            if entry.1.collected { beneath.append(entry) }
+            else if entry.0.members.count > 1 { top.append(entry) }
+            else { middle.append(entry) }
         }
         for group in groups {
             var kept = group.members
@@ -2822,6 +2862,15 @@ enum OEMPointsPainter {
             ctx.setShadow(offset: .zero, blur: m.arrowShadowBlur * pixels, color: HUDColor.black(m.arrowShadowAlpha))
             ctx.setFillColor(look.goal ? accent : white); ctx.addPath(arrow); ctx.fillPath()
             ctx.restoreGState()
+        }
+        if look.progress > 0 {
+            let radius = type.noFrame ? m.bareSize.width / 2 + m.ringWidth : m.ringRadius
+            let start = -CGFloat.pi / 2
+            ctx.setLineWidth(m.ringWidth)
+            ctx.setStrokeColor(accent)
+            ctx.addArc(center: type.noFrame ? .zero : centre, radius: radius, startAngle: start,
+                       endAngle: start + 2 * .pi * look.progress, clockwise: false)
+            ctx.strokePath()
         }
         if let subIcon {
             ctx.saveGState()

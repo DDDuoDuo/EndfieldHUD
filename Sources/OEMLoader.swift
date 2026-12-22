@@ -139,6 +139,12 @@ struct OEMBundle {
         }
     }
 
+    /// Small Atlos tables only. The imagery and meshes stay on demand.
+    func atlos(_ name: String) -> Data? {
+        guard OEMRelease.isSafeIdentifier(name) else { return nil }
+        return read(OEMRules.Bundle.atlos + name + ".json", maximum: OEMRules.Layer.jsonMaximumBytes)
+    }
+
     private func read(_ name: String, maximum: Int) -> Data? {
         try? WorldMapBinaryReader.data(at: root.appendingPathComponent(name), bytes: 1...maximum)
     }
@@ -265,6 +271,7 @@ final class OEMLoader {
             case .failure(let error): finishRelease(.failure(error))
             case .success(let found):
                 let manifest = found.manifest
+                layers.index = manifest.layers ?? .empty
                 var types: Result<(OEMTypes, OEMTypeNames?), OEMLoadError>?, places: Result<OEMPlaces, OEMLoadError>?
                 let resolved = manifest.locale(for: locale)
                 func combine() {
@@ -500,8 +507,7 @@ final class OEMLoader {
 
     /// On `io`: the manifest a channel names (`downloaded`, checked, then
     /// stored; else built in or kept), or the channel itself when it is the
-    /// manifest. Each read also tells the 3D Map's loader whether the channel
-    /// names its files (the `OEMLayerChannelEntry` hook).
+    /// manifest.
     private func manifest(in channel: OEMDiskCache.ChannelRecord, downloaded: Data?) throws -> OEMManifest {
         let data: Data
         switch try OEMChannel.decode(channel.body) {
@@ -516,12 +522,9 @@ final class OEMLoader {
             }
             let manifest = try OEMManifest.decode(data)
             if downloaded != nil { disk.storeManifest(data, asset: asset) }
-            layers.observeChannel(OEMLayerChannelEntry.find(channel: channel.body, manifest: data))
             return manifest
         }
-        let manifest = try OEMManifest.decode(data)
-        layers.observeChannel(OEMLayerChannelEntry.find(channel: channel.body, manifest: nil))
-        return manifest
+        return try OEMManifest.decode(data)
     }
 
     /// On `io`: a manifest built in, else kept on disk.
@@ -722,9 +725,6 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         case json, image
         /// A 3D Map mesh (`application/octet-stream`).
         case binary
-        /// OEM's home page and its main script, read as text for the 3D
-        /// Map's folder discovery only (`OEMLayerDiscovery`), never run.
-        case page, script
     }
     /// A file's last validators: a conditional read sends them, and a 304 keeps what is held.
     struct Validators: Codable, Equatable {
@@ -783,26 +783,20 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     }
 
     /// HTTPS, no user, password or other port, and one of OEM's addresses:
-    /// any path on the data host; on the 3D Map's host the layer folder
-    /// (`OEMRules.Layer.base`) and the main scripts (`scriptPrefix`, one
-    /// ".js" name); OEM's home page ("/" only). Off the data host, no query,
-    /// fragment or ".." segment.
+    /// the data host, the Overview directory, or a versioned satellite tile.
     static func isAllowed(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil, url.port == nil || url.port == 443,
               let host = url.host?.lowercased() else { return false }
         if host == OEMRules.Channel.host { return true }
         let path = url.path
-        guard url.query == nil, url.fragment == nil, !path.contains("\\"),
-              !path.split(separator: "/", omittingEmptySubsequences: false).contains("..") else { return false }
-        switch host {
-        case OEMRules.Layer.host:
-            let layer = OEMRules.Layer.base.path + "/", script = OEMRules.Layer.scriptPrefix
-            if path.hasPrefix(layer) { return path.count > layer.count }
-            return path.hasPrefix(script) && path.hasSuffix(".js") && path.count > script.count + 3
-                && !path.dropFirst(script.count).contains("/")
-        case OEMRules.Layer.siteHost: return path == "/"
-        default: return false
-        }
+        guard host == OEMRules.Atlos.base.host, url.fragment == nil, !path.contains("\\"),
+              !path.split(separator: "/").contains("..") else { return false }
+        let overview = OEMRules.Layer.base.path + "/" + OEMRules.Overview.path
+        if path.hasPrefix(overview) { return url.query == nil && path.count > overview.count }
+        let prefix = OEMRules.Atlos.satellite.path + "/"
+        guard path.hasPrefix(prefix), let version = url.query, version.hasPrefix("v="),
+              OEMRelease.isSafeIdentifier(String(version.dropFirst(2))) else { return false }
+        return OEMLayerJSON.matches(String(path.dropFirst(prefix.count)), OEMRules.Atlos.tilePattern)
     }
 
     /// Starts one GET, or completes at once with `refused` for any other
@@ -838,8 +832,6 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         case .json: return "application/json"
         case .image: return "image/webp,image/*"
         case .binary: return "application/octet-stream"
-        case .page: return "text/html"
-        case .script: return "application/javascript, text/javascript"
         }
     }
 
@@ -849,8 +841,6 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         case .json: return mime.isEmpty || mime.contains("json") || mime == "text/plain" || mime == "application/octet-stream"
         case .image: return mime.isEmpty || mime.hasPrefix("image/") || mime == "application/octet-stream"
         case .binary: return mime.isEmpty || mime == "application/octet-stream"
-        case .page: return mime == "text/html"
-        case .script: return mime == "application/javascript" || mime == "text/javascript"
         }
     }
 
@@ -987,11 +977,8 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
 /// - `images/<aa>/<sha256 of the store key>.bin`: downloaded images by
 ///   `OEMImageRequest.storeKey`, evicted oldest first above the image budget.
 /// - `layer/`: the 3D Map's files within their own budget
-///   (`OEMRules.Layer.diskBytes`): `record.bin` (where the files are and the
-///   last discovery, `OEMLayerRecord`), `json/<name>.bin` (`index.json` and
-///   each level's JSON with its validators) and `bin/<name>.bin` (meshes by
-///   their content-addressed names). The area used longest ago goes first,
-///   its JSON and meshes together; the record and the index stay.
+///   (`OEMRules.Layer.diskBytes`). The least recently used area goes first,
+///   its JSON and content-addressed meshes together.
 ///
 /// JSON is checked against its SHA-256 and size on every read. Images, the
 /// channel and the 3D files are kept in `TerraFogCache`'s manner: a magic
@@ -1010,7 +997,7 @@ final class OEMDiskCache {
         var newerSchema = false
     }
 
-    /// A 3D Map JSON file as kept: the source it came from (`OEMLayerSource.key`),
+    /// A 3D Map JSON file as kept: the metadata digest or Overview folder,
     /// its validators, when it was last checked and its body.
     struct LayerJSON: Equatable {
         let source: String
@@ -1022,7 +1009,6 @@ final class OEMDiskCache {
     static let magic = Data("EHUDOEM1".utf8)
     static let formatVersion: UInt32 = 1
     static let channelKey = "channel"
-    static let layerRecordKey = "layer.record"
 
     let root: URL
     let imageBudget: Int
@@ -1135,30 +1121,11 @@ final class OEMDiskCache {
 
     // MARK: Layer (3D Map)
 
-    /// Where the 3D files are and the last discovery, or nil when nothing is kept.
-    func layerRecord() -> OEMLayerRecord? {
-        guard let payload = read(layer.url(Self.layerRecordName), key: Self.layerRecordKey, maximum: OEMRules.Layer.siteMaximumBytes) else { return nil }
-        return try? JSONDecoder().decode(OEMLayerRecord.self, from: payload)
-    }
-
-    /// Overwrites the record in place; nil drops it (the data channel names the files).
-    func storeLayerRecord(_ record: OEMLayerRecord?) {
-        layer.load()
-        guard let record else {
-            try? FileManager.default.removeItem(at: layer.url(Self.layerRecordName))
-            layer.removed(Self.layerRecordName)
-            return
-        }
-        guard let payload = try? JSONEncoder().encode(record),
-              let size = write(payload, key: Self.layerRecordKey, to: layer.url(Self.layerRecordName)) else { return }
-        layer.stored(Self.layerRecordName, size: size)
-    }
-
     /// `name` is `index` or a level id.
     func layerJSON(_ name: String) -> LayerJSON? {
         guard Self.isLayerName(name) else { return nil }
         let file = "json/" + name + ".bin"
-        guard let payload = read(layer.url(file), key: "layer.json." + name, maximum: OEMRules.Layer.jsonMaximumBytes + OEMRules.Layer.siteMaximumBytes + 4) else {
+        guard let payload = read(layer.url(file), key: "layer.json." + name, maximum: OEMRules.Layer.jsonMaximumBytes + OEMRules.Layer.headerMaximumBytes + 4) else {
             return nil
         }
         var reader = WorldMapBinaryReader(data: payload, offset: 0, failure: OEMLoadError.invalidData)
@@ -1175,7 +1142,7 @@ final class OEMDiskCache {
     func storeLayerJSON(_ json: LayerJSON, name: String, meshes: [String] = []) {
         guard Self.isLayerName(name), json.body.count <= OEMRules.Layer.jsonMaximumBytes,
               let header = try? JSONEncoder().encode(LayerJSONHeader(source: json.source, validators: json.validators, checked: json.checked)),
-              header.count <= OEMRules.Layer.siteMaximumBytes else { return }
+              header.count <= OEMRules.Layer.headerMaximumBytes else { return }
         var payload = Data()
         withUnsafeBytes(of: UInt32(header.count).littleEndian) { payload.append(contentsOf: $0) }
         payload.append(header)
@@ -1218,7 +1185,6 @@ final class OEMDiskCache {
     }
 
     static let layerIndexName = "index"
-    private static let layerRecordName = "record.bin"
     private struct LayerJSONHeader: Codable {
         let source: String
         let validators: OEMTransport.Validators

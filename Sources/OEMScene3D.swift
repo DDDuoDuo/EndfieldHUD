@@ -85,7 +85,8 @@ enum OEMSceneColour {
 
         func colour(at y: Double) -> SIMD3<Double> {
             let mid = OEMRules.Scene.rampMidAt
-            let t = min(1, max(0, (y - elevation.lowerBound) / (elevation.upperBound - elevation.lowerBound)))
+            let span = elevation.upperBound - elevation.lowerBound
+            let t = span > 0 ? min(1, max(0, (y - elevation.lowerBound) / span)) : mid
             let lower = t <= mid
             let s = lower ? t / mid : (t - mid) / (1 - mid)
             let (a, b) = lower ? (low, middle) : (middle, high)
@@ -446,7 +447,7 @@ enum OEMSceneBuilder {
     static func buildSlabs(_ level: OEMLayerLevel, floors: OEMLayerMesh, placement: OEMScenePlacement, tiers: [Int: Int],
                            into geometry: inout Geometry) -> (slabs: [OEMScene3D.Slab], tops: [(floor: Int, vertices: Range<Int>)]) {
         let rules = OEMRules.Scene.self
-        let ramp = OEMSceneColour.Ramp(elevation: level.elevation)
+        let ramp = OEMSceneColour.Ramp(elevation: level.elevation ?? Double(floors.minimum.y)...Double(floors.maximum.y))
         let drop = SIMD3<Float>(0, rules.skirtDepth, 0)
         geometry.positions.reserveCapacity(floors.vertexCount + 4 * floors.openEdgeCount)
         geometry.colours.reserveCapacity(floors.vertexCount + 4 * floors.openEdgeCount)
