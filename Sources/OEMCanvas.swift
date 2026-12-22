@@ -130,7 +130,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
     private let emptyHost = HUDLayer.plain("oem.empty"), panelHost = HUDLayer.plain("oem.panel"), cardHost = HUDLayer.plain("oem.card")
     /// Over everything else: the area chip shows above the point card.
     private let chipHost = HUDLayer.plain("oem.chip")
-    /// The hosts, each the whole box: their layers stand over the map one by one.
+    /// The hosts share the page's coordinates. The filter clips its slide at the inner rim.
     private var hosts: [CALayer] { [floorHost, areaHost, lowerHost, emptyHost, panelHost, cardHost, chipHost] }
     private var regionTabs: HUDTabs?
     /// The header's map-view switch and the views it lists, in its order.
@@ -392,7 +392,8 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             cover.isHidden = true; scan.isHidden = true
             disc.addSublayer(scan)
             disc.addSublayer(cover)
-            for host in hosts { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
+            for host in hosts where host !== panelHost { host.frame = CGRect(origin: .zero, size: HUDMetric.box) }
+            MapOperationPanel.clipSlides(in: panelHost, to: WorldMapCanvas.circleFrame)
         }
         env.applyScale(to: scan)
         if let memory = progress.pageMemory { restore(memory) }
@@ -1811,7 +1812,7 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         let pageLayer = page.layer, hosts = self.hosts
         for layer in pageLayer.sublayers ?? [] where layer !== well && layer.isVisible(in: pageLayer) {
             guard hosts.contains(where: { $0 === layer }) else { rects.append(layer.frame); continue }
-            // A host fills the box at its origin: its layers' frames are box px.
+            // All hosts keep their child frames in box px.
             rects += (layer.sublayers ?? []).filter { $0.isVisible(in: pageLayer) }.map(\.frame)
         }
         return rects

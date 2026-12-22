@@ -1116,7 +1116,7 @@ final class WorldMapCanvas: HUDDesignCanvas, HUDDiscMapContent {
             page.add(added)
             self.refreshRouter()
         }
-        HUDMotion.perform { page.layer.addSublayer(made.layer) }
+        HUDMotion.perform { page.layer.addSublayer(made.slideHost) }
         page.add(made.controls)
         panel = made
         column?.setConcealed(true, animated: animated)

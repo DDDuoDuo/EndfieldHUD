@@ -258,6 +258,7 @@ final class MapOperationPanel {
 
     // MARK: State
 
+    let slideHost = HUDLayer.plain("map.panel.host")
     let layer = HUDLayer.plain("map.panel")
     private let background = HUDLayer.gradient("map.panel.background")
     private var body = HUDLayer.plain("map.panel.body")
@@ -314,6 +315,8 @@ final class MapOperationPanel {
         self.content = content; self.draft = draft; self.env = env; canvasRegister = register; self.unregister = unregister
         let frame = Self.frame
         HUDMotion.perform {
+            Self.clipSlides(in: slideHost, to: HUDCentreBackdrop.frame)
+            slideHost.addSublayer(layer)
             layer.frame = frame
             background.frame = layer.bounds
             background.startPoint = CGPoint(x: 0, y: 0.5); background.endPoint = CGPoint(x: 1, y: 0.5)
@@ -355,12 +358,21 @@ final class MapOperationPanel {
         controls.forEach { $0.clearInteractionState() }
         fields.forEach(unregister)
         fields = []
-        let host = layer
+        let host = slideHost
         guard animated else { HUDMotion.perform { host.removeFromSuperlayer() }; return }
-        Self.slideOut(host, side: 1, env: env) { HUDMotion.perform { host.removeFromSuperlayer() } }
+        Self.slideOut(layer, side: 1, env: env) { HUDMotion.perform { host.removeFromSuperlayer() } }
     }
 
     // MARK: The panel's moves
+
+    /// Clip the plate and its staggered rows together while they travel.
+    /// Matching the host's bounds to its frame keeps controls in page coordinates.
+    static func clipSlides(in host: CALayer, to disc: CGRect) {
+        host.bounds = disc
+        host.position = CGPoint(x: disc.midX, y: disc.midY)
+        host.cornerRadius = disc.width / 2
+        host.masksToBounds = true
+    }
 
     /// The panel's moves, OEM's filter panel's too. `side` is the disc's edge
     /// the panel stands at: 1 the right (this panel), −1 the left.
