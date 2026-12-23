@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 namespace endfield::native {
@@ -142,9 +143,9 @@ unsigned orientation(IWICBitmapFrameDecode*frame,std::span<const std::uint8_t>by
  for(const auto*query:{L"/app1/ifd/{ushort=274}",L"/ifd/{ushort=274}"}){PROPVARIANT value{};const auto hr=reader->GetMetadataByName(query,&value);const unsigned n=SUCCEEDED(hr)&&value.vt==VT_UI2?value.uiVal:1;PropVariantClear(&value);if(n>=2&&n<=8)return n;}return 1;
 }
 ComPtr<IWICColorContext>colorContext(IWICImagingFactory*f,IWICBitmapFrameDecode*frame){UINT count{};const auto hr=frame->GetColorContexts(0,nullptr,&count);if(hr==WINCODEC_ERR_UNSUPPORTEDOPERATION||hr==E_NOTIMPL)return {};checked(hr);if(!count)return {};ComPtr<IWICColorContext>c;checked(f->CreateColorContext(&c));auto*raw=c.Get();checked(frame->GetColorContexts(1,&raw,&count));WICColorContextType type{};checked(c->GetType(&type));if(type==WICColorContextUninitialized)return {};if(type==WICColorContextProfile){UINT size{};checked(c->GetProfileBytes(0,nullptr,&size));if(size>modules::nowPlayingMaximumArtworkBytes)throw Error{NowPlayingImageFailure::unsupportedProfile,E_INVALIDARG};}if(type==WICColorContextExifColorSpace){UINT space{};checked(c->GetExifColorSpace(&space));if(space!=1&&space!=2)throw Error{NowPlayingImageFailure::unsupportedProfile,E_INVALIDARG};}return c;}
-// The upright first frame, scaled down (never up) to at most the limit
-// `bound` names for its native upright size, with that size.
-NowPlayingImageResult wic(std::span<const std::uint8_t>bytes,const std::function<unsigned(unsigned,unsigned)>&bound){
+// The fixed-size source thumbnail has no slot. For a displayed cover preserve
+// the original upright dimensions for the layout and cache checks.
+NowPlayingImageResult wic(std::span<const std::uint8_t>bytes,std::optional<modules::NowPlayingCoverSlot> slot){
  Apartment apartment;ComPtr<IWICImagingFactory>factory;checked(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));
  // Worker keeps original bytes alive until every lazy codec/transform and
  // stream below has been destroyed; only the copied RGBA thumbnail escapes.
@@ -152,9 +153,28 @@ NowPlayingImageResult wic(std::span<const std::uint8_t>bytes,const std::function
  ComPtr<IWICBitmapFrameDecode>frame;checked(decoder->GetFrame(0,&frame));UINT width{},height{};checked(frame->GetSize(&width,&height));if(!modules::nowPlayingArtworkMetadata(width,height,bytes.size()))return {{},NowPlayingImageFailure::dimensions};
  // The native size is upright (Mac: swapped for EXIF orientations 5...8).
  const auto rotation=orientation(frame.Get(),bytes);const unsigned nativeWidth=rotation>=5?height:width,nativeHeight=rotation>=5?width:height;
- const unsigned maximum=bound(nativeWidth,nativeHeight);
+ ComPtr<IWICBitmapSource>source=frame;
+ unsigned maximum=modules::nowPlayingArtworkThumbnailSize;
+ if(slot){
+  auto drawn=*slot;drawn.fills=false;
+  const auto plan=modules::nowPlayingCoverLayout(nativeWidth,nativeHeight,drawn);
+  maximum=plan.isSmall?slot->layout:slot->decode;
+  if(plan.isSmall&&slot->fills){
+   // Keep the full picture for letterbox detection and the existing Lanczos fill.
+   maximum=modules::nowPlayingMaximumCoverPixels;
+  }else if(!plan.isSmall&&width!=height&&std::max(width,height)>maximum){
+   // WIC sizes the long side. Clip the visible square first so the short
+   // side is not downsampled and then magnified again by the canvas.
+   const UINT side=std::min(width,height);
+   const WICRect centre{INT((width-side)/2),INT((height-side)/2),INT(side),INT(side)};
+   ComPtr<IWICBitmapClipper>clipper;
+   checked(factory->CreateBitmapClipper(&clipper));
+   checked(clipper->Initialize(source.Get(),&centre));
+   source=clipper;width=height=side;
+  }
+ }
  const auto scale=std::min(1.,double(maximum)/double(std::max(width,height)));UINT tw=std::max(1u,static_cast<unsigned>(std::floor(width*scale+.5))),th=std::max(1u,static_cast<unsigned>(std::floor(height*scale+.5)));
- ComPtr<IWICBitmapSource>source=frame;ComPtr<IWICBitmapScaler>scaler;if(tw!=width||th!=height){checked(factory->CreateBitmapScaler(&scaler));checked(scaler->Initialize(source.Get(),tw,th,WICBitmapInterpolationModeFant));source=scaler;}
+ ComPtr<IWICBitmapScaler>scaler;if(tw!=width||th!=height){checked(factory->CreateBitmapScaler(&scaler));checked(scaler->Initialize(source.Get(),tw,th,WICBitmapInterpolationModeFant));source=scaler;}
  {ComPtr<IWICBitmapSource>upright;checked(orientWICSource(factory.Get(),source.Get(),rotation,&upright));source=upright;}if(rotation>=5)std::swap(tw,th);
  const auto profile=colorContext(factory.Get(),frame.Get());ComPtr<IWICColorContext>srgb;ComPtr<IWICColorTransform>color;if(profile){checked(factory->CreateColorContext(&srgb));checked(srgb->InitializeFromExifColorSpace(1));checked(factory->CreateColorTransformer(&color));checked(color->Initialize(source.Get(),profile.Get(),srgb.Get(),GUID_WICPixelFormat32bppRGBA));source=color;}
  ComPtr<IWICFormatConverter>converter;checked(factory->CreateFormatConverter(&converter));checked(converter->Initialize(source.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));auto image=std::make_shared<NotesImageFrame>();image->width=tw;image->height=th;image->straightRGBA.resize(std::size_t(tw)*th*4);checked(converter->CopyPixels(nullptr,tw*4,static_cast<UINT>(image->straightRGBA.size()),image->straightRGBA.data()));
@@ -164,22 +184,19 @@ NowPlayingImageResult wic(std::span<const std::uint8_t>bytes,const std::function
 #endif
 namespace endfield::native {
 namespace {
-NowPlayingImageResult decode(std::span<const std::uint8_t>bytes,const std::function<unsigned(unsigned,unsigned)>&bound){if(bytes.empty()||bytes.size()>modules::nowPlayingMaximumEmbeddedArtworkBytes)return {{},NowPlayingImageFailure::invalidPayload};
+NowPlayingImageResult decode(std::span<const std::uint8_t>bytes,std::optional<modules::NowPlayingCoverSlot> slot){if(bytes.empty()||bytes.size()>modules::nowPlayingMaximumEmbeddedArtworkBytes)return {{},NowPlayingImageFailure::invalidPayload};
 #ifdef _WIN32
- try{return wic(bytes,bound);}catch(const Error&e){return {{},e.kind,static_cast<std::int32_t>(e.code)};}
+ try{return wic(bytes,slot);}catch(const Error&e){return {{},e.kind,static_cast<std::int32_t>(e.code)};}
 #else
- (void)bound;return {{},NowPlayingImageFailure::unavailable};
+ (void)slot;return {{},NowPlayingImageFailure::unavailable};
 #endif
 }
 }
 NowPlayingImageResult decodeNowPlayingCover(std::span<const std::uint8_t>bytes,modules::NowPlayingCoverSlot slot){
  for(auto*side:{&slot.layout,&slot.decode})*side=std::clamp(*side,modules::nowPlayingMinimumCoverPixels,modules::nowPlayingMaximumCoverPixels);
- // A small cover is decoded within the layout slot (the Mac's one slot),
- // Fill cover or not; only a cover that is not small uses the decode headroom.
- auto drawn=slot;drawn.fills=false;
- auto result=decode(bytes,[drawn](unsigned w,unsigned h){return modules::nowPlayingCoverLayout(w,h,drawn).isSmall?drawn.layout:drawn.decode;});
+ auto result=decode(bytes,slot);
  if(!result.image)return result;
  return nowPlayingSmallCover(std::move(result.image),result.nativeWidth,result.nativeHeight,slot);
 }
-NowPlayingImageResult decodeNowPlayingImage(std::span<const std::uint8_t>bytes){return decode(bytes,[](unsigned,unsigned){return modules::nowPlayingArtworkThumbnailSize;});}
+NowPlayingImageResult decodeNowPlayingImage(std::span<const std::uint8_t>bytes){return decode(bytes,std::nullopt);}
 }

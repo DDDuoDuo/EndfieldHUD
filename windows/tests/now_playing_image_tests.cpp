@@ -76,7 +76,10 @@ void rotatedCover(){
  struct Com{HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);~Com(){if(SUCCEEDED(hr))CoUninitialize();}}com;const auto photo=endfield::tests::rotatedPhoto();
  for(const unsigned pixels:{0u,endfield::modules::nowPlayingMaximumCoverPixels}){const auto start=std::chrono::steady_clock::now();const auto result=pixels?n::decodeNowPlayingCover(photo,{pixels,pixels}):n::decodeNowPlayingImage(photo);const auto seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
   std::cout<<"Now Playing rotated 3000x2000 photo to "<<(pixels?pixels:512u)<<" px s="<<seconds<<'\n';
-  check(result.image&&result.image->height==(pixels?pixels:512u)&&result.image->width<result.image->height,"A sideways photo decodes upright at its bounded size");
+  check(result.image&&(pixels
+      ?result.image->width==2000&&result.image->height==2000
+      :result.image->height==512&&result.image->width<result.image->height),
+      "An oriented cover keeps the entire short side and the source thumbnail keeps its aspect ratio");
   check(seconds<5,"A sideways photo decodes without decoding the image again per turned row");
   check(result.nativeWidth==2000&&result.nativeHeight==3000&&!result.backdrop,"The native size is upright (EXIF 6 swaps it) and the photo is not small");
   check(endfield::tests::rotatedPhotoUpright(result.image->straightRGBA.data(),result.image->width,result.image->height,0,2),"EXIF orientation 6 puts the photo's left (red) half on top");}
@@ -101,7 +104,18 @@ void drawnSize(){
  const auto uncompressed=n::decodeNowPlayingCover(wide,{720,720});
  check(wide.size()==8670054&&uncompressed.image&&uncompressed.image->width==720&&!uncompressed.backdrop,"An 8.3 MiB uncompressed cover decodes");
  const auto large=n::decodeNowPlayingCover(bitmap(1280,1000,[](unsigned x,unsigned){return x%2==0;}),{720,960});
- check(large.image&&large.image->width==960&&!large.backdrop,"A cover that is not small in the 720 layout slot is decoded at the 960 headroom slot without a backdrop");
+ check(large.image&&large.image->width==960&&large.image->height==960&&!large.backdrop,"A cover that is not small in the 720 layout slot is decoded at the 960 headroom slot without a backdrop");
+ for(bool portrait:{false,true}){
+  const unsigned w=portrait?1080:1920,h=portrait?1920:1080;
+  const auto photo=bitmap(w,h,[](unsigned x,unsigned y){return x>=420&&y>=420;});
+  for(bool fill:{false,true}){
+   const auto square=n::decodeNowPlayingCover(photo,{840,840,fill});
+   check(square.image&&square.image->width==840&&square.image->height==840&&!square.backdrop
+         &&square.nativeWidth==w&&square.nativeHeight==h,"Aspect fill keeps 840 visible pixels on both axes and the original size");
+   const unsigned x=portrait?420:0,y=portrait?0:420;
+   check(square.image&&square.image->straightRGBA[(y*840+x)*4]==255,"The visible square is centred on the original picture");
+  }
+ }
  const auto source=n::decodeNowPlayingImage(stripes);
  check(source.image&&source.image->width==512&&!source.backdrop,"The source decode still makes a 512-pixel thumbnail, without a backdrop");
  const auto bounded=n::decodeNowPlayingCover(stripes,{5000,5000});

@@ -22,12 +22,9 @@ struct NowPlayingImageResult {
 // The source path (probe, acceptance, the 1.3.0 ImageIO fixture): the upright
 // picture only, never enlarged and without a backdrop.
 NowPlayingImageResult decodeNowPlayingImage(std::span<const std::uint8_t>);
-// NowPlayingArtworkLoader.decode (Mac 1.3.1, 45f75dc), the production cover
-// decoder: the upright first frame with its native size, laid out by
-// modules::nowPlayingCoverLayout in `slot`. A cover that is not small is
-// scaled down (WIC Fant, an area filter) to at most `slot.decode` and never
-// enlarged; a small one is decoded at most at `slot.layout` and finished by
-// nowPlayingSmallCover.
+// Square covers use the decode slot. Rectangular covers filling that slot
+// keep detail on the short side by cropping before WIC scales. Small covers
+// keep the whole picture for letterbox removal and the optional fill.
 NowPlayingImageResult decodeNowPlayingCover(std::span<const std::uint8_t>,modules::NowPlayingCoverSlot);
 // The small-cover step of NowPlayingArtworkLoader.decode on a decoded upright
 // picture (straight sRGB) whose source is nativeWidth x nativeHeight: a cover
