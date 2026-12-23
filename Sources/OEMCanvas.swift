@@ -551,6 +551,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
         imagesRelease?.cancel(); imagesRelease = nil
         // D12: edits a failed write kept are written again when OEM shows.
         progress.retryPendingSaves()
+        loader.onSatelliteChange = { [weak self] in
+            guard let self, self.isActive, !self.inputSuspended, !self.isTransitioning else { return }
+            self.showRegionIfNeeded()
+        }
+        loader.checkSatellite()
         requestRelease()
         refresh()
         prepareForPresentation()
@@ -1152,7 +1157,11 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
 
     // MARK: Regions
 
-    private var region: OEMRegion? { regionID.flatMap { release?.manifest.region($0) } }
+    private var region: OEMRegion? {
+        guard let regionID, var region = release?.manifest.region(regionID) else { return nil }
+        if let pair = loader.satellitePairs[regionID] { region.lighting = pair }
+        return region
+    }
 
     /// The surface shows the chosen region and its points once they are here,
     /// and never before the saved filters have loaded (a failed load counts:
@@ -1170,6 +1179,13 @@ final class OEMCanvas: HUDDesignCanvas, HUDDiscMapContent {
             if floor != nil { syncFloorStrip() }
             keptFloor = nil
             applyFilter()
+        } else if surface.region?.lighting?.day != region.lighting?.day {
+            let gainedLighting = surface.region?.lighting == nil
+            surface.updateSatellite(region)
+            if gainedLighting {
+                refreshMapViewSwitch()
+                if isFilterPanelOpen { reloadPanel(offset: panel?.offset ?? 0) }
+            }
         }
         if surface.content == nil {
             if let content = contents[region.id] { setContent(content) } else { loadRegion(region, release: release) }

@@ -184,6 +184,11 @@ final class OEMLoader {
     /// missing tile stays transparent). Main thread.
     var onImage: ((OEMImageRequest, Result<CGImage, OEMLoadError>) -> Void)?
 
+    private(set) var satellitePairs: [String: OEMSatellite.Pair] = [:]
+    private var satelliteChecked: Date?
+    private var checkingSatellite = false
+    var onSatelliteChange: (() -> Void)?
+
     let environment: OEMLoaderEnvironment
     /// The 3D Map's files (OEM's Layered preview), with their own session and pacing.
     let layers: OEMLayerLoader
@@ -243,9 +248,82 @@ final class OEMLoader {
         inFlight.removeAll(); active = 0
         jsonQueue.removeAll(); wanted.removeAll(); wantedKeys.removeAll(); pending.removeAll(); failed.removeAll()
         releaseWaiters.removeAll(); regionWaiters.removeAll()
+        checkingSatellite = false
+        onSatelliteChange = nil
         memory.removeAllObjects()
         transport.invalidate(generation: generation)
         layers.close()
+    }
+
+    /// Check the website independently of SDK releases. Never hold up the
+    /// map for either request. A new bundled snapshot supersedes old records.
+    func checkSatellite() {
+        precondition(Thread.isMainThread)
+        let now = environment.now()
+        guard let bundle, !checkingSatellite, OEMRules.Channel.due(since: satelliteChecked, now: now) else { return }
+        checkingSatellite = true
+        enqueueJSON { [self] generation, done in
+            io.async { [self] in
+                let base = bundle.atlos("sources").flatMap { OEMSatellite.entry(in: $0) }
+                let record = base.flatMap { disk.satelliteRecord(bundled: $0) }
+                let saved = record.flatMap { OEMSatellite.pairs($0.tables, replacing: OEMSatellite.bundledPairs) }
+                let current = saved != nil || record?.script == base ? record : nil
+                DispatchQueue.main.async { [self] in
+                    guard generation == self.generation else { return }
+                    if let saved, satellitePairs.isEmpty {
+                        satellitePairs = saved
+                        onSatelliteChange?()
+                    }
+                    guard let base, environment.allowsNetwork, OEMRules.Channel.due(since: current?.checked, now: now) else {
+                        satelliteChecked = current?.checked ?? now
+                        checkingSatellite = false
+                        done()
+                        return
+                    }
+                    fetchSatellite(bundled: base, current: current, now: now, generation: generation, done: done)
+                }
+            }
+        }
+    }
+
+    private func fetchSatellite(bundled: URL, current: OEMSatellite.Record?, now: Date, generation: Int, done: @escaping () -> Void) {
+        typealias Site = OEMRules.Atlos
+        let previous = satellitePairs
+        func finish(_ record: OEMSatellite.Record?, pairs: [String: OEMSatellite.Pair]? = nil) {
+            DispatchQueue.main.async { [self] in
+                guard generation == self.generation else { return }
+                checkingSatellite = false
+                satelliteChecked = now
+                if let record { io.async { [self] in disk.storeSatellite(record) } }
+                if let pairs {
+                    satellitePairs = pairs
+                    onSatelliteChange?()
+                }
+                done()
+            }
+        }
+        transport.fetch(Site.page, cap: Site.pageMaximumBytes, kind: .page, etag: current?.validators.etag,
+                        lastModified: current?.validators.lastModified, generation: generation) { [self] result in
+            guard case .success(let page) = result else { finish(nil); return }
+            let existing = current?.script ?? bundled
+            guard let script = page.notModified ? current?.script : OEMSatellite.entry(in: page.data) else { finish(nil); return }
+            let validators = page.notModified ? current?.validators ?? page.validators : page.validators
+            func updated(_ tables: [String: OEMSatellite.Table]) -> OEMSatellite.Record {
+                OEMSatellite.Record(bundled: bundled, script: script, validators: validators, checked: now, tables: tables)
+            }
+            if script == existing {
+                finish(updated(current?.tables ?? [:]))
+                return
+            }
+            transport.fetch(script, cap: Site.scriptMaximumBytes, kind: .script, generation: generation) { [self] result in
+                guard case .success(let response) = result else { finish(nil); return }
+                io.async {
+                    guard let tables = OEMSatellite.tables(in: response.data),
+                          let pairs = OEMSatellite.pairs(tables, replacing: previous.isEmpty ? OEMSatellite.bundledPairs : previous) else { finish(nil); return }
+                    finish(updated(tables), pairs: pairs)
+                }
+            }
+        }
     }
 
     // MARK: Release and region data
@@ -390,7 +468,7 @@ final class OEMLoader {
             io.async { [self] in
                 let record = currentRecord()
                 let now = environment.now()
-                let due = record.map { now.timeIntervalSince($0.checked) >= OEMRules.Channel.checkInterval || $0.checked > now } ?? true
+                let due = OEMRules.Channel.due(since: record?.checked, now: now)
                 guard environment.allowsNetwork, due, let url = OEMPath.url(OEMRules.Channel.path) else {
                     resolveManifest(fresh: nil, record: record, work: work, generation: generation, done: done, completion: completion)
                     return
@@ -722,7 +800,7 @@ final class OEMLoader {
 final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     /// What a file is: it sets the Accept header and the content types accepted.
     enum Kind {
-        case json, image
+        case json, image, page, script
         /// A 3D Map mesh (`application/octet-stream`).
         case binary
     }
@@ -784,7 +862,10 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
 
     /// HTTPS, no user, password or other port, and one of OEM's addresses:
     /// the data host, the Overview directory, or a versioned satellite tile.
-    static func isAllowed(_ url: URL) -> Bool {
+    /// The two discovery requests are scoped to their own resource kinds.
+    static func isAllowed(_ url: URL, kind: Kind? = nil) -> Bool {
+        if kind == .page { return url == OEMRules.Atlos.page }
+        if kind == .script { return OEMLayerJSON.matches(url.absoluteString, "^" + OEMRules.Atlos.scriptPattern + "$") }
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil, url.port == nil || url.port == 443,
               let host = url.host?.lowercased() else { return false }
         if host == OEMRules.Channel.host { return true }
@@ -807,7 +888,7 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     @discardableResult
     func fetch(_ url: URL, cap: Int, kind: Kind, etag: String? = nil, lastModified: String? = nil, generation: Int,
                observer: Observer? = nil, completion: @escaping Completion) -> Ticket? {
-        guard Self.isAllowed(url), cap > 0 else { completion(.failure(.refused)); return nil }
+        guard Self.isAllowed(url, kind: kind), cap > 0 else { completion(.failure(.refused)); return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
@@ -829,6 +910,8 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
 
     private static func accept(_ kind: Kind) -> String {
         switch kind {
+        case .page: return "text/html"
+        case .script: return "application/javascript, text/javascript"
         case .json: return "application/json"
         case .image: return "image/webp,image/*"
         case .binary: return "application/octet-stream"
@@ -838,6 +921,8 @@ final class OEMTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     /// The content types each kind accepts (none, as some hosts send, for JSON, images and binaries).
     static func accepts(_ mime: String, for kind: Kind) -> Bool {
         switch kind {
+        case .page: return mime == "text/html"
+        case .script: return mime == "application/javascript" || mime == "text/javascript"
         case .json: return mime.isEmpty || mime.contains("json") || mime == "text/plain" || mime == "application/octet-stream"
         case .image: return mime.isEmpty || mime.hasPrefix("image/") || mime == "application/octet-stream"
         case .binary: return mime.isEmpty || mime == "application/octet-stream"
@@ -1041,6 +1126,18 @@ final class OEMDiskCache {
     }
 
     // MARK: Channel and JSON
+
+    func satelliteRecord(bundled: URL) -> OEMSatellite.Record? {
+        guard let data = read(root.appendingPathComponent("satellite.bin"), key: "satellite", maximum: OEMRules.Atlos.pageMaximumBytes),
+              let record = try? JSONDecoder().decode(OEMSatellite.Record.self, from: data),
+              record.bundled == bundled, OEMTransport.isAllowed(record.script, kind: .script) else { return nil }
+        return record
+    }
+
+    func storeSatellite(_ record: OEMSatellite.Record) {
+        guard let data = try? JSONEncoder().encode(record), data.count <= OEMRules.Atlos.pageMaximumBytes else { return }
+        write(data, key: "satellite", to: root.appendingPathComponent("satellite.bin"))
+    }
 
     func channelRecord() -> ChannelRecord? {
         guard let payload = read(root.appendingPathComponent("channel.bin"), key: Self.channelKey,

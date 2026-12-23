@@ -624,6 +624,16 @@ final class OEMSurface {
         refreshTiles()
     }
 
+    /// A website update changes only the imagery. Keep the camera, points
+    /// and current floor, including while the 3D view is over the map.
+    func updateSatellite(_ next: OEMRegion) {
+        guard region?.id == next.id else { return }
+        region = next
+        guard showsSatellite else { return }
+        keepInside()
+        refreshTiles()
+    }
+
     /// The satellite view chosen or not; the camera keeps to the pan area of
     /// the images now shown (`keepInside`); a zoom out to OEM's picture ends
     func setSatellite(_ on: Bool, night: Bool = false) {
@@ -1661,7 +1671,7 @@ final class OEMSurface {
     }
 
     private static func key(_ tile: OEMTile, of layer: OEMTileLayer) -> TileKey {
-        TileKey(layer: (layer.isSatellite ? "satellite/" : "") + layer.id, tile: tile, satellite: layer.isSatellite)
+        TileKey(layer: layer.isSatellite ? layer.template : layer.id, tile: tile, satellite: layer.isSatellite)
     }
 
     private func scheduleTileRefresh() {

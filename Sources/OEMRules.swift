@@ -29,6 +29,11 @@ enum OEMRules {
         /// The release check: the channel is asked at most this often (Q17);
         /// between checks the stored or built-in release opens with no request.
         static let checkInterval: TimeInterval = 24 * 60 * 60
+
+        static func due(since checked: Date?, now: Date) -> Bool {
+            guard let checked else { return true }
+            return checked > now || now.timeIntervalSince(checked) >= checkInterval
+        }
     }
 
     /// OEM's website, opened in the browser by the credit (its home page),
@@ -119,6 +124,10 @@ enum OEMRules {
     enum Atlos {
         static let base = URL(string: "https://cdn.opendfieldmap.org/_dev/endfield/atlos/")!
         static let satellite = base.appendingPathComponent("satellite", isDirectory: true)
+        static let page = URL(string: Site.global.home)!
+        static let pageMaximumBytes = 256 * 1024
+        static let scriptMaximumBytes = 8 * 1024 * 1024
+        static let scriptPattern = #"https://cdn\.opendfieldmap\.org/_dev/endfield/atlos/assets/index-[A-Za-z0-9_-]{1,64}\.js"#
         static let tilePattern = #"^[A-Za-z0-9_]+/(light|night)/[0-9]+/-?[0-9]+_-?[0-9]+[.]webp$"#
     }
 

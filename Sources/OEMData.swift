@@ -290,6 +290,87 @@ struct OEMTile: Hashable {
     let y: Int
 }
 
+/// The website publishes a version per region and matching light and night
+/// rows. Keep only those data tables. The downloaded program is never run.
+enum OEMSatellite {
+    typealias Pair = (day: OEMTileLayer, night: OEMTileLayer)
+    typealias Rows = [String: [Int]]
+    struct Table: Codable {
+        let version: String
+        let coverage: [String: [String: Rows]]
+    }
+    struct Record: Codable {
+        let bundled: URL
+        let script: URL
+        let validators: OEMTransport.Validators
+        let checked: Date
+        let tables: [String: Table]
+    }
+
+    static let bundledPairs: [String: Pair] = {
+        guard let data = OEMBundle.app()?.atlos("satellite"),
+              let tables = try? JSONDecoder().decode([String: Table].self, from: data) else { return [:] }
+        return pairs(tables) ?? [:]
+    }()
+
+    static func pairs(_ tables: [String: Table], replacing previous: [String: Pair] = [:]) -> [String: Pair]? {
+        var pairs: [String: Pair] = [:]
+        for (id, table) in tables {
+            guard let pair = OEMRegion.satellitePair(table, region: id) else { return nil }
+            pairs[id] = pair
+        }
+        // A truncated deployment must not drop an existing region or zoom.
+        for (id, old) in previous {
+            guard let next = pairs[id], next.day.maxNativeZoom >= old.day.maxNativeZoom else { return nil }
+        }
+        return pairs.isEmpty ? nil : pairs
+    }
+
+    /// Both sources.json and the site home page name the entry script.
+    static func entry(in data: Data) -> URL? {
+        let pattern = OEMRules.Atlos.scriptPattern
+        guard let expression = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let text = String(decoding: data, as: UTF8.self) as NSString
+        let urls = Set(expression.matches(in: text as String, range: NSRange(location: 0, length: text.length))
+            .map { text.substring(with: $0.range) })
+        guard urls.count == 1, let only = urls.first else { return nil }
+        return URL(string: only)
+    }
+
+    static func tables(in script: Data) -> [String: Table]? {
+        let text = String(decoding: script, as: UTF8.self)
+        guard let start = text.range(of: "satellite:{"), let end = text[start.upperBound...].firstIndex(of: "}") else { return nil }
+        var versions: [String: String] = [:]
+        for item in text[start.upperBound..<end].split(separator: ",") {
+            let fields = item.split(separator: ":")
+            guard fields.count == 2, fields[1].first == "\"", fields[1].last == "\"" else { return nil }
+            let key = String(fields[0]), value = String(fields[1].dropFirst().dropLast())
+            guard OEMRelease.isSafeIdentifier(value), versions.updateValue(value, forKey: key) == nil else { return nil }
+        }
+
+        // Ignore the separate tables for standard floors and other site data.
+        typealias Coverage = [String: [String: [String: Rows]]]
+        var result: [String: Table] = [:]
+        for part in text.components(separatedBy: "JSON.parse('").dropFirst() {
+            guard let end = part.firstIndex(of: "'") else { continue }
+            let body = part[..<end]
+            guard body.contains(#""night":{"#), let regions = try? JSONDecoder().decode(Coverage.self, from: Data(body.utf8)),
+                  Set(regions.keys) == Set(versions.keys) else { continue }
+            guard result.isEmpty else { return nil }
+            for (id, zooms) in regions where zooms.values.contains(where: { $0["night"] != nil }) {
+                guard let version = versions[id] else { return nil }
+                let rows = zooms.compactMapValues { variants -> [String: Rows]? in
+                    guard let day = variants["light"], day == variants["night"] else { return nil }
+                    return [OEMRules.Channel.mainFloor: day]
+                }
+                guard rows.count == zooms.count else { return nil }
+                result[id] = Table(version: version, coverage: rows)
+            }
+        }
+        return result.isEmpty ? nil : result
+    }
+}
+
 /// One set of map images: a floor, or a region's satellite view. `coverage`
 /// lists, per zoom and row, the inclusive column ranges that have an image
 /// (flat pairs [x0, x1, x2, x3, …]); `versions` lists each covered tile's
@@ -457,7 +538,7 @@ struct OEMRegion: Decodable {
     let floors: [OEMTileLayer]
     /// The main floor's satellite view; nil when the region has none it can show (`satelliteView`).
     let satellite: OEMTileLayer?
-    let lighting: (day: OEMTileLayer, night: OEMTileLayer)?
+    var lighting: OEMSatellite.Pair?
     var hasSatellite: Bool { lighting != nil || satellite != nil }
     let subregions: [OEMSubregion]
     let points: [OEMAsset]
@@ -468,29 +549,28 @@ struct OEMRegion: Decodable {
         case id, name, locales, dimensions, boundsOffset, gameTransform, tileSize, minZoom, maxNativeZoom, maxZoom
         case initialView, floors, satellite, subregions, points, coverage, labels, boundaries
     }
-    /// The website publishes one version per region and identical day/night
-    /// coverage. Parse those rows once through the same checks as SDK floors.
-    private static let satellitePairs: [String: (day: OEMTileLayer, night: OEMTileLayer)] = {
-        struct Pair: Decodable {
-            let version: String
-            let coverage: [String: [String: [String: [Int]]]]
-        }
-        guard let data = OEMBundle.app()?.atlos("satellite"),
-              let regions = try? JSONDecoder().decode([String: Pair].self, from: data) else { return [:] }
-        var pairs: [String: (day: OEMTileLayer, night: OEMTileLayer)] = [:]
-        for (region, pair) in regions {
-            guard OEMRelease.isSafeIdentifier(region), OEMRelease.isSafeIdentifier(pair.version),
-                  let zoom = pair.coverage.keys.compactMap(Int.init).max() else { continue }
-            func view(_ variant: String) throws -> OEMTileLayer {
-                let template = "\(region)/\(variant)/{z}/{x}_{y}.webp?v=\(pair.version)"
-                let floor = Floor(id: variant, tileTemplate: template, tileVersions: nil, maxNativeZoom: zoom, coverage: nil)
-                let rows = pair.coverage.mapValues { [variant: $0[OEMRules.Channel.mainFloor] ?? [:]] }
-                return try layer(floor, regionID: region, coverage: rows, satellite: true, nativeZoom: zoom, origin: OEMRules.Atlos.satellite)
+    /// Use the same template, zoom and row checks as SDK floors for both sources.
+    static func satellitePair(_ table: OEMSatellite.Table, region: String) -> OEMSatellite.Pair? {
+        guard OEMLayerJSON.matches(region, #"^[A-Za-z0-9_]{1,64}$"#), OEMRelease.isSafeIdentifier(table.version),
+              let zoom = table.coverage.keys.compactMap(Int.init).max(), zoomLimit.contains(zoom),
+              Set(table.coverage.keys) == Set((0...zoom).map(String.init)) else { return nil }
+        // Limit site coordinates before lookup adds up the column widths.
+        for floors in table.coverage.values {
+            guard let rows = floors[OEMRules.Channel.mainFloor], !rows.isEmpty else { return nil }
+            for (key, columns) in rows {
+                guard Int16(key).map(String.init) == key, !columns.isEmpty,
+                      columns.allSatisfy({ Int16(exactly: $0) != nil }) else { return nil }
             }
-            if let day = try? view("light"), !day.extents.isEmpty, let night = try? view("night") { pairs[region] = (day, night) }
         }
-        return pairs
-    }()
+        func view(_ variant: String) throws -> OEMTileLayer {
+            let template = "\(region)/\(variant)/{z}/{x}_{y}.webp?v=\(table.version)"
+            let floor = Floor(id: variant, tileTemplate: template, tileVersions: nil, maxNativeZoom: zoom, coverage: nil)
+            let rows = table.coverage.mapValues { [variant: $0[OEMRules.Channel.mainFloor] ?? [:]] }
+            return try layer(floor, regionID: region, coverage: rows, satellite: true, nativeZoom: zoom, origin: OEMRules.Atlos.satellite)
+        }
+        guard let day = try? view("light"), day.extents.count == zoom + 1, let night = try? view("night") else { return nil }
+        return (day, night)
+    }
 
     private struct Offset: Decodable { let x: Double; let z: Double }
     private struct Floor: Decodable {
@@ -533,7 +613,7 @@ struct OEMRegion: Decodable {
         initialView = try? container.decodeIfPresent(OEMView.self, forKey: .initialView)
         let layers = try floors.map { try Self.layer($0, regionID: id, coverage: coverage, satellite: false, nativeZoom: nativeZoom) }
         self.floors = layers
-        lighting = Self.satellitePairs[id]
+        lighting = OEMSatellite.bundledPairs[id]
         self.satellite = satellite.flatMap { Self.satelliteView($0, main: Self.mainFloor(of: layers), regionID: id, nativeZoom: nativeZoom) }
         subregions = (try? container.decodeIfPresent([Failable<OEMSubregion>].self, forKey: .subregions))?.compactMap(\.value) ?? []
         self.points = points
