@@ -1,10 +1,14 @@
 #include "modules/oem_3d.hpp"
+#include "modules/oem_routes.hpp"
+#include "native/layer_image_source.hpp"
 #include "modules/map_canvas.hpp"
 #include "native/map_d3d.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cmath>
+#include <set>
 
 namespace endfield::modules {
 namespace {
@@ -69,19 +73,12 @@ struct Paths {
     ComPtr<ID3D11Buffer> instances;
     std::vector<PathDraw> ranges;
     Paths(ID3D11Device* device,const OEMModel& scene) {
-        enum Mark : unsigned { none,triangle,circle,square };
-        struct Style { std::string_view kind; unsigned rgb; Mark mark; float gap; };
-        static constexpr Style styles[]={
-            {"rope",0xfffc51,triangle,0}, {"lift",0xffa232,circle,0},
-            {"waterLift",0xffe524,triangle,0}, {"launch",0xac9ce0,square,3},
-            {"jumpMachine",0xd96248,square,3}, {"zipline",0xffc428,circle,3},
-            {"mechanismPaths",0xa3f2ef,none,2}
-        };
+        using enum OEMLinkStyle::Mark;
         std::vector<Segment> items;
         for (std::size_t i=0;i<scene.links.size();++i) {
             const auto& path=scene.links[i];
-            const auto* s=std::find_if(std::begin(styles),std::end(styles),[&](const Style& style){return style.kind==path.kind;});
-            if (s==std::end(styles)) continue;
+            const auto* s=oemLinkStyle(path.kind);
+            if (!s) continue;
             const auto first=UINT(items.size());
             for (std::size_t j=1;j<path.positions.size();++j)
                 items.push_back({path.positions[j-1],path.positions[j],s->rgb,none,s->gap,s->gap?1.1f:1.f});
@@ -147,18 +144,44 @@ struct Geometry {
     }
 };
 
-struct SceneRenderer {
+// Both passes composite premultiplied artwork onto the same HUD surface.
+struct MapStates {
+    ComPtr<ID3D11SamplerState> clamp;
+    ComPtr<ID3D11BlendState> over;
+    ComPtr<ID3D11RasterizerState> bothFaces;
+    explicit MapStates(ID3D11Device* device) {
+        D3D11_RASTERIZER_DESC raster{};
+        raster.FillMode=D3D11_FILL_SOLID;
+        raster.CullMode=D3D11_CULL_NONE;
+        raster.DepthClipEnable=TRUE;
+        mapCheck(device->CreateRasterizerState(&raster,&bothFaces),"OEM two-sided geometry");
+        D3D11_BLEND_DESC blend{};
+        auto& rt=blend.RenderTarget[0];
+        rt.BlendEnable=TRUE;
+        rt.SrcBlend=rt.SrcBlendAlpha=D3D11_BLEND_ONE;
+        rt.DestBlend=rt.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
+        rt.BlendOp=rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        mapCheck(device->CreateBlendState(&blend,&over),"OEM premultiplied blend");
+        D3D11_SAMPLER_DESC sampler{};
+        sampler.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampler.MaxAnisotropy=1;
+        sampler.ComparisonFunc=D3D11_COMPARISON_NEVER;
+        mapCheck(device->CreateSamplerState(&sampler,&clamp),"OEM clamped sampler");
+    }
+};
+
+struct SceneRenderer : MapStates {
     ComPtr<ID3D11VertexShader> terrainVS,shadowVS,linkVS;
     ComPtr<ID3D11PixelShader> terrainPS,linkPS;
     ComPtr<ID3D11InputLayout> terrain,links;
     ComPtr<ID3D11Buffer> uniforms;
-    ComPtr<ID3D11SamplerState> clamp,repeat,compare;
-    ComPtr<ID3D11BlendState> over;
+    ComPtr<ID3D11SamplerState> repeat,compare;
     ComPtr<ID3D11DepthStencilState> solid,overlay;
-    ComPtr<ID3D11RasterizerState> bothFaces;
     std::unique_ptr<Geometry> geometry;
 
-    explicit SceneRenderer(ID3D11Device* device) {
+    explicit SceneRenderer(ID3D11Device* device):MapStates(device) {
         terrainVS=mapVS(device,"OEMTerrainVS");
         shadowVS=mapVS(device,"OEMShadowVS");
         terrainPS=mapPS(device,"OEMTerrainPS");
@@ -185,19 +208,6 @@ struct SceneRenderer {
         code=mapShader("OEMLinkVS");
         mapCheck(device->CreateInputLayout(lineDesc,UINT(std::size(lineDesc)),code.data(),code.size(),&links),"OEM link layout");
 
-        D3D11_RASTERIZER_DESC raster{};
-        raster.FillMode=D3D11_FILL_SOLID;
-        raster.CullMode=D3D11_CULL_NONE;
-        raster.DepthClipEnable=TRUE;
-        mapCheck(device->CreateRasterizerState(&raster,&bothFaces),"OEM two-sided geometry");
-        D3D11_BLEND_DESC blend{};
-        auto& rt=blend.RenderTarget[0];
-        rt.BlendEnable=TRUE;
-        rt.SrcBlend=rt.SrcBlendAlpha=D3D11_BLEND_ONE;
-        rt.DestBlend=rt.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
-        rt.BlendOp=rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;
-        rt.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
-        mapCheck(device->CreateBlendState(&blend,&over),"OEM premultiplied blend");
         D3D11_DEPTH_STENCIL_DESC depth{};
         depth.DepthEnable=TRUE;
         depth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
@@ -206,11 +216,7 @@ struct SceneRenderer {
         depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
         mapCheck(device->CreateDepthStencilState(&depth,&overlay),"OEM overlay depth");
         D3D11_SAMPLER_DESC sampler{};
-        sampler.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
-        sampler.MaxAnisotropy=1;
-        sampler.ComparisonFunc=D3D11_COMPARISON_NEVER;
-        mapCheck(device->CreateSamplerState(&sampler,&clamp),"OEM clamped sampler");
+        clamp->GetDesc(&sampler);
         sampler.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
         sampler.ComparisonFunc=D3D11_COMPARISON_LESS_EQUAL;
         mapCheck(device->CreateSamplerState(&sampler,&compare),"OEM shadow filter");
@@ -293,6 +299,208 @@ struct SceneRenderer {
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
     }
 };
+struct RouteRenderer : MapStates {
+    // Matches the RouteView constant buffer in oem_gpu.hlsl.
+    struct View {
+        float x,y,scale,unit;
+        float card,hover,bands,casing;
+        float red,green,blue,bubble;
+    };
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11BlendState> maximum;
+    ComPtr<ID3D11Buffer> uniforms,pieces;
+    ComPtr<ID3D11ShaderResourceView> icon;
+    std::shared_ptr<const OEMRoutePlan> plan;
+    std::shared_ptr<const LayerMemoryImage> bubble;
+
+    explicit RouteRenderer(ID3D11Device* device):MapStates(device) {
+        vs=mapVS(device,"OEMRouteVS");
+        ps=mapPS(device,"OEMRoutePS");
+        uniforms=mapBuffer(device,D3D11_BIND_CONSTANT_BUFFER,nullptr,sizeof(View));
+        using Piece=OEMRoutePlan::Piece;
+        constexpr auto instance=D3D11_INPUT_PER_INSTANCE_DATA;
+        constexpr D3D11_INPUT_ELEMENT_DESC desc[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,offsetof(Piece,ax),instance,1},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,offsetof(Piece,prefix),instance,1},
+            {"TEXCOORD",1,DXGI_FORMAT_R32G32_UINT,0,offsetof(Piece,symbol),instance,1}
+        };
+        const auto code=mapShader("OEMRouteVS");
+        mapCheck(device->CreateInputLayout(desc,UINT(std::size(desc)),code.data(),code.size(),&layout),"OEM route layout");
+        D3D11_BLEND_DESC blend{};
+        over->GetDesc(&blend);
+        auto& rt=blend.RenderTarget[0];
+        // One continuous translucent casing, including at segment joins.
+        rt.DestBlend=rt.DestBlendAlpha=D3D11_BLEND_ONE;
+        rt.BlendOp=rt.BlendOpAlpha=D3D11_BLEND_OP_MAX;
+        mapCheck(device->CreateBlendState(&blend,&maximum),"OEM route casing blend");
+    }
+    void draw(MapTarget& target,const OEMRouteFrame& frame) {
+        if (plan!=frame.plan) {
+            const auto& data=frame.plan->pieces;
+            pieces=mapBuffer(target.device,D3D11_BIND_VERTEX_BUFFER,data.data(),sizeof(data.front())*data.size());
+            plan=frame.plan;
+        }
+        if (bubble!=frame.bubble) {
+            const auto& next=frame.bubble;
+            icon.Reset();
+            if (next) icon=mapTexture(target.device,next->width(),next->height(),next->premultipliedBGRA().data(),
+                                      DXGI_FORMAT_B8G8R8A8_UNORM);
+            bubble=next;
+        }
+        auto* ctx=target.context;
+        const D3D11_VIEWPORT viewport{0,0,float(target.side),float(target.side),0,1};
+        ctx->RSSetViewports(1,&viewport);
+        ctx->RSSetState(bothFaces.Get());
+        ctx->OMSetRenderTargets(1,&target.color,nullptr);
+        ctx->IASetInputLayout(layout.Get());
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        const UINT stride=sizeof(OEMRoutePlan::Piece),offset=0;
+        ctx->IASetVertexBuffers(0,1,pieces.GetAddressOf(),&stride,&offset);
+        ctx->VSSetShader(vs.Get(),nullptr,0);
+        ctx->PSSetShader(ps.Get(),nullptr,0);
+        ctx->PSSetSamplers(0,1,clamp.GetAddressOf());
+        ctx->PSSetShaderResources(0,1,icon.GetAddressOf());
+        View view{float(frame.center.x),float(frame.center.y),float(frame.scale),2.f/float(target.side),
+                  float(frame.elapsed[0]),float(frame.elapsed[1]),frame.bands?1.f:0.f,1.f,
+                  float(frame.accent.r),float(frame.accent.g),float(frame.accent.b),bubble?1.f:0.f};
+        ctx->OMSetBlendState(maximum.Get(),nullptr,UINT32_MAX);
+        mapConstants(ctx,2,uniforms.Get(),&view);
+        ctx->DrawInstanced(4,UINT(plan->strokes),0,0);
+        view.casing=0;
+        ctx->OMSetBlendState(over.Get(),nullptr,UINT32_MAX);
+        mapConstants(ctx,2,uniforms.Get(),&view);
+        ctx->DrawInstanced(4,UINT(plan->pieces.size()),0,0);
+        ID3D11ShaderResourceView* empty=nullptr;
+        ctx->PSSetShaderResources(0,1,&empty);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    }
+};
+}
+
+// OEMRouteScene and OEMRouteLayout. Resolve relations in file order, then
+// include the related butterfly paths. Hover reuses what the card draws.
+OEMRoutePlan::OEMRoutePlan(const std::vector<OEMRoute>& records,std::array<std::string,2> ids,double pixelScale)
+    : points(std::move(ids)) {
+    using Style=OEMRoute::Style;
+    using Point=design::Point;
+    const auto distance=[](Point a,Point b){return std::hypot(a.x-b.x,a.y-b.y);};
+    std::set<const OEMRoute*> used;
+    std::vector<Piece> dots;
+    constexpr std::size_t maxSegments=32768;
+    for (unsigned scene=0;scene<2;++scene) {
+        const auto& id=points[scene];
+        if (id.empty()) continue;
+        std::vector<const OEMRoute*> selected;
+        std::set<std::string> anchors;
+        for (const auto& record:records) {
+            if (record.anchor!=id && record.target!=id) continue;
+            if (!record.target.empty()) anchors.insert(record.anchor);
+            if (used.insert(&record).second) selected.push_back(&record);
+        }
+        if (!anchors.empty()) for (const auto& record:records) {
+            const auto kind=record.lines.front().style;
+            if ((kind==Style::branch || kind==Style::butterfly) && anchors.contains(record.anchor) &&
+                used.insert(&record).second) selected.push_back(&record);
+        }
+        const auto first=pieces.size(),firstDot=dots.size();
+        const auto dot=[&](Point at,Symbol symbol) {
+            if (dots.size()-firstDot<256)
+                dots.push_back({float(at.x),float(at.y),float(at.x),float(at.y),0,0,0,0,symbol,scene});
+        };
+        std::size_t lineCount=0;
+        double timeline=0;
+        for (const auto* record:selected) {
+            const OEMRoute::Line* prior=nullptr;
+            double start=timeline;
+            for (const auto& line:record->lines) {
+                if (++lineCount>64 || pieces.size()>=maxSegments) break;
+                const auto& path=line.points;
+                if (path.empty()) continue;
+                const bool together=prior && (line.style==Style::unlock || (line.radial && prior->radial &&
+                                              prior->points.front()==path.front()));
+                if (!together) start=timeline;
+                if (line.style==Style::branch) {
+                    if (line.radial && !together) dot(path.front(),branchDot);
+                    for (std::size_t i=line.radial?1:0;i<path.size() && dots.size()-firstDot<256;++i)
+                        dot(path[i],memberDot);
+                } else if (line.style==Style::relation) {
+                    dot(record->target==id?path.front():path.back(),endDot);
+                } else if (line.style==Style::unlock) {
+                    dot(path.back(),bubble);
+                    bubbles=true;
+                }
+                prior=&line;
+                const auto begin=pieces.size();
+                auto at=path.front();
+                double length=0,mapLength=0;
+                const auto append=[&](Point p) {
+                    const double size=distance(at,p);
+                    if (size>.0001 && pieces.size()<maxSegments) {
+                        pieces.push_back({float(at.x),float(at.y),float(p.x),float(p.y),
+                                          float(length),0,float(start),0,unsigned(line.style),scene});
+                        length+=size;
+                    }
+                    at=p;
+                };
+                if (line.style==Style::trail) {
+                    // Each cubic is tessellated only once. The curvature
+                    // bounds the error, so straight runs need very few spans.
+                    for (std::size_t i=1;i+2<path.size() && pieces.size()<maxSegments;i+=3) {
+                        const auto a=at,b=path[i],c=path[i+1],d=path[i+2];
+                        const auto turn=std::max(std::hypot(a.x-2*b.x+c.x,a.y-2*b.y+c.y),
+                                                 std::hypot(b.x-2*c.x+d.x,b.y-2*c.y+d.y));
+                        const auto steps=static_cast<int>(std::clamp(std::ceil(std::sqrt(12*turn)),1.,64.));
+                        mapLength+=distance(a,d)/pixelScale;
+                        for (int j=1;j<=steps;++j) {
+                            const double t=double(j)/steps,u=1-t;
+                            append({a.x*u*u*u+3*b.x*u*u*t+3*c.x*u*t*t+d.x*t*t*t,
+                                    a.y*u*u*u+3*b.y*u*u*t+3*c.y*u*t*t+d.y*t*t*t});
+                        }
+                    }
+                    bands|=length>0;
+                } else {
+                    for (std::size_t i=1;i<path.size();++i) append(path[i]);
+                    mapLength=distance(path.front(),path.back())/pixelScale;
+                }
+                if (!(length>0)) continue;
+                // OEMRules.Behavior.DrawIn in map units. A crate's three
+                // helpers and the spokes from one branch start together.
+                const auto k=std::sqrt(mapLength);
+                const double time=line.style==Style::trail?std::min(1.2,.32+.080*k):
+                                  line.style==Style::unlock?std::min(1.4,.5+.090*k):
+                                  line.style==Style::relation?std::min(.76,.22+.052*k):
+                                  std::min(.68,.16+.042*k);
+                for (auto i=begin;i<pieces.size();++i) {
+                    pieces[i].length=float(length);
+                    pieces[i].duration=float(time);
+                }
+                timeline=std::max(timeline,start+time);
+            }
+        }
+        if (timeline>9) for (auto i=first;i<pieces.size();++i) {
+            pieces[i].begin*=float(9/timeline);
+            pieces[i].duration*=float(9/timeline);
+        }
+        duration[scene]=std::min(timeline,9.);
+    }
+    strokes=pieces.size();
+    pieces.insert(pieces.end(),dots.begin(),dots.end());
+    if (!pieces.empty()) {
+        float left=pieces.front().ax,right=left,top=pieces.front().ay,bottom=top;
+        for (const auto& item:pieces) {
+            left=std::min({left,item.ax,item.bx}); right=std::max({right,item.ax,item.bx});
+            top=std::min({top,item.ay,item.by}); bottom=std::max({bottom,item.ay,item.by});
+        }
+        bounds={left,top,right-left,bottom-top};
+    }
+}
+
+void OEMRouteFrame::draw(native::MapTarget& target) const {
+    if (!plan || plan->pieces.empty()) return;
+    if (!target.cache) target.cache=std::make_shared<RouteRenderer>(target.device);
+    std::static_pointer_cast<RouteRenderer>(target.cache)->draw(target,*this);
 }
 
 void OEMFrame3D::draw(native::MapTarget& target) const {

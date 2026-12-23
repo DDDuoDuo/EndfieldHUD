@@ -32,10 +32,10 @@ private:
     SourceScene* scene_;
     std::vector<Signature> signature_;
     std::vector<SourceBatchState> states_;
-    std::vector<std::size_t> frameSlots_;
+    std::vector<std::size_t> frameSlots_,visibleSlots_;
     std::vector<std::uint64_t> geometryRevisions_;
     WatchPresentationStats stats_;
-    bool sameStructure(std::span<const core::source::SourceWatchBatch>)const;
+    bool matchVisibleSlots(std::span<const core::source::SourceWatchBatch>);
     const SourceBatchTemplate& prototype(const core::source::SourceWatchBatch&)const;
     static void writeState(SourceBatchState&,const core::source::SourceWatchBatch&,const SourceFrameParameters&);
 };

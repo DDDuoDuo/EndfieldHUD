@@ -22,7 +22,9 @@ enum class Icon : std::uint8_t {
     play, pause, prev, next, vol, mute, trash, folder, open, ext, export_, todo, pen, eraser,
     timer, watch, devices, apps, bolt, back, left, right, mirror, lyric, coverFill, bookmark, gear,
     eye, eyeoff, user, help, grid, lock, unlock, warn, rec, pin,
-    oemValleyIV, oemWuling, oemDijiang, oemEtchspace, oemLayer, oemLayerPreview, oemSatellite, filter, count
+    oemValleyIV, oemWuling, oemDijiang, oemEtchspace, oemLayer, oemLayerPreview, oemSatellite, filter,
+    oemCollection, oemArchives, oemExploration, oemNatural, oemValuable,
+    oemCombat, oemNpc, oemFacility, oemMob, oemBoss, count
 };
 std::string_view iconName(Icon) noexcept;            // the Mac raw value ("export" for export_)
 std::optional<Icon> iconNamed(std::string_view) noexcept;

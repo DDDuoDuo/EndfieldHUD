@@ -60,6 +60,10 @@ private:
     void updatePlayer();
     void drawTiles();
     void updateMarkers();
+    void updateRoutes();
+    void drawRoutes(double time);
+    void updateFilterIcons();
+    void setFilters(const std::vector<std::string>& keys,bool layer,bool visible);
     void buildStrips(design::Page&);
     void togglePanel();
     void buildPanel(design::Page&);

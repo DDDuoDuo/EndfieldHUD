@@ -146,8 +146,23 @@ void snapshot(const std::filesystem::path& root) {
     data.select(index);
     check(data.regionName(index,Language::english)=="Valley IV" && data.areaName(index,"VL_1",Language::english)=="The Hub",
           "Read the region and area names");
+    check(data.areaName(index,"VL_1",Language::english,true)=="HB" &&
+          data.areaName(index,"VL_2",Language::english,true)=="VP","Use the SDK's area abbreviations");
     check(!data.areas(index).empty() && data.kindName("aurylene",Language::english)=="Aurylene" && data.bare("crate_i"),
           "Load localized marker metadata and framing");
+    const auto categories=data.categories(Language::english);
+    const auto collection=std::find_if(categories.begin(),categories.end(),[](const auto& item){return item.id=="collection";});
+    check(collection!=categories.end() && collection->title=="Collection" && !collection->kinds.empty() &&
+          collection->kinds.front()=="aurylene","The panel uses OEM's localized category and type order");
+    const auto& routes=data.routes(index);
+    const auto unlock=std::find_if(routes.begin(),routes.end(),[](const auto& row){return row.anchor=="2100420431";});
+    check(unlock!=routes.end() && unlock->lines.size()==3 && unlock->lines.front().style==modules::OEMRoute::Style::unlock &&
+          std::abs(unlock->lines.front().points[0].x-224.5841*std::exp2(r.native_zoom))<.001 &&
+          std::abs(unlock->lines.front().points[0].y-648.7693*std::exp2(r.native_zoom))<.001,
+          "Locked Crate helpers project from [z,x] to the plane");
+    const auto trail=std::find_if(routes.begin(),routes.end(),[](const auto& row){return row.anchor=="300001894";});
+    check(trail!=routes.end() && trail->lines.front().style==modules::OEMRoute::Style::trail &&
+          trail->lines.front().points.size()==7,"A three-knot Aurylene trail has two cubic segments");
     const auto& labels=data.labels(index);
     auto plateau=std::find_if(labels.begin(),labels.end(),[](const auto& l){ return l.id=="VL/PL"; });
     check(plateau!=labels.end() && plateau->sub && plateau->text(Language::english)=="Power Plateau"
@@ -174,6 +189,19 @@ void snapshot(const std::filesystem::path& root) {
     drain(data);
     auto icon=data.icon("aurylene");
     check(icon && data.images().acquire(icon->key,icon->revision),"A worker publishes the packaged icon in the shared image provider");
+    const auto grey=data.icon("aurylene",modules::OEMInk::grey);
+    check(grey && grey->key!=icon->key && data.icon("aurylene",modules::OEMInk::grey)==grey,
+          "Off-floor ink is cached without changing the original picture");
+    const auto greyImage=data.images().acquire(grey->key,grey->revision);
+    const auto original=data.images().acquire(icon->key,icon->revision);
+    check(greyImage && original && greyImage->width()==original->width() && greyImage->height()==original->height(),
+          "Off-floor images preserve the source geometry");
+    const auto monochrome=greyImage->premultipliedBGRA();
+    const auto color=original->premultipliedBGRA();
+    bool correct=true;
+    for (std::size_t i=0;i<color.size();i+=4)
+        correct&=monochrome[i]==monochrome[i+1] && monochrome[i]==monochrome[i+2] && monochrome[i+3]==color[i+3];
+    check(correct,"Off-floor ink desaturates the icon and preserves alpha");
     auto ready=data.tiles(index,r.main_floor,HUD_OEM_THEME,true,camera.zoom,bounds);
     check(ready.size()==1 && ready.front().rect.width==800 && ready.front().rect.x==2400 &&
           ready.front().rect.y==4800, "Use the bundled floor beneath an uncached satellite tile");

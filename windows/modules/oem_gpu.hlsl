@@ -186,3 +186,90 @@ float4 OEMLinkPS(LinkPixel p) : SV_TARGET {
     float alpha=saturate(p.params.x+.5-dist);
     return float4(p.ink*alpha,alpha);
 }
+
+// OEMRouteDrawing. Plane-space paths are uploaded once. The shader advances
+// the draw-in and the Aurylene band without replacing textures each frame.
+cbuffer RouteView : register(b2) {
+    float2 routeCenter; float routeScale; float routePixel;
+    float2 routeTime; float runBands; float casing;
+    float3 routeAccent; float hasBubble;
+};
+struct RouteVertex {
+    float4 ends:POSITION;
+    float4 timing:TEXCOORD0;
+    uint2 symbol:TEXCOORD1;
+};
+struct RoutePixel {
+    float4 position:SV_POSITION;
+    float2 offset:TEXCOORD0;
+    nointerpolation float4 distances:TEXCOORD1;
+    nointerpolation uint symbol:TEXCOORD2;
+};
+// Cubic timing function (.215, .61, .355, 1).
+float routeEase(float progress) {
+    float x=saturate(progress);
+    float t=x;
+    [unroll] for (int i=0;i<4;i++) {
+        float error=t*(.645+t*(-.225+t*.58))-x;
+        t=saturate(t-error/(.645+t*(-.45+t*1.74)));
+    }
+    return t*(1.83+t*(-.66-t*.17));
+}
+RoutePixel OEMRouteVS(RouteVertex v,uint id:SV_VertexID) {
+    RoutePixel o;
+    uint symbol=v.symbol.x;
+    float time=routeTime[v.symbol.y]-v.timing.z;
+    float total=v.timing.y*routeScale;
+    float prefix=v.timing.x*routeScale;
+    float2 a=(v.ends.xy-routeCenter)*routeScale;
+    float2 d=(v.ends.zw-v.ends.xy)*routeScale;
+    float extent=length(d);
+    float2 along=extent>.0001?d/extent:float2(1,0);
+    float2 across=float2(-along.y,along.x);
+    float remain=total*routeEase(time/max(v.timing.w,.0001))-prefix;
+    float shown=clamp(remain,0,extent);
+    float reach=symbol==8 && hasBubble>0?24:6;
+    float2 corner=float2(id&1,(id>>1)&1)*2-1;
+    o.offset=corner*reach+float2((id&1)?shown:0,0);
+    float2 p=a+along*o.offset.x+across*o.offset.y+float2(0,casing);
+    o.position=float4(p*float2(routePixel,-routePixel),0,1);
+    if (symbol<5 && shown<=0) o.position=float4(2,2,0,1);
+    o.distances=float4(prefix,total,shown,time-v.timing.w);
+    o.symbol=symbol;
+    return o;
+}
+float4 OEMRoutePS(RoutePixel p):SV_TARGET {
+    uint symbol=p.symbol;
+    float3 ink=symbol==0 || symbol==5?rgb(0xfffc51):
+               symbol==1?rgb(0xffe524):symbol==2 || symbol==8?rgb(0xfdff95):routeAccent;
+    float2 coord=p.offset;
+    if (symbol>=5) {
+        if (symbol==8 && hasBubble>0) return decal.SampleLevel(decalSampler,coord/48+.5,0);
+        float radius=symbol==6?3.5:symbol==7?4:5;
+        float r=length(coord);
+        float a=saturate(radius+1-r);
+        if (symbol==6) a*=saturate(r-radius+1);
+        else ink*=saturate(radius-r);
+        return float4(ink*a,a);
+    }
+    float radius=symbol==2?1:symbol==3?1.375:symbol==4?.85:1.25;
+    float x=clamp(coord.x,0,p.distances.z);
+    float offset=p.distances.x+x;
+    float dx=abs(coord.x-x);
+    float dash=symbol==0?5:symbol==2?3:symbol==4?4:0;
+    if (dash>0) {
+        float period=dash+(symbol==2?4:5);
+        float u=fmod(offset,period);
+        dx+=max(0,min(u-dash,period-u));
+    }
+    float alpha=saturate(radius+1.5*casing+.5-length(float2(dx,coord.y)));
+    if (casing>0) return float4(0,0,0,alpha*.45);
+    if (symbol==4) alpha*=.95;
+    if (symbol==1 && runBands>0 && p.distances.w>=0) {
+        float extent=max(.001,p.distances.y);
+        float band=clamp(.15*extent,16,40);
+        float delta=abs(frac(offset/extent-p.distances.w/1.55+.5)-.5)*extent;
+        ink=lerp(rgb(0xbd1d20),ink,smoothstep(.15,.5,delta/band));
+    }
+    return float4(ink*alpha,alpha);
+}

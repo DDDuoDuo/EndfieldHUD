@@ -81,8 +81,10 @@ struct SourceWatchFrameBuilder::Impl {
     const SceneDefinition*scene;const MountedLayoutDocument*document;const SourceWatchFrameResources*resources;
     SourceDesktopFrameSettings settings;RimOverrides rim;SourceLayout layout;WatchLayout writer;IncrementalResolver resolver;SourceCanvasPlan canvas;
     std::vector<NodePlan> nodes;std::vector<Graphic> graphics;std::vector<SoftPlan> softPlans;std::size_t cut{};
-    SourceWatchFrame frame;SourceWatchFrameStats counts;std::optional<Pose> previousInput;std::optional<Overrides> layoutInput;Pose layoutPose,beforeSlant;std::vector<ResolvedNode> beforeSlantResolved;std::vector<unsigned char> slantWritten;Matrix4 previousRoot,layoutRoot;
-    double previousScroll{},layoutScroll{};std::optional<std::size_t> previousEntries,layoutEntries;SourceFrameTints previousTints;
+    SourceWatchFrame frame;SourceWatchFrameStats counts;Pose previousInput,layoutPose,beforeSlant;
+    bool frameCurrent{},layoutCurrent{};
+    std::vector<ResolvedNode> beforeSlantResolved;std::vector<unsigned char> slantWritten;Matrix4 previousRoot;
+    double previousScroll{};std::optional<std::size_t> previousEntries;SourceFrameTints previousTints;
     std::vector<std::optional<Matrix4>> canvasInverse;std::vector<std::optional<SoftMask>> softMasks;
     struct AmbientNode {std::size_t index{};std::optional<std::size_t> parent;bool root{};};
     struct AmbientBatch {std::size_t batch{},node{},canvas{};std::optional<std::size_t> graphic;};
@@ -217,10 +219,10 @@ struct SourceWatchFrameBuilder::Impl {
         return !v.localPosition&&!v.localScale&&!v.anchoredPosition3D&&!v.sizeDelta&&!v.anchorMin&&!v.anchorMax&&!v.pivot&&!v.active&&v.positionComponents.empty();
     }
     bool sameStaticInput(const Pose&input)const{
-        if(!previousInput||input.properties!=previousInput->properties||input.unboundPaths!=previousInput->unboundPaths||input.unregisteredBindings!=previousInput->unregisteredBindings)return false;
-        auto a=input.transforms.begin(),b=previousInput->transforms.begin();
-        while(a!=input.transforms.end()||b!=previousInput->transforms.end()){
-            if(b==previousInput->transforms.end()||(a!=input.transforms.end()&&a->first<b->first)){
+        if(!frameCurrent||input.properties!=previousInput.properties||input.unboundPaths!=previousInput.unboundPaths||input.unregisteredBindings!=previousInput.unregisteredBindings)return false;
+        auto a=input.transforms.begin(),b=previousInput.transforms.begin();
+        while(a!=input.transforms.end()||b!=previousInput.transforms.end()){
+            if(b==previousInput.transforms.end()||(a!=input.transforms.end()&&a->first<b->first)){
                 if(!resources->ambientRotationNodes.contains(a->first)||!rotationOnly(a->second))return false;++a;
             }else if(a==input.transforms.end()||b->first<a->first){
                 if(!resources->ambientRotationNodes.contains(b->first)||!rotationOnly(b->second))return false;++b;
@@ -273,11 +275,11 @@ struct SourceWatchFrameBuilder::Impl {
     }
     const SourceWatchFrame*settled(const Pose&ambient,std::uint64_t expected,const Matrix4&root,Vec2 size,double scroll,const DesktopNavigationLayout*navigation,const SourceFrameTints&tints){
         const auto entries=navigation?std::optional(navigation->entryCount()):std::nullopt;
-        if(!previousInput||revision!=expected||!ambientSupported||previousRoot!=root||previousScroll!=scroll||previousEntries!=entries||previousTints!=tints||builtPlacements!=placements||
+        if(!frameCurrent||revision!=expected||!ambientSupported||previousRoot!=root||previousScroll!=scroll||previousEntries!=entries||previousTints!=tints||builtPlacements!=placements||
             !ambient.properties.empty()||!ambient.unboundPaths.empty()||!ambient.unregisteredBindings.empty()||ambient.transforms.size()!=ambientRoots.size())return nullptr;
         const auto r=layoutPose.transforms.find(scene->rootID());if(r==layoutPose.transforms.end()||r->second.sizeDelta!=std::optional(size))return nullptr;
         for(const auto&[id,value]:ambient.transforms)if(!resources->ambientRotationNodes.contains(id)||!value.localRotation||!rotationOnly(value))return nullptr;
-        try{return &ambientFrame(ambient.transforms,true);}catch(...){previousInput.reset();layoutInput.reset();ambientSupported=false;++revision;throw;}
+        try{return &ambientFrame(ambient.transforms,true);}catch(...){frameCurrent=layoutCurrent=false;ambientSupported=false;++revision;throw;}
     }
     // Arrange on HUD: each placed tile's translation from its slot, given its
     // resting node, in the list viewport's plane; the tiles and their subtrees
@@ -337,7 +339,7 @@ struct SourceWatchFrameBuilder::Impl {
         }
         for(auto&h:frame.hits){const auto index=*layout.nodeIndex(h.graphicID);h.world=root*resolved[index].worldMatrix;std::size_t m=0;for(const auto mask:canvas.ancestry()[index].rectMasks)if(resolved[mask].rect){need(m<h.masks.size(),"Retained hit masks changed");h.masks[m++].world=root*resolved[mask].worldMatrix;}need(m==h.masks.size(),"Retained hit mask count changed");}
         restHits(root);builtPlacements=placements;
-        frame.resolved=presentationResolved;previousRoot=root;layoutRoot=root;++revision;++counts.worldOnlyFrames;return frame;
+        frame.resolved=presentationResolved;previousRoot=root;++revision;++counts.worldOnlyFrames;return frame;
     }
     const SourceWatchFrame&build(const Pose&input,const Matrix4&root,double scroll,const DesktopNavigationLayout*navigation,const SourceFrameTints&tints,bool force){
         need(root.finite()&&std::isfinite(scroll),"Invalid source frame transform/scroll");++counts.builds;
@@ -353,37 +355,39 @@ struct SourceWatchFrameBuilder::Impl {
             // old move-out/move-back transaction therefore allocated per tick.
             // Failed updates still invalidate reuse before propagating error.
             try{return worldOnly(root);}
-            catch(...){previousInput.reset();layoutInput.reset();throw;}
+            catch(...){frameCurrent=layoutCurrent=false;throw;}
         }
         if(staticMatch&&previousRoot==root&&dependenciesMatch&&ambientSupported&&placed){
-            try{return ambientFrame(input.transforms,false);}catch(...){previousInput.reset();layoutInput.reset();ambientSupported=false;++revision;throw;}
+            try{return ambientFrame(input.transforms,false);}catch(...){frameCurrent=layoutCurrent=false;ambientSupported=false;++revision;throw;}
         }
         // A moved tile under a changed ambient sample: the world-only path
         // with the new rotations (the slant is independent of the ambient).
         if(staticMatch&&previousRoot==root&&dependenciesMatch&&ambientSupported&&!placed){
-            try{adoptAmbientRotations(input.transforms);beforeSlantResolved.clear();return worldOnly(root);}catch(...){previousInput.reset();layoutInput.reset();ambientSupported=false;++revision;throw;}
+            try{adoptAmbientRotations(input.transforms);beforeSlantResolved.clear();return worldOnly(root);}catch(...){frameCurrent=layoutCurrent=false;ambientSupported=false;++revision;throw;}
         }
-        // Failed frames are not eligible for reuse. Local immutable mesh caches
-        // can survive a failure; frame spans remain invalid until success.
-        previousInput.reset();Pose pose=input;
+        // Material-only edits (including rim trims) can use the laid-out
+        // pose. A direct ambient update may have changed its rotations since
+        // the previous full sample, so check the actual rotations as well.
+        const bool reuseLayout=!force&&layoutCurrent&&previousRoot==root&&previousScroll==scroll&&
+            previousEntries==entries&&previousInput.transforms==input.transforms&&sameAmbientRotations(input.transforms);
+        // Retain the node maps across frames. Failed writes invalidate both
+        // baselines until an entire frame has been successfully rebuilt.
+        frameCurrent=layoutCurrent=false;
+        auto&pose=layoutPose;
+        pose.properties=input.properties;
         for(const auto&[id,properties]:settings.properties)if(!rim.properties.contains(id))
             for(const auto&[name,value]:properties)pose.properties[id][name]=value;
         for(const auto&[id,properties]:rim.properties)for(const auto&[name,value]:properties)pose.properties[id][name]=value;
-        for(const auto&id:settings.hiddenNodes)pose.transforms[id].active=false;
-        for(const auto&[id,image]:settings.images)if(image.displaySize)pose.transforms[id].sizeDelta=*image.displaySize;
-        // Layout, slant and ambient rotation consume transforms only. Keep the
-        // animated material property maps on the current pose, once per frame.
-        const bool reuseLayout=!force&&layoutInput&&*layoutInput==pose.transforms&&layoutRoot==root&&layoutScroll==scroll&&layoutEntries==entries;
-        if(reuseLayout){
-            pose.transforms=layoutPose.transforms;
-            ++counts.layoutReuses;
-        }else{
-            layoutInput=pose.transforms;
+        if(reuseLayout)++counts.layoutReuses;
+        else{
+            assignLayoutOverrides(pose.transforms,input.transforms);
+            for(const auto&id:settings.hiddenNodes)pose.transforms[id].active=false;
+            for(const auto&[id,image]:settings.images)if(image.displaySize)pose.transforms[id].sizeDelta=*image.displaySize;
             frame.layoutReport=writer.apply(pose,scroll,root,navigation,{},[&](const Pose&value){
-                beforeSlant.transforms=value.transforms;
+                assignLayoutOverrides(beforeSlant.transforms,value.transforms);
                 beforeSlantResolved.clear();
             },force);
-            layoutRoot=root;layoutScroll=scroll;layoutEntries=entries;++counts.layoutBuilds;
+            ++counts.layoutBuilds;
         }
         {const auto rest=resolver.resolve({},pose.transforms);std::copy(rest.begin(),rest.end(),presentationResolved.begin());}
         // Tiles away from their slots; the cache keeps the resting resolve.
@@ -440,9 +444,14 @@ struct SourceWatchFrameBuilder::Impl {
         if(!resources->profileNodeIDs.empty())DesktopTiles::raise(frame.batches,[&](const SourceWatchBatch&b){return resources->profileNodeIDs.contains(b.sourceNodeID);},
             [&](const SourceWatchBatch&b){const auto i=layout.nodeIndex(b.sourceNodeID);return i&&watchDotNodes[*i]!=0;});
         restHits(root);builtPlacements=placements;
-        for(const auto&p:pose.unboundPaths)frame.diagnostics.push_back("Unbound source curve: "+p);for(const auto&p:pose.unregisteredBindings)frame.diagnostics.push_back("Ignored unregistered native animation binding: "+p);
-        if(!reuseLayout)layoutPose.transforms=std::move(pose.transforms);
-        prepareAmbient(input);previousInput=input;previousRoot=root;previousScroll=scroll;previousEntries=entries;previousTints=tints;++revision;return frame;
+        for(const auto&p:input.unboundPaths)frame.diagnostics.push_back("Unbound source curve: "+p);for(const auto&p:input.unregisteredBindings)frame.diagnostics.push_back("Ignored unregistered native animation binding: "+p);
+        prepareAmbient(input);
+        if(!reuseLayout)assignLayoutOverrides(previousInput.transforms,input.transforms);
+        previousInput.properties=input.properties;
+        previousInput.unboundPaths=input.unboundPaths;
+        previousInput.unregisteredBindings=input.unregisteredBindings;
+        previousRoot=root;previousScroll=scroll;previousEntries=entries;previousTints=tints;
+        frameCurrent=layoutCurrent=true;++revision;return frame;
     }
 };
 SourceWatchFrameBuilder::SourceWatchFrameBuilder(const SceneDefinition&s,const MountedLayoutDocument&d,const SourceWatchFrameResources&r,SourceDesktopFrameSettings settings):impl_(std::make_unique<Impl>(s,d,r,std::move(settings))){}
@@ -450,9 +459,9 @@ SourceWatchFrameBuilder::~SourceWatchFrameBuilder()=default;
 // A changed fill or trim is a graphic edit, not a layout dependency.
 void SourceWatchFrameBuilder::setRimOverrides(RimOverrides value){
     auto&p=*impl_;if(p.rim==value)return;
-    p.rim=std::move(value);p.previousInput.reset();p.ambientSupported=false;++p.revision;
+    p.rim=std::move(value);p.frameCurrent=false;p.ambientSupported=false;++p.revision;
 }
-void SourceWatchFrameBuilder::setDesktopSettings(SourceDesktopFrameSettings value){auto&p=*impl_;if(p.settings==value)return;p.settings=std::move(value);p.previousInput.reset();p.layoutInput.reset();p.ambientSupported=false;++p.revision;}
+void SourceWatchFrameBuilder::setDesktopSettings(SourceDesktopFrameSettings value){auto&p=*impl_;if(p.settings==value)return;p.settings=std::move(value);p.frameCurrent=p.layoutCurrent=false;p.ambientSupported=false;++p.revision;}
 const SourceWatchFrame&SourceWatchFrameBuilder::build(const Pose&p,const Matrix4&root,double scroll,const DesktopNavigationLayout*nav,const SourceFrameTints&tints,bool force){return impl_->build(p,root,scroll,nav,tints,force);}
 const SourceWatchFrame*SourceWatchFrameBuilder::buildSettledAmbient(const Pose&p,std::uint64_t revision,const Matrix4&root,Vec2 size,double scroll,const DesktopNavigationLayout*nav,const SourceFrameTints&tints){return impl_->settled(p,revision,root,size,scroll,nav,tints);}
 void SourceWatchFrameBuilder::setDesktopTilePlacements(const TilePlacements&value){if(impl_->placements!=value)impl_->placements=value;}
@@ -463,7 +472,7 @@ void SourceWatchFrameBuilder::setDesktopRaisedButton(std::optional<std::string_v
     const auto index=id?p.layout.nodeIndex(*id):std::nullopt;p.raisedNodes=index?p.layout.subtrees(std::array{*index}):std::vector<unsigned char>{};
     if(!index)p.raisedButton.reset();
     // Draw order is fixed per complete frame: the next build is one (its layout is kept).
-    p.previousInput.reset();++p.revision;
+    p.frameCurrent=false;++p.revision;
 }
 std::optional<std::string_view> SourceWatchFrameBuilder::desktopRaisedButton()const noexcept{return impl_->raisedButton?std::optional<std::string_view>(*impl_->raisedButton):std::nullopt;}
 std::uint64_t SourceWatchFrameBuilder::presentationRevision()const noexcept{return impl_->revision;}

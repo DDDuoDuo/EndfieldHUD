@@ -85,6 +85,12 @@ void ambientSynthetic(){
  check(allocations.load()==allocated,"240 changing ambient frames allocate no memory");
  const auto*current=builder.buildSettledAmbient(b,revision,{},Vec2{100,80});const auto leafWorld=current->resolved[2].worldMatrix;const auto positions=current->batches[1].geometry->mesh.positions;
  check(current->hits[0].world==hit&&current->inheritedAlpha[2]==1,"Ambient leaves hits and alpha unchanged");
+ auto changed=full;changed.properties["leaf"]["m_Color.a"]=.3;
+ const auto&reset=builder.build(changed,{});
+ check(reset.resolved[2].worldMatrix==SourceLayout(scene).resolve({},changed.transforms)[2].worldMatrix,"A material change after ambient motion restores the supplied full pose");
+ const auto layoutCount=builder.stats().layoutBuilds;
+ changed.properties["leaf"]["m_Color.a"]=0;
+ check(builder.build(changed,{}).batches.size()==2&&builder.stats().layoutBuilds==layoutCount,"A subsequent opacity-only change keeps the restored layout");
  full.transforms["decoration"].localRotation=b.transforms.at("decoration").localRotation;const auto&forced=builder.build(full,{},1,nullptr,SourceWatchFrameBuilder::emptyTints(),true);
  check(forced.resolved[2].worldMatrix==leafWorld&&forced.batches[1].geometry->mesh.positions==positions,"Ambient subtree equals full original layout resolution and geometry");
  check(builder.buildSettledAmbient(a,revision,{},Vec2{100,80})==nullptr,"Full rebuild invalidates old revision");const auto next=builder.presentationRevision();

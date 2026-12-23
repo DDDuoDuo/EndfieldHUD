@@ -19,4 +19,15 @@ inline modules::oem_detail::Store::Download modelFixture(std::filesystem::path d
         return {};
     };
 }
+
+// Exercise the production offline loader with exactly the files used by
+// the Mac reference and never substitute live downloads during comparisons.
+inline void cacheValleyModel(const std::filesystem::path& resources,const std::filesystem::path& cache,
+                             const std::filesystem::path& fixture) {
+    std::filesystem::create_directories(cache);
+    modules::oem_detail::Store store(resources,cache,true,modelFixture(fixture));
+    const auto release=store.open();
+    if(!release || !modules::oem_detail::loadModel(store,*release,release->source.default_region,"VL_1",{}))
+        throw std::runtime_error("No Valley 1 model in the supplied fixture");
+}
 }

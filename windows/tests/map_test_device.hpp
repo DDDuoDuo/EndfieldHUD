@@ -34,9 +34,9 @@ class MapTestDevice final {
 public:
     explicit MapTestDevice(unsigned side,bool warp=false):side_(side) {
         constexpr D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
-        mapCheck(warp ? D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,&level,1,
+        mapCheck(warp ? D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&level,1,
                      D3D11_SDK_VERSION,&device_,nullptr,&context_) :
-                     createHardwareD3D11Device(0,&level,1,&device_,nullptr,&context_),"Create test device");
+                     createHardwareD3D11Device(D3D11_CREATE_DEVICE_BGRA_SUPPORT,&level,1,&device_,nullptr,&context_),"Create test device");
         surface_=std::make_unique<MapSurface>(device_.Get(),side);
         make(D3D11_QUERY_EVENT,sync_);
         if(!warp) {

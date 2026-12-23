@@ -55,6 +55,10 @@ void OEMLive::bind(OEMLiveHooks hooks, OEMProgress& progress, std::function<void
     progress_=&progress;
     save_=std::move(save);
 }
+bool OEMLive::linked() const {
+    const auto* owner=account();
+    return owner && owner->record().linked;
+}
 bool OEMLive::available() const {
     const auto* owner=account();
     if(!owner || !progress_ || progress_->readOnly) return false;

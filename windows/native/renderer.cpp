@@ -138,6 +138,7 @@ struct alignas(16) ObjectUniform {
     std::array<float,4> angularCenterControl{},angularNormals{};
     std::array<float,16> cutWorldToLocal{};
     std::array<float,4> cutBounds{},cutControl{};
+    bool visible() const noexcept { return opacity > 0 && tint[3] > 0; }
 };
 static_assert(sizeof(Vertex) == 36 && sizeof(MaskUniform) == 96 && sizeof(ObjectUniform) == 1696);
 void shutterUniforms(ObjectUniform& result, const PlaneShutter& shutter) {
@@ -343,12 +344,26 @@ void prepareTextureRGBA16(std::span<const std::uint8_t> input,TextureColorSpace 
 // as the 16-bit path, then its nearest encoded byte.
 void prepareTextureSRGB8(std::span<const std::uint8_t> input,std::span<std::uint8_t> output){
     require(input.size()%4==0&&output.size()==input.size(),"Invalid native texture conversion span");
-    const auto*linear=linearSRGBBytes().data();const auto*encode=encodedSRGBFrom16().data();
+    // Build the 64 KiB table once, shared by the upload and worker paths.
+    // Preserve both rounding steps of the original partial-alpha conversion.
+    static const auto premultiplied=[] {
+        std::array<std::array<std::uint8_t,256>,256> table{};
+        const auto& linear=linearSRGBBytes();
+        const auto& encode=encodedSRGBFrom16();
+        for(std::size_t a=1;a<255;++a){
+            const double alpha=static_cast<double>(a)/255.0;
+            for(std::size_t channel=0;channel<linear.size();++channel){
+                const auto index=static_cast<std::size_t>(std::lround(linear[channel]*alpha*65535));
+                table[a][channel]=encode[index];
+            }
+        }
+        return table;
+    }();
     for(std::size_t pixel=0;pixel<input.size();pixel+=4){const auto alphaByte=input[pixel+3];
         if(alphaByte==0){output[pixel]=output[pixel+1]=output[pixel+2]=output[pixel+3]=0;continue;}
         if(alphaByte==255){output[pixel]=input[pixel];output[pixel+1]=input[pixel+1];output[pixel+2]=input[pixel+2];output[pixel+3]=255;continue;}
-        const double alpha=alphaByte/255.0;
-        for(std::size_t channel=0;channel<3;++channel)output[pixel+channel]=encode[static_cast<std::size_t>(std::lround(linear[input[pixel+channel]]*alpha*65535))];
+        const auto& row=premultiplied[alphaByte];
+        for(std::size_t channel=0;channel<3;++channel)output[pixel+channel]=row[input[pixel+channel]];
         output[pixel+3]=alphaByte;
     }
 }
@@ -559,10 +574,10 @@ struct Renderer::Impl {
         NativeBlend blend{NativeBlend::sourceOver};
         ComPtr<ID3D11Buffer> constants;
         std::uint64_t uploads{}; // diagnostics: constant uploads since published
-        // The object these constants came from and the resource epoch its
-        // mesh/texture identities were resolved in: an unchanged object
-        // (most of them on most frames) is neither looked up nor converted.
+        // Last validated pose and its resource epoch. The constants may
+        // retain an earlier invisible pose while this draw is culled.
         DrawObject last; std::uint64_t epoch{};
+        bool poseStaged{}; // scratch, overwritten before every retained commit
     };
     struct NativeGroup {
         NativeGroupTarget requested;
@@ -601,7 +616,7 @@ struct Renderer::Impl {
     ComPtr<ID3D11RenderTargetView> outputView, linearView;
     ComPtr<ID3D11ShaderResourceView> linearResource;
     ComPtr<ID3D11VertexShader> sceneVS, compositeVS;
-    ComPtr<ID3D11PixelShader> scenePS,encodedInputPS,encodedOutputPS,encodedBothPS,alphaPS,alphaEncodedOutputPS,compositePS,mediaPS,contentBlurPS,contentDimPS;
+    ComPtr<ID3D11PixelShader> scenePS,encodedInputPS,encodedOutputPS,encodedBothPS,alphaPS,alphaEncodedOutputPS,compositePS,compositeEncodedPS,mediaPS,contentBlurPS,contentDimPS;
     // Renderer::setContentFilter: the filter, and while one is set its two
     // offscreen linear targets (content, then the horizontal blur), allocated
     // in 64-pixel steps so a moving plane reuses them, and its constants.
@@ -1067,6 +1082,8 @@ struct Renderer::Impl {
         ps = programs.get("CompositePS", "ps_5_0");
         checked(device->CreateVertexShader(vs.bytes, vs.size, nullptr, &compositeVS), "Create presentation vertex shader");
         checked(device->CreatePixelShader(ps.bytes, ps.size, nullptr, &compositePS), "Create presentation pixel shader");
+        ps = programs.get("CompositeEncodedPS", "ps_5_0");
+        checked(device->CreatePixelShader(ps.bytes, ps.size, nullptr, &compositeEncodedPS), "Create encoded presentation pixel shader");
         if(mediaVideo){ps=programs.get("MediaConvertPS","ps_5_0");checked(device->CreatePixelShader(ps.bytes,ps.size,nullptr,&mediaPS),"Create same-device media conversion shader");}
         ps=programs.get("ContentBlurPS","ps_5_0");checked(device->CreatePixelShader(ps.bytes,ps.size,nullptr,&contentBlurPS),"Create content blur shader");
         ps=programs.get("ContentDimPS","ps_5_0");checked(device->CreatePixelShader(ps.bytes,ps.size,nullptr,&contentDimPS),"Create content dim shader");
@@ -1123,7 +1140,7 @@ struct Renderer::Impl {
         for (auto& [id, group] : groups) { (void)id; group->camera.Reset(); group->target.Reset(); for (auto& draw : group->draws) draw.constants.Reset(); }
         for (auto& draw : draws) draw.constants.Reset();
         white.view.Reset(); white.resource.Reset();
-        sceneVS.Reset(); compositeVS.Reset(); scenePS.Reset(); encodedInputPS.Reset(); encodedOutputPS.Reset(); encodedBothPS.Reset(); alphaPS.Reset(); alphaEncodedOutputPS.Reset(); compositePS.Reset(); mediaPS.Reset();
+        sceneVS.Reset(); compositeVS.Reset(); scenePS.Reset(); encodedInputPS.Reset(); encodedOutputPS.Reset(); encodedBothPS.Reset(); alphaPS.Reset(); alphaEncodedOutputPS.Reset(); compositePS.Reset(); compositeEncodedPS.Reset(); mediaPS.Reset();
         contentBlurPS.Reset(); contentDimPS.Reset(); counters.contentFilterBytes = 0; contentFilter.release();
         layout.Reset(); cameraBuffer.Reset(); overBlend.Reset(); screenBlend.Reset(); replaceBlend.Reset();
         raster.Reset(); noDepth.Reset(); nearestSampler.Reset(); linearSampler.Reset(); gpuIdleQuery.Reset();
@@ -1551,22 +1568,27 @@ bool Renderer::Impl::assignDraws(std::vector<Draw>&activeDraws,std::vector<Objec
         // clipping updates retain both the draw records and their identities.
         // An unchanged pose keeps its validated constants.
         staged.resize(objects.size());
-        for (std::size_t i = 0; i < objects.size(); ++i) staged[i] = samePose(objects[i], activeDraws[i].last) ? activeDraws[i].values : uniforms(objects[i]);
+        for (std::size_t i = 0; i < objects.size(); ++i) {
+            auto& draw = activeDraws[i];
+            draw.poseStaged = !samePose(objects[i], draw.last);
+            if (draw.poseStaged) staged[i] = uniforms(objects[i]);
+        }
         bool changed{};
-        {
-            for (std::size_t i = 0; i < objects.size(); ++i) {
-                auto &draw = activeDraws[i]; const auto &value = staged[i];
-                const bool pose = !samePose(objects[i], draw.last);
-                if (pose) assignPose(draw.last, objects[i]);
-                draw.epoch = r.resourceEpoch;
-                if (!pose) continue;
-                if(draw.blend!=objects[i].blend){draw.blend=objects[i].blend;changed=true;}
-                if (std::memcmp(&value, &draw.values, sizeof(ObjectUniform)) == 0) continue;
-                D3D11_MAPPED_SUBRESOURCE mapped{};
-                checked(r.context->Map(draw.constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Update retained object uniform");
-                std::memcpy(mapped.pData, &value, sizeof(ObjectUniform));
-                r.context->Unmap(draw.constants.Get(), 0); draw.values = value; ++r.counters.objectUploads; ++draw.uploads; changed=true;
-            }
+        for (std::size_t i = 0; i < objects.size(); ++i) {
+            auto& draw = activeDraws[i];
+            draw.epoch = r.resourceEpoch;
+            if (!draw.poseStaged) continue;
+            const auto& value = staged[i];
+            assignPose(draw.last, objects[i]);
+            if (draw.blend != objects[i].blend) { draw.blend = objects[i].blend; changed = true; }
+            // Both poses are culled. Keep the last validated CPU pose, but
+            // leave its GPU constants untouched until the layer reappears.
+            if (!draw.values.visible() && !value.visible()) continue;
+            if (std::memcmp(&value, &draw.values, sizeof(ObjectUniform)) == 0) continue;
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            checked(r.context->Map(draw.constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Update retained object uniform");
+            std::memcpy(mapped.pData, &value, sizeof(ObjectUniform));
+            r.context->Unmap(draw.constants.Get(), 0); draw.values = value; ++r.counters.objectUploads; ++draw.uploads; changed=true;
         }
         return changed;
     }
@@ -1833,21 +1855,31 @@ void Renderer::Impl::renderNativeDraws(std::span<const Draw>objects,ID3D11Render
     r.context->VSSetConstantBuffers(0, 1, &camera);
     UINT stride = sizeof(Vertex), offset = 0;
     auto*boundShader=r.scenePS.Get();auto boundBlend=NativeBlend::sourceOver;
+    const Mesh* boundMesh{};
+    ID3D11SamplerState* boundSampler{};
     for (const auto &draw : objects) {
-        if (draw.values.opacity == 0 || draw.values.tint[3] == 0) continue;
+        if (!draw.values.visible()) continue;
         if(boundBlend!=draw.blend){r.context->OMSetBlendState(draw.blend==NativeBlend::screen?r.screenBlend.Get():r.overBlend.Get(),nullptr,UINT_MAX);boundBlend=draw.blend;}
         const bool encodedOutput=colorSpace==NativeGroupColorSpace::encodedSRGB;
         auto*shader=draw.texture->alphaOnly?(encodedOutput?r.alphaEncodedOutputPS.Get():r.alphaPS.Get()):
             encodedOutput?(draw.texture->encodedSRGB?r.encodedBothPS.Get():r.encodedOutputPS.Get()):(draw.texture->encodedSRGB?r.encodedInputPS.Get():r.scenePS.Get());
         if(shader!=boundShader){r.context->PSSetShader(shader,nullptr,0);boundShader=shader;}
-        auto *vertices = draw.mesh->vertices.Get();
-        r.context->IASetVertexBuffers(0, 1, &vertices, &stride, &offset);
-        r.context->IASetIndexBuffer(draw.mesh->indices.Get(), DXGI_FORMAT_R32_UINT, 0);
+        if (draw.mesh != boundMesh) {
+            auto *vertices = draw.mesh->vertices.Get();
+            r.context->IASetVertexBuffers(0, 1, &vertices, &stride, &offset);
+            r.context->IASetIndexBuffer(draw.mesh->indices.Get(), DXGI_FORMAT_R32_UINT, 0);
+            boundMesh = draw.mesh;
+        }
         auto *constants = draw.constants.Get();
         r.context->VSSetConstantBuffers(1, 1, &constants); r.context->PSSetConstantBuffers(1, 1, &constants);
         ID3D11ShaderResourceView* views[3]{draw.texture->view.Get(),draw.alphaMask->view.Get(),draw.cutMask->view.Get()};
-        ID3D11SamplerState* samplers[2]{draw.texture->filter==TextureFilter::nearest?r.nearestSampler.Get():r.linearSampler.Get(),r.linearSampler.Get()};
-        r.context->PSSetShaderResources(0,3,views);r.context->PSSetSamplers(0,2,samplers);
+        r.context->PSSetShaderResources(0,3,views);
+        auto* sampler = draw.texture->filter == TextureFilter::nearest ? r.nearestSampler.Get() : r.linearSampler.Get();
+        if (sampler != boundSampler) {
+            ID3D11SamplerState* samplers[2]{sampler,r.linearSampler.Get()};
+            r.context->PSSetSamplers(0,2,samplers);
+            boundSampler = sampler;
+        }
         r.context->DrawIndexed(draw.mesh->indexCount, 0, 0); ++r.counters.drawCalls;if(group)++r.counters.nativeGroupDrawCalls;
     }
     r.context->PSSetShaderResources(0,3,emptyResources);
@@ -1882,8 +1914,19 @@ void Renderer::draw(bool present) {
     // Mark only published positive-opacity routes. A child becomes visible
     // through its retained parent; hidden modules still do no group rendering.
     for(auto&[id,group]:r.groups){(void)id;group->visibleFrame=false;}
-    const auto expose=[](const Impl::Draw&draw){if(draw.values.opacity<=0||draw.values.tint[3]<=0)return;if(draw.texture->group)draw.texture->group->visibleFrame=true;if(draw.alphaMask->group)draw.alphaMask->group->visibleFrame=true;if(draw.cutMask->group)draw.cutMask->group->visibleFrame=true;};
-    for(const auto&draw:r.draws)expose(draw);
+    const auto expose=[](const Impl::Draw&draw){if(!draw.values.visible())return;if(draw.texture->group)draw.texture->group->visibleFrame=true;if(draw.alphaMask->group)draw.alphaMask->group->visibleFrame=true;if(draw.cutMask->group)draw.cutMask->group->visibleFrame=true;};
+    // A Metal map and the translucent Core Animation layers above it blend
+    // in encoded sRGB. A second conversion after linear blending washes out
+    // the assignment panel and the thin strokes of white labels. Reuse the
+    // encoded group shaders for this pass. Filters require a linear input.
+    bool encodedMap = false;
+    for (const auto& draw : r.draws) {
+        expose(draw);
+        if (draw.values.visible() && (draw.texture->map ||
+            (draw.texture->group && draw.texture->encodedSRGB && draw.alphaMask != &r.white)))
+            encodedMap = true;
+    }
+    const auto space = encodedMap && !r.filtering() ? NativeGroupColorSpace::encodedSRGB : NativeGroupColorSpace::linear;
     for(auto&[id,group]:r.groups){(void)id;if(group->visibleFrame&&group->depth==2)for(const auto&draw:group->draws)expose(draw);}
     const double nativeBegin=qpcNow();
     // A group rendered ahead (setNativeGroupRenderAhead) fills its target while
@@ -1898,7 +1941,7 @@ void Renderer::draw(bool present) {
     }
     if(r.linearRevision!=r.nativeRevision){
         if(r.filtering())r.renderFilteredRoot();
-        else r.renderNativeDraws(r.draws,r.linearView.Get(),r.cameraBuffer.Get(),r.width,r.height,false);
+        else r.renderNativeDraws(r.draws,r.linearView.Get(),r.cameraBuffer.Get(),r.width,r.height,false,space);
         r.linearRevision=r.nativeRevision;++r.counters.nativePasses;
     }else ++r.counters.nativePassesSkipped;
     r.counters.nativePassSeconds+=qpcNow()-nativeBegin;
@@ -1916,7 +1959,8 @@ void Renderer::draw(bool present) {
     // Preserve original shader output; only the native surface is composited.
     r.context->OMSetBlendState(originalBackground ? r.overBlend.Get() : r.replaceBlend.Get(), nullptr, UINT_MAX);
     r.context->IASetInputLayout(nullptr);
-    r.context->VSSetShader(r.compositeVS.Get(), nullptr, 0); r.context->PSSetShader(r.compositePS.Get(), nullptr, 0);
+    r.context->VSSetShader(r.compositeVS.Get(), nullptr, 0); r.context->PSSetShader(
+        space == NativeGroupColorSpace::encodedSRGB ? r.compositeEncodedPS.Get() : r.compositePS.Get(), nullptr, 0);
     auto *source = r.linearResource.Get();
     r.context->PSSetShaderResources(0, 1, &source);
     r.context->Draw(3, 0);

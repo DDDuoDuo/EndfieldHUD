@@ -176,6 +176,20 @@ void run(const std::filesystem::path& shader) {
         source.setUniform("time",bytes(tint));
         SourceDraw motion{meshID,"animated",0,6,0,{{SourceStage::fragment,1,"time"}},{{SourceStage::fragment,0,0,"paint","painted"}}};
         source.setDraws(std::span(&motion,1));
+        allocations=0;countAllocations=true;
+        try{
+            for(unsigned i=0;i<32;++i){source.setDraws({});source.setDraws(std::span(&motion,1));}
+        }catch(...){countAllocations=false;throw;}
+        countAllocations=false;
+        check(allocations==0,"Visibility changes reuse the shader bindings of the installed pass");
+        auto invalid=motion;
+        invalid.uniforms.push_back(motion.uniforms.front());
+        rejects([&]{source.setDraws(std::span(&invalid,1));},"Duplicate constant slots are rejected");
+        invalid=motion;
+        invalid.textures.push_back(motion.textures.front());invalid.textures.back().slot=1;
+        rejects([&]{source.setDraws(std::span(&invalid,1));},"Duplicate sampler slots are rejected");
+        invalid.textures.back().samplerSlot=1;invalid.textures.back().slot=0;
+        rejects([&]{source.setDraws(std::span(&invalid,1));},"Duplicate texture slots are rejected without changing the active pass");
         renderer.draw(false);image=renderer.readback();
         check(image.pixels[(16*32+16)*4+1]==255,"The animated pipeline samples its original texture");
         source.setUniform("time",bytes(dim));

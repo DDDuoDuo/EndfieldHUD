@@ -51,6 +51,21 @@ void sameNodes(std::span<const ResolvedNode>a,std::span<const ResolvedNode>b){
     }
 }
 void analytic(){
+    Overrides animated,working;
+    animated["rect"].positionComponents={{0,10},{1,20}};
+    animated["root"].sizeDelta=Vec2{100,80};
+    assignLayoutOverrides(working,animated);
+    animated.at("rect").positionComponents.at(1)=42;
+    animated.at("root").active=false;
+    const auto warm=allocations.load();
+    assignLayoutOverrides(working,animated);
+    check(allocations.load()==warm&&working==animated,"Changing a retained pose copies the scalar payload without allocations");
+    working["bridge"].active=true;
+    working["sibling"].active=true;
+    animated.erase("root");animated["child"].active=true;
+    animated["rect"].positionComponents={{0,6},{2,3}};
+    assignLayoutOverrides(working,animated);
+    check(working==animated,"Writer-only cells, missing keys and replaced axes do not leak into a later sample");
     const auto definition=fixture();SourceLayout full(definition);IncrementalResolver retained(definition);
     check(retained.nodes().empty()&&!retained.node("root"),"No fabricated resolved nodes before initial evaluation");
     const auto nodes=retained.resolve();check(nodes.size()==6&&retained.lastRebuiltNodeCount()==6,"Initial resolve builds every source node");

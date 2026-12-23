@@ -5,6 +5,7 @@
 #include <memory>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace endfield::modules {
@@ -28,7 +29,7 @@ struct OEMMesh {
     std::string area;
     bool landmark{};
     std::string linkKind;
-    bool mechanism{};
+    bool mechanism{},skirt{};
     std::vector<int> tiers;
 };
 struct OEMModelLabel {
@@ -36,8 +37,27 @@ struct OEMModelLabel {
     OEMVec3 position;
     int floor{};
     std::map<std::string,std::string,std::less<>> names;
+    OEMVec3 bearing{};
     std::string text(core::Language) const;
 };
+// Shared by the 3D scene and the filter's link legend.
+struct OEMLinkStyle {
+    enum Mark : unsigned { none,triangle,circle,square };
+    std::string_view kind;
+    unsigned rgb;
+    Mark mark;
+    float gap;
+};
+inline constexpr OEMLinkStyle oemLinks[]={
+    {"rope",0xfffc51,OEMLinkStyle::triangle,0}, {"lift",0xffa232,OEMLinkStyle::circle,0},
+    {"waterLift",0xffe524,OEMLinkStyle::triangle,0}, {"launch",0xac9ce0,OEMLinkStyle::square,3},
+    {"jumpMachine",0xd96248,OEMLinkStyle::square,3}, {"zipline",0xffc428,OEMLinkStyle::circle,3},
+    {"mechanismPaths",0xa3f2ef,OEMLinkStyle::none,2}
+};
+inline const OEMLinkStyle* oemLinkStyle(std::string_view kind) {
+    for (const auto& style:oemLinks) if (style.kind==kind) return &style;
+    return nullptr;
+}
 struct OEMModelLink {
     std::string id,kind;
     std::vector<OEMVec3> positions;
@@ -58,8 +78,15 @@ struct OEMModel {
     OEMVec3 minimum,maximum,centre;
     std::vector<OEMMesh> meshes;
     std::vector<OEMTexture> textures;
-    std::map<std::string,OEMVec3,std::less<>> points;
-    std::vector<OEMModelLabel> labels,portals;
+    struct Point { OEMVec3 position; int tier; };
+    std::map<std::string,Point,std::less<>> points;
+    std::vector<OEMModelLabel> floorNames,labels,portals;
+    struct FloorBox { OEMVec3 low,high; int tier; };
+    std::vector<FloorBox> floorBoxes;
+    std::vector<OEMVec3> fitPoints;
+    bool areaStrip{};
+    std::vector<int> tiers() const;
+    std::vector<const OEMModelLabel*> shownNames(int tier,core::Language) const;
     std::vector<OEMModelLink> links;
     std::shared_ptr<const OEMHitIndex> hitIndex;
     void indexSurfaces(std::stop_token stop = {});

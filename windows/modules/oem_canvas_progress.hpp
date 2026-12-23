@@ -61,6 +61,7 @@ class OEMProgress {
             }
         };
         tags("hiddenTypes", hiddenTypes, filterLimit);
+        tags("openSections", openSections, filterLimit);
         tags("hiddenLinks", hiddenLinks, filterLimit);
         tags("overviews", overviews, regionLimit);
         const auto flag = [&](const char* key, bool& value) { if (obj[key].isBool()) value = obj[key].boolean(); };
@@ -93,7 +94,7 @@ class OEMProgress {
 public:
     static constexpr std::size_t pointLimit = 100000;
     static constexpr std::size_t roleLimit = 32;
-    Tags collected, goals, hiddenTypes, hiddenLinks, overviews;
+    Tags collected, goals, hiddenTypes, hiddenLinks, overviews, openSections;
     bool hidesLandmarks{}, sharesLiveLocation{};
     std::vector<OEMAgreedRole> agreedRoles;
     std::map<std::string,std::string> views;
@@ -106,7 +107,7 @@ public:
     }
     bool save() {
         if (path_.empty()) return true;
-        if (readOnly || hiddenTypes.size() > filterLimit || views.size() > regionLimit ||
+        if (readOnly || hiddenTypes.size() > filterLimit || openSections.size() > filterLimit || views.size() > regionLimit ||
             agreedRoles.size() > roleLimit || hiddenLinks.size() > filterLimit || overviews.size() > regionLimit ||
             collected.size() + goals.size() > pointLimit) return false;
         try {
@@ -114,6 +115,7 @@ public:
             archive_["collected"] = array(collected);
             archive_["goals"] = array(goals);
             archive_["hiddenTypes"] = array(hiddenTypes);
+            archive_["openSections"] = array(openSections);
             archive_["stacks"] = stacks;
             archive_["showsNames"] = names;
             archive_["showsBorders"] = borders;

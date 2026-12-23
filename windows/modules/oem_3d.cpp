@@ -57,20 +57,32 @@ OEMOrbit OEMOrbit::fit(const OEMModel& model,int tier,const OEMOrbit* keep) {
         lo={std::min(lo.x,v.x),std::min(lo.y,v.y),std::min(lo.z,v.z)};
         hi={std::max(hi.x,v.x),std::max(hi.y,v.y),std::max(hi.z,v.z)};
     };
-    // Fit the selected floor's actual silhouette, excluding landmarks that
-    // could otherwise push the playable floor outside the clear window.
-    for (const auto& m:model.meshes)
-        if (floorMesh(m) && (!model.overview || !m.area.empty()) && (!tier || m.floor==tier))
-            for (const auto& vertex:m.vertices) include(vertex.position);
+    // OEMScene3D fits the top surfaces plus the exported silhouette
+    // points and portal anchors. Floor picks use the selected slab boxes.
+    if (tier && !model.floorBoxes.empty()) {
+        for (const auto& box:model.floorBoxes) if (box.tier==tier) {
+            for (int i=0;i<8;++i) include({i&1?box.high.x:box.low.x,i&2?box.high.y:box.low.y,i&4?box.high.z:box.low.z});
+        }
+    } else {
+        for (const auto& mesh:model.meshes)
+            if (floorMesh(mesh) && !mesh.skirt && (!model.overview || !mesh.area.empty()) && (!tier || mesh.floor==tier))
+                for (const auto& vertex:mesh.vertices) include(vertex.position);
+        if (!tier) for (const auto& point:model.fitPoints) include(point);
+    }
     if (!finite(lo)) { include(model.minimum); include(model.maximum); }
     if (!finite(lo)) return camera;
     const auto mid=(lo+hi)*.5f;
     const auto span=hi-lo;
-    const float fit=.96f*std::min((model.overview?536.f:496.f)/std::max(.001f,span.x),342.f/std::max(.001f,span.y));
-    camera.target=b.right*mid.x+b.up*mid.y+b.eye*mid.z;
+    // Layout.mapWindow: 40-wide strips plus one 6-unit row gap.
+    const float left=model.areaStrip?50.f:4.f;
+    const float right=model.tiers().size()>1?540.f:586.f;
+    const float fit=(tier?.82f:.96f)*std::min((right-left)/std::max(.001f,span.x),342.f/std::max(.001f,span.y));
     camera.minimumScale=keep?keep->minimumScale:fit*(model.overview?1.f:.5f);
     camera.maximumScale=keep?keep->maximumScale:std::max(fit,model.overview?2.15f:32.f);
     camera.scale=std::clamp(fit,camera.minimumScale,camera.maximumScale);
+    const float dx=((left+right)*.5f-float(centre.x))/camera.scale;
+    const float dy=(303.f-float(centre.y))/camera.scale;
+    camera.target=b.right*(mid.x-dx)+b.up*(mid.y+dy)+b.eye*mid.z;
     return camera;
 }
 

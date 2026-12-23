@@ -1,4 +1,5 @@
 #include "native/layer_group.hpp"
+#include "core/source_camera.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -34,11 +35,12 @@ NativeLayerGroup::~NativeLayerGroup(){
     if(renderer_)try{(void)releaseResources(*renderer_);}catch(...){}
     if(local_)local_->groupOwner_=nullptr;carrier_.carrierGroup_=nullptr;
 }
-void NativeLayerGroup::attach(Renderer& renderer,LayerScene& scene,double density,std::optional<core::Rect> coverage,std::span<LayerScene* const> more){
+void NativeLayerGroup::attach(Renderer& renderer,LayerScene& scene,double density,std::optional<core::Rect> coverage,std::span<LayerScene* const> more,std::optional<PlaneAlphaMask> localMask){
     need(borrowed_&&!local_&&!registered_&&!carrier_.compositionOwner_,"Attach a detached borrowed native group without a target");
     const auto unowned=[&](const LayerScene& s){return !s.groupOwner_&&!s.carrierGroup_&&(!s.resourceOwner_||s.resourceOwner_==&renderer)&&s.rasterizer_==carrier_.rasterizer_;};
     need(unowned(scene)&&std::all_of(more.begin(),more.end(),[&](const LayerScene* s){return s&&s!=&scene&&unowned(*s);}),"Native group needs a scene of this renderer in no group");
     need(std::isfinite(density)&&density>0&&density<=16,"Invalid borrowed native group scene/density");
+    output_[0].alphaMask=std::move(localMask);
     local_=&scene;more_.assign(more.begin(),more.end());moreRevisions_.assign(more_.size(),{});density_=density;
     scene.groupOwner_=this;for(auto* s:more_)s->groupOwner_=this;
     try{(void)uploadResources(renderer,coverage);}
@@ -64,6 +66,9 @@ bool NativeLayerGroup::published()const noexcept{return carrier_.compositionOwne
 void NativeLayerGroup::setRenderAhead(Renderer& renderer,bool ahead){if(registered_)(void)renderer.setNativeGroupRenderAhead(id_,ahead);}
 core::Rect NativeLayerGroup::localCoverageBounds()const{
     need(local_!=nullptr,"Native group has no local scene");
+    // Nothing outside the mask can contribute. Keep a fixed target
+    // while the map translates or zooms below the aperture.
+    if(const auto& mask=output_[0].alphaMask)return mask->bounds;
     // Called only while content is being installed. Local menu leaves share a
     // 2D plane; perspective belongs to the single output. Preserve actual ink
     // extents instead of trusting the nominal root or each authored bounds.
@@ -115,7 +120,8 @@ bool NativeLayerGroup::uploadResources(Renderer& renderer,std::optional<core::Re
     // Stage resources without publishing. Retained GPU group references keep
     // the old local assets alive if a later candidate fails validation.
     renderer_=&renderer;local_->uploadResources(renderer);for(auto* s:more_)s->uploadResources(renderer);
-    const bool changed=renderer.configureNativeGroup(id_,{bounds,density_,colorSpace_},localDraws);
+    const auto space=output_[0].alphaMask?NativeGroupColorSpace::encodedSRGB:colorSpace_;
+    const bool changed=renderer.configureNativeGroup(id_,{bounds,density_,space},localDraws);
     registered_=true;
     const auto& native=renderer.nativeGroupOutput(id_);
     if(output_[0].sourceID.empty()){
@@ -142,6 +148,7 @@ void NativeLayerGroup::setPose(const core::Matrix4& world,float opacity,std::spa
     need(!output_[0].sourceID.empty(),"Upload native group before setting its pose");need(masks.size()<=8,"Too many outer group masks");
     staged_.world=world;staged_.opacity=opacity;staged_.masks.assign(masks.begin(),masks.end());staged_.shutter=std::move(shutter);validateDrawObject(staged_);
     auto& out=output_[0];out.world=staged_.world;out.opacity=staged_.opacity;out.masks.assign(staged_.masks.begin(),staged_.masks.end());out.shutter=staged_.shutter;
+    if(out.alphaMask)out.alphaMask->worldToLocal=core::source::inverseSourceMatrix(world);
 }
 bool NativeLayerGroup::refreshTypography(){
     if(!local_)return false;bool changed=local_->refreshTypography(),resources=local_->resourceRevision_!=resourceRevision_;

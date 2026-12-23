@@ -20,6 +20,7 @@ public:
 
     void buildPage(design::Page&) override;
     void didActivate() override;
+    void didInstall(design::Page&) override { updatePulses(); }
     void recordingModeChanged() override;
     void playPageEntrance(design::Point, double delay) override;
     void willEndInteraction() override;
@@ -51,21 +52,24 @@ public:
 
 private:
     using Json = OperationState::Json;
-    enum class Edit { none, create, rename, duration };
+    enum class Edit { none, create, rename };
     struct Focus { std::string id, label; std::uint64_t session; };
     struct Marker {
         std::size_t index;
         hud_point_t world, stored;
         design::Layer* layer;
         std::string label;
+        design::Point offset{};
+        design::Layer* cap{};
+        design::Layer* pulse{};
     };
-    struct PlaceLabel { hud_point_t world; design::Layer* layer; bool city; };
+    struct PlaceLabel { hud_point_t world; design::Layer* layer; };
     struct MarkDrag {
         std::size_t marker;
         hud_point_t start, press, origin, current;
         bool moved{};
     };
-    struct Flight { hud_terra_camera_t from; double start, duration; };
+    struct Flight { hud_terra_camera_t from; double start, duration; std::optional<std::size_t> previous; };
     struct FogChange { std::uint32_t held; bool shown; double start; };
     struct Briefing {
         double start, opening, shot, overview, end;
@@ -106,7 +110,6 @@ private:
     Edit edit_{};
     struct Draft {
         std::string title,date,codename,duration;
-        bool custom{};
         std::optional<std::size_t> sector;
         std::array<std::string,8> operations;
     } draft_;
@@ -126,12 +129,15 @@ private:
     std::vector<PlaceLabel> places_;
     std::vector<hud_terra_label_t> labels_;
     std::vector<hud_terra_pin_t> pins_;
+    operation_gpu::Survey survey_;
     struct RasterKey {
         double x, y, zoom;
-        std::optional<std::size_t> country;
+        std::optional<std::size_t> country,home;
         std::uint32_t held, cloudy, prior;
-        float dissolve;
+        float dissolve,countryAlpha,tilt;
         bool flat;
+        core::Language language;
+        operation_gpu::Survey survey;
         bool operator==(const RasterKey&) const = default;
     };
     std::optional<RasterKey> painted_;
@@ -144,6 +150,14 @@ private:
     } location_;
 
     void buildSurface(design::Page&);
+    void buildLabels(design::Page&);
+    void buildTag(design::Page&,Marker&,bool selected);
+    void buildPin(design::Page&,Marker&);
+    struct Player {
+        hud_point_t world{};
+        std::array<design::Layer*,2> waves{};
+    } player_;
+    void updatePulses(bool stop=false);
     void drawSurface();
     double frameInterval() const { return options_.lowPower && options_.lowPower() ? 1./30 : 1./60; }
     void frame(double duration=.9);
@@ -178,7 +192,7 @@ private:
     void buildRows(Panel&);
     void buildChecklist(Panel&);
     void buildPicker(Panel&, bool enabled);
-    std::optional<design::ImageSource> emblem(std::string_view sector) const;
+    std::optional<design::ImageSource> emblem(std::string_view sector,bool dark=false) const;
     bool apply(Json::Object);
     Json::Object command(std::string verb) const;
     const Json& assignment() const;
@@ -187,7 +201,6 @@ private:
     void begin(Edit);
     void save();
     void remove(std::optional<std::size_t> fromList = {});
-    void reorder(const design::Control& anchor);
     bool deployable() const;
     WorkModeController* ownedTimer() const;
     void reconcileFocus();

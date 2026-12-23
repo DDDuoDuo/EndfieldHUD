@@ -1,7 +1,10 @@
 #include "modules/operation_canvas.hpp"
+#include "modules/map_state.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
+#include <numbers>
 
 namespace endfield::modules {
 namespace d=design;
@@ -15,6 +18,7 @@ hud_point_t surfacePoint(d::Point p) { return {p.x-middle.x+radius,p.y-middle.y+
 // size on screen at the first frame of a flight into an enlarged country.
 void OperationCanvas::startFlight(hud_terra_camera_t from,double duration) {
     flight_.reset();
+    const auto previous=framedCountry_;
     if (framedCountry_!=country_) {
         hud_point_t a[]{from.center,{from.center.x+1,from.center.y}}, b[2]{};
         const auto remap=[&](std::size_t index,std::uint8_t reduce) {
@@ -29,7 +33,7 @@ void OperationCanvas::startFlight(hud_terra_camera_t from,double duration) {
     }
     if (duration<=0 || env().reduceMotion || !isActive() ||
         (from.center.x==camera_.center.x && from.center.y==camera_.center.y && from.zoom==camera_.zoom)) return;
-    flight_=Flight{from,now(),duration};
+    flight_=Flight{from,now(),duration,previous};
     nextFrame_=now()+frameInterval();
 }
 
@@ -37,8 +41,11 @@ hud_terra_camera_t OperationCanvas::presentationCamera(double time) const {
     if (!flight_) return camera_;
     const auto& from=flight_->from;
     const auto t=d::easing::easeInOut.value(std::clamp((time-flight_->start)/flight_->duration,0.,1.));
-    return {{std::lerp(from.center.x,camera_.center.x,t),std::lerp(from.center.y,camera_.center.y,t)},
-            std::exp(std::lerp(std::log(from.zoom),std::log(camera_.zoom),t)),camera_.is_flat};
+    // Core Animation interpolates the affine scale and translation of the
+    // world layer. The world centre is the inverse of that same transform.
+    const auto zoom=std::lerp(from.zoom,camera_.zoom,t);
+    const auto mix=[&](double a,double b) { return std::lerp(a*from.zoom,b*camera_.zoom,t)/zoom; };
+    return {{mix(from.center.x,camera_.center.x),mix(from.center.y,camera_.center.y)},zoom,camera_.is_flat};
 }
 
 void OperationCanvas::land() {
@@ -152,9 +159,41 @@ bool OperationCanvas::handleRightPointerDown(d::Point p) {
     return true;
 }
 
+// TerraSurface.updatePulses. The rings have their own compositor channels:
+// no camera invalidation, map draw, or application timer for an idle pulse.
+void OperationCanvas::updatePulses(bool stop) {
+    const bool run=!stop && isActive() && !briefing_ && !env().reduceMotion && !(options_.lowPower && options_.lowPower());
+    auto remaining=run ? MapSurfaceGeometry::pulsingPinLimit : 0u;
+    const auto pulse=[&](d::Layer& layer,bool ground,bool selected,double delay) {
+        layer.removeMotion(d::MotionSlot::effect);
+        if (!remaining) {
+            layer.setValue(d::Channel::opacity,ground ? 0 : selected ? .65 : .25);
+            return;
+        }
+        --remaining;
+        layer.setValue(d::Channel::opacity,0);
+        const std::array growth=ground ? std::array{.3,1.7} : std::array{.65,2.7};
+        const std::array alpha=ground ? std::array{0.,.95,0.} : std::array{.05,.65,0.};
+        const auto curve=ground ? d::easing::standard : d::easing::easeOut;
+        const double duration=ground ? 2.4 : 1.7;
+        constexpr double loop=std::numeric_limits<double>::infinity();
+        for (auto c:{d::Channel::scaleX,d::Channel::scaleY})
+            d::motion::keyframes(layer,c,growth,{},duration,clock(),curve,loop,false,delay);
+        d::motion::keyframes(layer,d::Channel::opacity,alpha,std::array{0.,.12,1.},duration,clock(),curve,loop,false,delay);
+    };
+    if (player_.waves[0]) {
+        pulse(*player_.waves[0],true,false,0);
+        pulse(*player_.waves[1],true,false,1.2);
+    }
+    if (!country_ || assignment_) return;
+    if (hover_ && markers_[*hover_].pulse) pulse(*markers_[*hover_].pulse,false,true,0);
+    for (std::size_t i=markers_.size();i-- > 0;) if (i!=hover_ && markers_[i].pulse)
+        pulse(*markers_[i].pulse,false,false,0);
+}
+
 void OperationCanvas::hover(std::optional<std::size_t> next) {
     if (hover_==next || !outline_) return;
-    if (hover_) {
+    if (country_ && hover_) {
         auto& layer=*markers_[*hover_].layer;
         layer.removeMotion(d::MotionSlot::effect);
         for (const auto channel:{d::Channel::scaleX,d::Channel::scaleY})
@@ -163,38 +202,73 @@ void OperationCanvas::hover(std::optional<std::size_t> next) {
     hover_=next;
     updateLocation();
     outline_->setHidden(true);
+    if (country_ && !assignment_ && markers_.size()>MapSurfaceGeometry::pulsingPinLimit-2) updatePulses();
     if (!next) return;
-    auto& layer=*markers_[*next].layer;
-    for (const auto channel:{d::Channel::scaleX,d::Channel::scaleY})
-        d::motion::animate(layer,channel,1.13,.2,clock(),d::easing::snap);
     if (country_) {
-        constexpr std::array jump{0.,-7.,0.,-2.,0.};
-        d::motion::keyframes(layer,d::Channel::translateY,jump,{},.5,clock());
+        auto& layer=*markers_[*next].layer;
+        for (const auto channel:{d::Channel::scaleX,d::Channel::scaleY})
+            d::motion::animate(layer,channel,assignment_ ? .94/.86 : 1.13,.2,clock(),d::easing::snap);
+        if (auto* cap=markers_[*next].cap) {
+            constexpr std::array jump{0.,-5*demoScale,0.},times{0.,.4,1.};
+            d::motion::keyframes(*cap,d::Channel::translateY,jump,times,.5,clock());
+        }
         return;
     }
+    // The outline texture holds the home block at rest. Project just the
+    // hovered sector here, once per changed hover, so moving the pointer
+    // neither rebuilds the world texture nor resubmits the terrain pass.
+    const bool picking=unlocking_ || !heldMask();
+    if (picking ? !(survey_.pickable&(1u<<*next)) : (showFog_ && !state_->progress(*next).held)) return;
+    if (!picking && state_->progress()["home"].string()==state_->sectorID(*next)) return;
     const auto& surface=state_->resources().surface;
     const auto& sector=surface.sector_geometries[*next];
-    std::vector<hud_point_t> edges;
-    edges.reserve(sector.edges_len*2);
+    const auto& source=state_->sector(*next);
+    const auto& map=surface.map;
+    const auto lift=picking ? 0. : 6.6;
+    std::vector<hud_point_t> world;
+    const unsigned corners=sector.has_oval ? 64u : 6u;
+    const auto polygons=sector.has_oval ? 1u : source.cells_len;
+    world.reserve(std::size_t(corners)*polygons+2*sector.edges_len);
+    for (unsigned n=0;n<polygons;++n) {
+        const auto origin=sector.has_oval ? sector.oval.centre : map.cells[map.sector_cells[source.cells_offset+n]].position;
+        const auto rx=sector.has_oval ? sector.oval.radii.width : map.cell_radius*1.06;
+        const auto ry=sector.has_oval ? sector.oval.radii.height : map.cell_radius*1.06;
+        for (unsigned k=0;k<corners;++k) {
+            const auto angle=(k-.5)*2*std::numbers::pi/corners;
+            world.push_back({origin.x+std::cos(angle)*rx,origin.y+std::sin(angle)*ry-lift});
+        }
+    }
     for (std::size_t i=0; i<sector.edges_len; ++i) {
         const auto& edge=surface.sector_edges[sector.edges_offset+i];
-        edges.push_back(edge.a); edges.push_back(edge.b);
+        world.push_back({edge.a.x,edge.a.y-lift});world.push_back({edge.b.x,edge.b.y-lift});
     }
-    std::vector<hud_terra_projection_t> points(edges.size());
-    if (edges.empty() || hud_terra_project(camera_,edges.data(),edges.size(),points.data())!=HUD_STATUS_OK) return;
-    d::PathBuilder path;
-    bool visible=false;
-    for (std::size_t i=0; i<points.size(); i+=2) {
-        const auto a=points[i].point,b=points[i+1].point;
-        if (points[i].depth_scale<=0 || points[i+1].depth_scale<=0 ||
-            std::hypot(a.x-radius,a.y-radius)>radius || std::hypot(b.x-radius,b.y-radius)>radius) continue;
-        path.move({a.x,a.y}).line({b.x,b.y}); visible=true;
+    std::vector<hud_terra_projection_t> points(world.size());
+    if (world.empty() || hud_terra_project(camera_,world.data(),world.size(),points.data())!=HUD_STATUS_OK) return;
+    const auto at=[&](std::size_t i){return d::Point{points[i].point.x,points[i].point.y};};
+    d::PathBuilder wash,path;
+    for (std::size_t i=0;i<polygons;++i) {
+        wash.move(at(i*corners));
+        for (unsigned k=1;k<corners;++k) wash.line(at(i*corners+k));
+        wash.close();
     }
-    if (!visible) return;
+    if (sector.has_oval) path=wash;
+    else for (std::size_t i=std::size_t(polygons)*corners;i<points.size();i+=2) path.move(at(i)).line(at(i+1));
+    const auto c=sector.colour;
+    const d::Color tone{c.red/255.,c.green/255.,c.blue/255.,1};
+    const auto fill=d::withAlpha(d::darkened(tone,picking ? .3 : .28),.3);
+    const auto ink=picking ? env().palette.yellow() : d::withAlpha(d::mixed(tone,d::white(1),.2),.92);
     d::StrokeStyle line;
-    line.width=2;
-    line.dash={3,2.5};
-    outline_->setContent(d::shape("operation.outline.path",{0,0,radius*2,radius*2},path,{},env().palette.yellow(),line));
+    line.width=(picking ? 2. : 1.6)*camera_.zoom*demoScale;
+    line.cap="round";
+    const auto bounds=d::localBounds(*outline_);
+    auto block=d::frameNode("operation.hover",bounds);
+    Json::Array layers;
+    if (!picking) layers.push_back(d::shape("operation.hover.side",{0,3.3*camera_.zoom*demoScale,bounds.width,bounds.height},
+        wash,d::withAlpha(d::darkened(tone,.64),1-std::pow(.8,5))));
+    layers.push_back(d::shape("operation.hover.wash",bounds,wash,fill));
+    layers.push_back(d::shape("operation.hover.contour",bounds,path,{},ink,line));
+    d::addChildren(block,std::move(layers));
+    outline_->setContent(std::move(block));
     outline_->setHidden(false);
     d::motion::enter(*outline_,{},clock(),.16);
 }
@@ -212,6 +286,7 @@ std::optional<d::Cursor> OperationCanvas::cursor(std::optional<d::Point> p) cons
 void OperationCanvas::willEndInteraction() { cancelDrag(); hover({}); }
 void OperationCanvas::suspendInput() { willEndInteraction(); Canvas::suspendInput(); }
 void OperationCanvas::willLeave() {
+    updatePulses(true);
     const bool rebuild=flight_ || fogChange_ || briefing_ || foldDeadline_;
     if (foldDeadline_) { folded_=true; foldDeadline_.reset(); }
     briefing_.reset();
@@ -222,6 +297,7 @@ void OperationCanvas::willLeave() {
 }
 void OperationCanvas::didDeactivate() { willLeave(); }
 void OperationCanvas::reduceMotionChanged() {
+    updatePulses();
     if (!env().reduceMotion) return;
     skipPresentation();
     if (foldDeadline_) rerender();
@@ -286,7 +362,7 @@ void OperationCanvas::buildFocusBar(d::Page& page) {
         wave.setContent(d::solid(wave.id()+".bar",{0,0,3,20},env().palette.yellow()));
         wave.setAnimatable(); bar.add(wave);
         constexpr std::array levels{.3,1.1,.5,1.3,.45,.3};
-        if (!paused && !env().reduceMotion)
+        if (!paused && !env().reduceMotion && !(options_.lowPower && options_.lowPower()))
             d::motion::keyframes(wave,d::Channel::scaleY,levels,{},1.2,clock(),d::easing::easeInOut,
                                  std::max(1.,std::ceil(value.remaining()/1.2)),false,-i*.08);
     }

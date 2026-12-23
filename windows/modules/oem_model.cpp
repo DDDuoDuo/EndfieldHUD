@@ -21,7 +21,26 @@ OEMVec3 OEMModel::game(OEMVec3 p) const {
     return {p.x+centre.x,y,centre.z-p.z};
 }
 std::string OEMModelLabel::text(core::Language language) const {
-    return oem_detail::localizedName(names,language,target.empty()?id:target);
+    const auto cn=names.find("zh-CN");
+    return oem_detail::localizedName(names,language,cn!=names.end()?cn->second:std::string{});
+}
+std::vector<int> OEMModel::tiers() const {
+    std::set<int,std::greater<>> result{0};
+    if (!overview) for (const auto& mesh:meshes)
+        if (!mesh.mechanism && mesh.linkKind.empty() && !mesh.landmark) result.insert(mesh.floor);
+    return {result.begin(),result.end()};
+}
+// OEMSceneName.shown: the all-floors view shows each floor name but only
+// ground sites and portals. Sites take precedence over matching floors.
+std::vector<const OEMModelLabel*> OEMModel::shownNames(int tier,core::Language language) const {
+    std::set<std::string> sites;
+    for (const auto& label:labels) if (label.floor==tier) sites.insert(label.text(language));
+    std::vector<const OEMModelLabel*> result;
+    for (const auto& name:floorNames)
+        if ((!tier || name.floor==tier) && !sites.contains(name.text(language))) result.push_back(&name);
+    for (const auto* list:{&labels,&portals})
+        for (const auto& name:*list) if (name.floor==tier) result.push_back(&name);
+    return result;
 }
 }
 
@@ -244,6 +263,7 @@ OEMMesh model::sides(const OEMMesh& mesh,std::size_t& remaining) {
     std::sort(edges.begin(),edges.end(),[](const Edge& a,const Edge& b){return a.key<b.key;});
     OEMMesh walls;
     walls.floor=mesh.floor;
+    walls.skirt=true;
     walls.area=mesh.area;
     walls.rgb=mesh.rgb;
     walls.tiers=mesh.tiers;
@@ -371,14 +391,28 @@ void mechanism(OEMModel& model,const Json& row,const Json& rocks,const Floors& f
     if (path.positions.size()>1) model.links.push_back(std::move(path));
 }
 
-void annotations(OEMModel& model,const Json& sdk,const Json& extra,const Floors& floors,Budget& budget) {
+Names sceneNames(const Json& row) {
+    Names names;
+    if (row["names"].isObject()) {
+        check(row["names"].object().size()<=32);
+        for (auto& [lang,value]:row["names"].object()) {
+            auto name=value.string();
+            check(name.size()<=1024);
+            name.erase(name.find_last_not_of(" \t\r\n")+1);
+            name.erase(0,name.find_first_not_of(" \t\r\n"));
+            if (!name.empty()) names.emplace(lang,std::move(name));
+        }
+    }
+    return names;
+}
+void annotations(OEMModel& model,const Region& region,const Json& sdk,const Json& extra,const Floors& floors,Budget& budget) {
     auto field=[&](std::string_view name)->const Json& { return sdk.contains(name)?sdk[name]:extra[name]; };
     for (const auto& item:items(field("mechanisms"))) mechanism(model,item,field("rockModels"),floors,budget);
     const auto& points=sdk["points"].object();
     check(points.size()<=20000);
     for (auto& [id,p]:points) {
         check(id.size()<=32 && digits(id) && floors.contains(p["floor"].integer()));
-        model.points.emplace(id,model.scene(vec(p["position"])));
+        model.points.emplace(id,OEMModel::Point{model.scene(vec(p["position"])),floors.at(p["floor"].integer())});
     }
     for (bool portal:{false,true}) {
         auto& list=portal?model.portals:model.labels;
@@ -387,20 +421,20 @@ void annotations(OEMModel& model,const Json& sdk,const Json& extra,const Floors&
             label.id=row["id"].string();
             label.floor=floors.at(row["floor"].integer());
             auto position=vec(row["position"]);
-            if (!portal) position.y+=1.4f;
+            if (portal) model.fitPoints.push_back(model.scene(position));
+            position.y+=1.4f;
             label.position=model.scene(position);
+            label.names=sceneNames(row);
             if (portal) {
                 label.target=row["target"].string();
                 check(levelID(label.target));
                 if (row["subregion"].isString()) label.area=row["subregion"].string();
-            }
-            if (row["names"].isObject()) {
-                check(row["names"].object().size()<=32);
-                for (auto& [lang,value]:row["names"].object()) {
-                    auto name=value.string();
-                    check(name.size()<=1024);
-                    name.erase(name.find_last_not_of(" \t\r\n")+1);
-                    if (!name.empty()) label.names.emplace(lang,std::move(name));
+                const auto& bearing=items(row["bearing"],2);
+                check(bearing.size()==2);
+                label.bearing={number(bearing[1]),0,number(bearing[0])};
+                if (label.names.empty()) {
+                    auto found=region.areaNames.find(label.area);
+                    if (found!=region.areaNames.end()) label.names=found->second;
                 }
             }
             list.push_back(std::move(label));
@@ -447,7 +481,7 @@ void landmarkDraws(OEMModel& model,OEMMesh mesh,const Json& styles) {
     draw(mesh.indices.size(),mesh.rgb,mesh.opacity);
 }
 
-void buildLevel(Store& store,OEMModel& model,const Level& files,std::stop_token stop) {
+void buildLevel(Store& store,OEMModel& model,const Region& region,const Level& files,std::stop_token stop) {
     const auto root=Json::parse(store.modelFile(files.metadata,metadataLimit,stop),metadataLimit);
     check(root["version"].integer()==2 && root["regionKey"].string()==model.region &&
           root["level"].string()==model.level && root["subregion"].string()==model.area &&
@@ -470,13 +504,18 @@ void buildLevel(Store& store,OEMModel& model,const Level& files,std::stop_token 
     Budget budget;
     std::set<std::int64_t> seen;
     std::vector<OEMMesh> batches;
+    std::map<std::int64_t,Bounds> slabs;
     for (const auto& row:items(root["batches"])) {
         auto id=row["id"].integer();
         check(!stop.stop_requested() && seen.insert(id).second);
         auto mesh=part(reader,row,budget);
         mesh.floor=floors.at(id);
         mesh.area=model.area;
-        for (auto& v:mesh.vertices) bounds.include(v.position);
+        auto& slab=slabs[id];
+        for (auto& v:mesh.vertices) {
+            bounds.include(v.position);
+            slab.include(v.position);
+        }
         mesh.rgb=id?0x567fba:0x4c72a8;
         batches.push_back(std::move(mesh));
     }
@@ -510,6 +549,10 @@ void buildLevel(Store& store,OEMModel& model,const Level& files,std::stop_token 
         const auto binary=store.modelFile(files.landmark,binaryLimit,stop);
         Reader input{binary};
         const auto& landmark=root["landmark"];
+        if (model.area!="WL_2" && model.area!="WL_4" && model.area!="WL_10") {
+            const auto& fit=landmark.contains("fitPoints")?landmark["fitPoints"]:extra["landmark"]["fitPoints"];
+            for (const auto& point:items(fit)) model.fitPoints.push_back(model.scene(vec(point)));
+        }
         auto add=[&](const Json& row,bool rotor) {
             auto mesh=part(input,row,budget);
             mesh.area=model.area;
@@ -529,7 +572,20 @@ void buildLevel(Store& store,OEMModel& model,const Level& files,std::stop_token 
         for (const auto& rotor:items(landmark["rotors"])) add(rotor,true);
         check(input.cursor==binary.size());
     }
-    annotations(model,root,extra,floors,budget);
+    for (const auto& row:items(root["floors"])) {
+        const auto id=row["id"].integer();
+        const auto found=slabs.find(id);
+        if (found==slabs.end() || found->second.low.x>found->second.high.x) continue;
+        const auto& box=found->second;
+        const auto minimum=model.scene({box.low.x,box.low.y,box.high.z});
+        const auto maximum=model.scene({box.high.x,box.high.y,box.low.z});
+        model.floorBoxes.push_back({minimum,maximum,floors.at(id)});
+        auto names=sceneNames(row);
+        if (names.empty()) continue;
+        const auto anchor=(minimum+maximum)*.5f;
+        model.floorNames.push_back({std::to_string(id),{},{},anchor,floors.at(id),std::move(names)});
+    }
+    annotations(model,region,root,extra,floors,budget);
 }
 }
 
@@ -539,12 +595,13 @@ std::shared_ptr<const OEMModel> loadModel(Store& store,const Release& release,st
     auto value=std::make_shared<OEMModel>();
     value->region=text(release.source.regions[region].id);
     value->overview=selection.empty();
+    value->areaStrip=release.regions.at(region).areas.size()>1;
     if (value->overview) overview(store,release,*value,stop);
     else {
         value->level=mainOrLevel(release.layers,selection);
         const auto& files=release.layers.levels.at(value->level);
         value->area=files.area;
-        buildLevel(store,*value,files,stop);
+        buildLevel(store,*value,release.regions.at(region),files,stop);
     }
     check(!stop.stop_requested() && !value->meshes.empty());
     value->indexSurfaces(stop);

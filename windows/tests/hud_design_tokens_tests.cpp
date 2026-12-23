@@ -459,7 +459,9 @@ void icons(const char* swiftPath, const char* referencePath) {
     constexpr auto original=std::size_t(d::Icon::oemValleyIV);
     constexpr std::pair<std::string_view,std::size_t> oem[]{
         {"oemValleyIV", 2}, {"oemWuling", 5}, {"oemDijiang", 1}, {"oemEtchspace", 7},
-        {"oemLayer", 2}, {"oemLayerPreview", 3}, {"oemSatellite", 2}, {"filter", 1}};
+        {"oemLayer", 2}, {"oemLayerPreview", 3}, {"oemSatellite", 2}, {"filter", 1},
+        {"oemCollection", 2}, {"oemArchives", 4}, {"oemExploration", 1}, {"oemNatural", 2}, {"oemValuable", 1},
+        {"oemCombat", 3}, {"oemNpc", 2}, {"oemFacility", 1}, {"oemMob", 1}, {"oemBoss", 1}};
     check(original==51 && original+std::size(oem)==std::size_t(d::Icon::count),"HUD and OEM glyph counts");
     for (const auto& [name,count]:oem) {
         const auto icon=d::iconNamed(name);

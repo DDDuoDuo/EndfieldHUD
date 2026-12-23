@@ -57,7 +57,7 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> mapTexture(
     desc.Format=format;
     desc.Usage=D3D11_USAGE_IMMUTABLE;
     desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA init{data,format==DXGI_FORMAT_R8_UINT?width:width*4,0};
+    D3D11_SUBRESOURCE_DATA init{data,(format==DXGI_FORMAT_R8_UINT || format==DXGI_FORMAT_R8_UNORM)?width:width*4,0};
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     mapCheck(device->CreateTexture2D(&desc,&init,&texture),"Create map texture");
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;

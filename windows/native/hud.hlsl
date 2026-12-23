@@ -185,6 +185,9 @@ float3 encodeSRGB(float3 linearRGB) {
         linearRGB.g <= 0.0031308 ? linearRGB.g * 12.92 : 1.055 * pow(linearRGB.g, 1.0 / 2.4) - 0.055,
         linearRGB.b <= 0.0031308 ? linearRGB.b * 12.92 : 1.055 * pow(linearRGB.b, 1.0 / 2.4) - 0.055);
 }
+float4 CompositeEncodedPS(CompositeVertex input) : SV_Target {
+    return colorTexture.Load(int3(int2(input.position.xy), 0));
+}
 float4 CompositePS(CompositeVertex input) : SV_Target {
     float4 linearPremultiplied = colorTexture.Load(int3(int2(input.position.xy), 0));
     float alpha = saturate(linearPremultiplied.a);

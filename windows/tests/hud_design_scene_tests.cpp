@@ -491,6 +491,46 @@ void run(const std::filesystem::path& shader) {
         published.detach(renderer);
         check(menus.releaseResources(renderer) && renderer.stats().nativeGroups == 0, "The menu scene releases everything");
     }
+    // OEM: a tile overlapping an opaque background must fade only once,
+    // even when the map is stationary and the module is fully opaque.
+    {
+        NativeDesignScene disc(raster, options, "design.disc");
+        LayerComposition published;
+        d::LayerArena arena{"disc"};
+        auto& root = arena.make("root");
+        root.setFrame({0, 0, 860, 860});
+        auto& well = arena.make("well");
+        well.setFrame({0, 0, 860, 860});
+        well.setPartRoot(true);
+        well.setCentreBackdropMask(true);
+        well.setMasksToBounds(true, 430);
+        well.setContent(d::solid("base", {0, 0, 860, 860}, d::rgb(0xFF0000)));
+        auto& tile = arena.make("tile");
+        tile.setFrame({0, 0, 860, 860});
+        tile.setPartRoot(true);
+        tile.setContent(d::solid("ink", {0, 0, 860, 860}, d::white(1)));
+        well.add(tile);
+        root.add(well);
+        auto& panel = arena.make("panel");
+        panel.setFrame({380, 380, 100, 100});
+        panel.setPartRoot(true);
+        panel.setContent(d::solid("panel", {0, 0, 100, 100}, d::rgb(0x000000, .5)));
+        root.add(panel);
+        disc.syncContent(root, text, 1, 1, 1);
+        disc.updatePose({core::Matrix4::scale(.5, .5), 1, 1, {}, {}});
+        disc.uploadAnimations(renderer);
+        published.setEntries(renderer, disc.entries());
+        published.present(renderer);
+        renderer.draw(false);
+        const auto shot = renderer.readback();
+        const int shoulder = rgba(shot, 374, 215)[3];
+        check(similar(rgba(shot, 215, 215)[0], 127), "A translucent map panel blends in encoded sRGB");
+        check(rgba(shot, 215, 215)[3] == 255 && shoulder > 130 && shoulder < 149 &&
+              similar(shoulder, rgba(shot, 215, 374)[3]) && rgba(shot, 428, 215)[3] < 8,
+              "The entire backdrop follows the Mac radial alpha stops on both axes");
+        published.detach(renderer);
+        check(disc.releaseResources(renderer) && renderer.stats().nativeGroups == 0, "The masked group releases its target");
+    }
     // --- a stretched thumb keeps crisp, rounded ends (Layer::setClipsPresentedBounds) ----------
     {
         NativeDesignScene bars(raster, options, "design.thumb");

@@ -513,8 +513,15 @@ bool sameCamera(const endfield::core::source::GPUCamera& a,const endfield::core:
         a.inverseView==b.inverseView&&a.worldPosition==b.worldPosition&&a.uiProjectionParameters==b.uiProjectionParameters;
 }
 void visibleDraws(PreparedReplay& s) {
-    s.activeDraws.clear();
-    for(std::size_t i=0;i<s.draws.size();++i)if(s.batches[s.drawOwners[i]].visible)s.activeDraws.push_back(s.draws[i]);
+    // Keep the nested texture and uniform bindings allocated as layers
+    // fade in and out. The visible sequence still follows authored order.
+    std::size_t n{};
+    for(std::size_t i=0;i<s.draws.size();++i)if(s.batches[s.drawOwners[i]].visible){
+        if(n==s.activeDraws.size())s.activeDraws.push_back(s.draws[i]);
+        else s.activeDraws[n]=s.draws[i];
+        ++n;
+    }
+    s.activeDraws.resize(n);
 }
 #include "source_scene_binary.inc"
 #include "source_scene_live.inc"
@@ -932,8 +939,9 @@ bool SourceScene::updateGeometry(std::string_view id,const SourceGeometryView& i
     if(range)require(range->firstIndex<=input.indices.size()&&range->indexCount>0&&range->indexCount%3==0&&range->indexCount<=input.indices.size()-range->firstIndex,"Geometry source range exceeds triangles");
     auto& mesh=s.meshes.at(s.batchMeshes[slot.index]);const auto count=range?range->indexCount:static_cast<unsigned>(input.indices.size()),first=range?range->firstIndex:0;
     bool drawChanged=false;for(const auto& d:slot.draws)drawChanged|=d.firstIndex!=first||d.indexCount!=count;
-    if(equalGeometry(*mesh.original,input)&&!drawChanged)return false;
-    if(!equalGeometry(*mesh.original,input)){
+    const bool geometryChanged=!equalGeometry(*mesh.original,input);
+    if(!geometryChanged&&!drawChanged)return false;
+    if(geometryChanged){
         if(!slot.mutableGeometry)slot.mutableGeometry=std::make_shared<OriginalGeometry>();
         // Reserve all buffers before changing values. Repeated slice/fill/quad
         // sizes retain capacity; original source templates are never overwritten.
@@ -964,13 +972,14 @@ bool SourceScene::update(std::span<const SourceBatchState> states,const SourceFr
             require(value.name==old.uniformOverrides[index].name&&value.value.size()==old.uniformOverrides[index].value.size(),"Source override names/widths changed");
             for(const auto x:value.value)require(std::isfinite(x),"Nonfinite source uniform override");
         }
+        s.overridesChanged[i]=b.uniformOverrides!=old.uniformOverrides;
         if(b.world!=old.world)require(finiteMatrix(b.world),"Invalid submitted batch world matrix");
         for(const auto color:b.vertexColor)require(std::isfinite(color),"Nonfinite source vertex tint");
         if(b.vertexColor!=old.vertexColor)for(const auto& color:s.meshes.at(s.batchMeshes[i]).original->colors)
             for(unsigned channel=0;channel<4;++channel)require(std::isfinite(color[channel]*b.vertexColor[channel]),"Submitted vertex tint overflows original color");
     }
     for(const auto& [id,cell]:s.uniforms){(void)id;if(!cell.active)continue;
-        const bool overrideChanged=(cell.dependencies&overrideDependency)&&states[cell.owner].uniformOverrides!=s.batches[cell.owner].uniformOverrides;
+        const bool overrideChanged=(cell.dependencies&overrideDependency)&&s.overridesChanged[cell.owner];
         if(next.desktopAccentLinear==s.parameters.desktopAccentLinear&&!overrideChanged&&!cell.reactivated)continue;
         if(cell.accentAllowed&&next.desktopAccentLinear)for(const auto& f:cell.fields)if(f.hasValue&&f.isColor&&f.value.size()==4){
             const auto& value=f.overrideIndex?states[cell.owner].uniformOverrides[*f.overrideIndex].value:f.value;
@@ -987,7 +996,6 @@ bool SourceScene::update(std::span<const SourceBatchState> states,const SourceFr
     bool any=false,visibilityChangedNow=false;
     for(std::size_t i=0;i<states.size();++i){const auto& b=states[i];auto& previous=s.batches[i];
         s.worldChanged[i]=previous.world!=b.world;
-        s.overridesChanged[i]=previous.uniformOverrides!=b.uniformOverrides;
         if(s.worldChanged[i]){previous.world=b.world;any=true;}
         if(s.overridesChanged[i]){for(std::size_t index=0;index<previous.uniformOverrides.size();++index)
             std::copy(b.uniformOverrides[index].value.begin(),b.uniformOverrides[index].value.end(),previous.uniformOverrides[index].value.begin());any=true;}

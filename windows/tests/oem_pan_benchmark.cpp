@@ -41,16 +41,7 @@ struct Window {
 };
 
 void run(const fs::path& resources,const fs::path& shader,const fs::path& fixture,const fs::path& cache) {
-    fs::create_directories(cache);
-    {
-        // The model fixture replaces the transport completely. Give the
-        // production offline loader the validated files it normally caches.
-        modules::oem_detail::Store store(resources,cache,true,tests::modelFixture(fixture));
-        const auto release=store.open();
-        check(bool(release),"No bundled release");
-        check(bool(modules::oem_detail::loadModel(store,*release,release->source.default_region,"VL_1",{})),
-              "No Valley 1 fixture");
-    }
+    tests::cacheValleyModel(resources,cache,fixture);
     Window window;
     check(window.handle && !IsWindowVisible(window.handle),"Expected hidden target");
     Renderer renderer;
@@ -86,14 +77,26 @@ void run(const fs::path& resources,const fs::path& shader,const fs::path& fixtur
         if (data.poll()) canvas.dataChanged();
         if (auto t=canvas.nextWakeTime(now);t && *t<=now) canvas.wake(now);
     };
-    const auto draw=[&] {
+    struct Frame {
+        double elapsed{},input{},sync{},upload{},draw{};
+        std::uint64_t rasters{};
+    };
+    const auto draw=[&](Frame* sample=nullptr) {
+        const auto begin=Clock::now();
         scene.syncContent(canvas.root(),context.env().text,canvas.contentRevision(),1,now);
         scene.updatePose({core::Matrix4{},1,now,{},{}});
+        const auto upload=Clock::now();
         scene.uploadAnimations(renderer);
         composition.setEntries(renderer,scene.entries());
         composition.present(renderer);
+        const auto submit=Clock::now();
         renderer.draw(false);
         scene.collectRetired(renderer);
+        if (sample) {
+            sample->sync=std::chrono::duration<double,std::milli>(upload-begin).count();
+            sample->upload=std::chrono::duration<double,std::milli>(submit-upload).count();
+            sample->draw=ms(submit);
+        }
     };
     const auto settle=[&] {
         const auto deadline=Clock::now()+std::chrono::seconds(30);
@@ -120,10 +123,13 @@ void run(const fs::path& resources,const fs::path& shader,const fs::path& fixtur
         const double work=cpu();
         constexpr int frames=90;
         std::vector<double> samples;
+        Frame worst;
         double inputMs=0,syncMs=0;
         d::Point at=centre;
         if (!zoom) check(canvas.pointerDown(at,{at},now),"Drag did not start");
         for (int i=0;i<frames;++i) {
+            Frame sample;
+            const auto rasterCount=raster.stats().rasterizations;
             const auto begin=Clock::now();
             for (int j=0;j<4;++j) {
                 now+=1./240;
@@ -135,18 +141,25 @@ void run(const fs::path& resources,const fs::path& shader,const fs::path& fixtur
                 }
             }
             wake();
-            inputMs+=ms(begin);
+            sample.input=ms(begin);
+            inputMs+=sample.input;
             const auto pose=Clock::now();
-            draw();
+            draw(&sample);
             syncMs+=ms(pose);
-            samples.push_back(ms(begin));
+            sample.elapsed=ms(begin);
+            sample.rasters=raster.stats().rasterizations-rasterCount;
+            if (sample.elapsed>worst.elapsed) worst=sample;
+            samples.push_back(sample.elapsed);
         }
         (void)renderer.readback();
         std::sort(samples.begin(),samples.end());
         std::cout<<name<<" samples="<<frames*4<<" frames="<<frames
                  <<" input_and_wake_ms/frame="<<inputMs/frames<<" scene_and_draw_ms/frame="<<syncMs/frames
                  <<" cpu_ms/frame="<<(cpu()-work)/frames<<" wall_ms/frame="<<ms(start)/frames
-                 <<" p95_ms="<<samples[frames*95/100]
+                 <<" p95_ms="<<samples[frames*95/100]<<" max_ms="<<samples.back()
+                 <<" over25="<<std::count_if(samples.begin(),samples.end(),[](double duration){return duration>25;})
+                 <<" worst_input="<<worst.input<<" worst_sync="<<worst.sync<<" worst_upload="<<worst.upload
+                 <<" worst_draw="<<worst.draw<<" worst_rasters="<<worst.rasters
                  <<" emits="<<scene.stats().emits-before.emits
                  <<" loads="<<scene.stats().partsLoaded-before.partsLoaded
                  <<" surfaces="<<scene.stats().surfacesUpdated-before.surfacesUpdated

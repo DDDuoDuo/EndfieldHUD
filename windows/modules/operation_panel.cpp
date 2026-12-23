@@ -56,9 +56,9 @@ std::int64_t clearedCount(const Json::Array& rows) {
 
 // TerraEmblems.bin stores a trimmed alpha mask. Reuse the map's already
 // decoded masks and publish each full aspect-fit thumbnail only once.
-std::optional<d::ImageSource> OperationCanvas::emblem(std::string_view sector) const {
+std::optional<d::ImageSource> OperationCanvas::emblem(std::string_view sector,bool dark) const {
     if (!options_.images) return {};
-    const auto key="operation.emblem."+std::string(sector);
+    const auto key=(dark ? "operation.emblem.dark." : "operation.emblem.")+std::string(sector);
     const d::ImageSource source{d::ImageSource::Kind::memory,key,{},1};
     if (options_.images->acquire(key,1)) return source;
     const auto& atlas=state_->resources().surface.emblems;
@@ -67,20 +67,32 @@ std::optional<d::ImageSource> OperationCanvas::emblem(std::string_view sector) c
         const unsigned sourceSide=entry.side;
         if (!sourceSide || unsigned(entry.x)+entry.width>sourceSide || unsigned(entry.y)+entry.height>sourceSide ||
             entry.mask_len<std::size_t(entry.width)*entry.height) return {};
-        // Read only the trimmed 8-bit mask. A box average keeps the fine
-        // cut-outs at thumbnail scale without expanding a 510 px RGBA image.
+        // TerraLabelEmblem crops to the union of the mask and its hard
+        // silhouette, shifted down-left 18 parts in a 192-part art frame.
+        // Keep that aspect in a square thumbnail, averaging before upload.
         const unsigned side=std::min({102u,sourceSide,options_.images->limits().dimension});
         if (!side) return {};
-        std::vector<std::uint8_t> pixels(side*side*4,255);
+        const unsigned shift=(18*sourceSide+96)/192;
+        const unsigned extent=std::max(entry.width,entry.height)+shift;
+        const unsigned left=(extent-entry.width-shift)/2,top=(extent-entry.height-shift)/2;
+        const auto mask=[&](unsigned x,unsigned y)->unsigned {
+            return x<entry.width && y<entry.height ? entry.mask[y*entry.width+x] : 0u;
+        };
+        std::vector<std::uint8_t> pixels(side*side*4);
         for (unsigned y=0;y<side;++y) for (unsigned x=0;x<side;++x) {
-            const unsigned x0=x*sourceSide/side,x1=(x+1)*sourceSide/side;
-            const unsigned y0=y*sourceSide/side,y1=(y+1)*sourceSide/side;
+            const unsigned x0=x*extent/side,x1=std::max(x0+1,(x+1)*extent/side);
+            const unsigned y0=y*extent/side,y1=std::max(y0+1,(y+1)*extent/side);
             unsigned coverage=0;
+            std::uint64_t white=0;
             for (unsigned row=y0;row<y1;++row) for (unsigned col=x0;col<x1;++col) {
-                if (row-entry.y<entry.height && col-entry.x<entry.width)
-                    coverage+=entry.mask[(row-entry.y)*entry.width+(col-entry.x)];
+                const auto ink=mask(col-left-shift,row-top);
+                const auto shadow=mask(col-left,row-top-shift)*(255-ink)/255;
+                coverage+=ink+shadow;
+                white+=dark ? shadow : ink;
             }
-            pixels[(y*side+x)*4+3]=std::uint8_t(coverage/((x1-x0)*(y1-y0)));
+            auto* out=pixels.data()+(y*side+x)*4;
+            out[0]=out[1]=out[2]=coverage ? std::uint8_t(255*white/coverage) : 0;
+            out[3]=std::uint8_t(coverage/((x1-x0)*(y1-y0)));
         }
         if (options_.images->publish(key,1,side,side,pixels)) return source;
         break;
@@ -222,7 +234,7 @@ struct OperationCanvas::Panel {
         plus.layer().setOrigin({width-side,y});
         plus.onActivate=input.onReturn=[&owner,&input,item]{
             input.endEditing(true);
-            if (input.text().find_first_not_of(" \t\r\n")==std::string::npos) { input.setInvalid(true,true);return; }
+            if (d::trimmedWhitespace(input.text()).empty()) { input.setInvalid(true,true);return; }
             auto change=owner.command(item ? "addItem" : "addOperation");
             if (!item) change["operation"]=ehud::data::makeUUID();
             change["text"]=input.text();
@@ -335,11 +347,11 @@ void OperationCanvas::buildPanel(d::Page& page,bool opening) {
     if (form) buildForm(layout);
     else {
         if (op) stars(page,layout.column,width-102*demoScale,demoScale,selected["stars"].array());
-        else if (const auto picture=emblem(a["sector"].string())) {
+        else if (const auto picture=emblem(a["sector"].string(),p.isLight())) {
             auto& mark=page.makeLayer("map.panel.emblem");
             const double side=34*demoScale;
             mark.setFrame({width-side,0,side,side});
-            mark.setContent(d::image("map.panel.emblem.art",d::localBounds(mark),*picture,"resizeAspect",p.foreground(1)));
+            mark.setContent(d::image("map.panel.emblem.art",d::localBounds(mark),*picture,"resizeAspect"));
             layout.column.add(mark);
         }
         const auto deadline=due(a),today=state_->today();
@@ -507,10 +519,13 @@ void OperationCanvas::buildChecklist(Panel& layout) {
     const auto status=selected["status"].integer();
     const bool editable=!state_->readOnly() && !archiving_;
     const bool locked=status==HUD_OPERATION_LOCKED;
-    if (locked) {
-        layout.line("map.locked",text("LOCKED","未解锁"),d::type::label(layout.palette),
-                    {0,layout.y,layout.width,22*demoScale});
-        layout.y+=22*demoScale;
+    if (locked && !selected["predecessor"].isNull()) {
+        const auto& previous=state_->score(*assignment_)["rows"].array().at(std::size_t(selected["predecessor"].integer()));
+        auto& lock=layout.page.own<d::Chip>("map.locked",text("CLEAR FIRST","需先完成")+" "+previous["label"].string(),
+            d::Chip::Variant::outline,Icon::lock);
+        lock.layer().setOrigin({0,layout.y+(18*demoScale-lock.layer().bounds().height)/2});
+        layout.column.add(lock.layer());
+        layout.y+=30*demoScale;
     }
     layout.section("map.checklist",text("CHECKLIST","检查项"),percent(selected["progress"].number()));
     const auto& items=op["checklist"].array();
@@ -535,26 +550,21 @@ void OperationCanvas::buildChecklist(Panel& layout) {
         const auto controls=task.controls();
         for (auto* control:controls) if (control!=&task) control->setEnabled(editable && !locked);
         layout.column.add(task.layer());layout.page.add(controls);
-        layout.y+=d::TaskCard::height+rowGap;
+        layout.y+=d::TaskCard::height+d::metric::rowGap;
     }
-    if (editable && !locked && items.size()<3 && !env().recordingMode)
+    if (editable && !locked && items.size()<3 && !env().recordingMode) {
         layout.add(*this);
-    layout.y+=7*demoScale;
+        layout.y-=rowGap;
+    } else layout.y-=d::metric::rowGap;
+    layout.y+=10*demoScale;
     buildPicker(layout,editable && status!=HUD_OPERATION_CLEARED);
-    if (assignment()["operations"].array().size()>1 && editable) {
-        auto& move=layout.page.make<Button>("map.move",text("Move","移动"),Icon::grid,Kind::secondary,Button::Height::compact);
-        move.place({0,layout.y});
-        move.onActivate=[this,&move]{reorder(move);};
-        layout.column.add(move.layer());layout.page.add(move);
-        layout.y+=move.layer().bounds().height+rowGap;
-    }
 }
 
 void OperationCanvas::buildPicker(Panel& layout,bool enabled) {
     const bool form=edit_==Edit::rename;
     const auto seconds=form ? parseWorkModeDuration(draft_.duration).value_or(0) : operation()["focusSeconds"].number();
     const auto name=text("FOCUS BLOCK","专注时长");
-    layout.section("map.focus.block",name,WorkModeCanvas::durationTitle(seconds,env().language));
+    if (!form) layout.section("map.focus.block",name,WorkModeCanvas::durationTitle(seconds,env().language));
     static constexpr std::array presets{900,1500,3000};
     int selected=int(presets.size());
     std::vector<std::string> choices;
@@ -565,21 +575,45 @@ void OperationCanvas::buildPicker(Panel& layout,bool enabled) {
     choices.push_back(text("Custom","自定"));
     auto& duration=layout.page.make<d::SegmentedControl>("map.preset",name,std::move(choices),selected,
         layout.width,true,std::vector<std::string>{},false,std::vector<std::optional<Icon>>{},true);
-    duration.onChange=[this,form](int index) {
-        if (index==int(presets.size())) {
-            if (form) { draft_.custom=true;rerender(); }
-            else begin(Edit::duration);
-            return;
-        }
-        const auto seconds=presets[std::size_t(index)];
-        if (form) {
-            draft_.duration=workModeDurationEditText(seconds);
-            draft_.custom=false;
-        } else {
-            auto c=command("focus");c["seconds"]=seconds;
+    const auto pick=[this,form](double value) {
+        if (form) draft_.duration=workModeDurationEditText(value);
+        else {
+            auto c=command("focus");c["seconds"]=int(value);
             apply(std::move(c));
         }
         rerender();
+    };
+    // HUDDurationPicker swaps the same row between presets and the field.
+    // A failed parse stays in the field, while Escape restores the old choice.
+    d::TextFieldOptions options;
+    options.maximumLength=7;
+    options.selectsAllOnBegin=true;
+    auto& input=layout.page.make<d::TextField>("map.duration",text("Custom focus length: minutes and seconds","自定义专注时长：分和秒"),
+        "",text("Minutes","分钟"),d::Size{layout.width,duration.layer().bounds().height},options);
+    registerField(input);
+    input.layer().setOrigin({0,layout.y});
+    input.layer().setHidden(true);
+    input.setEnabled(false);
+    layout.column.add(input.layer());
+    input.onCommit=[&input,pick](const std::string& value) {
+        const auto parsed=parseWorkModeDuration(value);
+        if (!parsed) { input.setInvalid(true,true);return; }
+        pick(*parsed);
+    };
+    input.onCancel=[&input,&duration,selected]{
+        input.setInvalid(false);
+        input.setEnabled(false);
+        input.layer().setHidden(true);
+        duration.select(selected,false);
+        duration.layer().setHidden(false);
+    };
+    duration.onChange=[&duration,&input,seconds,pick](int index) {
+        if (index<int(presets.size())) { pick(presets[std::size_t(index)]);return; }
+        duration.layer().setHidden(true);
+        input.setText(workModeDurationEditText(seconds));
+        input.setEnabled(true);
+        input.layer().setHidden(false);
+        input.beginEditing();
     };
     duration.onReselect=[&duration](int index){ if (index==int(presets.size())) duration.onChange(index); };
     duration.layer().setOrigin({0,layout.y});
@@ -618,14 +652,11 @@ void OperationCanvas::buildForm(Panel& layout) {
         field(column,std::move(id),prompt,value,limit,{0,y+labelStep,width,height});
         y+=labelStep+height+gap;
     };
-    if (edit_==Edit::duration) {
-        full("map.duration",text("Custom focus length: minutes and seconds","自定义专注时长：分和秒"),draft_.duration,12);
-        return;
-    }
     full("map.title",text("TITLE","标题"),draft_.title,60);
     if (operation_ && edit_==Edit::rename) {
+        label("map.form.focus",text("FOCUS BLOCK","专注时长"),0,width);
+        y+=labelStep;
         buildPicker(layout,writable);
-        if (draft_.custom) full("map.duration",text("Custom focus length: minutes and seconds","自定义专注时长：分和秒"),draft_.duration,12);
         return;
     }
     const auto dropdown=[&](std::string id,std::string title,std::string value,double w) -> d::Dropdown& {

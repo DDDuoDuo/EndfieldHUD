@@ -26,6 +26,7 @@ public:
     void sync();
     bool sharing() const;
     bool available() const;
+    bool linked() const;
     bool pending() const;
     bool takeFailure();
     std::optional<OEMPlayer> player();

@@ -23,6 +23,7 @@ OperationCanvas::OperationCanvas(d::Context& context, OperationOptions options)
 
 void OperationCanvas::didActivate() {
     if (state_ && state_->refreshDate()) rerender();
+    updatePulses();
     wakeFocus(now());
 }
 
@@ -89,7 +90,7 @@ void OperationCanvas::buildPage(d::Page& page) {
     const bool editing = edit_ != Edit::none;
     const bool goesUp = country_ || unlocking_ || editing;
     std::vector<d::Control*> actions;
-    if (heldMask() && !editing) {
+    if (heldMask()) {
         bool ready=false,all=true;
         for (std::size_t i=0; i<state_->map().sectors_len; ++i) {
             ready=ready || state_->progress(i).can_unlock;
@@ -106,7 +107,7 @@ void OperationCanvas::buildPage(d::Page& page) {
         points.setEnabled(ready);
         points.onActivate = [this,all] {
             if (all) { requestCycle(); return; }
-            unlocking_=true; operation_.reset(); assignment_.reset(); country_.reset(); frame(); rerender();
+            edit_=Edit::none; draft_={}; unlocking_=true; operation_.reset(); assignment_.reset(); country_.reset(); frame(); rerender();
         };
         actions.push_back(&points);
         if (!picking) {
@@ -141,7 +142,7 @@ void OperationCanvas::buildPage(d::Page& page) {
     if (picking) {
         auto& banner = page.makeLayer("map.pick");
         banner.setFrame({47,d::metric::headerHeight+d::metric::rowGap,496,26});
-        banner.setContent(d::solid("map.pick.bg",{0,0,496,26},d::black(.8)));
+        banner.setContent(d::solid("map.pick.bg",{0,0,496,26},d::withAlpha(d::fixed::nearBlack,.9)));
         auto& lead = page.makeLayer("map.pick.lead");
         lead.setFrame({0,0,3,26});
         lead.setContent(d::solid("map.pick.accent",{0,0,3,26},env().palette.yellow()));
@@ -152,8 +153,8 @@ void OperationCanvas::buildPage(d::Page& page) {
         banner.add(hatch);
         const auto prompt = unlocking_ ? text("SELECT A BORDERING SECTOR TO UNLOCK","选择一个相邻区域解锁")
                                        : text("SELECT A STARTING SECTOR","选择起始区域");
-        banner.add(d::makeText(page.builder(),"map.pick.title",prompt,d::type::chip().sized(11).colored(d::fixed::onDarkTag),
-                               {31,5,unlocking_ ? 356. : 455.,16}));
+        banner.add(d::makeText(page.builder(),"map.pick.title",prompt,d::TextStyle{10,d::FontWeight::bold,d::fixed::onDarkTag,1,.16,true},
+                               {33,8,unlocking_ ? 323. : 455.,10}));
         if (unlocking_) {
             auto& cancel = page.make<Button>("map.pick.cancel",text("Cancel","取消"),std::nullopt,Button::Kind::secondary,Button::Height::compact);
             cancel.place({490-cancel.preferredWidth(),0});
@@ -215,7 +216,7 @@ void OperationCanvas::back() {
 
 void OperationCanvas::begin(Edit edit) {
     draft_={};
-    if (edit==Edit::duration || (edit==Edit::rename && operation_))
+    if (edit==Edit::rename && operation_)
         draft_.duration=workModeDurationEditText(operation()["focusSeconds"].number());
     if (edit==Edit::rename) draft_.title=(operation_ ? operation() : assignment())["title"].string();
     if (edit==Edit::create) {
@@ -243,11 +244,10 @@ void OperationCanvas::begin(Edit edit) {
 void OperationCanvas::save() {
     endEditing(true);
     auto c = command("rename");
-    if (edit_!=Edit::duration) c["text"] = draft_.title;
-    if (edit_==Edit::duration || (edit_==Edit::rename && operation_)) {
+    c["text"] = draft_.title;
+    if (edit_==Edit::rename && operation_) {
         const auto seconds=parseWorkModeDuration(draft_.duration);
         if (!seconds) { toast(Icon::warn,"Notice","提示",text("Enter minutes or mm:ss","请输入分钟数或 mm:ss")); return; }
-        if (edit_==Edit::duration) c["verb"]="focus";
         c["seconds"]=int(*seconds);
     }
     if (edit_==Edit::create || (edit_==Edit::rename && !operation_)) {
@@ -290,39 +290,6 @@ void OperationCanvas::remove(std::optional<std::size_t> fromList) {
         operation_.reset();
         if (whole) assignment_.reset();
         frame(); rerender();
-    });
-}
-
-void OperationCanvas::reorder(const d::Control& anchor) {
-    const auto& ops=assignment()["operations"].array();
-    const auto& scores=state_->score(*assignment_)["rows"].array();
-    const auto id=operation()["id"].string();
-    std::vector<d::Menu::Item> positions;
-    for (std::size_t i=0;i<ops.size();++i) {
-        if (i==*operation_ || ops[i]["under"]==operation()["id"]) continue;
-        const auto target=ops[i]["id"].string();
-        const auto code=scores[i]["label"].string();
-        const auto position=[&](std::string mode,std::string name,bool separate=false) {
-            d::Menu::Item item;
-            item.id=mode+":"+target;
-            item.title=name+"   "+code;
-            item.separatorBefore=separate && !positions.empty();
-            positions.push_back(std::move(item));
-        };
-        position("before",text("Before","移至之前"),true);
-        position("after",text("After","移至之后"));
-        if (ops[i]["under"].isNull()) position("branch",text("Branch","设为分支"));
-    }
-    if (positions.empty()) return;
-    openMenu("map.moveTo",std::move(positions),anchor,std::nullopt,[this,id](const d::Menu::Item& choice) {
-        const auto separator=choice.id.find(':');
-        auto c=command(choice.id.substr(0,separator));
-        c["target"]=choice.id.substr(separator+1);
-        if (!apply(std::move(c))) return;
-        const auto& ordered=assignment()["operations"].array();
-        for (std::size_t i=0; i<ordered.size(); ++i)
-            if (ordered[i]["id"].string()==id) { operation_=i; break; }
-        rerender();
     });
 }
 

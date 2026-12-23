@@ -8,14 +8,23 @@
 namespace endfield::modules::operation_gpu {
 using Vector=std::array<float,4>;
 
+struct Survey {
+    std::uint32_t pickable{},overdue{};
+    Vector accent{};
+    std::array<float,32> growth{};
+    bool operator==(const Survey&) const=default;
+};
+
 // The composited layer may outlive its page or be replayed after a device
 // reset. Keep immutable assets and camera values here, never a canvas pointer.
 struct Terrain final : native::MapPass {
     std::shared_ptr<const TerraResources> resources;
     hud_terra_camera_t camera{};
-    std::optional<std::size_t> country;
+    std::optional<std::size_t> country,home;
     std::uint32_t held{}, cloudy{}, prior{};
-    float dissolve{};
+    Survey survey;
+    float dissolve{},countryAlpha{},tilt{};
+    std::string keyText;
     void draw(native::MapTarget&) const override;
 };
 

@@ -31,9 +31,19 @@ bool WatchMaterialPresentation::Signature::matches(const Batch& b)const{
     }
     return true;
 }
-bool WatchMaterialPresentation::sameStructure(std::span<const Batch>batches)const{
-    return stats_.structuralCommits && std::equal(signature_.begin(),signature_.end(),batches.begin(),batches.end(),
-        [](const Signature& s,const Batch& b){return s.matches(b);});
+bool WatchMaterialPresentation::matchVisibleSlots(std::span<const Batch>batches){
+    // Opening and closing hide individual layers. An ordered subset of the
+    // installed passes needs visibility changes only. A new layer, a reorder
+    // or any resource/schema change still goes through full assembly.
+    if(!stats_.structuralCommits||batches.size()>signature_.size())return false;
+    visibleSlots_.clear();
+    std::size_t slot{};
+    for(const auto&batch:batches){
+        while(slot<signature_.size()&&signature_[slot].stateID!=batch.stateID)++slot;
+        if(slot==signature_.size()||!signature_[slot].matches(batch))return false;
+        visibleSlots_.push_back(slot++);
+    }
+    return true;
 }
 const SourceBatchTemplate& WatchMaterialPresentation::prototype(const Batch&batch)const{
     const SourceBatchTemplate*fallback{};
@@ -66,7 +76,7 @@ void WatchMaterialPresentation::writeState(SourceBatchState&state,const Batch&ba
 }
 void WatchMaterialPresentation::update(const core::source::SourceWatchFrame&frame,const SourceFrameParameters&params){
     const auto&batches=frame.batches;
-    if(!sameStructure(batches)){
+    if(!matchVisibleSlots(batches)){
         std::vector<SourceAssembledBatch> submitted;submitted.reserve(batches.size());
         std::vector<Signature> nextSignature;nextSignature.reserve(batches.size());
         // Entrance/exit curves hide individual layers in different frames.
@@ -92,7 +102,7 @@ void WatchMaterialPresentation::update(const core::source::SourceWatchFrame&fram
         }
         scene_->assembleFrame(submitted,params);
         signature_=std::move(nextSignature);states_.assign(scene_->batches().begin(),scene_->batches().end());frameSlots_.clear();geometryRevisions_.clear();
-        frameSlots_.reserve(batches.size());geometryRevisions_.reserve(batches.size());const auto ids=scene_->stateIDs();
+        frameSlots_.reserve(batches.size());visibleSlots_.reserve(batches.size());geometryRevisions_.reserve(batches.size());const auto ids=scene_->stateIDs();
         std::unordered_map<std::string_view,std::size_t> slots;
         slots.reserve(ids.size());
         for(std::size_t n=0;n<ids.size();++n)slots.emplace(ids[n],n);
@@ -107,9 +117,11 @@ void WatchMaterialPresentation::update(const core::source::SourceWatchFrame&fram
         // Retained inactive slots remain hidden; the exact original draw order
         // is fixed until structure changes. Strings and value storage persist.
         for(auto&s:states_)s.visible=false;
-        for(std::size_t i=0;i<batches.size();++i){const auto&batch=batches[i];auto&state=states_[frameSlots_[i]];writeState(state,batch,params);
-            if(batch.geometry&&geometryRevisions_[i]!=batch.geometry->revision){
-                scene_->updateGeometry(scene_->stateIDs()[frameSlots_[i]],image(batch));geometryRevisions_[i]=batch.geometry->revision;++stats_.geometryUpdates;
+        for(std::size_t i=0;i<batches.size();++i){
+            const auto&batch=batches[i];const auto slot=visibleSlots_[i],stateIndex=frameSlots_[slot];
+            writeState(states_[stateIndex],batch,params);
+            if(batch.geometry&&geometryRevisions_[slot]!=batch.geometry->revision){
+                scene_->updateGeometry(scene_->stateIDs()[stateIndex],image(batch));geometryRevisions_[slot]=batch.geometry->revision;++stats_.geometryUpdates;
             }
         }
         scene_->update(states_,params);

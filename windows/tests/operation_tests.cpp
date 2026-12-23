@@ -116,6 +116,14 @@ void exercise(m::OperationOptions options) {
     MapTestDevice device(side,true);
     const auto overview=command(canvas,images);
     const auto before=picture(device,*overview);
+    const auto overviewFrame=std::dynamic_pointer_cast<const m::operation_gpu::Terrain>(overview);
+    check(overviewFrame && overviewFrame->survey.pickable==overviewFrame->resources->surface.map.all_sectors_mask &&
+          !overviewFrame->home && findLayer(canvas.root(),"operation.marker.0.status") &&
+          findLayer(canvas.root(),"operation.marker.0.name"),"Start shows sector names, cost chips and all pick outlines");
+    std::size_t lightCloud{};
+    for (std::size_t i=0;i<before.size();i+=4)
+        lightCloud+=before[i]>165 && before[i+1]>165 && before[i+2]>165;
+    check(lightCloud>1000,"Terra cloud field covers locked land over the dark relief");
     double time=2;
     const auto click=[&](const char* id){check(canvas.performAccessibilityAction(id,time),id);};
     const double zoom=canvas.camera().zoom;
@@ -130,6 +138,12 @@ void exercise(m::OperationOptions options) {
     context.overlay().decide(d::ConfirmState::Decision::confirm);
     check(canvas.heldMask()==1,"First sector committed");
     const auto* emblem=findLayer(canvas.root(),"map.location.emblem");
+    const auto* quiet=findLayer(canvas.root(),"operation.player.wave.0");
+    check(quiet && !quiet->animating(10),"Reduce Motion keeps the player ground rings at rest");
+    const auto homePass=std::dynamic_pointer_cast<const m::operation_gpu::Terrain>(command(canvas,images));
+    check(homePass && homePass->home==0 && !homePass->survey.pickable && picture(device,*homePass)!=before,
+          "Holding a sector replaces the pick outlines and updates the fog field");
+    check(before==picture(device,*overview),"A retained overview rebuilds its original survey and clouds after unlock");
     check(findLayer(canvas.root(),"map.location.name") && findLayer(canvas.root(),"map.location.chip.0")
           && emblem && emblem->content(),"LOCATION includes the held sector, stats and emblem");
     click("map.new");
@@ -139,6 +153,17 @@ void exercise(m::OperationOptions options) {
     check(canvas.setAccessibilityText("map.title","集成测试",2),"Assignment input");
     click("map.save");
     check(canvas.camera().is_flat,"Country view");
+    const auto country=std::dynamic_pointer_cast<const m::operation_gpu::Terrain>(command(canvas,images));
+    check(country && country->country && country->home && country->countryAlpha==1 && country->tilt==0,
+          "Reduced motion lands at the full country plate with the home player");
+    const auto terrain=picture(device,*country);
+    std::size_t mist{},relief{};
+    for (std::size_t i=0;i<terrain.size();i+=4) if (terrain[i+3]==255) {
+        mist+=terrain[i]>170 && terrain[i+1]>170 && terrain[i+2]>170;
+        relief+=terrain[i]<115 && terrain[i+1]<115 && terrain[i+2]<115;
+    }
+    check(mist>1000 && relief>1000 && terrain==picture(device,*country),
+          "Country art contains the light mist and dark slab, stable across GPU replays");
     const auto* mask=findLayer(canvas.root(),"map.panel.host");
     check(mask && mask->masksToBounds() && mask->maskCornerRadius()==side/2 && mask->bounds().width==side &&
           mask->bounds().height==side,"Assignment sheet slides inside the fixed Terra disc");
@@ -150,8 +175,13 @@ void exercise(m::OperationOptions options) {
     const auto* remove=findLayer(canvas.root(),"map.item:0:delete");
     check(remove && !remove->hidden(),"Added checklist row has a delete action");
     click("map.preset:3");
+    const auto* field=findLayer(canvas.root(),"map.duration");
+    const auto* picker=findLayer(canvas.root(),"map.preset");
+    check(field && picker && !field->hidden() && picker->hidden() && field->frame().y==picker->frame().y &&
+          findLayer(canvas.root(),"map.item:0:toggle") && !findLayer(canvas.root(),"map.save"),"Custom replaces the focus row in place");
+    check(canvas.setAccessibilityText("map.duration","0",2) && !field->hidden(),"Invalid custom duration stays open");
     check(canvas.setAccessibilityText("map.duration","24:59",2),"Custom focus duration");
-    click("map.save");
+    check(!canvas.setAccessibilityText("map.duration","10",2),"Custom duration committed on closing the field");
     click("map.focus");
     check(canvas.ownsFocus() && work.snapshot(2).active() && work.snapshot(2).duration==1499,"Shared custom focus starts");
     check(work.snapshot(2).operation.ends_with("-1") && !work.snapshot(2).sector.empty(),"Event log carries the operation code");
@@ -314,10 +344,23 @@ void motionAndMarkers(m::OperationOptions options,bool benchmark) {
     };
     cadence(60);
     if (benchmark) play("flight",24);
-    else { lowPower=true; advance(.4); cadence(30); lowPower=false; }
+    else {
+        lowPower=true; advance(.4); cadence(30); lowPower=false;
+        const auto midway=std::dynamic_pointer_cast<const m::operation_gpu::Terrain>(command(canvas,images));
+        check(midway && midway->countryAlpha>0 && midway->countryAlpha<1 && midway->tilt>0 && midway->tilt<1,
+              "Opening flight untilts and fades the country rather than cutting immediately");
+    }
     check(canvas.nextWakeTime(t).has_value(),"Country camera in flight");
     advance(.7);
     check(!canvas.nextWakeTime(t),"Country camera at rest");
+    const auto* wave=findLayer(canvas.root(),"operation.player.wave.0");
+    const auto* pulse=findLayer(canvas.root(),"operation.marker.0.pulse");
+    const auto retained=command(canvas,images);
+    check(wave && pulse && wave->animating(t+3) && pulse->animating(t+3),
+          "Player waves and assignment pulses use retained compositor tracks");
+    canvas.wake(t);
+    check(command(canvas,images)==retained && !canvas.nextWakeTime(t),
+          "Idle pulses neither submit a map command nor schedule a camera tick");
     click("map.list.fold");
     advance(.4);
     check(!canvas.nextWakeTime(t),"Fold animation settles");
@@ -349,6 +392,9 @@ void motionAndMarkers(m::OperationOptions options,bool benchmark) {
     click("operation.pin:0");
     advance(1);
     (void)drag("operation.tag:0",{-12,6});
+    const auto* route=findLayer(canvas.root(),"operation.route");
+    check(route && route->content() && (*route->content())["bounds"].array()[2].number()<860 &&
+          !(*route->content())["children"].array().empty(),"A dragged tag keeps a tightly cropped route and its endpoint square");
     canvas.suspendInput();
     check(saved()==moved && !canvas.inputLocked(),"Losing capture discards a tag preview");
     const auto tag=drag("operation.tag:0",{21,-6});
@@ -441,7 +487,13 @@ void multiDraft(m::OperationOptions options) {
     check(findLayer(canvas.root(),"map.limit") && !findLayer(canvas.root(),"map.addOperation"),
           "Eight rows replace the add field with the limit note");
     click("map.next");
+    check(findLayer(canvas.root(),"operation.marker.0.selected") && findLayer(canvas.root(),"operation.marker.1.kind") &&
+          findLayer(canvas.root(),"operation.marker.1.cap") && !findLayer(canvas.root(),"map.move"),
+          "Tag selection, label bands and raised caps stay on the map while sorting uses the assignment grip");
     click("map.rename");
+    const auto* tag=findLayer(canvas.root(),"operation.marker.0");
+    check(tag && !tag->hidden() && findLayer(canvas.root(),"map.points") && findLayer(canvas.root(),"map.form.focus.label"),
+          "Editing preserves the assignment map and its survey header");
     type("map.title","Do not persist");
     click("map.preset:2");
     click("map.cancel");

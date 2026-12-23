@@ -180,7 +180,9 @@ void lineBox(LayerRasterizer&raster){
         for(auto&[k,v]:extra)d[k]=std::move(v);return Json::Object{{"id","box"},{"kind","text"},{"bounds",Json::Array{0,0,width,height}},{"anchorPoint",Json::Array{0,0}},{"position",Json::Array{0,0}},{"text",std::move(d)}};};
     const std::string longText="ENDFIELD INDUSTRIES PROTOCOL TERMINAL ACCESS GRANTED";
     // The raster pads the line box by ceil(.25 x 20) x ceil(.45 x 20).
+    const auto layoutsBefore=raster.stats().textLayoutsCreated;
     auto one=raster.rasterize("box.one",1,box("Endfield",200,24,{}),options);check(one->complete()&&one->bounds.x==-5&&one->bounds.y==-9&&one->bounds.width==210&&one->bounds.height==42,"Line-box raster carries the HUDTextLayer padding");
+    check(raster.stats().textLayoutsCreated==layoutsBefore+1,"An unscaled caption measures and paints with one layout");
     check(!raster.textLayout("box.one",1),"A line-box leaf exposes no editor geometry");
     const auto natural=raster.measureSourceText("box.natural",box(longText,100,24,{})["text"],100,options);
     check(natural.width>200&&natural.width==std::ceil(natural.width*2)/2&&natural.lines==1&&std::abs(natural.height-24)<1e-6&&natural.scale==1,"preferredWidth: the natural one-line width rounded to .5");
@@ -227,6 +229,13 @@ void effects(LayerRasterizer&raster){
     for(const double d:{-4.,-2.,0.,2.,4.,7.}){const auto a=pixel(*image,80,100+d+.5)[3];const auto want=expected(d+.5);
         check(std::abs(a-want)<=10,"Shadow falloff below the card at "+std::to_string(d)+": "+std::to_string(a)+" vs "+std::to_string(want));}
     check(pixel(*image,80,88)[3]>=250&&pixel(*image,80,115)[3]<=2,"Inside the offset shape the shadow is opaque; beyond 3 sigma it is gone");
+    const auto repeated=raster.rasterize("shadow-repeat",1,root,options);
+    check(repeated->straightRGBA==image->straightRGBA,"Reused shadow coverage is pixel stable");
+    card["shadowColor"]=rgba(1,0,0);
+    root["children"]=Json::Array{card};
+    const auto changedInk=raster.rasterize("shadow-colour",1,root,options);
+    const auto redShadow=pixel(*changedInk,80,88);
+    check(redShadow[0]>250 && redShadow[1]==0 && redShadow[2]==0,"A different shadow colour cannot reuse the old effect");
     // The raster grows to hold the shadow: a lone shadowed layer.
     auto lone=layer("lone",20,20);lone["backgroundColor"]=rgba(1,1,1);lone["shadowOpacity"]=.5;lone["shadowRadius"]=2;lone["shadowOffset"]=Json::Array{0,6};
     image=raster.rasterize("lone",1,lone,options);check(image->bounds.y+image->bounds.height>=20+6+3*.9*2-1&&image->bounds.y<=0,"Raster bounds include offset + 3 sigma");

@@ -36,8 +36,9 @@ struct Region {
     Names names;
     OEMView initial;
     std::vector<OEMArea> areas;
-    std::map<std::string, Names, std::less<>> areaNames;
+    std::map<std::string, Names, std::less<>> areaNames,areaShortNames;
     std::vector<OEMPoint> points;
+    std::vector<OEMRoute> routes;
     std::vector<OEMLabel> labels;
     std::vector<std::vector<hud_point_t>> borders;
     std::vector<std::string> borderAreas;
@@ -45,7 +46,8 @@ struct Region {
 struct Kind {
     Names names;
     bool bare{};
-    std::string url, hash;
+    struct Picture { std::string url,hash; } icon,subIcon;
+    std::string category;
 };
 // The owner and all borrowed Rust views are published together, never mutated
 // while a canvas is reading them. A failed refresh keeps the previous snapshot.
@@ -53,6 +55,8 @@ struct Release final {
     hud_oem_source_t source{};
     std::vector<Region> regions;
     std::map<std::string, Kind, std::less<>> kinds;
+    std::map<std::string, Names, std::less<>> categories;
+    std::vector<std::string> typeOrder;
     std::string channel, generatedAt, bundledScript, script, tables;
     LayerCatalog layers;
     bool overlaysComplete{true};

@@ -219,6 +219,9 @@ void panPacing(Fixture& f) {
 void exercise(Fixture& f) {
     playerProjection(*f.data.source());
     check(f.item("oem.mapView:1").on,"Switch to the main floor in 2D");
+    check(f.layer("oem.disc").groupsParts() && !f.item("oem.area:0").on,
+          "The 2D map uses the shared disc and leaves the inferred 3D area unselected");
+    check(findLayer(f.canvas.root(),"oem.account.chip.text"),"Show the unlinked account hint");
     panPacing(f);
     f.press("oem.credit");
     check(f.opened=="https://opendfieldmap.org/","Use the international attribution link");
@@ -226,6 +229,20 @@ void exercise(Fixture& f) {
     check(f.item("oem.mapView:2").on,"Switch to satellite");
     f.press("oem.filter");
     check(f.item("oem.filter.lighting").value=="Follow Theme","Default lighting follows appearance");
+    const std::string collection="oem.filter.section.collection";
+    check(!f.item(collection).on && !findLayer(f.canvas.root(),"oem.kind:aurylene"),"Category cards start collapsed");
+    f.press(collection);
+    f.drain();
+    check(f.item(collection).on && f.item("oem.kind:aurylene").on && f.layer("oem.kind:aurylene.icon").content(),
+          "Collection opens into cells with resolved marker pictures");
+    f.press("oem.kind:aurylene");
+    check(!f.item("oem.kind:aurylene").on && !f.item(collection+".all").on,"One hidden type clears the category eye");
+    f.press(collection+".all");
+    check(f.item("oem.kind:aurylene").on && f.item(collection+".all").on,"A partial eye restores all types");
+    f.press(collection+".all");
+    check(!f.item("oem.kind:aurylene").on && !f.item("oem.kind:crate_i").on,"A full eye hides all types");
+    f.press(collection+".all");
+    f.press(collection);
     for (auto lang : {Language::english,Language::simplifiedChinese,Language::traditionalChinese,
                        Language::japanese,Language::korean}) {
         f.appearance(lang);
@@ -290,6 +307,24 @@ void exercise(Fixture& f) {
     const auto& mask=f.layer("oem.panelMask");
     check(mask.masksToBounds() && mask.maskCornerRadius()==mask.bounds().width*.5 &&
           &mask==f.layer("oem.panel").parent(),"Live sliding filter has a fixed circular clip");
+    f.now+=.6;
+    f.press(collection);
+    const auto& plate=f.layer(collection+".plate");
+    const auto& caret=f.layer(collection+".caret");
+    check(plate.presented(d::Channel::scaleY,f.now)<1 && plate.presented(d::Channel::scaleY,f.now+.3)==1 &&
+          caret.presented(d::Channel::rotation,f.now)<.01 && caret.presented(d::Channel::rotation,f.now+.3)>3,
+          "Opening a category grows its plate and turns its caret");
+    f.now+=.08;
+    const auto angle=caret.presented(d::Channel::rotation,f.now);
+    const auto height=plate.bounds().height*plate.presented(d::Channel::scaleY,f.now);
+    f.press(collection);
+    const auto& closing=f.layer(collection+".plate");
+    check(std::abs(closing.bounds().height*closing.presented(d::Channel::scaleY,f.now)-height)<.01 &&
+          std::abs(f.layer(collection+".caret").presented(d::Channel::rotation,f.now)-angle)<.01,
+          "A reversed expansion starts from the current plate and caret");
+    for (const auto& entry:f.items())
+        check(!entry.id.starts_with("oem.kind:"),"Closing cells stop receiving actions before their fade finishes");
+    f.now+=.4;
     f.press("oem.filter");
     f.now += .6;
     f.canvas.wake(f.now);

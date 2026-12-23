@@ -759,10 +759,15 @@ struct LayerRasterizer::Impl {
         };
         const auto width=[](IDWriteTextLayout*layout){DWRITE_TEXT_METRICS m{};checked(layout->GetMetrics(&m),"Measure line-box text");if(!std::isfinite(m.widthIncludingTrailingWhitespace))invalid("Invalid line-box text width");return double(m.widthIncludingTrailingWhitespace);};
         // One line from `offset`, ellipsized like CTLineCreateTruncatedLine.
-        const auto line=[&](std::uint32_t offset,double scale){auto layout=shape(offset,length-offset,scale,false);
+        // The natural-width pass already shaped the single-line caption.
+        // Keep that layout (and its attributed runs) unless fitting changes
+        // its scale or wrapping selects a different substring.
+        auto natural=shape(0,length,1,false);
+        const auto line=[&](std::uint32_t offset,double scale){
+            auto layout=offset==0 && scale==1 ? std::move(natural) : shape(offset,length-offset,scale,false);
             if(truncate&&width(layout.Get())>box.width+.5)checked(layout->SetMaxWidth(static_cast<FLOAT>(std::max(1.,box.width))),"Truncate the line to its box");
             const auto w=width(layout.Get());return std::pair{layout,static_cast<float>(alignment=="center"?box.x+box.width/2-w/2:alignment=="right"?box.x+box.width-w:box.x)};};
-        out.natural=width(shape(0,length,1,false).Get());
+        out.natural=width(natural.Get());
         if(single&&minimumScale<1&&out.natural>box.width&&out.natural>0)out.scale=std::max(minimumScale,box.width/out.natural);
         if(single){auto [layout,x]=line(0,out.scale);out.lines=1;out.parts.push_back({layout,{x,0}});}
         else{
@@ -862,10 +867,40 @@ struct LayerRasterizer::Impl {
     // coloured by Direct2D's shadow effect (a Gaussian of 0.9 x shadowRadius,
     // in pixels) and drawn moved by shadowOffset under the layer's background,
     // inside its group opacity and masks (masksToBounds clips it, as in CA).
+    // Small explicit silhouettes repeat across a whole set of map markers.
+    // The shadow image depends only on the path, backing size, transform,
+    // blur and ink. Offsets are applied later when compositing that image.
+    struct ShadowImage {
+        ComPtr<ID2D1RenderTarget> target;
+        std::array<float,13> key{};
+        Json path;
+        ComPtr<ID2D1Effect> effect;
+    };
+    std::array<ShadowImage,4> shadows;
+    std::size_t nextShadow{};
     void drawShadow(ID2D1RenderTarget*target,const Json&node,const Matrix&world,const Matrix&pixels,const LayerRasterOptions&options,LayerRasterImage&result,float opacity,unsigned depth){
         const auto s=shadow(node);if(!s)return;
         ComPtr<ID2D1DeviceContext> context;if(FAILED(target->QueryInterface(IID_PPV_ARGS(context.GetAddressOf())))){issue(result,node,"layer shadow needs Direct2D 1.1");return;}
-        const auto size=target->GetPixelSize();const auto transform=world*pixels;
+        const auto size=D2D1::SizeU(result.width,result.height);
+        const auto transform=world*pixels;
+        const auto sigma=static_cast<float>(shadowSigmaPerRadius*s->radius*std::sqrt(std::abs(double(transform.Determinant()))));
+        const auto inkColor=D2D1::Vector4F(s->color.r,s->color.g,s->color.b,s->color.a*opacity);
+        const auto composite=[&](ID2D1Effect* effect) {
+            const auto a=transform.TransformPoint({0,0}),b=transform.TransformPoint(s->offset);
+            target->SetTransform(Matrix::Translation(b.x-a.x,b.y-a.y));
+            context->DrawImage(effect);
+            target->SetTransform(transform);
+        };
+        const bool reuse=s->path && s->path->isArray() && s->path->array().size()<=12 &&
+            result.width<=256 && result.height<=256 && sigma<=32;
+        const std::array<float,13> key{float(result.width),float(result.height),
+            transform._11,transform._12,transform._21,transform._22,transform._31,transform._32,
+            sigma,inkColor.x,inkColor.y,inkColor.z,inkColor.w};
+        if(reuse)for(const auto& entry:shadows)
+            if(entry.target.Get()==target && entry.key==key && entry.path==*s->path){
+                composite(entry.effect.Get());
+                return;
+            }
         ComPtr<ID2D1BitmapRenderTarget> shape;checked(target->CreateCompatibleRenderTarget(D2D1::SizeF(static_cast<float>(size.width),static_cast<float>(size.height)),size,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,shape.GetAddressOf()),"Create layer shadow shape");
         shape->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);shape->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -875,12 +910,16 @@ struct LayerRasterizer::Impl {
         checked(shape->EndDraw(),"Paint layer shadow shape");
         ComPtr<ID2D1Bitmap> bitmap;checked(shape->GetBitmap(bitmap.GetAddressOf()),"Read layer shadow shape");
         ComPtr<ID2D1Effect> effect;checked(context->CreateEffect(shadowEffect,effect.GetAddressOf()),"Create layer shadow effect");effect->SetInput(0,bitmap.Get());
-        const auto sigma=static_cast<float>(shadowSigmaPerRadius*s->radius*std::sqrt(std::abs(double(transform.Determinant()))));
         checked(effect->SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION,sigma),"Set layer shadow radius");
-        checked(effect->SetValue(D2D1_SHADOW_PROP_COLOR,D2D1::Vector4F(s->color.r,s->color.g,s->color.b,s->color.a*opacity)),"Set layer shadow colour");
+        checked(effect->SetValue(D2D1_SHADOW_PROP_COLOR,inkColor),"Set layer shadow colour");
         checked(effect->SetValue(D2D1_SHADOW_PROP_OPTIMIZATION,D2D1_SHADOW_OPTIMIZATION_QUALITY),"Set layer shadow quality");
-        const auto a=transform.TransformPoint({0,0}),b=transform.TransformPoint(s->offset);
-        target->SetTransform(Matrix::Translation(b.x-a.x,b.y-a.y));context->DrawImage(effect.Get());target->SetTransform(transform);
+        if(reuse) {
+            // Reusing the immutable input is also safe on a context that
+            // declines Direct2D's optional intermediate-image cache.
+            (void)effect->SetValue(D2D1_PROPERTY_CACHED,TRUE);
+            shadows[nextShadow++%shadows.size()]=ShadowImage{target,key,*s->path,effect};
+        }
+        composite(effect.Get());
     }
     void draw(ID2D1RenderTarget* target,const Json& node,const Matrix& world,const Matrix& pixels,
               const LayerRasterOptions& options,LayerRasterImage& result,std::vector<ComPtr<IDWriteTextLayout>>& layouts,
@@ -1033,28 +1072,57 @@ struct LayerRasterizer::Impl {
         if(w>8192||h>8192||w*h>maximumPixels)invalid("Local raster exceeds its pixel limit");
         result.width=static_cast<unsigned>(w);result.height=static_cast<unsigned>(h);bounds.width=w/density;bounds.height=h/density;result.bounds=bounds;
     }
-    // Paints a measured raster into a new premultiplied BGRA bitmap.
+    // Direct2D initializes its software drawing pipeline on the first
+    // EndDraw of each target. Reuse bounded scratch space on the owner
+    // thread. Each raster still gets its own tightly cropped pixel buffer.
+    struct PaintTarget {
+        ComPtr<IWICBitmap> bitmap;
+        ComPtr<ID2D1RenderTarget> target;
+    };
+    static constexpr std::array<unsigned,4> scratchSides{64,128,256,512};
+    std::array<PaintTarget,scratchSides.size()> scratchTargets;
     ComPtr<IWICBitmap> paintRaster(const Json& layer,const LayerRasterOptions& options,LayerRasterImage& result,std::vector<ComPtr<IDWriteTextLayout>>& layouts){
-        ComPtr<IWICBitmap> bitmap;checked(wic->CreateBitmap(result.width,result.height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,bitmap.GetAddressOf()),"Create bounded local bitmap");
-        ComPtr<ID2D1RenderTarget> target;checked(d2d->CreateWicBitmapRenderTarget(bitmap.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96),target.GetAddressOf()),"Create offscreen local layer target");
-        target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        target->BeginDraw();target->Clear(D2D1::ColorF(0.f,0.f,0.f,0.f));
+        const auto side=std::lower_bound(scratchSides.begin(),scratchSides.end(),std::max(result.width,result.height));
+        auto* slot=side==scratchSides.end()?nullptr:&scratchTargets[side-scratchSides.begin()];
+        // Take the target out until EndDraw succeeds. A failed draw may
+        // have left a clip or transform on it and must never be reused.
+        PaintTarget pass;
+        if(slot)pass=std::move(*slot);
+        auto& target=pass.target;
+        if(!target){
+            checked(wic->CreateBitmap(slot?*side:result.width,slot?*side:result.height,
+                GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,pass.bitmap.GetAddressOf()),"Create bounded local bitmap");
+            checked(d2d->CreateWicBitmapRenderTarget(pass.bitmap.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96),target.GetAddressOf()),"Create offscreen local layer target");
+            target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        }
+        target->BeginDraw();
+        target->SetTransform(Matrix::Identity());
+        target->Clear(D2D1::ColorF(0.f,0.f,0.f,0.f));
         const auto&bounds=result.bounds;
         const auto density=static_cast<float>(rasterDensity(layer,options));
         const Matrix pixels=Matrix::Translation(static_cast<float>(-bounds.x),static_cast<float>(-bounds.y))*Matrix::Scale(density,density);
         std::size_t visited=0;draw(target.Get(),layer,Matrix::Identity(),pixels,options,result,layouts,1,visited,0,true);
         checked(target->EndDraw(),"Complete local layer raster");
+        auto bitmap=pass.bitmap;
+        if(slot)*slot=std::move(pass);
         return bitmap;
     }
     // The bitmap's tight straight RGBA rows, converted in place (no second copy).
     static void straightPixels(IWICBitmap* bitmap,unsigned width,unsigned height,std::vector<std::uint8_t>& out){
         const auto bytes=std::size_t(width)*height*4;out.resize(bytes);
-        checked(bitmap->CopyPixels(nullptr,width*4,static_cast<UINT>(bytes),out.data()),"Copy owned local bitmap");
-        for(std::size_t i=0;i<bytes;i+=4){const unsigned b=out[i],g=out[i+1],r=out[i+2],a=out[i+3];
-            out[i]=a?static_cast<std::uint8_t>(std::min(255u,(r*255u+a/2)/a)):0;
-            out[i+1]=a?static_cast<std::uint8_t>(std::min(255u,(g*255u+a/2)/a)):0;
-            out[i+2]=a?static_cast<std::uint8_t>(std::min(255u,(b*255u+a/2)/a)):0;
+        const WICRect area{0,0,static_cast<INT>(width),static_cast<INT>(height)};
+        checked(bitmap->CopyPixels(&area,width*4,static_cast<UINT>(bytes),out.data()),"Copy owned local bitmap");
+        // The common transparent and solid texels need no division. Edge
+        // coverage uses exactly the same rounded PBGRA conversion as before.
+        for(std::size_t i=0;i<bytes;i+=4){
+            const unsigned a=out[i+3];
+            if(a==0){out[i]=out[i+1]=out[i+2]=0;continue;}
+            std::swap(out[i],out[i+2]);
+            if(a==255)continue;
+            for(unsigned c=0;c<3;++c)
+                out[i+c]=static_cast<std::uint8_t>(std::min(255u,(out[i+c]*255u+a/2)/a));
         }
     }
     // A released image's pixels painted again from its recipe, with the
@@ -1344,7 +1412,7 @@ std::shared_ptr<const LayerRasterImage>LayerRasterizer::refreshTypography(const 
     // Held here: the entry (and its recipe) is replaced while it paints.
     const auto source=it->second.source;const bool releasable=it->second.releasable;return r.raster(id,revision,*source->layer,source->options,releasable,source);}
 bool LayerRasterizer::remove(const std::string& id){auto& r=*impl_;r.onThread();const auto it=r.entries.find(id);if(it==r.entries.end())return false;r.counts.resourceBytes-=it->second.image->pixelBytes();if(it->second.image->pixelsReleased())r.releasedBytes-=it->second.image->pixelBytes();if(it->second.paintedText)r.counts.textMetadataBytes-=it->second.paintedText->metadataBytes();r.counts.typographyDescriptorBytes-=it->second.descriptorBytes;r.entries.erase(it);return true;}
-void LayerRasterizer::clear(){auto& r=*impl_;r.onThread();r.entries.clear();r.images.clear();r.counts.resourceBytes=0;r.releasedBytes=0;r.counts.textMetadataBytes=0;r.counts.typographyDescriptorBytes=0;}
+void LayerRasterizer::clear(){auto& r=*impl_;r.onThread();r.entries.clear();r.images.clear();r.scratchTargets={};r.shadows={};r.counts.resourceBytes=0;r.releasedBytes=0;r.counts.textMetadataBytes=0;r.counts.typographyDescriptorBytes=0;}
 void LayerRasterizer::forEachEntry(const std::function<void(const LayerRasterEntryUsage&)>&visit)const{const auto&r=*impl_;r.onThread();
     for(const auto&[id,e]:r.entries)visit({id,e.owner,e.image?e.image->straightRGBA.capacity():0,e.layouts.size(),e.descriptorBytes,e.paintedText?e.paintedText->metadataBytes():0,e.paintedText!=nullptr,
         e.image&&e.image->pixelsReleased()?e.image->pixelBytes():0});}

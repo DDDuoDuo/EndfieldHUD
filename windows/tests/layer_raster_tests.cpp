@@ -201,6 +201,15 @@ void run(){
     check(first->bounds.x==-1&&first->bounds.y==-1&&first->width==34&&first->height==34,"Local bounds include explicit padding");
     pixel(*first,16,16,{255,0,0,128},1,"Half-alpha output is straight RGBA, not premultiplied twice");
     pixel(*first,-.5,-.5,{0,0,0,0},0,"Padding is transparent and zero-alpha RGB is zero");
+    {
+        // A narrow raster reusing the same scratch target must neither see
+        // previous ink nor retain the scratch target's stride in its pixels.
+        const auto blank=raster.rasterize("blank",1,layer("blank",19,27),options);
+        check(blank->width==21 && blank->height==29 && blank->straightRGBA.size()==21*29*4 &&
+            std::all_of(blank->straightRGBA.begin(),blank->straightRGBA.end(),[](auto value){return value==0;}),
+            "A reused drawing target clears and crops to the new dimensions");
+        raster.remove("blank");
+    }
     auto before=raster.stats();
     for(unsigned frame=0;frame<120;++frame)check(raster.rasterize("red",1,Json{},options)==first,"Unchanged revisions reuse the exact retained image without parsing");
     auto after=raster.stats();

@@ -416,9 +416,10 @@ std::string OEMData::regionName(std::size_t index, core::Language language) cons
     if (!source() || index>=source()->region_count) return {};
     return o::localizedName(impl_->current->regions[index].names,language,o::text(source()->regions[index].id));
 }
-std::string OEMData::areaName(std::size_t region, std::string_view area, core::Language language) const {
+std::string OEMData::areaName(std::size_t region,std::string_view area,core::Language language,bool abbreviated) const {
     if (source() && region<source()->region_count) {
-        const auto& names=impl_->current->regions[region].areaNames;
+        const auto& info=impl_->current->regions[region];
+        const auto& names=abbreviated?info.areaShortNames:info.areaNames;
         auto found=names.find(area);
         if (found!=names.end()) return o::localizedName(found->second,language,area);
     }
@@ -431,21 +432,66 @@ std::string OEMData::kindName(std::string_view kind, core::Language language) co
     }
     return std::string(kind);
 }
+std::vector<OEMCategory> OEMData::categories(core::Language language) const {
+    std::vector<OEMCategory> result;
+    if (const auto& release=impl_->current) {
+        std::map<std::string,std::vector<std::string>> grouped;
+        for (const auto& kind:release->typeOrder) grouped[release->kinds.at(kind).category].push_back(kind);
+        for (auto& [key,kinds]:grouped) {
+            const auto name=release->categories.find(key);
+            result.push_back({key,name==release->categories.end()?key:o::localizedName(name->second,language,key),std::move(kinds)});
+        }
+    }
+    return result;
+}
+const std::vector<OEMRoute>& OEMData::routes(std::size_t region) const {
+    static const std::vector<OEMRoute> empty;
+    return source() && region<source()->region_count ? impl_->current->regions[region].routes : empty;
+}
 bool OEMData::bare(std::string_view kind) const {
     if (!source()) return false;
     auto& choices=impl_->current->kinds;
     auto found=choices.find(kind);
     return found!=choices.end() && found->second.bare;
 }
-std::optional<design::ImageSource> OEMData::icon(std::string_view kind) {
+std::optional<design::ImageSource> OEMData::icon(std::string_view kind,OEMInk ink,bool sub) {
     if (!source()) return {};
     auto& choices=impl_->current->kinds;
     auto found=choices.find(kind);
     if (found==choices.end()) return {};
-    const auto& value=found->second;
+    const auto& value=sub?found->second.subIcon:found->second.icon;
+    if (value.url.empty()) return {};
     std::filesystem::path local;
     if (!value.hash.empty()) local=std::filesystem::path("icons")/(value.hash+".png");
-    return impl_->request({value.url,std::move(local),value.hash,false});
+    auto icon=impl_->request({value.url,std::move(local),value.hash,false});
+    if (!icon || ink==OEMInk::normal) return icon;
+    // Mac caches the grey / inverted artwork per icon.
+    // Use the same LRU and byte ceiling as originals, never a separate cache.
+    const auto key=std::string(ink==OEMInk::grey?"oem:grey:":"oem:inverse:")+
+                   (value.hash.empty()?Sha256::hex(value.url):value.hash);
+    if (!impl_->published.contains(key)) {
+        const auto original=impl_->images.acquire(icon->key,icon->revision);
+        if (!original) return icon;
+        auto frame=std::make_shared<native::NotesImageFrame>();
+        frame->width=original->width();
+        frame->height=original->height();
+        const auto src=original->premultipliedBGRA();
+        auto& rgba=frame->straightRGBA;
+        rgba.resize(src.size());
+        for (std::size_t i=0;i<src.size();i+=4) {
+            const unsigned a=src[i+3];
+            if (!a) continue;
+            const unsigned grey=(30u*src[i+2]+59u*src[i+1]+11u*src[i]+50)/100;
+            for (unsigned c=0;c<3;++c) {
+                const auto channel=ink==OEMInk::grey?grey:a-std::min<unsigned>(a,src[i+2-c]);
+                rgba[i+c]=std::uint8_t(std::min(255u,(channel*255+a/2)/a));
+            }
+            rgba[i+3]=src[i+3];
+        }
+        Impl::Completion result{key,std::move(frame),false};
+        impl_->publish(result);
+    }
+    return impl_->request({key,{},{},false});
 }
 
 std::vector<OEMTile> OEMData::tiles(std::size_t region,std::size_t floor,std::uint32_t lighting,

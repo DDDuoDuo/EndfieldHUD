@@ -109,22 +109,30 @@ void textureByteConversion(){
     // Alpha bytes are exact in all three, so alpha masks read what they did.
     std::array<std::uint8_t,256*4> bytes{};
     const auto encodedByte=[](std::uint16_t linear16){return static_cast<std::uint8_t>(std::lround(std::clamp(encoded(linear16/65535.),0.,1.)*255));};
-    for(unsigned alpha=0;alpha<256;++alpha){
-        for(unsigned value=0;value<256;++value){const auto at=value*4;input[at]=static_cast<std::uint8_t>(value);input[at+1]=static_cast<std::uint8_t>(255-value);input[at+2]=static_cast<std::uint8_t>((value*73u+19u)%256u);input[at+3]=static_cast<std::uint8_t>(alpha);}
+    // Each channel is a permutation of the 256 input bytes. Shift alpha
+    // across adjacent pixels so all 65,536 pairs exercise row changes too.
+    for(unsigned shift=0;shift<256;++shift){
+        for(unsigned value=0;value<256;++value){
+            const auto at=value*4;
+            input[at]=static_cast<std::uint8_t>(value);
+            input[at+1]=static_cast<std::uint8_t>(255-value);
+            input[at+2]=static_cast<std::uint8_t>((value*73u+19u)%256u);
+            input[at+3]=static_cast<std::uint8_t>((value+shift)%256u);
+        }
         for(auto space:{TextureColorSpace::sRGB,TextureColorSpace::linear}){
             detail::prepareTextureRGBA16(input,space,output);bytes.fill(77);
             if(space==TextureColorSpace::sRGB)detail::prepareTextureSRGB8(input,bytes);else detail::prepareTextureLinear8(input,bytes);
             for(std::size_t at=0;at<input.size();at+=4){
                 for(std::size_t channel=0;channel<3;++channel){
                     // Opaque sRGB bytes are stored as they are (encode(decode(e)) == e).
-                    const auto expected=space==TextureColorSpace::sRGB&&alpha==255?input[at+channel]:encodedByte(output[at+channel]);
+                    const auto expected=space==TextureColorSpace::sRGB&&input[at+3]==255?input[at+channel]:encodedByte(output[at+channel]);
                     check(bytes[at+channel]==expected,space==TextureColorSpace::sRGB?"An sRGB texel stores its premultiplied linear value's nearest encoded byte":"A linear texel stores the 16-bit path's premultiplied value as its nearest encoded byte");}
                 check(bytes[at+3]==input[at+3],"Four-byte linear and sRGB texels keep the exact alpha byte");
             }
         }
         bytes.fill(77);detail::prepareTextureEncoded8(input,bytes);
         for(std::size_t at=0;at<input.size();at+=4){
-            for(std::size_t channel=0;channel<3;++channel)check(bytes[at+channel]==static_cast<std::uint8_t>((unsigned(input[at+channel])*alpha+127u)/255u),"An encoded texel stores Core Animation's premultiplied byte round(e*a/255)");
+            for(std::size_t channel=0;channel<3;++channel)check(bytes[at+channel]==static_cast<std::uint8_t>((unsigned(input[at+channel])*input[at+3]+127u)/255u),"An encoded texel stores Core Animation's premultiplied byte round(e*a/255)");
             check(bytes[at+3]==input[at+3],"An encoded texel keeps the exact alpha byte");
         }
     }
@@ -807,6 +815,25 @@ void run(HWND window, const std::filesystem::path &shader, bool composition, boo
     pixel(image, 16, 16, {expectedBlue, 0, expectedRed, 191}, 2,
           "Overlapping translucent triangles blend in linear space before presentation encoding");
 
+    {
+        auto hidden=layers;
+        hidden[0].opacity=0;hidden[1].linearTint[3]=0;
+        renderer.setDrawList(hidden);renderer.draw(false);
+        const auto hiddenStats=renderer.stats();
+        for(unsigned frame=1;frame<=24;++frame){
+            hidden[0].world.values[12]=double(frame)/24;
+            hidden[1].world.values[12]=-double(frame)/24;
+            renderer.setDrawList(hidden);renderer.draw(false);
+        }
+        check(renderer.stats().objectUploads==hiddenStats.objectUploads&&renderer.stats().nativePasses==hiddenStats.nativePasses,
+              "Moving invisible layers does not upload constants or repaint the root pass");
+        auto broken=hidden;broken[1].opacity=-1;
+        rejects([&]{renderer.setDrawList(broken);},"A culled layer still validates its pose");
+        hidden[0].opacity=hidden[1].opacity=hidden[1].linearTint[3]=1;
+        renderer.setDrawList(hidden);renderer.draw(false);image=renderer.readback();
+        pixel(image,8,16,{255,0,0,255},1,"A previously transparent tint restores the latest left translation");
+        pixel(image,24,16,{0,0,255,255},1,"A previously hidden object restores the latest right translation");
+    }
     red.opacity = 1;
     red.masks = {{endfield::core::Matrix4{}, {-1, -1, 1, 2}}};
     renderer.setDrawList(std::span(&red, 1)); renderer.draw(false); image = renderer.readback();

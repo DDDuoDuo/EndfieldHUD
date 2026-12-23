@@ -1,4 +1,7 @@
 #include "native/source_scene.hpp"
+#ifdef _WIN32
+#include "native/watch_presentation.hpp"
+#endif
 #include <algorithm>
 #include "core/shell_packet.hpp"
 #include "core/data/data_store.hpp"
@@ -387,6 +390,38 @@ void run(){
     runtimeProfileTextures();
     Fixture fixture;gpu::SourceScene scene(fixture.root,fixture.shaders/"compiled-shaders.json","fixture");
     check(scene.stats().batches==2&&scene.stats().draws==2&&scene.stats().uniforms==3,"Identical world buffers are isolated per batch; compatible camera buffer shared");
+#ifdef _WIN32
+    {
+        gpu::SourceScene installed(fixture.root,fixture.shaders/"compiled-shaders.json","fixture");
+        gpu::WatchMaterialPresentation bridge(installed);
+        endfield::core::source::SourceWatchFrame pose;
+        for(const auto& prototype:installed.templates()){
+            const auto& original=prototype.originalState;
+            auto& batch=pose.batches.emplace_back();
+            batch.stateID=original.sourceNodeID;
+            batch.sourceNodeID=original.sourceNodeID;
+            batch.sourceMesh=original.sourceMesh;
+            batch.material=original.material;
+            batch.world=original.world;
+            for(const auto& u:original.uniformOverrides)batch.uniformOverrides.emplace(u.name,u.value);
+        }
+        auto parameters=installed.parameters();
+        bridge.update(pose,parameters);
+        auto first=pose.batches.front();pose.batches.erase(pose.batches.begin());
+        pose.batches.front().world.values[12]=3;
+        bridge.update(pose,parameters);
+        check(installed.stats().draws==1&&!installed.batches()[2].visible&&installed.batches()[3].world.values[12]==3,
+              "Hiding a leading layer preserves the slot for the moving layer");
+        const auto priorUniforms=snapshot(installed);
+        parameters.timeSeconds=1;
+        bridge.update(pose,parameters);
+        check(snapshot(installed)!=priorUniforms,"The retained subset still animates time-dependent uniforms");
+        pose.batches.insert(pose.batches.begin(),first);bridge.update(pose,parameters);
+        check(installed.stats().draws==2&&bridge.stats().structuralCommits==1,"A returning layer restores its original draw order without reassembly");
+        std::swap(pose.batches[0],pose.batches[1]);bridge.update(pose,parameters);
+        check(bridge.stats().structuralCommits==2,"Reordered layers rebuild the sequence");
+    }
+#endif
     const auto cache=fixture.root/"compiled-source.ehscene";scene.writeCompiled(cache);const auto file=read(cache);
     gpu::SourceScene cached(gpu::CompiledSourceScene{cache,packet::sha256(bytes(file))});
     check(snapshot(scene)==snapshot(cached)&&cached.stats().batches==scene.stats().batches&&cached.shaderKeys()==scene.shaderKeys()&&cached.stats().textures==1,"Compiled scene preserves all exact shader constants, identities, mips and original passes");

@@ -121,10 +121,25 @@ void fixtures(const fs::path& resources,const fs::path& directory) {
             }),"Mechanisms retain their floor visibility");
         }
         if (area->level=="map01_lv001") {
-            auto v=area->game(area->points.at("2100000031"));
+            auto v=area->game(area->points.at("2100000031").position);
             check(std::abs(v.x+380.614f)<.001f && std::abs(v.y-107.561f)<.001f &&
                 std::abs(v.z+398.66f)<.001f,"Area placement round-trips a known point");
             check(!area->portals.empty() && !area->labels.empty() && !area->links.empty(),"Matching Atlos annotations");
+            using endfield::core::Language;
+            check(area->tiers()==std::vector<int>{2,1,0,-1,-2},"Floor strip orders M between L1 and B1");
+            check(area->points.at("2100010280").tier==2,"Use the 3D level's own floor for markers");
+            const auto shown=area->shownNames(0,Language::english);
+            check(std::any_of(shown.begin(),shown.end(),[](const auto* name) {
+                return name->target=="map01_lv002" && name->text(Language::english)=="Valley Pass" &&
+                       name->bearing.x<0 && name->bearing.z<0;
+            }),"An unnamed portal takes the area title and its own arrow direction");
+            check(std::any_of(shown.begin(),shown.end(),[](const auto* name) {
+                return name->floor==-1 && name->text(Language::english)=="Lab Passageway";
+            }),"The main view includes named floors alongside ground labels");
+            const auto picked=area->shownNames(2,Language::english);
+            check(!picked.empty() && std::all_of(picked.begin(),picked.end(),[](const auto* name) {
+                return name->floor==2;
+            }),"A picked floor shows only that tier's labels");
             check(std::any_of(area->meshes.begin(),area->meshes.end(),[](auto& mesh){return mesh.landmark;}),
                   "SDK landmark parts");
         }

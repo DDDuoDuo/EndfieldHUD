@@ -79,7 +79,7 @@ public:
     // menu's panel and its row parts, one composite as CALayer group opacity
     // over its subtree); the same conditions hold for each, and no insertion.
     void attach(Renderer&,LayerScene& uploadedScene,double pixelsPerPoint,std::optional<core::Rect> coverage={},
-        std::span<LayerScene* const> more={});
+        std::span<LayerScene* const> more={},std::optional<PlaneAlphaMask> localMask={});
     void detach()noexcept;
     std::span<LayerScene* const> moreScenes()const noexcept{return more_;}
     bool releaseTarget(Renderer&);

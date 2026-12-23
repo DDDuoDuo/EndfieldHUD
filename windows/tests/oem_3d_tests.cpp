@@ -1,4 +1,5 @@
 #include "modules/oem_3d.hpp"
+#include "modules/oem_routes.hpp"
 #include "tests/oem_model_fixture.hpp"
 
 #include "tests/map_test_device.hpp"
@@ -109,6 +110,40 @@ void levelLayers(MapTestDevice& painter) {
     check(painter.read()==shaded,"Switching back restores the original shadow map");
 }
 
+void animatedRoutes(MapTestDevice& renderer) {
+    using Style=OEMRoute::Style;
+    const std::vector<OEMRoute> records{
+        {"ore","",{{Style::trail,{{-90,0},{-30,0},{30,0},{90,0}}}}},
+        {"chest","",{{Style::unlock,{{0,-80},{-60,-150}}},
+                     {Style::unlock,{{0,-80},{60,-150}}},
+                     {Style::unlock,{{0,-80},{0,-160}}}}}
+    };
+    OEMRouteFrame pass;
+    pass.scale=1;
+    pass.plan=std::make_shared<OEMRoutePlan>(records,std::array<std::string,2>{"ore","chest"},16);
+    check(pass.plan->strokes==4 && pass.plan->pieces.size()==7 && pass.plan->bands && pass.plan->bubbles,
+          "Only one stage for the three helpers and the trail");
+    for (std::size_t i=1;i<=3;++i) check(pass.plan->pieces[i].begin==0,"Helpers draw together");
+    const auto center=pixelAt({295,304});
+    renderer.render(pass);
+    check(renderer.read()[center+3]==0,"A route starts with the line hidden");
+    pass.elapsed[0]=pass.plan->duration[0]*.1;
+    renderer.render(pass);
+    auto early=renderer.read();
+    check(early[pixelAt({217,304})+3]>180 && early[center+3]==0,"The trail draws in from its origin");
+    pass.elapsed[0]=pass.plan->duration[0]+1.55*.5;
+    renderer.render(pass);
+    const auto still=renderer.read();
+    check(still[center]>220 && still[center+1]>190,"A settled trail without idle motion is yellow");
+    pass.bands=true;
+    renderer.render(pass);
+    const auto moving=renderer.read();
+    check(moving[center]>160 && moving[center+1]<70,"The idle band crosses the middle at half a cycle");
+    pass.elapsed[0]+=1.55*.25;
+    renderer.render(pass);
+    check(renderer.read()[center+1]>190,"The band moves on without changing geometry");
+}
+
 void packaged(MapTestDevice& renderer,const std::filesystem::path& resources,const std::filesystem::path& fixture) {
     namespace o=oem_detail;
     o::Store store(resources,{},true,endfield::tests::modelFixture(fixture));
@@ -138,6 +173,7 @@ int main(int argc,char** argv) {
         MapTestDevice renderer(side,true); // WARP also exercises this on a GPU-less CI host.
         picking(renderer);
         levelLayers(renderer);
+        animatedRoutes(renderer);
         if (argc==3) packaged(renderer,argv[1],argv[2]);
         std::cout << "OEM 3D checks passed\n";
         return 0;

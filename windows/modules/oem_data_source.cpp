@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 
 namespace endfield::modules::oem_detail {
@@ -25,11 +26,11 @@ std::string urlFor(std::string_view path) {
     return std::string(site::dataHost) + std::string(path);
 }
 std::string string(const Json& value) { return value.isString() ? value.string() : std::string{}; }
-Names names(const Json& row, bool nested) {
+Names names(const Json& row, bool nested, const char* field="name") {
     Names result;
     for (auto locale : locales) {
         const auto& item = row["locales"][locale];
-        auto name = string(nested ? item["name"] : item);
+        auto name = string(nested ? item[field] : item);
         if (!name.empty()) result.emplace(locale, std::move(name));
     }
     return result;
@@ -46,6 +47,7 @@ void regionInfo(Region& dst, const Json& row, const hud_oem_region_t& region) {
     for (const auto& sub : row["subregions"].array()) {
         auto id = string(sub["id"]);
         if (id.empty() || !dst.areaNames.emplace(id, names(sub, true)).second) continue;
+        dst.areaShortNames.emplace(id,names(sub,true,"short"));
         const auto& value = sub["bounds"];
         if (!value.isArray() || value.array().size() != 2) continue;
         const auto& corners = value.array();
@@ -96,29 +98,203 @@ void borders(Region& target, const Json& data) {
         }
     }
 }
+Kind::Picture picture(const Json& value) {
+    const auto path=string(value);
+    if (path.empty()) return {};
+    auto url=urlFor(path);
+    if (!site::allowed(url)) return {};
+    Kind::Picture result{std::move(url),{}};
+    constexpr std::string_view prefix="/marker/assets/";
+    if (path.starts_with(prefix)) {
+        auto hash=path.substr(prefix.size(),path.find('/',prefix.size())-prefix.size());
+        if (hash.size()==64 && hash.find_first_not_of("0123456789abcdef")==hash.npos) result.hash=std::move(hash);
+    }
+    return result;
+}
 void types(Release& release, const Json& raw, const Json& labels) {
-    for (const auto& [id,row] : raw.object()) {
-        auto path = string(row["icon"]);
-        auto url = urlFor(path);
-        if (id.empty() || !site::allowed(url)) continue;
-        Kind kind;
-        kind.url = std::move(url);
-        kind.bare = row["noFrame"].isBool() && row["noFrame"].boolean();
-        const auto& values = labels["names"][id];
-        if (values.isArray() && labels["locales"].isArray() && values.array().size() == labels["locales"].array().size()) {
-            for (std::size_t i = 0; i < values.array().size(); ++i) {
-                auto value = string(values.array()[i]);
-                if (!value.empty()) kind.names.emplace(string(labels["locales"].array()[i]), std::move(value));
+    const auto translated=[&](const Json& values) {
+        Names result;
+        const auto& columns=labels["locales"];
+        if (values.isArray() && columns.isArray() && values.array().size()==columns.array().size())
+            for (std::size_t i=0;i<values.array().size();++i) {
+                auto value=string(values.array()[i]);
+                if (!value.empty()) result.emplace(string(columns.array()[i]),std::move(value));
             }
-        }
-        constexpr std::string_view prefix = "/marker/assets/";
-        if (path.starts_with(prefix)) {
-            auto hash = path.substr(prefix.size(), path.find('/', prefix.size()) - prefix.size());
-            if (hash.size() == 64 && hash.find_first_not_of("0123456789abcdef") == hash.npos) kind.hash = std::move(hash);
-        }
+        return result;
+    };
+    if (labels["categories"].isObject())
+        for (const auto& [id,row]:labels["categories"].object()) release.categories.emplace(id,translated(row));
+    for (const auto& [id,row] : raw.object()) {
+        Kind kind;
+        kind.icon=picture(row["icon"]);
+        if (id.empty() || kind.icon.url.empty()) continue;
+        kind.subIcon=picture(row["subIcon"]);
+        kind.bare = row["noFrame"].isBool() && row["noFrame"].boolean();
+        kind.names=translated(labels["names"][id]);
+        kind.category=string(row["category"]["sub"]);
+        if (kind.category.empty() || kind.category.size()>64 || kind.category.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")!=std::string::npos) kind.category="other";
         release.kinds.emplace(id, std::move(kind));
     }
     require(!release.kinds.empty());
+    std::set<std::string> ranked;
+    if (labels["order"].isArray())
+        for (const auto& item:labels["order"].array()) {
+            auto key=string(item);
+            if (release.kinds.contains(key) && ranked.insert(key).second) release.typeOrder.push_back(key);
+        }
+    for (const auto& [key,kind]:release.kinds)
+        if (!ranked.contains(key)) release.typeOrder.push_back(key);
+}
+// OEMBehaviors tuple-v1. Decode into plane geometry once on the release
+// worker. An invalid optional record cannot invalidate adjacent map points.
+bool routeIndex(const Json& index) try {
+    if (index["schemaVersion"].integer()!=6 || string(index["encoding"])!="tuple-v1") return false;
+    const auto& layout=index["layout"];
+    std::set<std::string> letters;
+    for (auto key:{"relation","unlockGroup","trajectory","butterflyPath"})
+        if (auto letter=string(layout["records"][key]);letter.empty() || !letters.insert(letter).second) return false;
+    std::set<std::int64_t> modes;
+    for (auto key:{"branch","collinear","multiline"}) {
+        const auto& mode=layout["stageModes"][key];
+        if (!mode.isNumber() || !modes.insert(mode.integer()).second) return false;
+    }
+    return true;
+} catch (const std::invalid_argument&) { return false; }
+
+// OEMBehaviorPath.spline: natural cubic for open trails, periodic cubic
+// around a loop. Store the initial point followed by each cubic triple.
+std::vector<design::Point> trail(const std::vector<design::Point>& points,bool closed) {
+    using Point=design::Point;
+    auto distinct=[](Point a,Point b){return std::hypot(a.x-b.x,a.y-b.y)>.01;};
+    std::vector<Point> knots{points.front()};
+    for (std::size_t i=1;i<points.size();++i) if (distinct(points[i],points[i-1])) knots.push_back(points[i]);
+    if (closed && knots.size()>1 && !distinct(knots.front(),knots.back())) knots.pop_back();
+    require(knots.size()>=2);
+    const auto n=closed?knots.size():knots.size()-1;
+    const auto controls=[&](auto axis) {
+        const auto at=[&](std::size_t i){return knots[i%knots.size()].*axis;};
+        std::vector<double> rhs(n),diagonal(n,4);
+        for (std::size_t i=0;i<n;++i) rhs[i]=4*at(i)+2*at(i+1);
+        if (n==1) return std::vector<double>{(2*at(0)+at(1))/3};
+        if (closed && n==2) return std::vector<double>{at(0),at(1)};
+        if (!closed) {
+            diagonal.front()=2; diagonal.back()=7;
+            rhs.front()=at(0)+2*at(1); rhs.back()=8*at(n-1)+at(n);
+        } else {
+            diagonal.front()=8; diagonal.back()=4.25;
+        }
+        // Strict diagonal dominance keeps every pivot positive.
+        const auto solve=[&](std::vector<double> b) {
+            auto d=diagonal;
+            for (std::size_t i=1;i<n;++i) {
+                const auto factor=(!closed && i==n-1?2.:1.)/d[i-1];
+                d[i]-=factor; b[i]-=factor*b[i-1];
+            }
+            b.back()/=d.back();
+            for (auto i=n-1;i>0;--i) b[i-1]=(b[i-1]-b[i])/d[i-1];
+            return b;
+        };
+        auto x=solve(std::move(rhs));
+        if (closed) {
+            std::vector<double> u(n);
+            u.front()=-4; u.back()=1;
+            auto z=solve(std::move(u));
+            const auto factor=(x.front()-.25*x.back())/(1+z.front()-.25*z.back());
+            for (std::size_t i=0;i<n;++i) x[i]-=factor*z[i];
+        }
+        return x;
+    };
+    const auto x=controls(&Point::x), y=controls(&Point::y);
+    std::vector<Point> path{knots.front()};
+    path.reserve(1+n*3);
+    for (std::size_t i=0;i<n;++i) {
+        const auto j=(i+1)%n;
+        const auto end=knots[(i+1)%knots.size()];
+        path.push_back({x[i],y[i]});
+        path.push_back((closed || j)?Point{2*end.x-x[j],2*end.y-y[j]}:Point{(end.x+x[i])/2,(end.y+y[i])/2});
+        path.push_back(end);
+    }
+    return path;
+}
+void routes(Region& region,const hud_oem_region_t& spec,const Json& rows,const Json& layout) {
+    if (!rows.isArray()) return;
+    using Style=OEMRoute::Style;
+    using Point=design::Point;
+    const auto scale=std::exp2(double(spec.native_zoom));
+    const auto bounds=spec.bounds;
+    const auto position=[&](const Json& v) {
+        require(v.isArray() && v.array().size()==2 && v.array()[0].isNumber() && v.array()[1].isNumber());
+        Point p{v.array()[1].number()*scale,-v.array()[0].number()*scale};
+        require(p.x>=bounds.x && p.y>=bounds.y && p.x<bounds.x+bounds.width && p.y<bounds.y+bounds.height);
+        return p;
+    };
+    const auto line=[&](const Json& values,std::size_t minimum) {
+        require(values.isArray() && values.array().size()>=minimum && values.array().size()<=4096);
+        std::vector<Point> result;
+        result.reserve(values.array().size());
+        for (const auto& v:values.array()) result.push_back(position(v));
+        return result;
+    };
+    const auto id=[](const Json& value) {
+        auto key=string(value);
+        if (value.isNumber() && value.integer()>=0) key=std::to_string(value.integer());
+        require(!key.empty() && key.size()<=32);
+        return key;
+    };
+    const auto& kinds=layout["records"];
+    const auto& modes=layout["stageModes"];
+    for (const auto& row:rows.array()) try {
+        require(row.isArray() && row.array().size()>=4);
+        const auto& tuple=row.array();
+        auto tag=string(tuple[0]);
+        OEMRoute route;
+        route.anchor=id(tuple[1]);
+        if (tag==string(kinds["relation"])) {
+            require(tuple.size()>=5);
+            route.target=id(tuple[2]);
+            route.lines.push_back({Style::relation,{position(tuple[3]),position(tuple[4])}});
+        } else if (tag==string(kinds["unlockGroup"])) {
+            const auto at=position(tuple[2]);
+            const auto helpers=line(tuple[3],3);
+            require(helpers.size()==3);
+            for (auto helper:helpers) route.lines.push_back({Style::unlock,{at,helper}});
+        } else if (tag==string(kinds["trajectory"])) {
+            require(tuple[3].isBool());
+            route.lines.push_back({Style::trail,trail(line(tuple[2],2),tuple[3].boolean())});
+        } else if (tag==string(kinds["butterflyPath"])) {
+            require(tuple.size()>=5 && tuple[4].isArray() && tuple[4].array().size()<=64);
+            auto at=position(tuple[2]);
+            const auto connect=[&](Point to) {
+                if (std::hypot(at.x-to.x,at.y-to.y)>.01*scale)
+                    route.lines.push_back({Style::butterfly,{at,to}});
+                at=to;
+            };
+            const auto members=[&](std::vector<Point> points) {
+                connect(points.front());
+                at=points.back();
+                route.lines.push_back({Style::branch,std::move(points)});
+            };
+            for (const auto& stage:tuple[4].array()) {
+                require(stage.isArray() && stage.array().size()>=2 && stage.array()[0].isNumber());
+                const auto mode=stage.array()[0].integer();
+                const auto& values=stage.array()[1];
+                if (mode==modes["branch"].integer()) {
+                    require(stage.array().size()>=3);
+                    connect(position(stage.array()[2]));
+                    for (auto end:line(values,1)) route.lines.push_back({Style::branch,{at,end},true});
+                } else if (mode==modes["collinear"].integer()) {
+                    members(line(values,1));
+                } else {
+                    require(mode==modes["multiline"].integer() && values.isArray() &&
+                            values.array().size()>=2 && values.array().size()<=256);
+                    for (const auto& path:values.array()) members(line(path,2));
+                }
+            }
+            if (!tuple[3].isNull()) connect(position(tuple[3]));
+        }
+        if (!route.lines.empty()) region.routes.push_back(std::move(route));
+    } catch (const std::runtime_error&) { continue; }
+      catch (const std::invalid_argument&) { continue; }
 }
 struct Points {
     hud_oem_points_t value{};
@@ -362,6 +538,13 @@ std::shared_ptr<Release> Store::load(std::string channel, bool fetch, std::stop_
             return {};
         }
     };
+    const auto& behavior=raw["behaviors"];
+    const bool hasRoutes=routeIndex(behavior);
+    if (hasRoutes) {
+        Kind bubble;
+        bubble.icon=picture(behavior["unlockIcon"]);
+        if (!bubble.icon.url.empty()) result->kinds.emplace("@unlock",std::move(bubble));
+    }
     Places places;
     for (auto locale : locales) places.emplace(locale,overlay(raw["locales"][locale]));
     result->regions.resize(source.region_count);
@@ -390,6 +573,8 @@ std::shared_ptr<Release> Store::load(std::string channel, bool fetch, std::stop_
             auto& body = payloads.emplace_back(asset(item,fetch,stop));
             require(!body.empty());
             files.push_back({{bytes(area),area.size()},bytes(body),body.size()});
+            if (hasRoutes && behavior["files"].contains(area))
+                routes(region,spec,overlay(behavior["files"][area],true),behavior["layout"]);
         }
         projectPoints(*result,i,files);
     }

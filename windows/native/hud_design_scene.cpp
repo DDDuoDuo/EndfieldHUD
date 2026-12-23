@@ -1,7 +1,9 @@
 #include "native/hud_design_scene.hpp"
 #ifdef _WIN32
 #include "core/source_camera.hpp"
+#include "native/centre_backdrop_ramp.hpp"
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -109,6 +111,19 @@ struct NativeDesignScene::Impl {
     LayerRasterizer& raster;
     LayerRasterOptions options;
     std::string prefix;
+    std::optional<PlaneAlphaMask> centreMask;
+    const PlaneAlphaMask& backdrop(Renderer& renderer) {
+        if (!centreMask) {
+            static std::atomic<std::uint64_t> serial{};
+            const auto key = "design.ramp:" + std::to_string(serial.fetch_add(1, std::memory_order_relaxed));
+            const auto ramp = rasterizeCentreBackdropRamp(raster, {}, key);
+            raster.remove(key);
+            PlaneAlphaMask mask{{}, ramp->bounds, key};
+            renderer.setTexture(key, 1, {ramp->width, ramp->height, ramp->straightRGBA, TextureColorSpace::sRGB});
+            centreMask = std::move(mask);
+        }
+        return *centreMask;
+    }
     DesignImages images;
     std::vector<std::unique_ptr<Part>> parts;
     std::vector<std::unique_ptr<LayerScene>> retired;
@@ -547,6 +562,7 @@ void NativeDesignScene::updatePose(const NativeDesignScenePose& pose) {
         p.wantsGroup = p.prepared = false;
         if (p.host || !p.scene || !p.groupLayer) continue;
         const bool shares = p.groupLayer->groupsParts();
+        const bool masked = p.groupLayer->centreBackdropMask();
         std::size_t painting = i.painting(p);
         if (painting < 2 && !shares) continue;
         const auto g = d::sampleLayer(*p.groupLayer, *i.root, pose.time);
@@ -561,7 +577,7 @@ void NativeDesignScene::updatePose(const NativeDesignScenePose& pose) {
         // its part until the part's own stagger shows it (no detach and
         // attach again at the start of the fade).
         const bool kept = p.group && pose.opacity < 1 - 1e-4 && waiting;
-        if (!((prepared || kept || (g.visible && opacity > 0 && opacity < 1 - 1e-4)) && g.world.inverse())) continue;
+        if (!((prepared || kept || (g.visible && opacity > 0 && (masked || opacity < 1 - 1e-4))) && g.world.inverse())) continue;
         // Its group layer groups parts (a long menu): the parts under it that
         // show in their clip (its rows, its ring after them) draw in this group
         // too, the panel and its rows one image as on the Mac.
@@ -571,7 +587,7 @@ void NativeDesignScene::updatePose(const NativeDesignScenePose& pose) {
                 if (!q.scene || !Impl::within(q, 0)) continue;
                 q.host = &p; p.guests.push_back(&q); painting += i.painting(q);
             }
-        if (painting < 2) { for (auto* q : p.guests) q->host = nullptr; p.guests.clear(); continue; }
+        if (painting < 2 && !masked) { for (auto* q : p.guests) q->host = nullptr; p.guests.clear(); continue; }
         p.groupWorld = g.world;
         p.groupOpacity = float(g.opacity);
         p.wantsGroup = true;
@@ -632,7 +648,15 @@ bool NativeDesignScene::uploadAnimations(Renderer& r) {
             placeAll(p);
             i.sharing.clear();
             for (auto* q : p.guests) i.sharing.push_back(q->scene.get());
-            try { p.group->attach(r, *p.scene, i.density, std::nullopt, i.sharing); attached = true; p.group->setRenderAhead(r, p.prepared); }
+            try {
+                std::optional<PlaneAlphaMask> mask;
+                if (p.groupLayer->centreBackdropMask()) mask = i.backdrop(r);
+                // Keep the 860-point backdrop within the native group pixel budget.
+                const double density = mask ? std::min(i.density, 2.) : i.density;
+                p.group->attach(r, *p.scene, density, std::nullopt, i.sharing, std::move(mask));
+                attached = true;
+                p.group->setRenderAhead(r, p.prepared);
+            }
             catch (const std::invalid_argument&) { i.pool.push_back(std::move(p.group)); p.refused = true; placeAll(p); changed |= !p.guests.empty(); continue; }
             catch (...) { i.pool.push_back(std::move(p.group)); placeAll(p); throw; }
             ++i.statistics.groupSwitches;
@@ -695,6 +719,10 @@ bool NativeDesignScene::releaseResources(Renderer& r) {
     if (std::exchange(i.entriesChanged, false)) i.refreshEntries();
     bool ok = collectRetired(r) && i.draining.empty();
     for (auto& p : i.parts) if (p->scene) ok = p->scene->releaseResources(r) && ok;
+    if (ok && i.centreMask) {
+        if (r.stats().initialized && !r.removeTexture(i.centreMask->textureID)) return false;
+        i.centreMask.reset();
+    }
     return ok;
 }
 bool NativeDesignScene::holdsArtwork() const noexcept {

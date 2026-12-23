@@ -11,6 +11,8 @@ namespace endfield::core::source {
 // MSVC allocates a sentinel for even an empty std::map. Reuse one immutable
 // default instead of constructing a temporary map on every idle resolve.
 const Overrides& emptyLayoutOverrides();
+// Reuse common nodes when refreshing a working pose between samples.
+void assignLayoutOverrides(Overrides& destination,const Overrides& source);
 // Unity local coordinates (+Y up). Negative sizes are intentional source data.
 struct SourceRect {
     Vec2 origin{}, size{};

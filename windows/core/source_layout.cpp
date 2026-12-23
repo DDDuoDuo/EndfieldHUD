@@ -59,6 +59,21 @@ const TransformOverride* find(const Overrides&values,std::string_view id) noexce
 template<std::size_t N>bool finite(const std::array<double,N>&v) noexcept {return std::all_of(v.begin(),v.end(),[](double x){return std::isfinite(x);});}
 }
 const Overrides& emptyLayoutOverrides(){static const Overrides empty;return empty;}
+void assignLayoutOverrides(Overrides& destination,const Overrides& source) {
+    if(sameOverrideKeyShape(destination,source)){
+        copyOverridePayloads(destination,source);
+        return;
+    }
+    // Layout writers add cells to the animated pose. Remove those absent
+    // from this sample without discarding every other transform and axis.
+    auto out=destination.begin();
+    for(const auto& [id,value]:source){
+        while(out!=destination.end()&&out->first<id)out=destination.erase(out);
+        if(out==destination.end()||out->first!=id)destination.emplace_hint(out,id,value);
+        else (out++)->second=value;
+    }
+    destination.erase(out,destination.end());
+}
 SourceRect SourceRect::fromSizePivot(Vec2 size,Vec2 pivot) noexcept {return {{-size[0]*pivot[0],-size[1]*pivot[1]},size};}
 std::array<Vec3,4> SourceRect::corners() const noexcept {
     return {{{origin[0],origin[1],0},{origin[0]+size[0],origin[1],0},
@@ -143,11 +158,18 @@ const ResolvedNode* IncrementalResolver::node(std::string_view id) const noexcep
 std::span<const ResolvedNode> IncrementalResolver::resolve(std::optional<SourceRect>rootParentRect,const Overrides&overrides) {
     std::fill(dirty_.begin(),dirty_.end(),static_cast<std::uint8_t>(initialized_?0:1));pending_.clear();bool snapshotChanged=!initialized_;
     auto mark=[&](std::size_t i){if(!dirty_[i]){dirty_[i]=1;pending_.push_back(i);}};
+    const bool sameShape=initialized_&&sameOverrideKeyShape(previousOverrides_,overrides);
     if(initialized_){
-        for(const auto&[id,value]:overrides)if(!sameOverride(find(previousOverrides_,id),&value)){
-            snapshotChanged=true;if(const auto i=layout_.nodeIndex(id))mark(*i);
+        // During a clip the channels usually stay fixed. Compare those two
+        // ordered snapshots directly, without two tree searches per channel.
+        auto prior=previousOverrides_.begin();
+        for(const auto&[id,value]:overrides){
+            const auto* old=sameShape?&(prior++)->second:find(previousOverrides_,id);
+            if(!sameOverride(old,&value)){
+                snapshotChanged=true;if(const auto i=layout_.nodeIndex(id))mark(*i);
+            }
         }
-        for(const auto&[id,value]:previousOverrides_)if(!overrides.contains(id)){
+        if(!sameShape)for(const auto&[id,value]:previousOverrides_)if(!overrides.contains(id)){
             (void)value;snapshotChanged=true;if(const auto i=layout_.nodeIndex(id))mark(*i);
         }
         if(!sameRect(previousRootParentRect_,rootParentRect))mark(*layout_.nodeIndex(layout_.scene().rootID()));
@@ -165,7 +187,7 @@ std::span<const ResolvedNode> IncrementalResolver::resolve(std::optional<SourceR
     }
     // Changed scalar payloads with an unchanged key shape need no new storage.
     // Any structural copy may throw, so prepare it before publishing geometry.
-    const bool retainedSnapshot=snapshotChanged&&initialized_&&sameOverrideKeyShape(previousOverrides_,overrides);
+    const bool retainedSnapshot=snapshotChanged&&sameShape;
     std::optional<Overrides> snapshot;if(snapshotChanged&&!retainedSnapshot)snapshot.emplace(overrides);
     for(std::size_t i=0;i<cached_.size();++i)if(dirty_[i])cached_[i]=staged_[i];
     if(snapshot)previousOverrides_.swap(*snapshot);else if(retainedSnapshot)copyOverridePayloads(previousOverrides_,overrides);

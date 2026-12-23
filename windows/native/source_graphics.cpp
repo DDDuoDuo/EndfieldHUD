@@ -80,7 +80,7 @@ struct SourceGraphics::Impl {
     DWORD owner{GetCurrentThreadId()}; ComPtr<ID3D11Device> device; ComPtr<ID3D11DeviceContext> context;
     std::map<std::string, Mesh> meshes; std::map<std::string, Texture> textures;
     std::map<std::string, Pipeline> pipelines; std::map<std::string, Uniform> uniforms;
-    std::vector<Draw> draws;
+    std::vector<Draw> draws, stagedDraws;
     ComPtr<ID3D11Texture2D> color, depth;
     ComPtr<ID3D11RenderTargetView> colorView; ComPtr<ID3D11DepthStencilView> depthView;
     unsigned width{}, height{};
@@ -289,29 +289,45 @@ void SourceGraphics::setUniform(const std::string& id, std::span<const std::uint
 }
 void SourceGraphics::setDraws(std::span<const SourceDraw> inputs) {
     auto& r = *impl_; r.live(); need(inputs.size() <= 16384, "Too many original draw passes");
-    std::vector<Impl::Draw> draws; draws.reserve(inputs.size());
+    // A visibility change unbinds the old list before uploading meshes.
+    // Reuse its binding storage when the new list arrives and only commit
+    // after validating every pass, including the rarely used shader slots.
+    r.stagedDraws.resize(inputs.size());
+    std::size_t index{};
     for (const auto& input : inputs) {
         auto mesh = r.meshes.find(input.mesh); auto pipeline = r.pipelines.find(input.pipeline);
         need(mesh != r.meshes.end() && pipeline != r.pipelines.end(), "Original draw resource is missing");
         need(mesh->second.stride >= pipeline->second.vertexBytes && input.firstIndex <= mesh->second.indexCount && input.indexCount > 0 &&
              input.indexCount <= mesh->second.indexCount - input.firstIndex && input.indexCount % 3 == 0 && input.stencilReference <= 255,
              "Invalid original draw range");
-        std::set<std::pair<int,unsigned>> buffers, textures, samplers;
-        Impl::Draw draw{&mesh->second,&pipeline->second,input.firstIndex,input.indexCount,input.stencilReference,{}, {}};
+        bool buffers[2][D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT]{};
+        bool textures[2][D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT]{};
+        bool samplers[2][D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT]{};
+        auto& draw = r.stagedDraws[index++];
+        draw.mesh = &mesh->second; draw.pipeline = &pipeline->second;
+        draw.firstIndex = input.firstIndex; draw.indexCount = input.indexCount; draw.stencilReference = input.stencilReference;
+        draw.constants.clear(); draw.images.clear();
         for (const auto& value : input.uniforms) {
             need(value.stage == SourceStage::vertex || value.stage == SourceStage::fragment, "Invalid original uniform stage");
-            need(value.slot < 14 && r.uniforms.contains(value.id) && buffers.emplace(int(value.stage),value.slot).second, "Invalid/duplicate original constant binding");
-            draw.constants.push_back({value.stage,value.slot,&r.uniforms.at(value.id)});
+            const auto stage = value.stage == SourceStage::vertex ? 0 : 1;
+            const auto uniform = r.uniforms.find(value.id);
+            need(value.slot < std::size(buffers[stage]) && uniform != r.uniforms.end() && !buffers[stage][value.slot],
+                 "Invalid/duplicate original constant binding");
+            buffers[stage][value.slot] = true;
+            draw.constants.push_back({value.stage,value.slot,&uniform->second});
         }
         for (const auto& value : input.textures) {
             need(value.stage == SourceStage::vertex || value.stage == SourceStage::fragment, "Invalid original texture stage");
-            need(value.slot < 128 && value.samplerSlot < 16 && r.textures.contains(value.id) && textures.emplace(int(value.stage),value.slot).second &&
-                 samplers.emplace(int(value.stage),value.samplerSlot).second, "Invalid/duplicate original texture binding");
-            draw.images.push_back({value.stage,value.slot,value.samplerSlot,&r.textures.at(value.id)});
+            const auto stage = value.stage == SourceStage::vertex ? 0 : 1;
+            const auto texture = r.textures.find(value.id);
+            need(value.slot < std::size(textures[stage]) && value.samplerSlot < std::size(samplers[stage]) && texture != r.textures.end() &&
+                 !textures[stage][value.slot] && !samplers[stage][value.samplerSlot], "Invalid/duplicate original texture binding");
+            textures[stage][value.slot] = true;
+            samplers[stage][value.samplerSlot] = true;
+            draw.images.push_back({value.stage,value.slot,value.samplerSlot,&texture->second});
         }
-        draws.push_back(std::move(draw));
     }
-    r.draws = std::move(draws);
+    r.draws.swap(r.stagedDraws);
     r.colorCurrent = false;
 }
 void SourceGraphics::renderTo(void* destination, unsigned width, unsigned height) {
@@ -421,7 +437,7 @@ void SourceGraphics::resume(void* device, void* context) {
 bool SourceGraphics::suspended() const noexcept { return impl_->suspended; }
 std::size_t SourceGraphics::suspendedBytes() const noexcept { return impl_->suspendedBytes; }
 void SourceGraphics::clear() {
-    auto& r = *impl_; r.thread(); if (r.context) r.context->ClearState(); r.draws.clear(); r.suspendedBytes = 0; r.meshes.clear(); r.textures.clear(); r.pipelines.clear(); r.uniforms.clear();
+    auto& r = *impl_; r.thread(); if (r.context) r.context->ClearState(); r.draws.clear(); r.stagedDraws.clear(); r.suspendedBytes = 0; r.meshes.clear(); r.textures.clear(); r.pipelines.clear(); r.uniforms.clear();
     r.resetTargets(); r.counters.payloadBytes = 0;
 }
 SourceGraphicsStats SourceGraphics::stats() const {

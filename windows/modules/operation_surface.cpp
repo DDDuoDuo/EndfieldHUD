@@ -1,5 +1,5 @@
 #include "modules/operation_canvas.hpp"
-#include "modules/map_state.hpp"
+#include "modules/map_presentation.hpp"
 #include "modules/hud_design_format.hpp"
 #include "native/layer_image_source.hpp"
 #include <algorithm>
@@ -47,15 +47,301 @@ void OperationCanvas::frame(double duration) {
     startFlight(previous,assignment_ ? .7 : 1.);
 }
 
+namespace {
+d::Color pinInk(MapPinStyle style) {
+    const auto c=mapPinColor(style);
+    return {c[0],c[1],c[2],c[3]};
+}
+}
+
+// TerraOperationTag. The hit rectangle and label follow the same bottom-left
+// anchor. The cap and the lead stay at the world point while the label grows.
+void OperationCanvas::buildTag(d::Page& page,Marker& marker,bool selected) {
+    auto& plate=*marker.layer;
+    const auto& id=plate.id();
+    const auto& row=state_->score(*assignment_)["rows"].array()[marker.index];
+    const auto status=row["status"].integer();
+    const bool locked=status==HUD_OPERATION_LOCKED,late=status==HUD_OPERATION_OVERDUE,done=status==HUD_OPERATION_CLEARED;
+    const auto dark=env().palette.onSurface(true);
+    using Token=d::ThemeToken;
+    constexpr double k=demoScale*.86,h=35*k;
+    const auto band=locked ? text("LOCKED","未解锁") : late ? text("OVERDUE","已逾期") : text("OPERATION","OPERATION");
+    const d::TextStyle key{6*k,d::FontWeight::bold,dark.token(locked ? Token::caption : Token::titleText),1,.1,true};
+    const d::TextStyle code{16*k,d::FontWeight::bold,dark.token(locked ? Token::secondaryButtonHover : Token::field),1};
+    const double w=std::ceil(std::max(26*k+env().text.width(band,key),37*k+env().text.width(marker.label,code)));
+    marker.offset={19*demoScale,-25*demoScale-h};
+    plate.setFrame({0,0,w,h});
+    plate.setAnchorPoint({0,1});
+    const auto cap=locked ? dark.token(Token::steel) : late ? d::fixed::red : pinInk(done ? MapPinStyle::green : MapPinStyle::yellow);
+    auto& pill=page.makeLayer(id+".cap");
+    pill.setFrame({-marker.offset.x-3*demoScale,-marker.offset.y-14*demoScale,6*demoScale,13*demoScale});
+    pill.setAnimatable();
+    marker.cap=&pill;
+    const std::array tones{d::darkened(cap,.35),d::mixed(cap,d::white(1),.25),cap,d::darkened(cap,.35)};
+    pill.setContent(d::gradient(id+".pill",d::localBounds(pill),tones,std::array{0.,.35,.65,1.},{0,.5},{1,.5}));
+    pill.setMasksToBounds(true,3*demoScale);
+    auto& lead=page.makeLayer(id+".lead");
+    lead.setFrame({-marker.offset.x,-marker.offset.y-22*demoScale,22*demoScale,8*demoScale});
+    d::PathBuilder path;
+    path.move({0,8*demoScale}).line({8*demoScale,0}).line({22*demoScale,0});
+    const auto leadInk=locked ? dark.token(Token::steel) : state_->sector(*country_).has_oval ? d::rgb(0xb9def8,.96) : d::fixed::nearBlack;
+    lead.setContent(d::shape(id+".lead.path",d::localBounds(lead),path,{},leadInk,{demoScale}));
+    plate.add(lead);plate.add(pill);
+
+    auto node=d::frameNode(id+".tag",d::localBounds(plate));
+    const d::Rect body{0,9*k,w,26*k};
+    auto background=d::solid(id+".body",body,dark.token(locked ? Token::caption : Token::titleText));
+    d::addShadow(background,{d::black(1),.45,10*k,{0,4*k},d::PathBuilder().rect({0,0,w,26*k})});
+    d::PathBuilder dots;
+    for (double y=1.5*k;y<26*k;y+=3*k) for (double x=1.5*k;x<w;x+=3*k)
+        dots.ellipse({x-k,y-k,2*k,2*k});
+    d::addChildren(node,{std::move(background),d::shape(id+".dots",body,dots,d::black(.08)),
+        d::solid(id+".band",{0,0,w,9*k},locked ? dark.token(Token::separator) : late ? d::fixed::red : d::fixed::nearBlack)});
+    plate.setContent(std::move(node));
+    plate.add(d::makeText(page.builder(),id+".kind",band,key,{26*k,1.5*k,w-26*k+1,6*k}));
+    plate.add(d::makeText(page.builder(),id+".label",marker.label,code,{27*k,14*k,w-27*k,16*k}));
+    if (selected) {
+        auto& selection=page.makeLayer(id+".selected");
+        selection.setFrame({-12*demoScale-7*k,-4*demoScale,w+17*k+16*demoScale,h+8*demoScale});
+        const auto bounds=d::localBounds(selection);
+        auto marks=d::cornerMark(bounds,8*demoScale,2*demoScale,d::Corner::topLeft);
+        marks.append(d::cornerMark(bounds,8*demoScale,2*demoScale,d::Corner::bottomRight));
+        selection.setContent(d::shape(id+".corners",bounds,marks,env().palette.yellow()));
+        plate.add(selection);
+    }
+    const auto share=row["progress"].number();
+    if (!done && !late && share<=0) return;
+    auto& badge=page.makeLayer(id+".badge");
+    badge.setFrame({-7*k,7*k,26*k,30*k});
+    const auto bounds=d::localBounds(badge);
+    const double u=26*k/44;
+    const auto hex=[&](double x,double y,double stem) {
+        d::PathBuilder outline;
+        outline.move({22*u,y*u}).line({(44-x)*u,stem*u}).line({(44-x)*u,(50-stem)*u})
+            .line({22*u,(50-y)*u}).line({x*u,(50-stem)*u}).line({x*u,stem*u}).close();
+        return outline;
+    };
+    const auto fill=late ? d::mixed(d::black(1),d::fixed::red,.18) : done ? env().palette.yellow() : d::white(1);
+    const auto edge=late ? d::fixed::red : done ? d::fixed::nearBlack : dark.token(Token::ringField);
+    badge.setContent(d::shape(id+".badge.outline",bounds,hex(3,2,13),fill,edge,{(done ? 1.5 : 3)*u}));
+    if (late) badge.add(d::makeText(page.builder(),id+".warning","!",{20*u,d::FontWeight::black,d::fixed::red,1},
+        {0,15*u,bounds.width,20*u},d::TextAlignment::center));
+    else if (done) {
+        const auto& cleared=assignment()["operations"].array()[marker.index]["clearedAt"];
+        if (!cleared.isNull() && (options_.zone ? options_.zone() : calendarUTC()).day(cleared.number())<=due(assignment())) {
+            d::PathBuilder glyph;
+            glyph.rect({21*u,21*u,2*u,16*u});
+            for (const auto p:std::array<d::Point,3>{{{22,12},{14,24},{30,24}}})
+                glyph.move({p.x*u,p.y*u}).line({(p.x+4)*u,(p.y+7)*u}).line({(p.x-4)*u,(p.y+7)*u}).close();
+            auto& sign=page.makeLayer(id+".onTime");
+            sign.setFrame(bounds);
+            sign.setContent(d::shape(id+".glyph",bounds,glyph,d::fixed::nearBlack));
+            badge.add(sign);
+        }
+    } else {
+        auto& level=page.makeLayer(id+".progress");
+        level.setFrame(bounds);
+        auto inner=d::shape(id+".level",bounds,hex(9,9,16.5),env().palette.yellow(),env().palette.accent().yellowLow,{u});
+        d::addShapeMask(inner,d::PathBuilder().rect({0,(1-share)*50*u,bounds.width,share*50*u}));
+        level.setContent(std::move(inner));badge.add(level);
+    }
+    plate.add(badge);
+}
+
+void OperationCanvas::buildPin(d::Page& page,Marker& marker) {
+    auto& plate=*marker.layer;
+    const auto& id=plate.id();
+    const auto& score=state_->score(marker.index);
+    const auto& assignmentRow=state_->assignments()[marker.index];
+    const auto tone=pinInk(score["status"].integer()==HUD_OPERATION_CLEARED ? MapPinStyle::green : MapPinStyle::yellow);
+    const auto dark=env().palette.onSurface(true);
+    constexpr double size=11*demoScale,h=22*demoScale,gap=6*demoScale;
+    const auto title=env().recordingMode ? std::string{} : assignmentRow["title"].string();
+    const auto percent=d::formatValue(d::ValueFormat::percent,100*score["progress"].number());
+    const d::TextStyle codeStyle{size,d::FontWeight::bold,d::fixed::nearBlack,1};
+    const d::TextStyle titleStyle{size,d::FontWeight::medium,dark.token(d::ThemeToken::textOnDark),1};
+    const d::TextStyle countStyle{size,d::FontWeight::light,dark.token(d::ThemeToken::segmentedText),1,0,false,true};
+    const auto chip=env().text.width(marker.label,codeStyle)+2*gap;
+    const auto titleWidth=title.empty() ? 0. : std::min(160.,env().text.width(title,titleStyle))+gap;
+    const auto valueWidth=env().text.width(percent,countStyle);
+    const auto w=chip+titleWidth+gap+valueWidth+8*demoScale;
+    constexpr double pin=2*MapSurfaceGeometry::unitScale;
+    marker.offset={16*demoScale,-h/2};
+    plate.setFrame({0,0,w,h});
+    auto& pulse=page.makeLayer(id+".pulse");
+    pulse.setAnimatable();
+    pulse.setBounds({16*pin,16*pin});
+    pulse.setPosition({-marker.offset.x,h/2});
+    const auto ring=d::localBounds(pulse);
+    pulse.setContent(d::shape(id+".ring",ring,d::PathBuilder().ellipse(ring),{},tone,{.55*pin}));
+    pulse.setValue(d::Channel::opacity,.25);
+    marker.pulse=&pulse;
+    plate.add(pulse);
+    auto node=d::frameNode(id+".plate",d::localBounds(plate));
+    d::addChildren(node,{d::solid(id+".shadow",{-2,2,w,h},d::black(.6)),d::solid(id+".background",{0,0,w,h},d::withAlpha(d::fixed::nearBlack,.88)),
+        d::solid(id+".chip",{0,0,chip,h},tone),
+        d::bordered(id+".pin",{-marker.offset.x-4.6*pin,h/2-4.6*pin,9.2*pin,9.2*pin},d::black(.82),tone,1.2*pin,4.6*pin),
+        d::solid(id+".dot",{-marker.offset.x-1.8*pin,h/2-1.8*pin,3.6*pin,3.6*pin},tone,1.8*pin)});
+    plate.setContent(std::move(node));
+    plate.add(d::makeText(page.builder(),id+".label",marker.label,codeStyle,{gap,(h-size)/2,chip-gap,size}));
+    if (!title.empty()) plate.add(d::makeText(page.builder(),id+".title",title,titleStyle,{chip+gap,(h-size)/2,titleWidth-gap+1,size}));
+    plate.add(d::makeText(page.builder(),id+".percent",percent,countStyle,{chip+titleWidth+gap,(h-size)/2,valueWidth+1,size}));
+}
+
+// TerraSurface.fitGrowth. Grow names and emblems in five-percent steps
+// on the reference camera. Badge size is fixed. Compute once per page so
+// panning or zooming only updates the parent transforms.
+void OperationCanvas::buildLabels(d::Page& page) {
+    using Variant=d::Chip::Variant;
+    using Token=d::ThemeToken;
+    const auto& map=state_->map();
+    const auto dark=env().palette.onSurface(true);
+    struct Label {
+        d::Layer* badge{};
+        d::TextStyle style;
+        double shadow{},emblem{},badgeScale{},nameWidth{};
+        using Parts=std::array<d::Rect,3>;
+        std::array<Parts,9> steps{};
+        int step{8};
+    };
+    const auto count=std::min(survey_.growth.size(),map.sectors_len+map.cities_len);
+    std::vector<Label> labels(count);
+    for (std::size_t i=0;i<count;++i) {
+        auto& info=labels[i];
+        const bool city=i>=map.sectors_len;
+        const auto* town=city ? &map.cities[i-map.sectors_len] : nullptr;
+        const auto index=city ? town->sector : i;
+        const auto& sector=map.sectors[index];
+        const auto progress=state_->progress(index);
+        const bool picking=(survey_.pickable&(1u<<index))!=0;
+        const bool locked=!picking && !progress.held;
+        const bool large=!city && !locked;
+        const auto anchor=city ? town->position : sector.label;
+        const auto name=city ? (std::string_view(reinterpret_cast<const char*>(town->id.data),town->id.len)=="tara" ?
+            text("Tara","塔拉") : text("Lungmen","龙门")) : sectorName(index);
+        const auto id="operation.marker."+std::to_string(i);
+        auto& plate=page.makeLayer(id);
+        plate.setAnimatable();
+        plate.setAnchorPoint({.5,1});
+        markers_.push_back({index,anchor,anchor,&plate,name});
+        page.layer().add(plate);
+        auto& badge=page.makeLayer(id+".badge");
+        info.badge=&badge;
+        std::string code(reinterpret_cast<const char*>(sector.code.data),sector.code.len);
+        code+=city ? "_CITY" : sector.has_oval ? "_UNDERSEA" : "_SECTOR";
+        auto& tag=page.own<d::Chip>(id+".code",code,Variant::dark);
+        if (sector.has_oval) tag.setVariant(Variant::custom,std::pair{d::rgb(0x16466e),d::rgb(0xd6ebfa)});
+        badge.add(tag.layer());
+        auto width=tag.layer().bounds().width;
+        if (!city) {
+            const auto title=picking ? text("COST","消耗")+" "+std::to_string(sector.cost) :
+                locked ? text("LOCKED","未解锁") :
+                text("SURVEYED","已勘测")+" "+d::formatValue(d::ValueFormat::percent,progress.surveyed*100);
+            auto& status=page.own<d::Chip>(id+".status",title,Variant::yellow);
+            if (locked) status.setVariant(Variant::custom,std::pair{dark.token(Token::ringField),dark.token(Token::description)});
+            else if (progress.surveyed>=1) status.setVariant(Variant::custom,std::pair{d::fixed::green,d::fixed::nearBlack});
+            status.layer().setOrigin({width,0});
+            width+=status.layer().bounds().width;
+            badge.add(status.layer());
+        }
+        const auto size=tag.layer().bounds().height;
+        info.badgeScale=(city ? 10 : 12)*demoScale/size;
+        badge.setFrame({0,0,width,size});
+        badge.setAnchorPoint({.5,1});
+        for (auto channel:{d::Channel::scaleX,d::Channel::scaleY}) badge.setValue(channel,info.badgeScale);
+        info.style={(city ? 12 : large ? 19 : 13)*demoScale,large || city ? d::FontWeight::black : d::FontWeight::bold,
+                    locked ? dark.token(Token::tabText) : d::white(1),1,.02,true};
+        info.nameWidth=env().text.width(name,info.style);
+        info.shadow=(large ? 3 : 2)*demoScale;
+        info.emblem=(city ? 32 : large ? 54 : 38)*demoScale;
+        hud_terra_projection_t projection{};
+        hud_terra_project(overview,&anchor,1,&projection);
+        const double scale=overview.zoom*projection.depth_scale;
+        for (int step=0;step<=8;++step) {
+            const double k=1+.05*step;
+            const auto part=[&](double bottom,double w,double h) {
+                return d::Rect{projection.point.x-scale*w/2,projection.point.y-scale*(bottom+h),w*scale,h*scale};
+            };
+            const double baseline=(city ? 15 : 17)*demoScale;
+            info.steps[step]={part(baseline+k*(info.style.size-2*demoScale),k*info.emblem,k*info.emblem),
+                part(baseline,k*(info.nameWidth+info.shadow),k*info.style.size),
+                part(0,width*info.badgeScale,size*info.badgeScale)};
+        }
+    }
+    const auto overlap=[](const Label::Parts& a,const Label::Parts& b,double pad){
+        for (auto r:a) for (auto q:b)
+            if (r.x+pad+r.width>q.x && q.x+pad+q.width>r.x && r.y+pad+r.height>q.y && q.y+pad+q.height>r.y) return true;
+        return false;
+    };
+    bool changed;
+    bool first=true;
+    do {
+        changed=false;
+        for (std::size_t i=0;i<count;++i) for (std::size_t j=i+1;j<count;++j) {
+            auto& a=labels[i];auto& b=labels[j];
+            const auto gap=overlap(a.steps[0],b.steps[0],2*demoScale) ? 0. : 2*demoScale;
+            if (first) {
+                int shared=8;
+                while (shared && overlap(a.steps[shared],b.steps[shared],gap)) --shared;
+                a.step=std::min(a.step,shared);b.step=std::min(b.step,shared);
+                changed=true;
+            } else if ((a.step || b.step) && overlap(a.steps[a.step],b.steps[b.step],gap)) {
+                if (a.step>=b.step) --a.step;else --b.step;
+                changed=true;
+            }
+        }
+        first=false;
+    } while (changed);
+    for (std::size_t i=0;i<count;++i) {
+        auto& marker=markers_[i];
+        auto& plate=*marker.layer;
+        const auto& info=labels[i];
+        const double k=1+.05*info.step;
+        survey_.growth[i]=float(k);
+        const double y=(info.emblem-2*demoScale)*k;
+        const double size=info.style.size*k;
+        const double height=y+size+5*demoScale+info.badge->bounds().height*info.badgeScale;
+        const double width=std::max({(info.nameWidth+info.shadow)*k,info.emblem*k,info.badge->bounds().width*info.badgeScale});
+        plate.setFrame({0,0,width,height});
+        info.badge->setPosition({width/2,height});
+        plate.add(*info.badge);
+        const auto style=info.style.sized(size);
+        const double shadow=info.shadow*k;
+        const auto& id=plate.id();
+        plate.add(d::makeText(page.builder(),id+".shadow",marker.label,style.colored(d::black(1)),
+            {-shadow,y+shadow,width+1,size},d::TextAlignment::center));
+        plate.add(d::makeText(page.builder(),id+".name",marker.label,style,{0,y,width+1,size},d::TextAlignment::center));
+    }
+}
+
 void OperationCanvas::buildSurface(d::Page& page) {
     auto& surface = page.makeLayer("operation.surface");
     surface.setFrame(disc);
     surface.setAnimatable();
     surface_ = &surface;
     page.layer().add(surface);
+    player_={};
+    const auto& home=state_->progress()["home"];
+    if (!unlocking_ && !briefing_ && home.isString()) if (const auto index=state_->sectorIndex(home.string())) {
+        auto spot=state_->sector(*index).home;
+        spot.y+=state_->map().cell_radius*.45;
+        player_.world=spot;
+        if (country_==index) hud_terra_country_points(state_->view(),*index,&spot,1,0,&player_.world);
+        for (std::size_t i=0;i<player_.waves.size();++i) {
+            auto& wave=page.makeLayer("operation.player.wave."+std::to_string(i));
+            wave.setAnimatable();
+            wave.setBounds({68*demoScale,34*demoScale});
+            const auto frame=d::localBounds(wave);
+            wave.setContent(d::shape(wave.id()+".ring",frame,d::PathBuilder().ellipse(frame),{},pinInk(MapPinStyle::yellow),{2*demoScale}));
+            wave.setValue(d::Channel::opacity,0);
+            page.layer().add(wave);
+            player_.waves[i]=&wave;
+        }
+    }
     hover_.reset();
     outline_=&page.makeLayer("operation.outline");
     outline_->setFrame(disc);
+    outline_->setMasksToBounds(true,radius);
     outline_->setAnimatable();
     outline_->setHidden(true);
     page.layer().add(*outline_);
@@ -66,35 +352,41 @@ void OperationCanvas::buildSurface(d::Page& page) {
         page.layer().add(*route_);
     }
     places_.clear();
-    const auto place=[&](hud_str_t raw,hud_point_t point,bool city) {
+    const auto place=[&](hud_str_t raw,hud_point_t point) {
         const std::string id(reinterpret_cast<const char*>(raw.data),raw.len);
         const auto name=[&]() -> std::string {
-            if (id=="lungmen") return text("Lungmen","龙门");
-            if (id=="tara") return text("Tara","塔拉");
             if (id=="icefield") return text("Infy Icefield","因菲冰原");
             if (id=="foehn") return text("Foehn Hotlands","焚风热土");
             if (id=="clariside") return text("Sea of Clariside","克拉利赛德海");
             if (id=="unknown") return text("Unknown Area","未知区域");
             return id;
         };
-        if (country_) {
-            const auto stored=point;
-            if (hud_terra_country_points(state_->view(),*country_,&stored,1,0,&point)!=HUD_STATUS_OK) return;
-        }
-        auto& label=d::makeText(page.builder(),"operation.place."+id,name(),
-            d::type::chip().sized(city ? 10. : 11.).colored(d::white(city ? .93 : .62)),
-            {0,0,136,16},d::TextAlignment::center);
+        const double size=id=="unknown" ? 28. : id=="clariside" ? 22. : 24.;
+        const auto ink=id=="unknown" ? d::rgb(0xf44a4c,.96) : id=="clariside" ? d::rgb(0xb9def8,.96) : d::white(.94);
+        const d::TextStyle style{size,d::FontWeight::black,ink,1,.3,true};
+        const auto title=name();
+        const auto key="operation.place."+id;
+        auto& label=page.makeLayer(key);
+        label.setFrame({0,0,env().text.width(title,style)+1,size});
+        label.add(d::makeText(page.builder(),key+".shadow",title,style.colored(d::black(.55)),{-2,2,label.bounds().width,size}));
+        label.add(d::makeText(page.builder(),key+".title",title,style,d::localBounds(label)));
         label.setAnimatable();
         page.layer().add(label);
-        places_.push_back({point,&label,city});
+        places_.push_back({point,&label});
     };
     const auto& map=state_->map();
-    if (!country_) for (std::size_t i=0; i<map.geography_len; ++i)
-        place(map.geography[i].id,map.geography[i].position,false);
-    for (std::size_t i=0; i<map.cities_len; ++i) {
-        const auto& city=map.cities[i];
-        if (!country_ || city.sector==*country_) place(city.id,city.position,true);
+    const auto accent=env().palette.yellow();
+    survey_={};
+    survey_.accent={float(accent.r),float(accent.g),float(accent.b),1};
+    if (!heldMask()) survey_.pickable=map.all_sectors_mask;
+    else if (unlocking_) for (std::size_t i=0;i<map.sectors_len;++i) {
+        if (state_->progress(i).can_unlock) survey_.pickable|=1u<<i;
     }
+    for (std::size_t i=0;i<state_->assignments().size();++i)
+        if (state_->score(i)["status"].integer()==HUD_OPERATION_OVERDUE)
+            if (const auto sector=state_->sectorIndex(state_->assignments()[i]["sector"].string())) survey_.overdue|=1u<<*sector;
+    if (!country_) for (std::size_t i=0; i<map.geography_len; ++i)
+        place(map.geography[i].id,map.geography[i].position);
     markers_.clear();
     const auto marker = [&](std::size_t index, hud_point_t point, std::string name, bool active) {
         const auto id = "operation.marker." + std::to_string(index);
@@ -103,50 +395,14 @@ void OperationCanvas::buildSurface(d::Page& page) {
             if (hud_terra_country_points(state_->view(), *country_, &stored, 1, 0, &point)!=HUD_STATUS_OK) return;
         }
         auto& plate = page.makeLayer(id);
-        auto style = d::type::chip().sized(country_ ? 12. : 10.).colored(active ? env().palette.yellow() : d::fixed::onDarkTag);
-        auto& label = d::makeText(page.builder(), id+".label", name, style, {0, 2, 100, 14}, d::TextAlignment::center);
-        const auto width = std::clamp(std::ceil(d::preferredWidth(d::textOf(label), env().text))+10, 36., 128.);
-        d::setLine(label, {0,2,width,14});
-        plate.setFrame({0,0,width,18});
         plate.setAnimatable();
-        plate.setContent(d::solid(id+".plate", {0,0,width,18}, d::black(.78)));
-        if (country_) {
-            const auto& score=assignment_ ? state_->score(*assignment_)["rows"].array()[index] : state_->score(index);
-            const auto status=score["status"].integer();
-            const auto color=status==HUD_OPERATION_CLEARED ? d::fixed::green :
-                status==HUD_OPERATION_LOCKED ? d::fixed::steel2 :
-                status==HUD_OPERATION_OVERDUE ? d::fixed::red : env().palette.yellow();
-            auto& cap=page.makeLayer(id+".cap");
-            cap.setFrame({width/2-3,-12,6,13});
-            d::setBackground(cap,color,3);
-            plate.add(cap);
-            auto& bar=page.makeLayer(id+".progress");
-            bar.setFrame({0,18,width,2});
-            d::setBackground(bar,d::black(.7));
-            plate.add(bar);
-            const auto progress=score["progress"].number();
-            if (progress>0) {
-                auto& lit=page.makeLayer(id+".progress.fill");
-                lit.setFrame({0,0,width*progress,2});
-                d::setBackground(lit,color);
-                bar.add(lit);
-            }
-            if (assignment_ && active) {
-                auto& rim=page.makeLayer(id+".selected");
-                rim.setFrame({-3,-3,width+6,26});
-                rim.setContent(d::bordered(id+".selected.border",{0,0,width+6,26},{},color,1.5));
-                plate.add(rim);
-            }
-        }
-        plate.add(label);
+        auto& mark=markers_.emplace_back(Marker{index,point,stored,&plate,std::move(name)});
+        if (assignment_) buildTag(page,mark,active);
+        else buildPin(page,mark);
         page.layer().add(plate);
-        markers_.push_back({index,point,stored,&plate,std::move(name)});
     };
     if (!country_) {
-        for (std::size_t i=0; i<state_->map().sectors_len; ++i) {
-            const auto progress = state_->progress(i);
-            marker(i, state_->sector(i).label, sectorName(i), unlocking_ ? progress.can_unlock : progress.held);
-        }
+        buildLabels(page);
     } else if (assignment_) {
         const auto& ops = assignment()["operations"].array();
         const auto& rows = state_->score(*assignment_)["rows"].array();
@@ -251,9 +507,9 @@ void OperationCanvas::updateLocation() {
             b.setLineFrame({36*demoScale,layer==location_.shadow ? 2*demoScale : 0.,width+1,30*demoScale});
         });
     }
-    if (const auto source=emblem(sector))
+    if (const auto source=emblem(sector,country_.has_value()))
         location_.symbol->setContent(d::image("map.location.symbol",d::localBounds(*location_.symbol),*source,
-            "resizeAspect",country_ ? d::fixed::nearBlack : d::white(1)));
+            "resizeAspect"));
     else location_.symbol->clearContent();
     using Variant=d::Chip::Variant;
     auto& chips=location_.chips;
@@ -296,14 +552,33 @@ void OperationCanvas::drawSurface() {
         const auto cloudy=showFog_ ? ~heldMask() : 0u;
         const auto prior=fogChange_ ? (fogChange_->shown ? ~fogChange_->held : 0u) : cloudy;
         const auto dissolve=fogChange_ && prior!=cloudy ? float((now()-fogChange_->start)/2.) : 1.f;
-        const RasterKey key{shown.center.x,shown.center.y,shown.zoom,country_,heldMask(),cloudy,prior,dissolve,shown.is_flat!=0};
+        auto art=country_;
+        float countryAlpha=country_ ? 1.f : 0.f;
+        float tilt=shown.is_flat ? 0.f : 1.f;
+        if (flight_ && bool(flight_->previous)!=bool(country_)) {
+            const auto elapsed=std::max(0.,now()-flight_->start);
+            const auto fade=float(d::easing::ease.value(std::min(1.,elapsed/.7)));
+            const auto travel=float(d::easing::easeInOut.value(std::min(1.,elapsed/flight_->duration)));
+            countryAlpha=country_ ? fade : 1-fade;
+            tilt=country_ ? 1-travel : travel;
+            if (!country_ && countryAlpha>0) art=flight_->previous;
+        }
+        const auto& home=state_->progress()["home"];
+        const auto player=!unlocking_ && home.isString() ? state_->sectorIndex(home.string()) : std::nullopt;
+        const RasterKey key{shown.center.x,shown.center.y,shown.zoom,art,player,heldMask(),cloudy,prior,dissolve,
+                            countryAlpha,tilt,shown.is_flat!=0,env().language,survey_};
         const bool changed=painted_!=key || !options_.images->acquireMap("operation.terra",revision_);
         if (changed) {
             auto pass=std::make_shared<operation_gpu::Terrain>();
             pass->resources=state_->resourceHandle();
             pass->camera=shown;
-            pass->country=country_;
+            pass->country=art;
+            pass->home=key.home;
+            pass->countryAlpha=countryAlpha;
+            pass->tilt=tilt;
+            if (art) pass->keyText=text("authorisation key","授权密钥");
             pass->held=key.held;
+            pass->survey=survey_;
             pass->cloudy=cloudy;
             pass->prior=prior;
             pass->dissolve=dissolve;
@@ -314,12 +589,28 @@ void OperationCanvas::drawSurface() {
             surface_->setContent(d::image("operation.terra", {0,0,side,side},
                 {d::ImageSource::Kind::memory,"operation.terra",{},options_.images->mapBinding("operation.terra")},"resize"));
     }
+    if (player_.waves[0]) {
+        hud_terra_projection_t p{};
+        hud_terra_project(shown,&player_.world,1,&p);
+        const bool hidden=p.depth_scale<=0 || std::hypot(p.point.x-radius,p.point.y-radius)>MapSurfaceGeometry::radius;
+        for (auto* wave:player_.waves) {
+            wave->setHidden(hidden);
+            if (!hidden) wave->setPosition({disc.x+p.point.x,disc.y+p.point.y});
+        }
+    }
     for (const auto& place:places_) {
         hud_terra_projection_t projection{};
         hud_terra_project(shown,&place.world,1,&projection);
         const auto p=d::Point{disc.x+projection.point.x,disc.y+projection.point.y};
-        place.layer->setHidden(projection.depth_scale<=0 || !terrain(p) || (place.city && shown.zoom<.8));
-        if (!place.layer->hidden()) place.layer->setPosition(p);
+        const auto distance=std::hypot(p.x-center.x,p.y-center.y)/radius;
+        place.layer->setHidden(projection.depth_scale<=0 || distance>=1);
+        if (!place.layer->hidden()) {
+            place.layer->setPosition(p);
+            const auto scale=shown.zoom*projection.depth_scale*demoScale;
+            place.layer->setValue(d::Channel::scaleX,scale);
+            place.layer->setValue(d::Channel::scaleY,scale*projection.depth_scale);
+            place.layer->setValue(d::Channel::opacity,std::clamp((1-distance)/.48,0.,1.));
+        }
     }
     labels_.clear(); pins_.clear(); tags_.clear();
     for (auto& marker : markers_) {
@@ -330,38 +621,77 @@ void OperationCanvas::drawSurface() {
         const auto width = layer.frame().width;
         const auto box = d::Point{disc.x+p.x,disc.y+p.y};
         const bool moving=markDrag_ && &marker==&markers_[markDrag_->marker];
-        layer.setHidden(projected.depth_scale<=0 || (!moving && (!terrain(box) || box.y<d::metric::headerHeight+16)));
-        layer.setOrigin({box.x-width/2,box.y-(country_ ? 9 : 18)});
-        if (assignment_) tags_.push_back({marker.world, {-width/2,-9,width,18}});
-        else if (country_) pins_.push_back({marker.world, 12, {-width/2,-9,width,18}});
-        else if (!layer.hidden()) {
-            const double scale = std::clamp(shown.zoom,.3,3.4)*projected.depth_scale;
-            labels_.push_back({marker.index,marker.world,{width/scale,18/scale}});
+        const bool outside=std::hypot(p.x-radius,p.y-radius)>(country_ ? MapSurfaceGeometry::radius : radius) || box.y<d::metric::headerHeight+16;
+        layer.setHidden(projected.depth_scale<=0 || (!moving && outside));
+        if (!country_) {
+            if (!layer.hidden()) {
+                layer.setPosition(box);
+                const auto scale=std::clamp(shown.zoom,.3,3.4)*projected.depth_scale;
+                layer.setValue(d::Channel::scaleX,scale);
+                layer.setValue(d::Channel::scaleY,scale);
+                layer.setValue(d::Channel::opacity,std::clamp((1-std::hypot(p.x-radius,p.y-radius)/radius)/.48,0.,1.));
+                labels_.push_back({marker.index,marker.world,{layer.bounds().width,layer.bounds().height}});
+            }
+            continue;
         }
+        layer.setOrigin({box.x+marker.offset.x,box.y+marker.offset.y});
+        const hud_rect_t hit{marker.offset.x,marker.offset.y,width,layer.bounds().height};
+        if (assignment_) tags_.push_back({marker.world,hit});
+        else pins_.push_back({marker.world,2*MapSurfaceGeometry::pinHitRadius(MapPinStyle::yellow),hit});
     }
     updateLocation();
     if (route_) {
         const auto& rows=state_->score(*assignment_)["rows"].array();
-        d::PathBuilder path;
-        bool visible=false;
-        const auto point = [&](std::size_t i) {
-            const auto r = markers_[i].layer->frame();
-            return d::Point{r.x+r.width/2-disc.x,r.y+r.height/2-disc.y};
+        // A drag moves only the route and the tag. Keep the route's backing
+        // store tight to the projected endpoints, including TerraRoute's
+        // 3.2 world-unit squares, instead of repainting the entire disc.
+        const double scale=shown.zoom*demoScale, half=1.6*scale;
+        double left=side,top=side,right=0,bottom=0;
+        const auto anchor=[](const Marker& marker) {
+            const auto r=marker.layer->frame();
+            return d::Point{r.x-marker.offset.x-disc.x,r.y-marker.offset.y-disc.y};
         };
-        for (std::size_t i=0; i<markers_.size(); ++i) {
-            const auto& previous = rows[markers_[i].index]["predecessor"];
-            if (previous.isNull() || markers_[i].layer->hidden()) continue;
-            const auto before = std::size_t(previous.integer());
-            if (before>=markers_.size() || markers_[before].layer->hidden()) continue;
-            path.move(point(before)).line(point(i));
-            visible=true;
+        for (const auto& marker:markers_) if (!marker.layer->hidden()) {
+            const auto p=anchor(marker);
+            left=std::min(left,std::floor(p.x-half));top=std::min(top,std::floor(p.y-half));
+            right=std::max(right,std::ceil(p.x+half));bottom=std::max(bottom,std::ceil(p.y+half));
         }
-        route_->setHidden(!visible);
-        if (visible) {
+        if (right<=left || bottom<=top) { route_->clearContent(); return; }
+        std::array<d::PathBuilder,3> paths;
+        std::array<d::PathBuilder,2> squares;
+        const auto point=[&](const Marker& marker) {
+            const auto p=anchor(marker);
+            return d::Point{p.x-left,p.y-top};
+        };
+        const auto cleared=[&](const Marker& marker) {return rows[marker.index]["status"].integer()==HUD_OPERATION_CLEARED;};
+        for (const auto& marker:markers_) {
+            if (marker.layer->hidden()) continue;
+            const auto p=point(marker);
+            const bool done=cleared(marker);
+            squares[done ? 0 : 1].rect({p.x-half,p.y-half,2*half,2*half});
+            const auto& previous=rows[marker.index]["predecessor"];
+            if (previous.isNull()) continue;
+            const auto before=std::find_if(markers_.begin(),markers_.end(),[&](const Marker& m) {
+                return m.index==std::size_t(previous.integer());
+            });
+            if (before==markers_.end() || before->layer->hidden()) continue;
+            paths[!cleared(*before) ? 2 : done ? 0 : 1].move(point(*before)).line(p);
+        }
+        const auto ink=state_->sector(*country_).has_oval ? d::rgb(0xb9def8,.96) : d::white(.94);
+        const std::array colors{env().palette.yellow(),ink,d::withAlpha(ink,ink.a*.5)};
+        const d::Rect bounds{0,0,right-left,bottom-top};
+        auto node=d::frameNode("operation.route.ink",{left,top,bounds.width,bounds.height});
+        Json::Array children;
+        for (std::size_t i=0;i<paths.size();++i) if (!paths[i].empty()) {
             d::StrokeStyle stroke;
-            stroke.width=1.5; stroke.dash={3,2.5};
-            route_->setContent(d::shape("operation.route.path",{0,0,side,side},path,{},env().palette.yellow(),stroke));
+            stroke.width=(i==2 ? 1. : 1.3)*scale;stroke.cap="round";
+            if (i==2) stroke.dash={2.4*scale,1.8*scale};
+            children.push_back(d::shape("operation.route."+std::to_string(i),bounds,paths[i],{},colors[i],stroke));
         }
+        for (std::size_t i=0;i<squares.size();++i) if (!squares[i].empty())
+            children.push_back(d::shape("operation.square."+std::to_string(i),bounds,squares[i],colors[i]));
+        d::addChildren(node,std::move(children));
+        route_->setContent(std::move(node));
     }
 }
 
@@ -560,7 +890,7 @@ void OperationCanvas::accessibilityItems(std::vector<d::AccessibilityItem>& out)
     }
     const auto prefix=assignment_ ? "operation.tag:" : country_ ? "operation.pin:" : "operation.sector:";
     for (const auto& marker : markers_) {
-        if (marker.layer->hidden()) continue;
+        if (marker.layer->hidden() || (!country_ && &marker!=&markers_[marker.index])) continue;
         d::AccessibilityItem item;
         item.id=prefix+std::to_string(marker.index);
         item.label=marker.label;
