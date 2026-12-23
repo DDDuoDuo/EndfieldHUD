@@ -323,8 +323,6 @@ void OperationCanvas::buildPanel(d::Page& page,bool opening) {
     const double actionY=panel_.height-40;
     const double width=panel_.width-inset-8*demoScale;
     const auto level=form ? "editor" : op ? "checklist" : "operations";
-    auto& area=page.scrollArea(std::string("map.list.")+level,{inset,top,width,actionY-top-4},&body);
-    Panel layout{page,area,area.content(),width,0,p};
     const Json empty;
     const auto& a=create ? empty : assignment();
     const auto& score=create ? empty : state_->score(*assignment_);
@@ -332,27 +330,37 @@ void OperationCanvas::buildPanel(d::Page& page,bool opening) {
     const double trailing=form ? 0. : (op ? 110. : 42.)*demoScale;
     const auto key=op ? text("OPERATION","OPERATION") : text("ASSIGNMENT","作战委托");
     const auto code=create ? std::string() : op ? selected["label"].string() : a["code"].string();
-    auto& heading=layout.line("map.name.key","",d::type::label(p),{0,0,width-trailing,20*demoScale});
+    // Like MapOperationPanel.buildHeader, keep the heading on the panel.
+    // The large code can extend above its line box into the top inset.
+    const d::Rect titleFrame{0,25*demoScale,width-trailing,18*demoScale};
+    const double headerHeight=titleFrame.y+titleFrame.height;
+    auto& header=page.makeLayer("map.panel.header");
+    header.setFrame({inset,top,width,headerHeight});
+    body.add(header);
+    auto& heading=d::makeText(page.builder(),"map.name.key","",d::type::label(p),{0,0,width-trailing,20*demoScale});
+    header.add(heading);
     d::editText(heading,[&](d::TextBlock& b){
         b.runs={{key+" ",{8.5*demoScale,Weight::regular,p.token(Token::menuText),1,.12,true}},
                 {" "+code,{20*demoScale,Weight::medium,p.token(Token::titleText),1,.02}}};
     });
     const auto name=form ? (create ? text("NEW","新建") : text("EDIT","编辑")) : (op ? operation() : a)["title"].string();
-    const d::Rect titleFrame{0,25*demoScale,width-trailing,18*demoScale};
     const d::TextStyle titleStyle{15*demoScale,Weight::bold,p.token(Token::titleText),1.2};
-    if (env().recordingMode) layout.column.add(d::redaction::bar(page.builder(),"map.name",titleFrame,titleStyle,
+    if (env().recordingMode) header.add(d::redaction::bar(page.builder(),"map.name",titleFrame,titleStyle,
         d::redaction::width(name,env().characters)));
-    else layout.line("map.name",name,titleStyle,titleFrame);
-    layout.y=titleFrame.y+titleFrame.height;
+    else header.add(d::makeText(page.builder(),"map.name",name,titleStyle,titleFrame));
+
+    const double listTop=top+headerHeight;
+    auto& area=page.scrollArea(std::string("map.list.")+level,{inset,listTop,width,actionY-listTop-4},&body);
+    Panel layout{page,area,area.content(),width,0,p};
     if (form) buildForm(layout);
     else {
-        if (op) stars(page,layout.column,width-102*demoScale,demoScale,selected["stars"].array());
+        if (op) stars(page,header,width-102*demoScale,demoScale,selected["stars"].array());
         else if (const auto picture=emblem(a["sector"].string(),p.isLight())) {
             auto& mark=page.makeLayer("map.panel.emblem");
             const double side=34*demoScale;
             mark.setFrame({width-side,0,side,side});
             mark.setContent(d::image("map.panel.emblem.art",d::localBounds(mark),*picture,"resizeAspect"));
-            layout.column.add(mark);
+            header.add(mark);
         }
         const auto deadline=due(a),today=state_->today();
         const auto& completed=op ? operation()["clearedAt"] : a["cleared"];

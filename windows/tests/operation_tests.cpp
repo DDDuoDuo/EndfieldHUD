@@ -167,7 +167,16 @@ void exercise(m::OperationOptions options) {
     const auto* mask=findLayer(canvas.root(),"map.panel.host");
     check(mask && mask->masksToBounds() && mask->maskCornerRadius()==side/2 && mask->bounds().width==side &&
           mask->bounds().height==side,"Assignment sheet slides inside the fixed Terra disc");
+    const auto checkHeader=[&] {
+        const auto* key=findLayer(canvas.root(),"map.name.key");
+        const auto* title=findLayer(canvas.root(),"map.name");
+        check(key && title && key->parent() && key->parent()==title->parent() &&
+              key->parent()->parent()==findLayer(canvas.root(),"map.panel") && !key->parent()->masksToBounds(),
+              "The fixed panel title leaves room for the code above its line box");
+    };
+    checkHeader();
     click("map.next");
+    checkHeader();
     click("map.addItem");
     check(!findLayer(canvas.root(),"map.save") && canvas.setAccessibilityText("map.item","Read notes",2),
           "An empty add leaves the checklist open for inline input");
