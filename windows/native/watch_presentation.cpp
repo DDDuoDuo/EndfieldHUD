@@ -1,5 +1,6 @@
 #include "native/watch_presentation.hpp"
 #include <algorithm>
+#include <unordered_map>
 #include <cmath>
 #include <stdexcept>
 
@@ -19,12 +20,20 @@ std::array<float,4> WatchMaterialPresentation::vertexTint(std::array<float,4> c,
         !(c[0]>0&&c[1]>=c[0]*.25f&&c[1]<=c[0]*1.1f&&c[2]>=0&&c[2]<std::min(c[0],c[1])*.5f))return c;
     const float intensity=std::max(c[0],c[1]);for(unsigned i=0;i<3;++i)c[i]=(*accent)[i]*intensity;return c;
 }
+bool WatchMaterialPresentation::Signature::matches(const Batch& b)const{
+    if(stateID!=b.stateID||sourceNodeID!=b.sourceNodeID||mesh!=b.sourceMesh||material!=b.material||
+       appliesAccent!=b.appliesDesktopAccent||image!=(b.geometry!=nullptr)||textures!=b.textureOverrides||
+       uniforms.size()!=b.uniformOverrides.size())return false;
+    std::size_t u{};
+    for(const auto&[name,value]:b.uniformOverrides){
+        if(uniforms[u].first!=name||uniforms[u].second!=value.size())return false;
+        ++u;
+    }
+    return true;
+}
 bool WatchMaterialPresentation::sameStructure(std::span<const Batch>batches)const{
-    if(stats_.structuralCommits==0||batches.size()!=signature_.size())return false;
-    for(std::size_t i=0;i<batches.size();++i){const auto&b=batches[i];const auto&s=signature_[i];
-        if(s.stateID!=b.stateID||s.sourceNodeID!=b.sourceNodeID||s.mesh!=b.sourceMesh||s.material!=b.material||s.appliesAccent!=b.appliesDesktopAccent||s.image!=(b.geometry!=nullptr)||s.textures!=b.textureOverrides||s.uniforms.size()!=b.uniformOverrides.size())return false;
-        std::size_t u=0;for(const auto&[name,value]:b.uniformOverrides){if(s.uniforms[u].first!=name||s.uniforms[u].second!=value.size())return false;++u;}
-    }return true;
+    return stats_.structuralCommits && std::equal(signature_.begin(),signature_.end(),batches.begin(),batches.end(),
+        [](const Signature& s,const Batch& b){return s.matches(b);});
 }
 const SourceBatchTemplate& WatchMaterialPresentation::prototype(const Batch&batch)const{
     const SourceBatchTemplate*fallback{};
@@ -60,19 +69,39 @@ void WatchMaterialPresentation::update(const core::source::SourceWatchFrame&fram
     if(!sameStructure(batches)){
         std::vector<SourceAssembledBatch> submitted;submitted.reserve(batches.size());
         std::vector<Signature> nextSignature;nextSignature.reserve(batches.size());
+        // Entrance/exit curves hide individual layers in different frames.
+        // Reuse exact templates and already packed vertices for their siblings.
+        std::unordered_map<std::string_view,std::size_t> previous;
+        previous.reserve(signature_.size());
+        for(std::size_t i=0;i<signature_.size();++i)previous.emplace(signature_[i].stateID,i);
         for(const auto&batch:batches){
-            const auto&t=prototype(batch);SourceAssembledBatch out;out.stateID=identity(batch);out.prototypeID=t.id;out.appliesDesktopAccent=batch.appliesDesktopAccent;
+            const auto prior=previous.find(batch.stateID);
+            const bool retained=prior!=previous.end() && signature_[prior->second].matches(batch);
+            SourceAssembledBatch out;
+            out.stateID=identity(batch);
+            out.prototypeID=retained?signature_[prior->second].prototypeID:prototype(batch).id;
+            out.appliesDesktopAccent=batch.appliesDesktopAccent;
             out.state.sourceNodeID=batch.sourceNodeID;out.state.sourceMesh=batch.sourceMesh;out.state.material=batch.material;
-            Signature signature{batch.stateID,batch.sourceNodeID,batch.sourceMesh,batch.material,batch.appliesDesktopAccent,{},batch.textureOverrides,batch.geometry!=nullptr};
+            Signature signature{batch.stateID,batch.sourceNodeID,batch.sourceMesh,batch.material,batch.appliesDesktopAccent,{},batch.textureOverrides,batch.geometry!=nullptr,out.prototypeID};
             for(const auto&[name,value]:batch.uniformOverrides){out.state.uniformOverrides.push_back({name,value});signature.uniforms.emplace_back(name,value.size());}
-            writeState(out.state,batch,params);if(batch.geometry)out.imageGeometry=image(batch);
+            writeState(out.state,batch,params);
+            if(batch.geometry && (!retained || geometryRevisions_[prior->second]!=batch.geometry->revision))
+                out.imageGeometry=image(batch);
             for(const auto&[name,texture]:batch.textureOverrides)out.textureOverrides.push_back({name,texture});
             submitted.push_back(std::move(out));nextSignature.push_back(std::move(signature));
         }
         scene_->assembleFrame(submitted,params);
         signature_=std::move(nextSignature);states_.assign(scene_->batches().begin(),scene_->batches().end());frameSlots_.clear();geometryRevisions_.clear();
         frameSlots_.reserve(batches.size());geometryRevisions_.reserve(batches.size());const auto ids=scene_->stateIDs();
-        for(const auto&batch:batches){const auto id=identity(batch);const auto i=std::find(ids.begin(),ids.end(),id);need(i!=ids.end(),"Committed source identity is missing");frameSlots_.push_back(static_cast<std::size_t>(i-ids.begin()));geometryRevisions_.push_back(batch.geometry?batch.geometry->revision:0);}
+        std::unordered_map<std::string_view,std::size_t> slots;
+        slots.reserve(ids.size());
+        for(std::size_t n=0;n<ids.size();++n)slots.emplace(ids[n],n);
+        for(std::size_t n=0;n<batches.size();++n){
+            const auto i=slots.find(submitted[n].stateID);
+            need(i!=slots.end(),"Committed source identity is missing");
+            frameSlots_.push_back(i->second);
+            geometryRevisions_.push_back(batches[n].geometry?batches[n].geometry->revision:0);
+        }
         ++stats_.structuralCommits;
     }else{
         // Retained inactive slots remain hidden; the exact original draw order

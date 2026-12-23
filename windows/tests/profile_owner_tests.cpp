@@ -2,7 +2,7 @@
 // worker load, Work Mode lifetime hours, account sync and per-field locks, the
 // host chooser and the posted colour dialog, managed images, the portrait's
 // panning images on the worker, the owner-drawn background art (inserted after
-// the canvas's art slot, clipped by the box and the shared centre ramp), crop
+// the canvas's art slot, clipped by the shared centre ramp), crop
 // events, the bottom-left card binding and its worker-generated textures, and
 // release. Hidden HWND, WARP and a new temporary data root only; the pickers
 // are injected (no dialog is shown).
@@ -172,6 +172,15 @@ void run(const std::filesystem::path&shader,const std::filesystem::path&resource
      core.pointer({app::PointerKind::leave,app::PointerButton::none,0,0},time);paint();
      check(!core.entries(core::Module::profile).empty()&&canvas.isActive()&&owner->state()->profile().name=="Endministrator","The page stays published after the clicks");
      check(context.pagesBuilt()==builds,"Reopening the editors by clicks builds no page ("+std::to_string(context.pagesBuilt()-builds)+" built)");}
+    const auto birthday=owner->state()->profile().showsBirthday;
+    for(bool expected:{!birthday,birthday}){
+        const auto before=raster.stats().rasterizations;
+        check(canvas.perform("profile:toggleDateLabel",time),"The active profile can switch the date field");
+        paint();
+        check(owner->state()->profile().showsBirthday==expected,"The visible field follows the selected date kind");
+        check(raster.stats().rasterizations-before<=12,"Switching date fields keeps the rest of the card rasterized");
+        for(unsigned n=0;n<30;++n)paint();
+    }
     const auto frameImages=owner->stats();
     // 3. Avatar chooser from the ⋯ menu: the host's queued dialog, imported on the worker.
     const auto photo=t.root/"portrait.png";encode(photo,300,200);
@@ -219,6 +228,22 @@ void run(const std::filesystem::path&shader,const std::filesystem::path&resource
         settle();paint();settle();paint();paint();
         check(owner->state()->profile().backgroundFilename&&canvas.artBox()&&owner->stats().artResident&&owner->stats().rampResident&&owner->stats().artDraws>0,
               "The art layers exist and the owner draws the photo through the shared ramp");
+        const gpu::DrawObject* photo{};
+        for(const auto& entry:all)for(const auto& draw:entry.after)if(draw.sourceID=="profile.art.draw")photo=&draw;
+        check(photo && photo->masks.empty() && photo->alphaMask &&
+              photo->alphaMask->bounds.width==860 && photo->alphaMask->bounds.height==860,
+              "Personal ID uses the full circular backdrop ramp without an inner rectangular crop");
+        // Inspect the composite in mask coordinates. The same radius above
+        // the old rectangular crop and left of the card must have equal alpha.
+        const auto viewport=gpu::layerViewportProjection(1280,800);
+        renderer.setCamera(viewport*photo->alphaMask->worldToLocal);
+        renderer.draw(false);
+        const auto shot=renderer.readback();
+        renderer.setCamera(viewport);
+        const auto alpha=[&](unsigned x,unsigned y){return int(shot.pixels.at(std::size_t(y)*shot.rowBytes+4*x+3));};
+        check(alpha(430,50)>12 && std::abs(alpha(430,50)-alpha(50,430))<=3 &&
+              alpha(430,30)<alpha(430,50) && !alpha(50,50),
+              "Background fades radially above the card, all the way into a clear corner");
         const auto uploads=owner->stats().artUploads,rasterizations=raster.stats().rasterizations;
         check(canvas.adjustAccessibilitySlider("profile:backgroundZoom",5,time)&&canvas.adjustAccessibilitySlider("profile:backgroundWidth",800,time),"Art zoom and width commit");
         for(unsigned n=0;n<20;++n)paint();

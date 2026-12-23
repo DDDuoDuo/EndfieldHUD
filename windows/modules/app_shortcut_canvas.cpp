@@ -71,7 +71,15 @@ AppShortcutCanvas::AppShortcutCanvas(d::Context& context, const AppShortcutArtwo
 AppShortcutCanvas::~AppShortcutCanvas() = default;
 
 // MARK: Store (:27-46)
-void AppShortcutCanvas::setStore(ShortcutFile file) { store_ = std::move(file); storeError_.reset(); reload(*store_); }
+void AppShortcutCanvas::setStore(ShortcutFile file) {
+    // A first asynchronous load can finish after an empty page is visible.
+    // Both Add controls need a repaint even when the item list is unchanged.
+    const bool becameAvailable = !store_;
+    store_ = std::move(file);
+    storeError_.reset();
+    if (becameAvailable && renderedLanguage() && store_->items == items_) rerender();
+    else reload(*store_);
+}
 void AppShortcutCanvas::setStoreError(std::string message) {
     store_.reset(); storeError_ = std::move(message);
     if (renderedLanguage()) rerender();

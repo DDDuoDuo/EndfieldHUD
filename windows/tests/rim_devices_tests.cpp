@@ -7,6 +7,13 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <setupapi.h>
+#endif
 
 namespace {
 namespace n = endfield::native;
@@ -112,6 +119,33 @@ void fixtures() {
     check(!volume.reading() && !brightness.reading(), "Stopping removes the controls");
 }
 
+void hybridBrightness() {
+    PanelState s;
+    n::RimDevices devices(nullptr, [&]{
+        std::lock_guard lock(s.mutex);
+        ++s.notices;
+        s.cv.notify_all();
+    }, [&](auto display, auto event) -> std::unique_ptr<n::BrightnessPanel> {
+        if (display != u"verified alias") return {};
+        return std::make_unique<Panel>(s, display, std::move(event));
+    });
+    n::DisplayDescriptor route;
+    route.hybridCandidate = true;
+    route.persistentID = u"verified alias";
+    devices.setBrightnessDisplay(&route);
+    s.wait([&]{return s.notices == 1;}, "Read the verified alternate panel route");
+    check(devices.drain() && devices.brightness().reading() == RimReading{60, false},
+          "A verified hybrid route displays the built-in brightness");
+    route.persistentID = u"unverified alias";
+    devices.setBrightnessDisplay(&route);
+    s.wait([&]{return s.notices == 2;}, "Reject the ambiguous panel route");
+    devices.drain();
+    check(!devices.brightness().reading() && !devices.brightness().begin(.4),
+          "An unverified route neither shows stale brightness nor accepts a write");
+    devices.stop();
+    check(s.writes.empty(), "Discovery never changes panel brightness");
+}
+
 void brightness() {
     PanelState s;
     n::RimDevices devices(nullptr, [&]{
@@ -198,10 +232,50 @@ void brightness() {
     check(!s.differentThread && s.worker != std::this_thread::get_id(), "One non-owner thread handles every panel call");
 }
 }
-int main() {
+int main(int argc, char** argv) {
     try {
+#ifdef _WIN32
+        // Explicit hardware diagnostic. Read only, never part of the synthetic suite.
+        if (argc == 2 && std::string_view(argv[1]) == "--probe") {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            const auto displays = n::readConnectedDisplays();
+            std::cout << "Displays " << displays.size() << '\n';
+            for (const auto& display : displays) {
+                auto panel = n::nativeBrightnessPanel()(display.persistentID, [] {});
+                auto level = panel ? panel->read() : std::nullopt;
+                std::cout << "Primary " << display.primary << " internal " << display.internal
+                          << " hybrid candidate " << display.hybridCandidate
+                          << " bound " << bool(panel) << " share " << level.value_or(-1) << '\n';
+            }
+            // Session 0 does not expose CCD paths. Also inspect the real
+            // monitor interfaces directly, still without any writes.
+            constexpr GUID monitor{0xe6f07b5f,0xee97,0x4a90,{0xb0,0x76,0x33,0xf5,0x7b,0xf4,0xea,0xa7}};
+            const auto devices=SetupDiGetClassDevsW(&monitor,nullptr,nullptr,DIGCF_PRESENT|DIGCF_DEVICEINTERFACE);
+            if (devices != INVALID_HANDLE_VALUE) {
+                for (DWORD i=0;i<64;++i) {
+                    SP_DEVICE_INTERFACE_DATA data{};
+                    data.cbSize=sizeof(data);
+                    if (!SetupDiEnumDeviceInterfaces(devices,nullptr,&monitor,i,&data)) break;
+                    alignas(SP_DEVICE_INTERFACE_DETAIL_DATA_W) BYTE storage[4096]{};
+                    auto* detail=reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(storage);
+                    detail->cbSize=sizeof(*detail);
+                    if (!SetupDiGetDeviceInterfaceDetailW(devices,&data,detail,sizeof(storage),nullptr,nullptr)) continue;
+                    const std::wstring path=detail->DevicePath;
+                    auto panel=n::nativeBrightnessPanel()(std::u16string(path.begin(),path.end()), [] {});
+                    const auto level=panel ? panel->read() : std::nullopt;
+                    std::cout << "Device " << i
+                              << " bound " << bool(panel) << " share " << level.value_or(-1) << '\n';
+                }
+                SetupDiDestroyDeviceInfoList(devices);
+            }
+            return 0;
+        }
+#else
+        (void)argc; (void)argv;
+#endif
         fixtures();
         brightness();
+        hybridBrightness();
         std::cout << "Rim devices: " << checks << " checks passed (synthetic audio and panels)\n";
         return 0;
     } catch (const std::exception& e) {

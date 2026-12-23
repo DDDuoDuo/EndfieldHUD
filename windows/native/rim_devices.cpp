@@ -244,7 +244,8 @@ bool RimDevices::updateVolume() {
 bool RimDevices::setBrightnessDisplay(const DisplayDescriptor* display, bool refresh) {
     if (!state_) return false;
     auto& s = *state_;
-    const bool active = display && display->internal && !display->persistentID.empty();
+    const bool active = display && !display->persistentID.empty() &&
+        (display->internal || (display->hybridCandidate && !s.fixture));
     // Preserve a warm reading on dismissal, but never transfer it to another panel.
     const bool moved = display && (!active || s.display != display->persistentID);
     if (moved) {

@@ -1,5 +1,6 @@
 #include "modules/operation_canvas.hpp"
 #include "modules/map_state.hpp"
+#include "modules/hud_design_format.hpp"
 #include "native/layer_image_source.hpp"
 #include <algorithm>
 #include <cmath>
@@ -159,36 +160,43 @@ void OperationCanvas::buildSurface(d::Page& page) {
                 marker(i, world(*state_,a), env().recordingMode ? "••" : a["code"].string(), true);
         }
     }
-    struct Tool { const char* id; std::string label; d::Icon icon; double adjustment; };
-    const Tool tools[] = {
-        {"operation.zoomIn", text("Zoom in","放大"), d::Icon::plus, 1.5},
-        {"operation.zoomOut", text("Zoom out","缩小"), d::Icon::minus, 1/1.5},
-        {"operation.reset", text("Reset view","重置视图"), d::Icon::reset, 0}
-    };
-    const auto columnX=panel_.width>0 && panel_.x==0 ? 575. : 15.;
-    double y = center.y-60;
-    for (const auto& item : tools) {
-        auto& control = page.make<d::IconButton>(item.id,item.label,item.icon,d::IconButton::Style::dark);
-        control.layer().setPosition({columnX,y});
-        y += 34;
-        control.onActivate = [this,factor=item.adjustment] {
-            if (factor) zoom(center,factor);
-            else { frame(); drawSurface(); }
-        };
-        page.layer().add(control.layer()); page.add(control);
-    }
-    zoomText_ = &d::makeText(page.builder(), "operation.zoom", "", d::type::chip().colored(env().palette.yellow()),
-                             {columnX-24,y-6,48,15},d::TextAlignment::center);
-    page.layer().add(*zoomText_);
-    location_=&d::makeText(page.builder(),"operation.location","",
-        d::type::chip().sized(11).colored(d::fixed::onDarkTag),
-        {columnX>center.x ? 258. : 5.,481,310,22},d::TextAlignment::center);
-    page.layer().add(*location_);
-    if (!assignment_ && edit_==Edit::none && !unlocking_ && (heldMask()&(heldMask()-1))) {
-        auto& control=page.make<d::IconButton>("map.location.next",text("Next sector","下一区域"),d::Icon::next);
-        control.layer().setPosition({columnX>center.x ? 574. : 328.,492});
-        control.onActivate=[this]{switchLocation();};
-        page.layer().add(control.layer()); page.add(control);
+    if (heldMask() && !assignment_ && edit_==Edit::none && !unlocking_) {
+        // MapOperationLocation lives on the map, independently of the list.
+        // Update only its text and three stat chips when the sector changes.
+        constexpr double top=disc.y+500*demoScale,right=disc.x+758*demoScale;
+        const auto dark=env().palette.onSurface(true);
+        auto& block=page.makeLayer("map.location");
+        block.setFrame(d::metric::box);
+        block.add(d::makeText(page.builder(),"map.location.key",text("LOCATION","LOCATION"),
+            {8*demoScale,d::FontWeight::regular,country_ ? d::fixed::notch : dark.token(d::ThemeToken::segmentedText),1,.14,true},
+            {center.x,top,right-center.x,8*demoScale},d::TextAlignment::right));
+        auto& group=page.makeLayer("map.location.nameGroup");
+        group.setAnimatable();
+        location_.nameGroup=&group;
+        const d::TextStyle style{30*demoScale,d::FontWeight::black,
+            country_ ? d::fixed::nearBlack : dark.token(d::ThemeToken::titleText),1,.04,true};
+        if (!country_) {
+            location_.shadow=&d::makeText(page.builder(),"map.location.shadow","",style.colored(d::black(.6)),{});
+            group.add(*location_.shadow);
+        }
+        location_.name=&d::makeText(page.builder(),"map.location.name","",style,{});
+        location_.symbol=&page.makeLayer("map.location.emblem");
+        location_.symbol->setFrame({0,0,30*demoScale,30*demoScale});
+        group.add(*location_.symbol);
+        group.add(*location_.name);block.add(group);
+        for (std::size_t i=0;i<location_.chips.size();++i) {
+            auto& chip=page.own<d::Chip>("map.location.chip."+std::to_string(i),"",d::Chip::Variant::dark);
+            location_.chips[i]=&chip;
+            block.add(chip.layer());
+        }
+        if ((heldMask()&(heldMask()-1))!=0) {
+            auto& button=page.make<d::Button>("map.location.next",text("QUICK SWITCH","快速切换"),d::Icon::play,
+                d::Button::Kind::secondary,d::Button::Height::compact);
+            button.place({right-button.preferredWidth(),top+52*demoScale+18});
+            button.onActivate=[this]{switchLocation();};
+            block.add(button.layer());page.add(button);
+        }
+        page.layer().add(block);page.stagger(block);
     }
     drawSurface();
 }
@@ -226,12 +234,60 @@ void OperationCanvas::switchLocation(int direction) {
 }
 
 void OperationCanvas::updateLocation() {
-    if (!location_) return;
+    if (!location_.nameGroup) return;
     const auto current=hover_ && !country_ ? hover_ : nearestHeld();
-    const auto where=current ? sectorName(*current) : text("TERRA","泰拉");
-    const auto shown=presentationCamera(now());
-    const auto value=where+"    /    "+std::to_string(std::lround(shown.center.x))+"    "+std::to_string(std::lround(shown.center.y));
-    if (d::textOf(*location_).text()!=value) d::editText(*location_,[&](d::TextBlock& b){b.setText(value);});
+    if (!current || current==location_.shown) return;
+    const bool changed=location_.shown.has_value();
+    location_.shown=current;
+    const auto sector=state_->sectorID(*current);
+    const auto name=sectorName(*current);
+    constexpr double top=disc.y+500*demoScale,right=disc.x+758*demoScale;
+    const auto width=std::ceil(env().text.width(name,d::textOf(*location_.name).style()));
+    const double groupWidth=width+36*demoScale;
+    location_.nameGroup->setFrame({right-groupWidth,top+12*demoScale,groupWidth,30*demoScale});
+    for (auto* layer:{location_.name,location_.shadow}) if (layer) {
+        d::editText(*layer,[&](d::TextBlock& b){
+            b.setText(name);
+            b.setLineFrame({36*demoScale,layer==location_.shadow ? 2*demoScale : 0.,width+1,30*demoScale});
+        });
+    }
+    if (const auto source=emblem(sector))
+        location_.symbol->setContent(d::image("map.location.symbol",d::localBounds(*location_.symbol),*source,
+            "resizeAspect",country_ ? d::fixed::nearBlack : d::white(1)));
+    else location_.symbol->clearContent();
+    using Variant=d::Chip::Variant;
+    auto& chips=location_.chips;
+    const auto progress=state_->progress(*current);
+    std::int64_t total=0,overdue=0;
+    if (progress.held) {
+        for (std::size_t i=0;i<state_->assignments().size();++i) if (state_->assignments()[i]["sector"].string()==sector) {
+            ++total;
+            if (state_->score(i)["status"].integer()==HUD_OPERATION_OVERDUE) ++overdue;
+        }
+        const auto surveyed=std::lround(progress.surveyed*100);
+        if (surveyed>=100) chips[0]->setVariant(Variant::custom,std::pair{d::fixed::green,d::fixed::nearBlack});
+        else chips[0]->setVariant(Variant::yellow);
+        chips[0]->setTitle(text("SURVEYED","已勘测")+" "+std::to_string(surveyed)+"%");
+        chips[1]->setTitle(text("OPERATIONS","作战")+" "+d::format::pad2(total));
+        if (overdue) {
+            chips[2]->setVariant(Variant::custom,std::pair{d::fixed::red,d::white(1)});
+            chips[2]->setTitle(text("OVERDUE","已逾期")+" "+d::format::pad2(overdue));
+        }
+    } else {
+        chips[0]->setVariant(Variant::dark);
+        chips[0]->setTitle(text("LOCKED","未解锁"));
+        chips[1]->setTitle(text("COST","消耗")+" "+std::to_string(state_->sector(*current).cost));
+    }
+    chips[2]->layer().setHidden(!overdue);
+    double x=right;
+    for (auto it=chips.rbegin();it!=chips.rend();++it) {
+        auto& layer=(*it)->layer();
+        if (layer.hidden()) continue;
+        x-=layer.bounds().width;
+        layer.setOrigin({x,top+47*demoScale});
+        x-=4*demoScale;
+    }
+    if (changed) d::motion::wipe(*location_.nameGroup,d::WipeOrigin::left,d::duration::titleWipe,clock());
 }
 
 void OperationCanvas::drawSurface() {
@@ -256,10 +312,8 @@ void OperationCanvas::drawSurface() {
         }
         if (changed || !surface_->content())
             surface_->setContent(d::image("operation.terra", {0,0,side,side},
-                {d::ImageSource::Kind::memory,"operation.terra",{},revision_},"resize"));
+                {d::ImageSource::Kind::memory,"operation.terra",{},options_.images->mapBinding("operation.terra")},"resize"));
     }
-    const auto zoomValue=std::to_string(std::lround(shown.zoom*100))+"%";
-    if (d::textOf(*zoomText_).text()!=zoomValue) d::editText(*zoomText_,[&](d::TextBlock& b){ b.setText(zoomValue); });
     for (const auto& place:places_) {
         hud_terra_projection_t projection{};
         hud_terra_project(shown,&place.world,1,&projection);
@@ -449,20 +503,21 @@ bool OperationCanvas::handleMagnify(d::Point p, double amount) {
 }
 
 bool OperationCanvas::handleKey(const d::KeyInput& k) {
-    if (!state_ || edit_ != Edit::none || k.commandModifiers()) return false;
+    if (!state_ || k.commandModifiers()) return false;
+    const bool previous=k.character==U'q' || k.character==U'Q';
+    const bool cycle=previous || k.character==U'e' || k.character==U'E';
+    if (edit_ != Edit::none) return cycle; // A tab shortcut must never discard a draft.
     if (markDrag_ || drag_ || rowDrag_) return true;
     if (k.virtualKey==d::key::escape && ownsFocus()) return true;
     // The open country owns Q / E, including its assignment panel. On
     // the world map the shared canvas continues to cycle the list tabs.
-    const bool previous=k.character==U'q' || k.character==U'Q';
-    if (country_ && (previous || k.character==U'e' || k.character==U'E')) {
+    if (country_ && cycle) {
         if (!transitioning()) switchLocation(previous ? -1 : 1);
         return true;
     }
-    land();
-    hover({});
     hud_terra_gestures_t gesture{};
     if (hud_terra_gesture_factors(0,0,&gesture)!=HUD_STATUS_OK) return false;
+    double zoomFactor=0;
     const auto step = gesture.key_pan_step;
     hud_point_t delta{};
     switch (k.virtualKey) {
@@ -470,10 +525,13 @@ bool OperationCanvas::handleKey(const d::KeyInput& k) {
     case d::key::right: delta.x = -step; break;
     case d::key::up: delta.y = step; break;
     case d::key::down: delta.y = -step; break;
-    case 0xBB: case 0x6B: zoom(center,gesture.key_zoom_step); return true;
-    case 0xBD: case 0x6D: zoom(center,1/gesture.key_zoom_step); return true;
+    case 0xBB: case 0x6B: zoomFactor=gesture.key_zoom_step; break;
+    case 0xBD: case 0x6D: zoomFactor=1/gesture.key_zoom_step; break;
     default: return false;
     }
+    land();
+    hover({});
+    if (zoomFactor) { zoom(center,zoomFactor); return true; }
     hud_terra_camera_t next{};
     if (hud_terra_pan(state_->view(),camera_,limit(),delta,&next)==HUD_STATUS_OK) { camera_=next; drawSurface(); }
     return true;
@@ -490,6 +548,16 @@ void OperationCanvas::accessibilityItems(std::vector<d::AccessibilityItem>& out)
     }
     Canvas::accessibilityItems(out);
     if (!state_ || !isActive() || transitioning() || edit_!=Edit::none) return;
+    // Zoom remains available to accessibility clients as well as the
+    // wheel and keyboard, without a second toolbar over Terra.
+    const std::array<std::pair<const char*,std::string>,3> tools{{
+        {"operation.zoomIn",text("Zoom in","放大")},{"operation.zoomOut",text("Zoom out","缩小")},
+        {"operation.reset",text("Reset view","重置视图")}}};
+    for (const auto& [id,label]:tools) {
+        d::AccessibilityItem item;
+        item.id=id;item.label=label;item.rect=hitBounds();
+        out.push_back(std::move(item));
+    }
     const auto prefix=assignment_ ? "operation.tag:" : country_ ? "operation.pin:" : "operation.sector:";
     for (const auto& marker : markers_) {
         if (marker.layer->hidden()) continue;
@@ -505,6 +573,11 @@ bool OperationCanvas::accessibilityAction(std::string_view id) {
     if (briefing_) { if (id=="map.briefing") finishBriefing(); return true; }
     skipPresentation();
     if (!state_ || !isActive() || transitioning() || edit_!=Edit::none) return false;
+    if (id=="operation.zoomIn" || id=="operation.zoomOut") {
+        zoom(center,id=="operation.zoomIn" ? 1.5 : 1/1.5);
+        return true;
+    }
+    if (id=="operation.reset") { frame();drawSurface();return true; }
     const auto prefix=assignment_ ? "operation.tag:" : country_ ? "operation.pin:" : "operation.sector:";
     for (const auto& marker : markers_) if (id==prefix+std::to_string(marker.index)) {
         const auto index=marker.index;

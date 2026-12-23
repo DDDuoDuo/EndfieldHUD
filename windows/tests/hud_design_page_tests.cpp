@@ -413,6 +413,25 @@ void overlayTraces(RecordedMeasurer& measurer, const J& overlay) {
 // ---------------------------------------------------------------------------
 // Confirm bar geometry (overlay.bars) and the toast's texts
 // ---------------------------------------------------------------------------
+void longConfirmMessage() {
+    RecordedMeasurer measurer;
+    World w(measurer);
+    auto& bar = w.context.overlay().confirmBar();
+    d::ConfirmRequest r;
+    r.id = "location"; r.title = "Location"; r.confirmTitle = "Enable";
+    r.message = std::string(525, 'M');
+    bar.configure(r);
+    const auto* message = findLayer(bar.layer(), "confirm.message");
+    const auto* lower = findLayer(bar.layer(), "confirm.hairline.1");
+    check(message && lower && d::textOf(*message).maximumLines == 6 && near(d::textOf(*message).lineFrame.height, 108)
+        && near(bar.layer().frame(), {-15, 298, 620, 184}) && near(lower->frame().y, 183)
+        && near(bar.pills()[0]->layer().frame().y, 54), "Long map notices grow up to six lines with centred pills");
+    r.message = "Short";
+    bar.configure(r);
+    check(d::textOf(*message).maximumLines == 2 && near(bar.layer().frame(), {-15, 370, 620, 112})
+        && near(lower->frame().y, 111) && near(bar.pills()[0]->layer().frame().y, 18), "Next request restores normal dimensions and bottom edge");
+}
+
 void confirmBars(RecordedMeasurer& measurer, const J& overlay) {
     for (const auto& row : overlay["bars"].array()) {
         const std::string name = row["request"].string();
@@ -1109,6 +1128,10 @@ void listsFromTop(RecordedMeasurer& measurer) {
     pages = w.context.pagesBuilt();
     c.show(w.now);
     check(w.context.pagesBuilt() == pages && near(offset(), 120), "A later show of that module keeps its scroll");
+    leave();
+    c.setActive(true, w.now);
+    c.navigate(1);
+    check(c.transitioning(), "A reactivated page animates navigation even without another show");
 }
 
 // The entrance as the HUD opens into the module (Mac a5d58f1,
@@ -1835,6 +1858,7 @@ int main(int argc, char** argv) {
         const J canvas = J::parse(parts.at("canvas"), 64 * 1024 * 1024);
         overlayTraces(measurer, overlay);
         confirmBars(measurer, overlay);
+        longConfirmMessage();
         placementStrip(measurer, overlay);
         canvasScript(measurer, canvas);
         if (!parts.contains("moduleClose")) throw std::runtime_error("Oracle section missing: moduleClose");

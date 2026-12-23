@@ -45,13 +45,15 @@ struct Property {
     bool active() const { return value.vt == VT_BOOL && value.boolVal == VARIANT_TRUE; }
 };
 
+struct Devices {
+    HDEVINFO set = SetupDiCreateDeviceInfoList(nullptr, nullptr);
+    ~Devices() { if (set != INVALID_HANDLE_VALUE) SetupDiDestroyDeviceInfoList(set); }
+};
+
 // DisplayConfig supplies an opaque interface path. Ask SetupAPI for the
 // device instance instead of guessing from a friendly name or screen index.
 std::wstring monitorInstance(std::u16string_view path) {
-    struct Devices {
-        HDEVINFO set = SetupDiCreateDeviceInfoList(nullptr, nullptr);
-        ~Devices() { if (set != INVALID_HANDLE_VALUE) SetupDiDestroyDeviceInfoList(set); }
-    } devices;
+    Devices devices;
     SP_DEVINFO_DATA device{};
     device.cbSize = sizeof(device);
     wchar_t instance[MAX_DEVICE_ID_LEN]{};
@@ -87,10 +89,48 @@ Object activeMonitor(IWbemServices* service, const wchar_t* query, std::wstring_
         if (hr == WBEM_S_FALSE && !count) return selected;
         if (hr != WBEM_S_NO_ERROR || count != 1 || !row) return {};
         if (!Property(row.Get(), L"Active").active() ||
-            !samePanel(Property(row.Get(), L"InstanceName").text(), instance)) continue;
+            (!instance.empty() && !samePanel(Property(row.Get(), L"InstanceName").text(), instance))) continue;
         if (selected) return {};
         selected = row;
     }
+}
+
+// Read the full EDID, including extension blocks. A friendly name, model
+// number or zero serial number alone cannot distinguish two displays.
+std::vector<BYTE> monitorEDID(const std::wstring& instance) {
+    Devices devices;
+    SP_DEVINFO_DATA device{};
+    device.cbSize = sizeof(device);
+    if (devices.set == INVALID_HANDLE_VALUE ||
+        !SetupDiOpenDeviceInfoW(devices.set, instance.c_str(), nullptr, 0, &device)) return {};
+    std::vector<BYTE> bytes(4096);
+    DWORD type{}, size = static_cast<DWORD>(bytes.size());
+    auto key = SetupDiOpenDevRegKey(devices.set, &device, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_QUERY_VALUE);
+    if (key == INVALID_HANDLE_VALUE) return {};
+    const auto result = RegQueryValueExW(key, L"EDID", nullptr, &type, bytes.data(), &size);
+    RegCloseKey(key);
+    if (result != ERROR_SUCCESS || type != REG_BINARY || size < 128 || size % 128 ||
+        size != 128u * (1u + bytes[126])) return {};
+    bytes.resize(size);
+    return bytes;
+}
+
+// Hybrid GPU laptops can expose one built-in panel under two PnP paths.
+// Only accept a unique active WMI brightness provider for a built-in panel,
+// with the very same EDID as the selected display on the other adapter.
+bool matchesHybridPanel(IWbemServices* service, const std::wstring& display, std::wstring panel) {
+    constexpr auto query = L"SELECT * FROM WmiMonitorConnectionParams";
+    const auto route = activeMonitor(service, query, display);
+    const auto connection = activeMonitor(service, query, panel);
+    if (!route || !connection) return false;
+    const Property pathType(route.Get(), L"VideoOutputTechnology");
+    const Property panelType(connection.Get(), L"VideoOutputTechnology");
+    if (pathType.value.vt != VT_I4 || pathType.value.lVal != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL ||
+        panelType.value.vt != VT_I4 || !isInternalPanel(static_cast<std::uint32_t>(panelType.value.lVal))) return false;
+    const auto suffix = panel.rfind(L'_');
+    if (suffix != std::wstring::npos && samePanel(panel, std::wstring_view(panel).substr(0, suffix))) panel.resize(suffix);
+    const auto edid = monitorEDID(display);
+    return !edid.empty() && edid == monitorEDID(panel);
 }
 
 // A callback is only a wake signal. No callback data, WMI operation or owner
@@ -128,9 +168,16 @@ public:
                 WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &service_)) ||
             FAILED(CoSetProxyBlanket(service_.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
                 RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE))) return false;
-        const auto current = activeMonitor(service_.Get(), L"SELECT * FROM WmiMonitorBrightness", instance);
-        const auto methods = activeMonitor(service_.Get(), L"SELECT * FROM WmiMonitorBrightnessMethods", instance);
-        if (!current || !methods || CompareStringOrdinal(
+        constexpr auto query = L"SELECT * FROM WmiMonitorBrightness";
+        auto current = activeMonitor(service_.Get(), query, instance);
+        if (!current) {
+            current = activeMonitor(service_.Get(), query, {});
+            if (!current || !matchesHybridPanel(service_.Get(), instance, Property(current.Get(), L"InstanceName").text())) return false;
+        }
+        const auto address = Property(current.Get(), L"InstanceName").text();
+        if (address.empty()) return false;
+        const auto methods = activeMonitor(service_.Get(), L"SELECT * FROM WmiMonitorBrightnessMethods", address);
+        if (!methods || CompareStringOrdinal(
                 Property(current.Get(), L"InstanceName").text().c_str(), -1,
                 Property(methods.Get(), L"InstanceName").text().c_str(), -1, TRUE) != CSTR_EQUAL) return false;
         readPath_ = Property(current.Get(), L"__RELPATH").text();

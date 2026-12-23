@@ -49,6 +49,7 @@ struct Press final : d::Control {
 struct FakeCanvas final : d::Canvas {
     FakeCanvas(d::Context& c, core::Module m) : Canvas(m, c) {}
     unsigned pressed{}, builds{}, leaves{}, keys{}, scrolls{};
+    bool navigateOnPress{};
     bool striped{};   // the press gains a surface of its own: the page part loads again, its old scene retires
     std::size_t tiles{}; // 1x1 page children: one part, one raster entry each (a page's weight in the shared cache)
     bool bare{};         // no list: every surface's pixels go to the GPU at upload (the scroll bar's small ones stay held)
@@ -65,7 +66,7 @@ struct FakeCanvas final : d::Canvas {
         press.layer().setFrame({100, 200, 200, 50});
         press.layer().setContent(d::solid("plate", {0, 0, 200, 50}, d::rgb(0x2A2A2A)));
         press.setTarget({0, 0, 200, 50});
-        press.onActivate = [this] { ++pressed; };
+        press.onActivate = [this] { ++pressed; if (navigateOnPress) navigate(1); };
         if (striped) {
             auto& stripe = page.makeLayer("stripe");
             stripe.setFrame({0, 0, 200, 4});
@@ -186,6 +187,19 @@ void run(const std::filesystem::path& shader) {
     // --- pose, input, cursor -------------------------------------------------------------
     check(frame(sample(core::Module::clipboard), 0) > 0 && fake->builds == 1, "The shown canvas builds and composes");
     {
+        const auto initial = raster.stats().entries;
+        const auto inactive = sample(core::Module::volume, false);
+        owner.prewarm({center, chrome, inactive, 0, 0, false, true});
+        check(skipped->builds == 1 && !skipped->isShown() && !skipped->activations && !skipped->entrances
+              && owner.entries(core::Module::volume).empty() && raster.stats().entries > initial,
+              "Idle preparation builds only the detached page and artwork");
+        const auto work = raster.stats().rasterizations;
+        owner.prewarm({center, chrome, inactive, 0, 0, false, true});
+        check(skipped->builds == 1 && work == raster.stats().rasterizations, "Preparing retained artwork performs no extra work");
+        check(raster.relieve(renderer, true) == 1 && raster.stats().entries == initial
+              && !owner.entries(core::Module::clipboard).empty(), "Hidden trim drops unused artwork and preserves the composed page");
+    }
+    {
         // A thumb length change is a pose change: the thumb's one raster is stretched.
         const auto& thumb = *fake->rows->track().children().front();
         const auto rasterized = raster.stats().rasterizations;
@@ -275,6 +289,11 @@ void run(const std::filesystem::path& shader) {
     owner.setOverlayVisible(false, .3); overlay.setOverlayVisible(false, .3);
     frame(other, .3);
     check(raster.stats().entries < resident, "Closed on another module, the canvas keeps no artwork (park)");
+    owner.prewarm({center, chrome, sample(core::Module::volume, false), 0, .31, false, true});
+    const auto idleArtworkEntries = raster.stats().entries;
+    (void)owner.hostEvent({app::HostEvent::Kind::overlayConcealed, 0}, .32);
+    check(idleArtworkEntries == raster.stats().entries && !skipped->isShown(),
+          "A quick close keeps never-used idle artwork detached until first use or trim");
     owner.setOverlayVisible(true, .4); overlay.setOverlayVisible(true, .4);
     const auto before = raster.stats().entries;
     owner.prewarm({center, chrome, sample(core::Module::clipboard, false), 0, .41});
@@ -457,6 +476,12 @@ void run(const std::filesystem::path& shader) {
         check(overlay.modalEntries().empty() && !overlay.presented(), "Nothing of the overlay is composed once hidden");
         owner.setOverlayVisible(true, 4.9); overlay.setOverlayVisible(true, 4.9);
         check(frame(sample(core::Module::clipboard), 4.95) > 0 && fake->isActive() && core0.inputModule() == core::Module::clipboard, "The next open activates it again");
+        fake->navigateOnPress = true;
+        check(owner.pointer({app::PointerKind::down, app::PointerButton::left, pressAt.x, pressAt.y}, 4.951)
+              && owner.pointer({app::PointerKind::up, app::PointerButton::left, pressAt.x, pressAt.y}, 4.952)
+              && fake->transitioning(), "A button on the same page still plays its leave after a HUD reopen");
+        fake->navigateOnPress = false;
+        fake->settleSwap();
         // A reopen mid-close (C19) ends that close first: the canvas left and comes back.
         owner.overlayClosing(4.96); overlay.overlayClosing(4.96);
         owner.setOverlayVisible(true, 4.97); overlay.setOverlayVisible(true, 4.97);

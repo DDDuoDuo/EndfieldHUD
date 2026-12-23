@@ -46,13 +46,14 @@ private:
 // notch #2A2A2A -> yellowLow (.22 ease, tint) and scaleY (h-10)/(h-18), one sheen.
 class RowPlate final : public Control {
 public:
-    enum class Variant : std::uint8_t { standard, compact, slider, nav };
+    enum class Variant : std::uint8_t { standard, compact, slider, nav, dense };
     RowPlate(Builder&, std::string id, std::string title, std::optional<std::string> sublabel = {},
         Variant = Variant::standard, std::string chevron = "›", double width = metric::boxWidth,
         std::optional<double> height = {});
     Variant variant() const noexcept { return variant_; }
     void setTitle(std::string);
     void setSublabel(std::optional<std::string>);
+    void setNotchTone(Color);
     void setTitleInset(double);                 // room for a leading grip or glyph (Display > Modules: 56)
     Rect titleFrame() const noexcept;           // the label's line box (redaction, tests)
     void setCluster(std::vector<Layer*>);       // right-aligned at w - 12 (- 22 nav), 8 apart
@@ -64,7 +65,7 @@ public:
     std::optional<AccessibilityRole> accessibilityRole() const override;
     void accessibilityItems(const Layer& root, std::vector<AccessibilityItem>&) const override;
 private:
-    Variant variant_; double titleInset_{};
+    Variant variant_; double titleInset_{}; Color restingNotch_{fixed::notch};
     Layer *plate_, *brighten_, *notch_, *tag_, *title_, *sublabel_, *chevron_, *cluster_;
     std::unique_ptr<Sheen> sheen_;
     std::vector<Layer*> clusterItems_;
@@ -103,7 +104,8 @@ public:
     // `labels`: each segment's spoken label when its title alone does not say
     // what it chooses (HUDSegmentedControl labels); its title otherwise.
     SegmentedControl(Builder&, std::string id, std::string label, std::vector<std::string> options,
-        int selectedIndex, double width, bool yellow = false, std::vector<std::string> labels = {});
+        int selectedIndex, double width, bool yellow = false, std::vector<std::string> labels = {}, bool staysOnDark = false,
+        std::vector<std::optional<Icon>> icons = {}, bool fitsLabels = false);
     int selectedIndex() const noexcept { return selected_; }
     void select(int, bool notify);
     std::function<void(int)> onChange, onReselect;
@@ -112,7 +114,7 @@ public:
     std::optional<AccessibilityRole> accessibilityRole() const override { return std::nullopt; }
     void renderSegments(bool animated);
 private:
-    std::vector<Control*> segments_; int selected_; bool yellow_;
+    std::vector<Control*> segments_; int selected_; bool yellow_, staysOnDark_;
 };
 
 // HUDButton (LIB-30): small 26/11/10.5, regular 32/16/12, large 40/22/13.
@@ -124,9 +126,10 @@ private:
 // brighten .07; press .965; disabled .35 and inert.
 class Button final : public Control {
 public:
-    enum class Kind : std::uint8_t { primary, secondary, light };
+    enum class Kind : std::uint8_t { primary, secondary, light, danger };
     enum class Height : std::uint8_t { compact, regular, large }; // Mac .small (`small` is a Windows macro, rpcndr.h)
-    Button(Builder&, std::string id, std::string title, std::optional<Icon> icon, Kind, Height = Height::regular);
+    Button(Builder&, std::string id, std::string title, std::optional<Icon> icon, Kind, Height = Height::regular,
+        bool staysOnDark = false, std::string detail = {});
     std::string title() const;
     void setTitle(std::string);
     void setIcon(Icon);                          // a titled-with-icon button swaps its glyph in place
@@ -136,8 +139,8 @@ public:
     void pressChanged() override;
     void enabledChanged() override;
 private:
-    Kind kind_; Height height_; std::optional<Icon> icon_;
-    Layer *plate_, *brighten_, *text_, *glyph_{}, *bar_{}, *arrow_{}, *corner_{};
+    Kind kind_; Height height_; std::optional<Icon> icon_; bool staysOnDark_;
+    Layer *plate_, *brighten_, *text_, *glyph_{}, *bar_{}, *arrow_{}, *corner_{}, *detail_{};
     void layoutContents();
 };
 
@@ -154,14 +157,12 @@ public:
     bool isOn() const noexcept { return on_; }
     void setOn(bool);
     void setIcon(Icon);
-    // The init colour fade (fill from clear, border from black, .22 / back .12
-    // ease); runs on construction and when a kept button is shown again.
-    void playCreationFade();
+    void setStaysOnDark(bool);
     void hoverChanged() override;
     void pressChanged() override;
     void enabledChanged() override;
 private:
-    Style style_; double side_, iconSize_; bool round_, on_{}; Icon icon_;
+    Style style_; double side_, iconSize_; bool round_, on_{}, staysOnDark_{}; Icon icon_;
     Layer *fill_, *ring_, *glyph_;
     void applyStyle(bool animated);
 };
@@ -391,8 +392,10 @@ private:
 class Tabs final {
 public:
     class Tab;
+    static constexpr double defaultIconSize = 14, iconGap = 7;
     struct Title { std::string text; std::optional<Icon> icon; };
-    Tabs(Builder&, std::string id, std::vector<Title>, int selectedIndex, double width, bool keycaps = true, bool compact = false);
+    Tabs(Builder&, std::string id, std::vector<Title>, int selectedIndex, double width, bool keycaps = true, bool compact = false,
+        bool staysOnDark = false, double iconSize = defaultIconSize);
     Layer& layer() const noexcept { return *layer_; }
     int selectedIndex() const noexcept { return selected_; }
     void select(int, bool notify);
@@ -401,7 +404,7 @@ public:
     std::function<void(int index, double direction)> onSelect;
     std::span<Control* const> controls() const noexcept { return tabs_; }
 private:
-    Builder* builder_; Layer* layer_; std::vector<Control*> tabs_; std::vector<Layer*> separators_; int selected_; bool keycaps_;
+    Builder* builder_; Layer* layer_; std::vector<Control*> tabs_; std::vector<Layer*> separators_; int selected_; bool keycaps_, staysOnDark_; double iconSize_;
     void layoutTabs();
 };
 

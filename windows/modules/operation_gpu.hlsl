@@ -13,8 +13,9 @@ struct Emblem {
 cbuffer Terra : register(b0) {
     float4 corners;               // top left, weighted bottom left
     float4 view;                  // top span, bottom weight, inverse side, dissolve
-    float4 world;                 // size, inverse owner stride, scrim offset
+    float4 world;                 // size, inverse owner stride, header bottom
     float4 clouds;                // origin, inverse stride, box size
+    float4 slab;                  // country top, height, drop, sea flag
     uint4 masks;                  // held, cloudy, prior cloudy, selected country
     uint4 counts;                 // sectors, emblem source side
     float4 colors[32];            // TerraMap.maximumSectors
@@ -25,6 +26,44 @@ Texture2D<uint> owners : register(t1);
 Texture2D<float4> fog : register(t2);
 Buffer<float> symbols : register(t3);
 
+// TerraSlabPainter gradient stops, in the same encoded colour space as
+// the source relief. Aegir has a separate sea palette.
+float4 slabFill(float t) {
+    if (slab.w > 0) {
+        float4 sea = float4(24,56,90,.92);
+        return t < .5 ? lerp(float4(6,20,36,.97),sea,2*t) : lerp(sea,float4(150,190,220,.62),2*t-1);
+    }
+    float4 a = float4(26,27,30,.96), b = float4(84,86,90,.92);
+    if (t < .48) return lerp(float4(8,9,10,.98),a,t/.48);
+    return t < .78 ? lerp(a,b,(t-.48)/.30) : lerp(b,float4(196,198,202,.82),(t-.78)/.22);
+}
+
+float3 countryColor(float2 pos, float3 rgb, float3 grain) {
+    // The country's light well and the channel lifts of TerraMist.pixel.
+    float3 mist = clamp(226 + dot(grain - .5,float3(18,70,20)),186,248) + float3(0,1,3);
+    float3 result = lerp(float3(223,225,227),mist,.95);
+    uint target = firstbitlow(masks.w);
+    int2 cell = int2(pos * world.z);
+    float2 drop = float2(0,slab.z);
+    bool face = owners.Load(int3((pos-drop)*world.z,0)) == target;
+    if (face) {
+        float4 fill = slabFill(saturate((pos.y-slab.x)/(slab.y+slab.z)));
+        result = lerp(result,fill.rgb,fill.a);
+        float reliefScreen = max(0,dot(rgb,float3(.299,.587,.114)) - 60./255) * .3 * .45;
+        result = lerp(result,255.,reliefScreen);
+    } else if (owners.Load(int3((pos-2*drop)*world.z,0)) == target) {
+        result *= .86;
+    }
+    bool here = owners.Load(int3(cell,0)) == target;
+    bool above = owners.Load(int3(cell-int2(0,1),0)) == target;
+    bool left = owners.Load(int3(cell-int2(1,0),0)) == target;
+    if (here != above || here != left) {
+        float3 hue = colors[target].rgb;
+        result = here != above && here ? hue*.78 : lerp(hue,255.,here != above ? .22 : .08);
+    } else if (here && !face) result = lerp(result,255.,.88);
+    return result;
+}
+
 float4 OpTerra(float4 p : SV_Position) : SV_Target {
     float2 uv = p.xy * view.z;
     float r = length(uv - .5) * 2;
@@ -33,38 +72,51 @@ float4 OpTerra(float4 p : SV_Position) : SV_Target {
                / lerp(1, view.y, uv.y);
     float shade = 27, tint = 0;
     float3 color = 0;
+    float3 scene = masks.w ? float3(223,225,227) : shade.xxx;
     if (all(pos >= 0) && all(pos < world.xy)) {
         uint w, h;
         relief.GetDimensions(w, h);
         float3 rgb = relief.Load(int3(pos * float2(w,h) / world.xy,0)).rgb;
-        shade = 22 + 255 * dot(rgb, float3(.13,.32,.05));
-        uint2 cell = uint2(pos * world.z);
-        uint id = owners.Load(int3(cell,0));
-        if (id < counts.x) {
-            uint bit = 1u << id;
-            bool held = (masks.x & bit) != 0;
-            bool border = (cell.x > 0 && owners.Load(int3(cell - uint2(1,0),0)) != id)
-                       || (cell.y > 0 && owners.Load(int3(cell - uint2(0,1),0)) != id);
-            color = colors[id].rgb;
-            tint = held || !masks.x ? .50 : .28;
-            if ((masks.y | masks.z) & bit) {
-                float2 f = (pos - clouds.xy) * clouds.z;
-                fog.GetDimensions(w,h);
-                if (all(f >= 0) && all(f < float2(w,h))) {
-                    float4 grain = fog.Load(int3(f,0));
-                    float dissolve = saturate((view.w - .70 * grain.a) / .30);
-                    float opacity = lerp((masks.z & bit) ? 1.0 : 0.0, (masks.y & bit) ? 1.0 : 0.0, dissolve);
-                    shade = lerp(shade, .22 * shade + 255 * dot(grain.rgb, float3(.27,.26,.12)), opacity);
-                    tint *= 1 - .65 * opacity;
+        if (masks.w) {
+            float2 f = (pos - clouds.xy) * clouds.z;
+            fog.GetDimensions(w,h);
+            float3 grain = all(f >= 0) && all(f < float2(w,h)) ? fog.Load(int3(f,0)).rgb : .5;
+            scene = countryColor(pos,rgb,grain);
+        } else {
+            shade = 22 + 255 * dot(rgb, float3(.13,.32,.05));
+            uint2 cell = uint2(pos * world.z);
+            uint id = owners.Load(int3(cell,0));
+            if (id < counts.x) {
+                uint bit = 1u << id;
+                bool held = (masks.x & bit) != 0;
+                bool border = (cell.x > 0 && owners.Load(int3(cell - uint2(1,0),0)) != id)
+                           || (cell.y > 0 && owners.Load(int3(cell - uint2(0,1),0)) != id);
+                color = colors[id].rgb;
+                tint = held || !masks.x ? .50 : .28;
+                if ((masks.y | masks.z) & bit) {
+                    float2 f = (pos - clouds.xy) * clouds.z;
+                    fog.GetDimensions(w,h);
+                    if (all(f >= 0) && all(f < float2(w,h))) {
+                        float4 grain = fog.Load(int3(f,0));
+                        float dissolve = saturate((view.w - .70 * grain.a) / .30);
+                        float opacity = lerp((masks.z & bit) ? 1.0 : 0.0, (masks.y & bit) ? 1.0 : 0.0, dissolve);
+                        shade = lerp(shade, .22 * shade + 255 * dot(grain.rgb, float3(.27,.26,.12)), opacity);
+                        tint *= 1 - .65 * opacity;
+                    }
                 }
-            }
-            if (border) { shade += held ? 93 : 55; tint *= .6; }
-            if (masks.w && masks.w != bit) { shade *= .38; tint *= .25; }
-        } else shade *= .49;
+                if (border) { shade += held ? 93 : 55; tint *= .6; }
+            } else shade *= .49;
+            scene = lerp(shade.xxx,color,tint);
+        }
     }
-    float scrim = clamp((uv.y * clouds.w + world.w) / 86, .3, 1);
+    // WorldMapCanvas.headerScrim: dense shoulder above the title, then
+    // 142 demo px of feather. Compose before applying the disc's alpha.
+    float y = uv.y * clouds.w;
+    float knee = world.w - 35 * clouds.w / 850;
+    float end = world.w + 142 * clouds.w / 850;
+    float veil = y < knee ? lerp(1.,.88,y/knee) : .88*saturate((end-y)/(end-knee));
     float alpha = r < .52 ? 1 : r < .74 ? 1 - .45 * (r - .52) / .22 : .55 * (1 - r) / .26;
-    return float4(saturate(lerp(shade.xxx, color, tint) * scrim / 255) * alpha, alpha);
+    return float4(saturate(lerp(scene / 255,.04,veil)) * alpha, alpha);
 }
 
 // Two small quads per emblem, shade then ink. The blend state preserves the

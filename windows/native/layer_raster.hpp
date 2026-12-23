@@ -19,6 +19,7 @@ namespace endfield::native {
 class PaintedTextLayout;
 class LayerImageSource;
 struct MapPass;
+struct LayerMapFrame;
 class LayerRasterizer;
 class Renderer;
 // A retained module page in the shared cache that can give its artwork back
@@ -143,11 +144,13 @@ struct LayerRasterImage {
     double textDocumentWidth{}; // finite logical document; independent of bitmap
     bool complete() const noexcept { return unsupported.empty(); }
     std::shared_ptr<const MapPass> mapPass;
+    std::shared_ptr<const LayerMapFrame> liveMap;
+    bool isMap() const noexcept { return mapPass || liveMap; }
     // Map commands have no CPU raster allocation.
-    std::size_t pixelBytes() const noexcept { return mapPass ? 0 : std::size_t(width) * height * 4; }
+    std::size_t pixelBytes() const noexcept { return isMap() ? 0 : std::size_t(width) * height * 4; }
     // LayerRasterizer::releasePixels gave the pixels back; repaint() paints
     // the same bytes again from what painted them.
-    bool pixelsReleased() const noexcept { return !mapPass && straightRGBA.empty() && width && height; }
+    bool pixelsReleased() const noexcept { return !isMap() && straightRGBA.empty() && width && height; }
     // A releasable image (LayerRasterRetention::releasable) keeps what painted it.
     bool releasable() const noexcept { return recipe_ != nullptr; }
 private:
@@ -383,7 +386,9 @@ public:
     // seven eighths every away page is tried, the page left last included.
     // Not crowded, or crowded only by those bounds: counter comparisons
     // only, no walk. Returns the pages parked.
-    std::size_t relieve(Renderer&);
+    // At the hidden GPU grace deadline trimAll also parks unused prewarmed
+    // pages, even below the usual pressure threshold. Shown pages stay.
+    std::size_t relieve(Renderer&, bool trimAll = false);
     // Diagnostics only (memory trace; never on the frame path): every
     // retained entry with its creating owner and resident bytes, and the
     // decoded intrinsic image cache.

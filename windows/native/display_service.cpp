@@ -51,7 +51,7 @@ std::u16string text(std::wstring_view value){
     static_assert(sizeof(wchar_t)==sizeof(char16_t));
     return {reinterpret_cast<const char16_t*>(value.data()),value.size()};
 }
-struct DisplayPath {std::wstring source;std::u16string identity,name;bool internal;};
+struct DisplayPath {std::wstring source;std::u16string identity,name;bool internal,hybridCandidate;};
 std::vector<DisplayPath> activePaths(){
     constexpr UINT32 flags=QDC_ONLY_ACTIVE_PATHS|QDC_VIRTUAL_MODE_AWARE;
     for(unsigned attempt=0;attempt<3;++attempt){
@@ -77,7 +77,9 @@ std::vector<DisplayPath> activePaths(){
                DisplayConfigGetDeviceInfo(&target.header)!=ERROR_SUCCESS)continue;
             source.viewGdiDeviceName[CCHDEVICENAME-1]=0;
             target.monitorDevicePath[127]=0;target.monitorFriendlyDeviceName[63]=0;
-            out.push_back({source.viewGdiDeviceName,text(target.monitorDevicePath),text(target.monitorFriendlyDeviceName),isInternalPanel(path.targetInfo.outputTechnology)});
+            const auto technology=path.targetInfo.outputTechnology;
+            out.push_back({source.viewGdiDeviceName,text(target.monitorDevicePath),text(target.monitorFriendlyDeviceName),
+                           isInternalPanel(technology),pathCount==1&&technology==DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL});
         }
         return out;
     }
@@ -106,6 +108,7 @@ BOOL CALLBACK visit(HMONITOR monitor,HDC,LPRECT,LPARAM context)noexcept{
             display.persistentID=path->identity;display.name=path->name;
             // A cloned GDI source does not identify one brightness control.
             display.internal=path->internal&&std::none_of(path+1,state.paths.end(),matches);
+            display.hybridCandidate=display.primary&&path->hybridCandidate;
         }
         if(display.name.empty())display.name=text(info.szDevice);
         state.displays.push_back(std::move(display));return TRUE;

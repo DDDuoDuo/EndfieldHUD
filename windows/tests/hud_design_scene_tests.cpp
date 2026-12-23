@@ -121,12 +121,12 @@ void mapImage(Renderer& renderer, LayerRasterizer& raster, LayerRasterOptions op
         images.publishMap("map.scene", revision, 64, command);
         check(images.stats().publications == revision && images.stats().cachedBytes == 0,
               "Each new map command publishes once without a CPU pixel copy");
-        map.setContent(d::image("map.image", {0, 0, 128, 128},
-            {d::ImageSource::Kind::memory, "map.scene", {}, revision}, "resize"));
+        if(revision==1)map.setContent(d::image("map.image", {0, 0, 128, 128},
+            {d::ImageSource::Kind::memory, "map.scene", {}, images.mapBinding("map.scene")}, "resize"));
         return command;
     };
     const auto frame = [&](double at) {
-        maps.syncContent(root, text, revision, 1, at);
+        maps.syncContent(root, text, 1, 1, at);
         maps.updatePose({core::Matrix4{}, 1, at, {}, {}});
         maps.uploadAnimations(renderer);
         published.setEntries(renderer, maps.entries());
@@ -149,7 +149,10 @@ void mapImage(Renderer& renderer, LayerRasterizer& raster, LayerRasterOptions op
     check(first->draws == 1 && raster.stats().rasterizations == rasters && renderer.stats().textureUploads == uploads,
           "A changed pose neither repaints the map nor uploads pixels");
     const auto second = paint({0, .25f, .5f, .5f});
+    check(!images.acquireMap("map.scene",1) && images.acquireMap("map.scene",2)==second,
+          "A live binding preserves revision-exact lookups");
     const auto updated = frame(1.5);
+    check(raster.stats().rasterizations==rasters, "New camera frames bypass layer rasterization");
     pixel = rgba(updated, 288, 144);
     check(first->draws == 1 && second->draws == 1 && !pixel[0] && similar(pixel[1], 64) &&
           similar(pixel[2], 128) && similar(pixel[3], 128), "A second revision composites its premultiplied alpha");
@@ -164,6 +167,11 @@ void mapImage(Renderer& renderer, LayerRasterizer& raster, LayerRasterOptions op
     const auto calls = second->draws;
     check(frame(1.7).pixels == updated.pixels && second->draws == calls + 1,
           "A released surface replays the retained pass on its new device");
+    const auto firstBinding=images.mapBinding("map.scene");
+    images.retire("map.scene");
+    images.publishMap("map.scene",1,64,first);
+    check(firstBinding!=images.mapBinding("map.scene") && frame(1.8).pixels==updated.pixels,
+          "A new page cannot mutate the retired page's final frame");
     published.detach(renderer);
     check(maps.releaseResources(renderer), "The map fixture releases everything");
 }

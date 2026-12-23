@@ -48,7 +48,7 @@ constexpr Color black(double alpha) noexcept { return {0, 0, 0, alpha}; }
 inline constexpr Color clear{0, 0, 0, 0};
 constexpr Color withAlpha(Color c, double alpha) noexcept { c.a = alpha; return c; }
 // HUDTheme.mixed: `a` toward `b` by `amount` in sRGB, alpha 1.
-Color mixed(Color a, Color b, double amount) noexcept;
+constexpr Color mixed(Color a, Color b, double t) noexcept { return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1}; }
 // HUDTheme.darkened: every channel x (1 - amount), alpha kept.
 Color darkened(Color, double amount) noexcept;
 // Channel spread (max - min) of the sRGB components: > .1 is "tinted".
@@ -161,6 +161,7 @@ inline constexpr std::array<Color, 3> triStrip{rgb(0xFF1AAC), rgb(0x00FFA2), rgb
 inline constexpr Color nearBlack = rgb(0x111111), counterBackground = rgb(0x151515), microTagBlack = rgb(0x161616);
 inline constexpr Color microTagText = rgb(0xE9E9E9), onDarkTag = rgb(0xEEEEEE), notch = rgb(0x2A2A2A);
 inline constexpr std::array<Color, 3> rowPlate{rgb(0xE4E5E0), rgb(0xD3D4CF), rgb(0xC6C7C2)};
+inline constexpr std::array<Color, 2> dangerButton{mixed(red, black(1), .29), mixed(red, black(1), .54)};
 inline constexpr std::array<Color, 2> lightButton{rgb(0xECEDE8), rgb(0xCDCEC9)}, heroPlate{rgb(0xE7E8E3), rgb(0xD1D2CD)};
 inline constexpr Color bracket = rgb(0x8A8B86), sliderTrack = rgb(0x252525), sliderTick = rgb(0x8D8E89), knobOff = rgb(0x8E8F8A);
 }
@@ -177,6 +178,13 @@ public:
     bool apply(std::string_view accentHex, bool light);
     std::uint64_t generation() const noexcept { return generation_; }
     bool isLight() const noexcept { return light_; }
+    // Map surfaces stay dark in both themes. Preserve the active accent and use
+    // its full fill for thin details on these dark plates.
+    Palette onSurface(bool staysOnDark) const noexcept {
+        auto surface = *this;
+        if (staysOnDark) { surface.light_ = false; surface.accent_.ink = surface.accent_.yellow; }
+        return surface;
+    }
     const AccentPalette& accent() const noexcept { return accent_; }
     Color token(ThemeToken) const noexcept;
     Color yellow() const noexcept { return accent_.yellow; }
@@ -226,6 +234,8 @@ TextStyle moduleTitle(const Palette&);   // 26 bold titleText, tracking .08, upp
 TextStyle titleSubtitle(const Palette&); // 13 medium steel, tracking .2
 TextStyle breadcrumb(const Palette&);    // 10.5 regular steel, tracking .06, uppercase
 TextStyle ruleCounter(const Palette&);   // 11 bold yellow (the fill), tabular
+TextStyle denseRowLabel();               // Operation row, 10 medium
+TextStyle denseRowCode();                // Operation code, 9 bold tabular
 TextStyle rowLabel();                    // 15.5 medium ink 121212, lh 1.2
 TextStyle rowSublabel();                 // 11 regular steel2, lh 1.2
 TextStyle button();                      // 12 bold nearBlack, tracking .08, uppercase
@@ -264,6 +274,8 @@ namespace metric {
 inline constexpr double boxWidth = 590, boxHeight = 510;
 inline constexpr double headerHeight = 81; // breadcrumb 14 + 6 + title row 30 + 10 + rule 9 + 12
 inline constexpr double bodyHeight = boxHeight - headerHeight;
+inline constexpr double denseRowHeight = 30, denseRowChamfer = 7, denseRowInset = 10;
+inline constexpr Size denseRowNotch{2, 6};
 inline constexpr double rowHeight = 50, compactRowHeight = 44, rowGap = 6, rowChamfer = 11, buttonChamfer = 9;
 inline constexpr double sliderLabelColumn = 170;
 // Source rim meters, in points on the 1470 x 956 reference display.

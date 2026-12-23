@@ -24,10 +24,12 @@ public:
     void buildPage(design::Page&) override;
     void didActivate() override;
     void didDeactivate() override;
+    void resetSession() override;
     void willLeave() override;
     design::Rect hitBounds() const override;
     bool inputLocked() const override;
     bool handleKey(const design::KeyInput&) override;
+    void handlePointerMoved(std::optional<design::Point>) override;
     bool interceptPointerDown(design::Point, const design::PointerInput&) override;
     bool handlePointerDown(design::Point, const design::PointerInput&) override;
     void handlePointerDragged(design::Point) override;
@@ -49,7 +51,7 @@ private:
     void mapChanged();
     void selectView(std::string);
     void syncModel();
-    void redrawModel();
+    void requestFrame();
     void displayModel();
     void chooseTier(int,bool reset = false);
     void enterArea(std::string);

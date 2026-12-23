@@ -27,7 +27,7 @@ struct OEMLabel {
 };
 struct OEMArea { std::string id; hud_rect_t bounds{}; };
 struct OEMView { hud_point_t center{}; double zoom{}; };
-struct OEMTile { hud_rect_t rect{}; design::ImageSource image; };
+struct OEMTile { hud_rect_t rect{}; design::ImageSource image; bool backing{}; };
 
 // The UI thread only submits the visible work and drains completed results.
 // Source, area and point references live until the next successful poll or idle().

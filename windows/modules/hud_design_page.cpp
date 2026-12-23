@@ -131,8 +131,9 @@ Page::Page(Context& context, std::string_view idPrefix)
     layer_->setAnimatable();                             // the sub-page leave and the concealed hold
 }
 Page::~Page() = default;
-Tabs& Page::makeTabs(std::string id, std::vector<Tabs::Title> titles, int selectedIndex, double width, bool keycaps, bool compact) {
-    return own<Tabs>(std::move(id), std::move(titles), selectedIndex, width, keycaps, compact);
+Tabs& Page::makeTabs(std::string id, std::vector<Tabs::Title> titles, int selectedIndex, double width, bool keycaps, bool compact,
+    bool staysOnDark, double iconSize) {
+    return own<Tabs>(std::move(id), std::move(titles), selectedIndex, width, keycaps, compact, staysOnDark, iconSize);
 }
 void Page::add(Control& control) { controls_.push_back(&control); }
 void Page::add(std::span<Control* const> controls) { controls_.insert(controls_.end(), controls.begin(), controls.end()); }
@@ -634,7 +635,11 @@ void Canvas::setActive(bool active, double now) {
     if (active == active_) return;
     active_ = active;
     if (active) {
-        showsFromTop_ = false;                           // shown again without show() (a cancelled module swap)
+        // The owner can reactivate a retained page without calling show()
+        // on a reopen or a cancelled switch. Restore its attachment here,
+        // while keeping prepareToLeave() effective until that reactivation.
+        attached_ = true;
+        showsFromTop_ = false;
         revealSettledPage();
         rerenderIfStale();
         didActivate();

@@ -1,5 +1,6 @@
 #pragma once
 #include "modules/hud_design_page.hpp"
+#include "modules/hud_design_badges.hpp"
 #include "modules/operation_gpu.hpp"
 #include "modules/map_intro.hpp"
 #include <array>
@@ -50,7 +51,7 @@ public:
 
 private:
     using Json = OperationState::Json;
-    enum class Edit { none, create, rename, deadline, duration, addOperation, addItem };
+    enum class Edit { none, create, rename, duration };
     struct Focus { std::string id, label; std::uint64_t session; };
     struct Marker {
         std::size_t index;
@@ -104,7 +105,8 @@ private:
     bool unlocking_{}, showFog_{true}, folded_{}, cleared_{};
     Edit edit_{};
     struct Draft {
-        std::string title,date,codename;
+        std::string title,date,codename,duration;
+        bool custom{};
         std::optional<std::size_t> sector;
         std::array<std::string,8> operations;
     } draft_;
@@ -112,7 +114,7 @@ private:
     void nextDraftField(std::size_t);
     void pickSector(const design::Control&);
     std::optional<Focus> focus_;
-    design::Layer *surface_{}, *clock_{}, *zoomText_{};
+    design::Layer *surface_{}, *clock_{};
     design::Rect panel_{};
     hud_terra_camera_t camera_{{600, 800}, .62, 0};
     hud_terra_country_limit_t limit_{};
@@ -134,7 +136,12 @@ private:
     };
     std::optional<RasterKey> painted_;
     std::uint64_t revision_{};
-    design::Layer *route_{}, *outline_{}, *location_{}, *panelLayer_{};
+    design::Layer *route_{}, *outline_{}, *panelLayer_{};
+    struct Location {
+        design::Layer *nameGroup{}, *name{}, *shadow{}, *symbol{};
+        std::array<design::Chip*,3> chips{};
+        std::optional<std::size_t> shown;
+    } location_;
 
     void buildSurface(design::Page&);
     void drawSurface();
@@ -161,7 +168,17 @@ private:
     bool terrain(design::Point) const;
     void select(std::size_t);
     std::string sectorName(std::size_t) const;
-    void buildPanel(design::Page&);
+    static constexpr double demoScale = design::centreBackdropRadius * 2 / 850;
+    static constexpr double rowGap = 3 * demoScale;
+    static CalendarDay due(const Json&);
+    struct Panel;
+    void buildList(design::Page&);
+    void buildPanel(design::Page&, bool opening);
+    void buildForm(Panel&);
+    void buildRows(Panel&);
+    void buildChecklist(Panel&);
+    void buildPicker(Panel&, bool enabled);
+    std::optional<design::ImageSource> emblem(std::string_view sector) const;
     bool apply(Json::Object);
     Json::Object command(std::string verb) const;
     const Json& assignment() const;
@@ -169,7 +186,7 @@ private:
     void back();
     void begin(Edit);
     void save();
-    void remove();
+    void remove(std::optional<std::size_t> fromList = {});
     void reorder(const design::Control& anchor);
     bool deployable() const;
     WorkModeController* ownedTimer() const;

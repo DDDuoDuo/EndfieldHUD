@@ -11,15 +11,14 @@ ModuleRouting mapRouting(){
 }
 }
 
-void Application::Impl::constructOperation(){
+void Application::Impl::constructOperation(modules::OperationOptions cfg){
     auto routing=mapRouting();
     routing.keyCapture=3;routing.filterKey=2;routing.message=3;
     routing.messageRetriesPendingClose=true;routing.finishEditing=4;
     auto options=designOwnerOptions("map",routing);
-    operationImages=std::make_unique<gpu::LayerImageSource>(gpu::LayerImageSourceLimits{3,6,24*1024*1024,1024});
+    operationImages=std::make_unique<gpu::LayerImageSource>(gpu::LayerImageSourceLimits{32,40,24*1024*1024,1024});
     options.raster.memoryImages=operationImages.get();
 
-    modules::OperationOptions cfg;
     cfg.resources=args.mapGeography;cfg.dataRoot=args.dataRoot;cfg.images=operationImages.get();
     cfg.lowPower=[this]{return settings.lowPower;};
     cfg.hudVisible=[this]{return session&&hudShowing();};

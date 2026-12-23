@@ -20,6 +20,7 @@ public:
         std::optional<std::pair<Color, Color>> custom = {}); // custom: fill, text
     Layer& layer() const noexcept { return *layer_; }
     void setTitle(std::string);
+    void setVariant(Variant, std::optional<std::pair<Color,Color>> custom = {});
 private:
     Builder* builder_; Layer *layer_, *text_{}; Variant variant_; std::optional<Icon> icon_;
     Layer* glyph_{}; std::optional<std::pair<Color, Color>> custom_;

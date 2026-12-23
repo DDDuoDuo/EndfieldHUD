@@ -390,7 +390,10 @@ fn edit(map: &TerraMap, source: State, c: &Value, codes: &[u8], now: Stamp) -> R
                                 .ok_or(INVALID)?;
                             if verb == "rename" {
                                 current.title = text()?;
-                            } else {
+                            }
+                            // A Mac-style operation edit saves both fields in one
+                            // transaction. Older rename commands omit the duration.
+                            if verb == "focus" || c.get("seconds").is_some() {
                                 current.focus_seconds = number(&c["seconds"])?;
                             }
                         }
@@ -486,6 +489,34 @@ mod tests {
             fallback["archive"]["assignments"][0]["operations"][0]["title"],
             "Plan"
         );
+    }
+
+    #[test]
+    fn operation_edit_preserves_legacy_title_only_commands() {
+        let sector = &TEST_MAP.sectors[0].id;
+        let start = run(&Value::Null, json!({"verb":"start","sector":sector})).unwrap();
+        let mut edit = json!({
+            "verb":"create","text":"Plan","sector":sector,
+            "assignment":"00000000-0000-0000-0000-000000000001",
+            "operation":"00000000-0000-0000-0000-000000000002",
+            "deadline":{"year":2026,"month":12,"day":30}
+        });
+        let made = run(&start["archive"], edit.clone()).unwrap();
+        edit["verb"] = json!("rename");
+        edit["text"] = json!("Draft");
+        edit["seconds"] = json!(0);
+        assert!(run(&made["archive"], edit.clone()).is_err());
+        edit["seconds"] = json!(1501);
+        let saved = run(&made["archive"], edit.clone()).unwrap();
+        let op = &saved["archive"]["assignments"][0]["operations"][0];
+        assert_eq!(op["title"], "Draft");
+        assert_eq!(op["focusSeconds"], 1501);
+        edit.as_object_mut().unwrap().remove("seconds");
+        edit["text"] = json!("Review");
+        let legacy = run(&saved["archive"], edit).unwrap();
+        let next = &legacy["archive"]["assignments"][0]["operations"][0];
+        assert_eq!(next["title"], "Review");
+        assert_eq!(next["focusSeconds"], 1501);
     }
 
     #[test]

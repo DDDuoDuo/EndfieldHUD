@@ -133,6 +133,7 @@ int Application::Impl::runStartupTrace(){
     // The launch prewarm, then the run idles: queued post-launch work finishes.
     if(!args.startupTraceWithoutPrewarm)prewarm();
     if(utility){utility->waitIdle();if(longWork)longWork->waitIdle();utilityCompleted();}
+    while(artworkPrewarmAt)prewarmNextPage(t);
     for(unsigned opening=0;opening<2;++opening){
         perform(opening?lifecycle.reopen():lifecycle.toggle(),t);
         for(unsigned frame=0;frame<150&&lifecycle.phase()!=core::SystemOverlayPhase::open;++frame){t=hostTime(t+1./60);
@@ -145,7 +146,25 @@ int Application::Impl::runStartupTrace(){
         t+=2;
     }
     need(startupTrace->complete(),"Both traced openings completed");
-    writeStartupTrace();std::cout<<"Wrote hidden startup trace\n";
+    writeStartupTrace();
+    if(GetEnvironmentVariableW(L"EHUD_TRACE_SELECTIONS",nullptr,0)){
+        perform(lifecycle.reopen(),t);
+        for(unsigned frame=0;frame<90;++frame){t=hostTime(t+1./60);present(t,true);settle(t);}
+        for(int pass=0;pass<2;++pass)for(auto m:{core::Module::notes,core::Module::calendar,core::Module::profile,core::Module::addApp,
+            core::Module::display,core::Module::system,core::Module::oem,core::Module::map}){
+            double first=0,peak=0,sum=0;
+            for(unsigned frame=0;frame<36;++frame){
+                t=hostTime(t+1./60);auto start=Clock::now();
+                if(!frame)selectModule(m,t);
+                present(t,true);settle(t);
+                const auto cost=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+                if(!frame)first=cost;
+                peak=std::max(peak,cost);sum+=cost;
+            }
+            std::cout<<"select "<<core::moduleIdentifier(m)<<" "<<pass<<" "<<first<<" "<<peak<<" "<<sum<<"\n";
+        }
+    }
+    std::cout<<"Wrote hidden startup trace\n";
     shutdownVisible();
     return 0;
 }

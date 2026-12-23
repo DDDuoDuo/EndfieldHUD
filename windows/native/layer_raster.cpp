@@ -1259,25 +1259,28 @@ std::shared_ptr<const LayerRasterImage> LayerRasterizer::Impl::raster(std::strin
            string(node["contentsGravity"],"resize")=="resize" && !node.contains("contentsSourceInTint") &&
            contents["revision"].integer()>0) {
             unsigned side{};
-            result->mapPass=options.memoryImages->acquireMap(contents["memoryImage"].string(),
-                static_cast<std::uint64_t>(contents["revision"].integer()),&side);
-            if(result->mapPass) {
+            const auto& key=contents["memoryImage"].string();
+            const auto mapID=static_cast<std::uint64_t>(contents["revision"].integer());
+            result->liveMap=options.memoryImages->bindMap(key,mapID);
+            if(result->liveMap) side=result->liveMap->side;
+            else result->mapPass=options.memoryImages->acquireMap(key,mapID,&side);
+            if(result->isMap()) {
                 result->bounds=rectangle(layer["bounds"]);
                 result->width=result->height=side;
             }
         }
     }
-    if(!result->mapPass) r.measureRaster(layer,options,*result);
+    if(!result->isMap()) r.measureRaster(layer,options,*result);
     const auto bytes=result->pixelBytes(),previous=old==r.entries.end()?0:old->second.image->pixelBytes();
     // What the replaced entry holds now (nothing once its pixels were given back).
     const auto previousReleased=old!=r.entries.end()&&old->second.image->pixelsReleased()?previous:0,previousHeld=previous-previousReleased;
     if(bytes>maximumResourceBytes-(r.heldBytes()-previousHeld))invalid("Retained layer resource budget exceeded");
     std::vector<ComPtr<IDWriteTextLayout>> layouts;r.memoryImageUsed=false;r.memoryImageMissing=false;r.lineBoxPainted=false;
-    if(!result->mapPass) {
+    if(!result->isMap()) {
         const auto bitmap=r.paintRaster(layer,options,*result,layouts);
         straightPixels(bitmap.Get(),result->width,result->height,result->straightRGBA);
     }
-    const bool memoryImage=r.memoryImageUsed || result->mapPass,placeholder=r.memoryImageMissing;
+    const bool memoryImage=r.memoryImageUsed || result->isMap(),placeholder=r.memoryImageMissing;
     r.memoryImageUsed=r.memoryImageMissing=false;
     // Image cache growth while drawing also counts against the same bound.
     if(bytes>maximumResourceBytes-(r.heldBytes()-previousHeld))invalid("Retained layer resource budget exceeded after image decode");
@@ -1355,7 +1358,14 @@ void LayerRasterizer::enlist(LayerRasterTenant&page){auto&r=*impl_;r.onThread();
     if(std::none_of(r.tenants.begin(),r.tenants.end(),[&](const auto&t){return t.page==&page;}))r.tenants.push_back({&page});}
 void LayerRasterizer::withdraw(LayerRasterTenant&page)noexcept{std::erase_if(impl_->tenants,[&](const auto&t){return t.page==&page;});}
 void LayerRasterizer::left(LayerRasterTenant&page)noexcept{auto&r=*impl_;for(auto&t:r.tenants)if(t.page==&page)t.left=++r.leavings;}
-std::size_t LayerRasterizer::relieve(Renderer&renderer){auto&r=*impl_;r.onThread();
+std::size_t LayerRasterizer::relieve(Renderer&renderer,bool trimAll){auto&r=*impl_;r.onThread();
+    if(trimAll){
+        std::size_t parked{};
+        for(auto& t:r.tenants)
+            if(t.page->tenancy()==LayerRasterTenant::State::held&&t.page->park(renderer))++parked;
+        r.futile=0;
+        return parked;
+    }
     // What was learnt holds for the bounds still past five eighths (the
     // relief's mark): one back at or below it is forgotten, so passing again
     // it counts as newly over, and a cache that only dips under three

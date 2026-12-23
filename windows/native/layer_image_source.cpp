@@ -27,11 +27,13 @@ struct LayerImageSource::Impl {
     std::vector<std::weak_ptr<const LayerMemoryImage>>live; // bounded revision conflict registry
     struct MapEntry {
         std::string key;
-        std::uint64_t revision;
-        unsigned side;
-        std::shared_ptr<const MapPass> pass;
+        std::uint64_t binding;
+        std::shared_ptr<LayerMapFrame> frame;
     };
     std::vector<MapEntry> maps;
+    // Disjoint from revision numbers and exact when serialized as JSON.
+    static constexpr std::uint64_t firstBinding = 1ull << 52;
+    std::uint64_t nextBinding{firstBinding};
     LayerImageSourceStats counts;
     explicit Impl(LayerImageSourceLimits value):limits(value){
         need(limits.cachedImages>0&&limits.liveImages>=limits.cachedImages&&limits.liveBytes>0&&limits.dimension>0&&limits.dimension<=16384,"Layer image provider limits must hold its cached images");
@@ -72,22 +74,39 @@ void LayerImageSource::publishMap(std::string_view key,std::uint64_t revision,un
     auto& i=*impl_; i.onThread();
     need(!key.empty() && key.size()<=maximumKeyBytes && ehud::data::Json::validUtf8(key) &&
          key.find('\0')==key.npos && pass && revision && side && side<=i.limits.dimension,"Invalid map publication");
+    need(revision<Impl::firstBinding,"Map revision exceeds range");
+    LayerMapFrame next{revision,side,std::move(pass)};
     for(auto& map:i.maps) if(map.key==key) {
-        need(revision>map.revision || (revision==map.revision && pass==map.pass && side==map.side),"Stale or conflicting map");
-        if(map.revision==revision) return;
-        map.revision=revision; map.side=side; map.pass=std::move(pass);
+        const auto& frame=*map.frame;
+        need(revision>frame.revision || (revision==frame.revision && next.pass==frame.pass && side==frame.side),"Stale or conflicting map");
+        if(frame.revision==revision) return;
+        if(side==frame.side) *map.frame=std::move(next);
+        else {
+            map.frame=std::make_shared<LayerMapFrame>(std::move(next));
+            map.binding=i.nextBinding++;
+        }
         ++i.counts.publications;
         return;
     }
     need(i.maps.size()<i.limits.cachedImages,"Map surface limit");
-    i.maps.push_back({std::string(key),revision,side,std::move(pass)});
+    i.maps.push_back({std::string(key),i.nextBinding++,std::make_shared<LayerMapFrame>(std::move(next))});
     ++i.counts.publications;
 }
+std::uint64_t LayerImageSource::mapBinding(std::string_view key) const {
+    impl_->onThread();
+    for(const auto& map:impl_->maps) if(map.key==key) return map.binding;
+    return 0;
+}
+std::shared_ptr<const LayerMapFrame> LayerImageSource::bindMap(std::string_view key,std::uint64_t binding) const {
+    impl_->onThread();
+    for(const auto& map:impl_->maps) if(map.key==key && map.binding==binding) return map.frame;
+    return {};
+}
 std::shared_ptr<const MapPass> LayerImageSource::acquireMap(std::string_view key,std::uint64_t revision,unsigned* side) const {
-    const auto& i=*impl_; i.onThread();
-    for(const auto& map:i.maps) if(map.key==key && map.revision==revision) {
-        if(side) *side=map.side;
-        return map.pass;
+    impl_->onThread();
+    for(const auto& map:impl_->maps) if(map.key==key && map.frame->revision==revision) {
+        if(side) *side=map.frame->side;
+        return map.frame->pass;
     }
     return {};
 }

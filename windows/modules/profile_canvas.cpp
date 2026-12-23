@@ -127,9 +127,10 @@ struct ProfileSideArena {
 // animatable: vChg plays on it.
 class ProfileEditable final : public d::Control {
 public:
-    ProfileEditable(d::Builder& b, std::string id, std::string label) : Control(b.env, id, std::move(label), b.layer(id)) {
+    ProfileEditable(d::Builder& b, std::string id, std::string label, bool date)
+        : Control(b.env, id, std::move(label), b.layer(date ? "profile.date.field" : id)) {
         layer().setAnimatable();
-        ring_ = &b.layer(id + ".ring");
+        ring_ = &b.layer(layer().id() + ".ring");
         ring_->setAnimatable(); ring_->setValue(d::Channel::opacity, 0); ring_->setZPosition(1);
         layer().add(*ring_);
     }
@@ -823,8 +824,11 @@ std::string ProfileCanvas::shownTitle(ProfileField field) const {
 }
 // editable (:679-689).
 ProfileEditable& ProfileCanvas::editable(d::Page& page, ProfileField field, Layer& main, std::vector<d::Control*>& controls) {
+    // The date chip keeps its artwork identity while the editor and
+    // accessibility action follow the selected field.
     auto& control = page.make<ProfileEditable>("profile:" + std::string(profileFieldID(field)),
-        shownTitle(field) + ": " + value(field, displayed()));
+        shownTitle(field) + ": " + value(field, displayed()),
+        field == ProfileField::birthday || field == ProfileField::awakeningDate);
     control.setEnabled(canEdit(field) && !textHidden_);
     control.onActivate = [this, field] { beginEdit(field); };
     main.add(control.layer());

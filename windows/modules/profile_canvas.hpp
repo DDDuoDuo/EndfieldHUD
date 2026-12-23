@@ -151,7 +151,7 @@ public:
     bool chooserOpen() const noexcept { return chooser_.has_value(); }
     bool colorPanelOpen() const noexcept { return colorPanel_; }
     // The art's geometry layers (null without art): the owner draws the photo
-    // aspect-filled in artPicture's bounds, clipped by artBox and the ramp,
+    // aspect-filled behind the disc, clipped by the shared radial ramp,
     // composed right after artSlot's part (below the card).
     const design::Layer* artSlot() const noexcept { return refs_.artHost; }
     // PersonalProfileCanvas.swift:148 (94716dfe): background art fills the

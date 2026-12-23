@@ -81,7 +81,7 @@ struct SourceWatchFrameBuilder::Impl {
     const SceneDefinition*scene;const MountedLayoutDocument*document;const SourceWatchFrameResources*resources;
     SourceDesktopFrameSettings settings;RimOverrides rim;SourceLayout layout;WatchLayout writer;IncrementalResolver resolver;SourceCanvasPlan canvas;
     std::vector<NodePlan> nodes;std::vector<Graphic> graphics;std::vector<SoftPlan> softPlans;std::size_t cut{};
-    SourceWatchFrame frame;SourceWatchFrameStats counts;std::optional<Pose> previousInput,layoutInput;Pose layoutPose,beforeSlant;std::vector<ResolvedNode> beforeSlantResolved;std::vector<unsigned char> slantWritten;Matrix4 previousRoot,layoutRoot;
+    SourceWatchFrame frame;SourceWatchFrameStats counts;std::optional<Pose> previousInput;std::optional<Overrides> layoutInput;Pose layoutPose,beforeSlant;std::vector<ResolvedNode> beforeSlantResolved;std::vector<unsigned char> slantWritten;Matrix4 previousRoot,layoutRoot;
     double previousScroll{},layoutScroll{};std::optional<std::size_t> previousEntries,layoutEntries;SourceFrameTints previousTints;
     std::vector<std::optional<Matrix4>> canvasInverse;std::vector<std::optional<SoftMask>> softMasks;
     struct AmbientNode {std::size_t index{};std::optional<std::size_t> parent;bool root{};};
@@ -371,9 +371,20 @@ struct SourceWatchFrameBuilder::Impl {
         for(const auto&[id,properties]:rim.properties)for(const auto&[name,value]:properties)pose.properties[id][name]=value;
         for(const auto&id:settings.hiddenNodes)pose.transforms[id].active=false;
         for(const auto&[id,image]:settings.images)if(image.displaySize)pose.transforms[id].sizeDelta=*image.displaySize;
-        const bool reuseLayout=!force&&layoutInput&&layoutInput->transforms==pose.transforms&&layoutRoot==root&&layoutScroll==scroll&&layoutEntries==entries;
-        if(reuseLayout){auto properties=std::move(pose.properties);auto unbound=std::move(pose.unboundPaths),unregistered=std::move(pose.unregisteredBindings);pose=layoutPose;pose.properties=std::move(properties);pose.unboundPaths=std::move(unbound);pose.unregisteredBindings=std::move(unregistered);++counts.layoutReuses;}
-        else{layoutInput=pose;frame.layoutReport=writer.apply(pose,scroll,root,navigation,{},[&](const Pose&value){beforeSlant=value;beforeSlantResolved.clear();},force);layoutPose=pose;layoutRoot=root;layoutScroll=scroll;layoutEntries=entries;++counts.layoutBuilds;}
+        // Layout, slant and ambient rotation consume transforms only. Keep the
+        // animated material property maps on the current pose, once per frame.
+        const bool reuseLayout=!force&&layoutInput&&*layoutInput==pose.transforms&&layoutRoot==root&&layoutScroll==scroll&&layoutEntries==entries;
+        if(reuseLayout){
+            pose.transforms=layoutPose.transforms;
+            ++counts.layoutReuses;
+        }else{
+            layoutInput=pose.transforms;
+            frame.layoutReport=writer.apply(pose,scroll,root,navigation,{},[&](const Pose&value){
+                beforeSlant.transforms=value.transforms;
+                beforeSlantResolved.clear();
+            },force);
+            layoutRoot=root;layoutScroll=scroll;layoutEntries=entries;++counts.layoutBuilds;
+        }
         {const auto rest=resolver.resolve({},pose.transforms);std::copy(rest.begin(),rest.end(),presentationResolved.begin());}
         // Tiles away from their slots; the cache keeps the resting resolve.
         moveTiles(presentationResolved);frame.resolved=presentationResolved;
@@ -430,6 +441,7 @@ struct SourceWatchFrameBuilder::Impl {
             [&](const SourceWatchBatch&b){const auto i=layout.nodeIndex(b.sourceNodeID);return i&&watchDotNodes[*i]!=0;});
         restHits(root);builtPlacements=placements;
         for(const auto&p:pose.unboundPaths)frame.diagnostics.push_back("Unbound source curve: "+p);for(const auto&p:pose.unregisteredBindings)frame.diagnostics.push_back("Ignored unregistered native animation binding: "+p);
+        if(!reuseLayout)layoutPose.transforms=std::move(pose.transforms);
         prepareAmbient(input);previousInput=input;previousRoot=root;previousScroll=scroll;previousEntries=entries;previousTints=tints;++revision;return frame;
     }
 };

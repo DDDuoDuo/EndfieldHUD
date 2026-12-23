@@ -9,6 +9,13 @@
 
 namespace endfield::native {
 struct MapPass;
+// UI-thread publication slot. A retired or resized surface keeps its last
+// frame, while a new surface receives a distinct identity.
+struct LayerMapFrame {
+    std::uint64_t revision;
+    unsigned side;
+    std::shared_ptr<const MapPass> pass;
+};
 namespace detail {struct LayerImageBudget;}
 // Immutable encoded-sRGB premultiplied BGRA8. A borrowed snapshot remains valid
 // after replacement, LRU eviction, retire, clear, and provider destruction.
@@ -67,6 +74,8 @@ public:
         unsigned width,unsigned height,std::span<const std::uint8_t>straightRGBA);
     // A map is already a complete surface. Retain the scene command for the
     // design renderer without creating CPU pixels or evicting satellite tiles.
+    std::uint64_t mapBinding(std::string_view key) const;
+    std::shared_ptr<const LayerMapFrame> bindMap(std::string_view key,std::uint64_t binding) const;
     void publishMap(std::string_view key,std::uint64_t revision,unsigned side,std::shared_ptr<const MapPass>);
     std::shared_ptr<const MapPass> acquireMap(std::string_view key,std::uint64_t revision,unsigned* side=nullptr) const;
     // Revision-exact, allocation-free lookup; no implicit I/O/load/placeholder.

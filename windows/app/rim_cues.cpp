@@ -30,8 +30,11 @@ void RimCues::prepare(){
 }
 
 void RimCues::update(const RimCueFrame& frame){
-    shown_=std::any_of(frame.meters.begin(),frame.meters.end(),[](const auto& meter){return meter.opacity>0;});
-    if(!shown_)return;
+    const bool visible=std::any_of(frame.meters.begin(),frame.meters.end(),[](const auto& meter){return meter.opacity>0;});
+    // Keep the twenty tiny static textures bound when the ring fades away.
+    // Transparent draws are culled by the renderer until the next reveal.
+    if(!visible && !shown_)return;
+    shown_=visible;
     if(!scene_.report().surfaces)prepare();
     std::size_t slot=0;
     for(const auto& meter:frame.meters){

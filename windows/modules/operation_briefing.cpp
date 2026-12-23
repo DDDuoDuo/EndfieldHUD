@@ -188,7 +188,7 @@ void OperationCanvas::drawBriefing(double time) {
     }
     options_.images->publishMap("operation.briefing",++briefingRevision_,unsigned(side),std::move(frame));
     b.scene->setContent(d::image("operation.briefing",{0,0,side,side},
-                                 {d::ImageSource::Kind::memory,"operation.briefing",{},briefingRevision_},"resize"));
+                                 {d::ImageSource::Kind::memory,"operation.briefing",{},options_.images->mapBinding("operation.briefing")},"resize"));
     if (auto* owned=ownedTimer()) {
         const auto value=text("FOCUS TIME","专注时间")+"   /   "+owned->snapshot(time).timeText();
         if (d::textOf(*b.timer).text()!=value) d::editText(*b.timer,[&](d::TextBlock& block){block.setText(value);});

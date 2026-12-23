@@ -4,6 +4,7 @@
 // nodes. Arcs become cubics the way CGPath.addRelativeArc does: a line to the
 // arc start, then quarter turns from the start angle and the remainder.
 #include "modules/hud_design_icons.hpp"
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -79,7 +80,49 @@ constexpr IconPart pUnlock[]{s("M4.0 10.0h16.0v11.0h-16.0zM8 10V7a4 4 0 0 1 7.5-
 constexpr IconPart pWarn[]{f("M12 2L23 21H1Z"), {"M12 9v6M12 17.5v1", false, 2.6, false, Hex(0x111111), {}}}; // HUDColor.nearBlack
 constexpr IconPart pRec[]{f("M6.0 12.0a6.0 6.0 0 1 0 12.0 0a6.0 6.0 0 1 0 -12.0 0z")};
 constexpr IconPart pPin[]{s("M7 3h10M9.5 3v6.5L6 14h12l-3.5-4.5V3M12 14v7", 2.4)};
-struct Entry { std::string_view name; std::span<const IconPart> parts; };
+// Sources/OEMGlyphs.swift, from Atlos (talos/src/assets/logos and
+// images/UI, AGPL-3.0, with permission from the OEM team). Preserve each
+// SVG element and aspect ratio, including the rectangular Wuling bars.
+constexpr IconPart pOemValleyIV[]{
+    f("M15.21,170.68h410.46s-43.67-106.46-205.23-106.45c-160.59,0-205.23,106.45-205.23,106.45Z"),
+    f("M0,63.31h244.09S218.12,0,122.04,0C26.54,0,0,63.31,0,63.31Z")
+};
+constexpr IconPart pOemWuling[]{
+    f("M80.63 20.44h58.29v117.86h-58.29z"),
+    f("M237.6,223.35c-.53-.03-.94-.47-.94-.99v-89.26c0-.55-.45-1-1-1h-56.3c-.55,0-1,.45-1,1v87.86c0,.55-.44.99-.99.99-12.89.14-25.44.56-37.51,1.23-.53.03-.94.47-.94,1v45.23c0,.55-.45,1-1,1h-56.3c-.55,0-1-.45-1-1v-39.11c0-.61-.55-1.08-1.16-.99C31.4,236.85,0,249.69,0,265.81c0,27.25,83.84,43.92,187.26,43.92s187.26-16.67,187.26-43.92c0-21.91-57.95-37.74-136.93-42.46Z"),
+    f("M81.77,228.97c17.21-2.61,36.48-4.55,57.16-5.73v-70.69h-58.29v75.43c0,.61.53,1.07,1.14.98Z"),
+    f("M178.37 0.0h58.29v117.86h-58.29z"),
+    f("M249.61,156.62l57.93-49.76c.22-.19.35-.47.35-.76v-51.73c0-.85-1-1.31-1.64-.76l-57.93,49.76c-.22.19-.35.47-.35.76v51.73c0,.85,1,1.31,1.64.76Z")
+};
+constexpr IconPart pOemDijiang[]{
+    f("M306.45,266.64L241.82,0h-32.6l39.82,266.64h-26.81l-6.22-26.53h8.95v-47.7h-20.14L159.7,0l-45.13,192.41h-20.14v47.7h8.95l-6.22,26.53h-26.34L110.64,0h-32.6L13.4,266.64H0v65.68h320.87v-65.68h-14.42ZM70.81,312.22v-30.76h22.87l-7.21,30.76h-15.65ZM248.58,312.22h-15.65l-7.21-30.76h22.87v30.76Z")
+};
+constexpr IconPart pOemEtchspace[]{
+    f("M28.102 0 6.153 0 19.116 21.175 41.065 21.175 28.102 0Z"),
+    f("M19.116 21.175 0 21.175 26.446 65.471 0 109.766 19.116 109.766 45.562 65.471 19.116 21.175Z"),
+    f("M142.394 0 120.444 0 107.481 21.175 129.431 21.175 142.394 0Z"),
+    f("M6.153 130.941 28.102 130.941 41.065 109.766 19.116 109.766 6.153 130.941Z"),
+    f("M109.749,94.194l-16.583-28.723,16.583-28.723h-11.259l8.991-15.573H41.065l8.991,15.573h-11.259l16.583,28.723-16.583,28.723h11.259l-8.991,15.573h66.416l-8.991-15.573h11.259ZM87.106,47.921l-10.132,17.549,10.132,17.549h-7.029l7.029,12.174h-25.665l7.029-12.174h-7.029l10.132-17.549-10.132-17.549h7.029l-7.029-12.174h25.665l-7.029,12.174h7.029Z"),
+    f("M120.444 130.941 142.394 130.941 129.431 109.766 107.481 109.766 120.444 130.941Z"),
+    f("M122.1 65.471 148.547 21.175 129.431 21.175 102.985 65.471 129.431 109.766 148.547 109.766 122.1 65.471Z")
+};
+constexpr IconPart pOemLayer[]{
+    f("M20 0L39.2453 10.477L20 20.954L0.7547 10.477L20 0Z"),
+    f("M20.9333 24.9496L20 25.4576L19.0667 24.9496L10.6011 20.3409L0 26.1121L20 37L40 26.1121L29.3989 20.3409L20.9333 24.9496Z")
+};
+constexpr IconPart pOemLayerPreview[]{
+    f("M196.65 168.75h99.21v99.21h-99.21z"),
+    f("M60.15 352.59 89.29 352.59 89.29 262.19 0 262.19 0 290.65 60.15 290.65 60.15 352.59Z"),
+    f("M7.46,0v233.99h109.13v109.62h257.06V0H7.46ZM111.16,105.36H26.12V20.32h85.04v85.04ZM239.21,50.07h25.53v25.53h-25.53v-25.53ZM239.21,86.19h25.53v25.53h-25.53v-25.53ZM201.05,50.07h25.53v25.53h-25.53v-25.53ZM162.36,50.07h25.53v25.53h-25.53v-25.53ZM122.68,50.07h25.53v25.53h-25.53v-25.53ZM345.47,267.97h-49.61v49.61h-148.82v-148.82h49.61v-49.61h40.07v24.8h49.61v-24.8h59.14v148.82Z")
+};
+constexpr IconPart pOemSatellite[]{
+    f("M21.19 29.62 35.54 29.62 24.7 15.43 17.53 24.82 13.36 19.37 5.53 29.63 21.19 29.62Z"),
+    f("M5.34,25.18c.7-1.09.79-2.83-.33-3.93-1.75-1.7-2.15-2.35-2.15-4.57,0-2.37.12-3.54,2.96-3.48,2.35.05,2.01.37,3.23,1.59,1.33,1.33,2,1.92,5.6,1.92,2.57,0,4.12-.4,4.12-2.32,0-1.49-2.17-.95-3.8-.95-2.57,0-3.21-.6-3.15-3.28.04-1.93,1.8-.65,1.22-3.69-.43-2.26,0-2.61,2.6-3.35s2.82,1.3,2.84,2.3c.08,3.12-.14,3.18.74,3.65,1.13.6,2.27.49,6.33,3.31,2.31,1.61,3.74,3.68,4.63,4.68.04-.44.17-1.45.17-1.9C30.34,6.79,23.55,0,15.17,0S0,6.79,0,15.17c0,4.05,1.59,7.71,4.18,10.43.37.38.94-.09,1.16-.43Z")
+};
+constexpr IconPart pFilter[]{
+    f("M0,1.64v24.21c0,.46.19.9.53,1.21l93.67,85.67c.34.31.53.75.53,1.21v137.12c0,1.32,1.47,2.09,2.56,1.35l44.06-30.11c.45-.31.71-.81.71-1.35v-107.07c0-.42.16-.82.45-1.13L234.06,16.65c.29-.3.45-.71.45-1.13V1.64c0-.9-.73-1.64-1.64-1.64H1.64C.73,0,0,.73,0,1.64Z")
+};
+struct Entry { std::string_view name; std::span<const IconPart> parts; Size box{24,24}; };
 constexpr std::array<Entry, std::size_t(Icon::count)> icons{{
     {"check", pCheck}, {"x", pX}, {"power", pPower}, {"plus", pPlus}, {"minus", pMinus}, {"copy", pCopy}, {"text", pText},
     {"link", pLink}, {"link2", pLink2}, {"image", pImage}, {"file", pFile}, {"refresh", pRefresh}, {"reset", pReset},
@@ -88,7 +131,15 @@ constexpr std::array<Entry, std::size_t(Icon::count)> icons{{
     {"eraser", pEraser}, {"timer", pTimer}, {"watch", pWatch}, {"devices", pDevices}, {"apps", pApps}, {"bolt", pBolt},
     {"back", pBack}, {"left", pLeft}, {"right", pRight}, {"mirror", pMirror}, {"lyric", pLyric}, {"coverFill", pCoverFill}, {"bookmark", pBookmark},
     {"gear", pGear}, {"eye", pEye}, {"eyeoff", pEyeoff}, {"user", pUser}, {"help", pHelp}, {"grid", pGrid}, {"lock", pLock},
-    {"unlock", pUnlock}, {"warn", pWarn}, {"rec", pRec}, {"pin", pPin}}};
+    {"unlock", pUnlock}, {"warn", pWarn}, {"rec", pRec}, {"pin", pPin},
+    {"oemValleyIV", pOemValleyIV, {425.67, 170.68}},
+    {"oemWuling", pOemWuling, {374.53, 309.73}},
+    {"oemDijiang", pOemDijiang, {320.87, 332.32}},
+    {"oemEtchspace", pOemEtchspace, {148.547, 130.941}},
+    {"oemLayer", pOemLayer, {40, 37}},
+    {"oemLayerPreview", pOemLayerPreview, {373.65, 352.59}},
+    {"oemSatellite", pOemSatellite, {35.54, 29.63}},
+    {"filter", pFilter, {234.52, 252.69}}}};
 
 [[noreturn]] void malformed() { throw std::invalid_argument("Malformed SVG path data"); }
 // HUDSVGPath.Scanner (:222-263).
@@ -258,12 +309,14 @@ PathBuilder parseSvgPath(std::string_view d) {
 // HUDIconLayer.set / applyColor (:112-140).
 Json iconNode(std::string id, Icon icon, double size, Color tint, Point center) {
     if (!(size > 0) || icon >= Icon::count) throw std::invalid_argument("Icon needs a known glyph and a positive size");
-    const double k = size / 24;
+    const auto box = icons[std::size_t(icon)].box;
+    const double k = size / std::max(box.width, box.height);
+    const double x = (size - box.width * k) / 2, y = (size - box.height * k) / 2;
     auto node = frameNode(id, {center.x - size / 2, center.y - size / 2, size, size});
     Json::Array parts;
     std::size_t index{};
     for (const auto& part : iconParts(icon)) {
-        const auto path = parseSvgPath(part.svg).transformed(k, 0, 0, k, 0, 0);
+        const auto path = parseSvgPath(part.svg).transformed(k, 0, 0, k, x, y);
         const Color c = part.color ? rgb(*part.color) : tint;
         const Rect frame{0, 0, size, size};
         auto partID = id + "." + std::to_string(index++);

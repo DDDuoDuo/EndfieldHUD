@@ -82,7 +82,7 @@ struct ProfileOwnerStats {
 // portrait's panning images (HUDPortraitArtwork.panningImage per zoom step,
 // on the worker) and the background art, drawn as one owner record inserted
 // right after the canvas's art slot (the decoded <= 2048 px photo aspect-
-// filled in the picture layer, clipped by the art box and the shared centre
+// filled behind the disc, clipped by the shared centre
 // backdrop ramp). Borrows HWND, executor, rasterizer, the design Context and
 // the read-only Work Mode controller; creates no window, timer, thread or
 // picker UI. The area forwards the ModuleOwner contract to core() and calls

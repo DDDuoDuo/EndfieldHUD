@@ -1016,6 +1016,11 @@ struct Renderer::Impl {
     // initialize() (the HUD: hardware, BGRA, VIDEO_SUPPORT for the shared
     // media device, PREVENT_INTERNAL_THREADING_OPTIMIZATIONS), and the
     // adapter it selected.
+    bool startDevice() {
+        try { creating = std::async(std::launch::async, [request = options] { return makeDevice(request); }); }
+        catch (const std::system_error&) { return false; } // initialize synchronously when no worker is available
+        return true;
+    }
     void createDevice() {
         // A device prepareDevice() started on a worker (its failure surfaces here).
         auto created = creating.valid() ? creating.get() : makeDevice(options);
@@ -1234,12 +1239,23 @@ void Renderer::Impl::resumeDevice() {
 
 Renderer::Renderer() = default;
 Renderer::~Renderer() = default;
+// Keep the pending device separate so all pre-initialization queries still
+// see an empty renderer. The UI thread takes the context in initialize().
+void Renderer::prepareDevice(const RendererOptions& options) {
+    if (impl_ || preparing_) return;
+    auto pending = std::make_unique<Impl>();
+    pending->options = options;
+    if (pending->startDevice()) preparing_ = std::move(pending);
+}
 void Renderer::initialize(void *window, std::uint32_t width, std::uint32_t height, const RendererOptions &options) {
     if (impl_) {
         impl_->thread();
         require(impl_->window != static_cast<HWND>(window), "Reset is required before reinitializing the same composition window");
     }
-    auto next = std::make_unique<Impl>();
+    auto next = std::move(preparing_);
+    if (!next || next->options.driver != options.driver || next->options.mediaVideo != options.mediaVideo ||
+        next->options.preventDriverThreads != options.preventDriverThreads) next = std::make_unique<Impl>();
+    next->thread();
     next->initialize(static_cast<HWND>(window), width, height, options);
     impl_ = std::move(next);
 }
@@ -2065,7 +2081,7 @@ void Renderer::clearResources() {
     impl_->counters.releasedTargetBytes = impl_->targetsReleased ? impl_->frameTargetBytes() : 0;
     if (impl_->source) impl_->source->clear();
 }
-void Renderer::reset() noexcept { impl_.reset(); }
+void Renderer::reset() noexcept { impl_.reset(); preparing_.reset(); }
 bool Renderer::setSourcePassEnabled(bool enabled){
     require(impl_ != nullptr,"Renderer is not initialized");auto&r=*impl_;r.thread();
     if(r.sourcePassEnabled==enabled)return false;r.sourcePassEnabled=enabled;return true;
@@ -2143,8 +2159,7 @@ bool Renderer::deviceReleasable() const noexcept {
 bool Renderer::prepareDevice() {
     require(impl_ != nullptr, "Renderer is not initialized"); auto& r = *impl_; r.thread();
     if (!r.suspended || r.creating.valid()) return false;
-    try { r.creating = std::async(std::launch::async, [options = r.options] { return Impl::makeDevice(options); }); }
-    catch (const std::system_error&) { return false; } // no thread: the first GPU call creates it here
+    if (!r.startDevice()) return false;
     ++r.counters.devicePreparations; return true;
 }
 bool Renderer::devicePrepared() const noexcept { return impl_ && impl_->creating.valid(); }

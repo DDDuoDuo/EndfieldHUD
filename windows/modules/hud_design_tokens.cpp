@@ -57,7 +57,6 @@ std::array<double, 3> hsb(Color c) noexcept {
 }
 }
 
-Color mixed(Color a, Color b, double t) noexcept { return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1}; }
 Color darkened(Color c, double amount) noexcept { return {c.r * (1 - amount), c.g * (1 - amount), c.b * (1 - amount), c.a}; }
 double channelSpread(Color c) noexcept { return std::max({c.r, c.g, c.b}) - std::min({c.r, c.g, c.b}); }
 // HUDTheme.lightTone (:170-178).
@@ -170,6 +169,8 @@ TextStyle moduleTitle(const Palette& p) { return style(26, W::bold, t(p, ThemeTo
 TextStyle titleSubtitle(const Palette& p) { return style(13, W::medium, t(p, ThemeToken::steel), 1, .2); }
 TextStyle breadcrumb(const Palette& p) { return style(10.5, W::regular, t(p, ThemeToken::steel), 1, .06, true); }
 TextStyle ruleCounter(const Palette& p) { return style(11, W::bold, p.yellow(), 1, 0, false, true); }
+TextStyle denseRowLabel() { return style(10, W::medium, fixed::ink, 1.2); }
+TextStyle denseRowCode() { return style(9, W::bold, fixed::ink, 1, 0, false, true); }
 TextStyle rowLabel() { return style(15.5, W::medium, fixed::ink, 1.2); }
 TextStyle rowSublabel() { return style(11, W::regular, fixed::steel2, 1.2); }
 TextStyle button() { return style(12, W::bold, fixed::nearBlack, 1, .08, true); }

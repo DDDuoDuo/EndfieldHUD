@@ -267,6 +267,15 @@ void applicationResolution(){
         item->hostEnvironment=host;
         check(n::resolveApplicationPickerItem(item.Get(),resolved)==S_OK&&resolved=="shell:AppsFolder\\Synthetic.Packaged_8wekyb3d8bbwe!App","Packaged AppsFolder entry keeps its shell:AppsFolder AUMID unchanged");
     }
+    {
+        Microsoft::WRL::ComPtr<FakeApplicationItem>desktop;
+        desktop.Attach(new FakeApplicationItem());
+        desktop->attributes=SFGAO_LINK;
+        desktop->displayPath=lnkPath.wstring();
+        desktop->targetParsingPath=exePath.wstring();
+        check(n::resolveApplicationPickerItem(desktop.Get(),resolved)==S_OK && resolved==utf8Path(lnkPath),
+              "A desktop link keeps its own path and arguments without a filesystem flag");
+    }
     // 6. Real filesystem IShellItem for .exe and .lnk succeeds; .txt and .exe folder return S_FALSE.
     {
         Microsoft::WRL::ComPtr<IShellItem>exeItem,lnkItem,txtItem,dirItem;

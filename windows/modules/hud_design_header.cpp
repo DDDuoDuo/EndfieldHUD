@@ -69,7 +69,7 @@ ModuleHeader::~ModuleHeader() = default;
 void ModuleHeader::configure(std::vector<std::string> crumbs, std::string code, const ModuleTitle& moduleTitle, std::string counter,
     bool showsBack, std::vector<Control*> actions) {
     Environment& env = builder_.env;
-    const auto& p = env.palette;
+    const auto p = env.palette.onSurface(staysOnDark_);
     std::vector<std::string> parts{"// HUD"};
     for (auto& crumb : crumbs) { parts.emplace_back("/"); parts.push_back(std::move(crumb)); }
     double x = 0;
@@ -97,11 +97,11 @@ void ModuleHeader::configure(std::vector<std::string> crumbs, std::string code, 
         block.setLineFrame({width - 34 - 6 - w - 1, 1.75, w + 1, 10.5});
     });
     if (showsBack && !back_) {
-        // The Mac makes a new button here (with its init colour fade); the kept one replays it.
         if (!backButton_) {
             backButton_ = &builder_.make<IconButton>("back", core::localized("Back", "返回", env.language), Icon::back, IconButton::Style::back);
             backButton_->layer().setPartRoot(actions_->partRoot()); // fades in as one image, like the actions (E-D2)
-        } else { backButton_->label = core::localized("Back", "返回", env.language); backButton_->playCreationFade(); }
+        } else backButton_->label = core::localized("Back", "返回", env.language);
+        backButton_->setStaysOnDark(staysOnDark_);
         back_ = backButton_;
         layer_->add(back_->layer());
     } else if (!showsBack && back_) {
@@ -140,9 +140,15 @@ void ModuleHeader::configure(std::vector<std::string> crumbs, std::string code, 
     actions_->setFrame(localBounds(*layer_));
     setCounter(std::move(counter));
 }
+void ModuleHeader::setStaysOnDark(bool value) {
+    if (value == staysOnDark_) return;
+    staysOnDark_ = value;
+    applyPalette();
+}
 // applyPalette (:132-143): the breadcrumb path is recoloured by the next configure.
 void ModuleHeader::applyPalette() {
-    const auto& p = builder_.env.palette;
+    const auto p = builder_.env.palette.onSurface(staysOnDark_);
+    if (backButton_) backButton_->setStaysOnDark(staysOnDark_);
     setBackground(*ruleLine_, p.foreground(.22));
     setBackground(*lead_, p.yellow());                   // the fill, not the Light ink (LIB-23)
     setPath(*ladder_, tickLadder(90, 9, 9), p.foreground(.35));

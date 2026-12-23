@@ -22,6 +22,9 @@ struct DisplayDescriptor {
     DisplayBounds bounds,workArea;
     bool primary{};
     bool internal{}; // CCD reports a built-in panel. Unknown and cloned displays stay false.
+    // Some dual-GPU laptops expose the sole panel as DisplayPort on the
+    // discrete GPU. Only the brightness worker can verify that alias.
+    bool hybridCandidate{};
     bool operator==(const DisplayDescriptor&)const=default;
 };
 struct DisplayPreference {

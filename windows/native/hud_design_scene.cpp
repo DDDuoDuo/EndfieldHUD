@@ -422,7 +422,12 @@ bool NativeDesignScene::syncContent(const d::Layer& root, const d::TextServices&
         for (std::size_t n = 0; n < i.parts.size(); ++n) if (!used[n] && i.parts[n]->id == p.id) { used[n] = true; plan.old = i.parts[n].get(); break; }
         if (plan.old && plan.old->scene && !densityChanged) {
             if (plan.old->full == p.full) plan.kind = Plan::Kind::reuse;
-            else if (plan.old->surfaces == p.surfaces) {
+            // A caption or button may resize without changing the identities
+            // in its part. updateLocalContent also replaces the resized mesh.
+            else if (std::equal(plan.old->surfaces.begin(),plan.old->surfaces.end(),
+                                p.surfaces.begin(),p.surfaces.end(),[](const auto& a,const auto& b){
+                                    return a.id==b.id && a.role==b.role;
+                                })) {
                 plan.kind = Plan::Kind::update;
                 const auto& before = plan.old->full["children"].array();
                 const auto& after = p.full["children"].array();
@@ -598,6 +603,7 @@ bool NativeDesignScene::uploadAnimations(Renderer& r) {
     for (auto& part : i.parts) {
         auto& p = *part;
         if (!p.scene) continue;
+        changed |= p.scene->refreshMapFrames();
         for (std::size_t n = 0; n < p.surfaces.size(); ++n) {
             if (!p.lazy[n] || bool(p.wanted[n]) == bool(p.painted[n]) || p.index[n] == none) continue;
             const bool shows = p.wanted[n];

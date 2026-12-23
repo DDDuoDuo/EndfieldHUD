@@ -64,6 +64,7 @@ public:
     ConfirmBand(Builder&, Size);
     Layer& layer() const noexcept { return *layer_; }
     void applyPalette();               // the standard band in the current Theme
+    void setHeight(double);
     void setStyle(bool alert);         // the red band (Settings' facility-alert easter egg) or the standard one
     static Layer& marker(Builder&);
     static void setMarker(Layer&, Color tone);
@@ -78,7 +79,7 @@ private:
 // widths): title at x 22 - ONE line with a message or countdown, else up to
 // 3 lines at 17 px, and a title wider than (column - 22) x 2.7 steps down to
 // 14 px over 4 lines (line box size x 1.25 x lines); description 12 px up to
-// 2 lines in 36 px at y 29.25, or the countdown (22 bold) in 22 px. Pills
+// 6 lines at y 29.25, growing the bar upwards for each line beyond two. Pills
 // right-aligned 34 from the right, Cancel ABOVE Confirm from y 18, 11 apart.
 // Show: band wipe from the centre .30 SNAP; text from x -12 (.30 E after
 // .12); pills from x +12 (.30 after .16 + .06 i). Hide: scaleY -> .04 and

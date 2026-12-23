@@ -156,6 +156,9 @@ void canvasRules(const m::AppShortcutArtwork& art) {
     const std::array one{std::string("C:\\A.exe")};
     check(!canvas.importPaths(one) && owner.requests.empty() && w.toast()->caption == "Shortcut storage is unavailable", "importURLs without a store (:73)");
     w.context.overlay().clearToast(); canvas.setActive(false, w.now);
+    canvas.setStore({});
+    check(control(canvas, "apps:add")->enabled() && control(canvas, "apps:addFolder")->enabled(),
+          "An empty first load enables both Add buttons on the already rendered page");
     // A store: header, rows (:99-145).
     canvas.setStore(fileOf({record("A", "Alpha", "original"), record("B", "Bravo", "camera"), record("M", "Mac import", "star", false)}));
     w.show(canvas);

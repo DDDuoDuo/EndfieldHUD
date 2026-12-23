@@ -5,12 +5,14 @@
 #include "modules/artwork_scaling.hpp"
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <string>
 #include <vector>
 
 namespace endfield::native { class LayerImageSource; }
 namespace endfield::modules {
 class ArchiveState;
+struct TerraResources;
 struct OperationOptions {
     std::filesystem::path resources; // WorldMap
     std::filesystem::path dataRoot;  // empty for memory-only use
@@ -21,6 +23,8 @@ struct OperationOptions {
     native::LayerImageSource* images{};
     std::function<ArchiveState*()> archive;
     std::function<bool()> lowPower;
+    // Only immutable packaged assets may be prepared off the owner thread.
+    std::shared_future<std::shared_ptr<const TerraResources>> preparedTerra;
 };
 
 // The immutable geometry and projection grids are shared by the levels of
@@ -40,7 +44,7 @@ class OperationState final {
 public:
     using Json = ehud::data::Json;
     static constexpr std::size_t maximumBytes = 1024 * 1024;
-    OperationState(const OperationOptions&, std::shared_ptr<const TerraResources>);
+    explicit OperationState(const OperationOptions&, std::shared_ptr<const TerraResources> = {});
     std::shared_ptr<const TerraResources> resourceHandle() const noexcept { return resources_; }
     const TerraResources& resources() const noexcept { return *resources_; }
     const hud_terra_map_t& map() const noexcept { return resources_->surface.map; }

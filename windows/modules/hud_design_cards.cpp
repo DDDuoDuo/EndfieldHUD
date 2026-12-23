@@ -36,6 +36,7 @@ public:
         layer().add(*plate); layer().add(*glyph); layer().add(*text);
     }
     void hoverChanged() override { card_->renderActionPlate(); }
+    void enabledChanged() override { card_->layer().setValue(Channel::opacity, enabled() ? 1 : fixed::disabledOpacity); }
     Layer *plate, *glyph, *text;
 private:
     TaskCard* card_;
@@ -49,15 +50,18 @@ public:
     Layer* glyph;
 };
 
-TaskCard::TaskCard(Builder& b, std::string id, std::string title, bool done, bool attention, bool redacted, double width)
+TaskCard::TaskCard(Builder& b, std::string id, std::string title, bool done, bool attention, bool redacted, double width,
+    double sideBlockWidth, bool deletable)
     : Control(b.env, id, redacted ? tr(b.env, "Redacted", "已隐藏") : title, b.layer(id)), done_(done), attention_(attention) {
     const auto& p = palette();
     titleText_ = label;
     action_ = &b.make<Action>(this->id() + ":toggle", *this);
     delete_ = &b.make<Delete>(this->id() + ":delete", tr(env(), "Delete", "删除") + " " + titleText_);
     const Rect bounds{0, 0, width, height};
-    const double bodyWidth = width - sideWidth;
+    const double bodyWidth = width - sideBlockWidth;
+    const double barWidth = std::min(150., bodyWidth - 68);
     Layer& l = layer();
+    l.setAnimatable();                                   // disabled opacity
     l.setPartRoot(true);                                 // a list unit: its own part
     l.setBounds({width, height});
     body_ = &b.layer(sub(this->id(), "task.body"));
@@ -70,7 +74,7 @@ TaskCard::TaskCard(Builder& b, std::string id, std::string title, bool done, boo
     }
     bodyDone_->setAnimatable();
     side_ = &b.layer(sub(this->id(), "task.side"));
-    side_->setFrame({bodyWidth, 0, sideWidth, height});
+    side_->setFrame({bodyWidth, 0, sideBlockWidth, height});
     side_->setMasksToBounds(true);
     sideLight_ = &b.layer(sub(this->id(), "task.side.open"));
     sideDone_ = &b.layer(sub(this->id(), "task.side.done"));
@@ -78,7 +82,7 @@ TaskCard::TaskCard(Builder& b, std::string id, std::string title, bool done, boo
     const std::array<Color, 3> sideClosed{p.yellowHigh(), p.yellow(), p.yellowDeep()};
     const std::array<double, 2> openStops{0, 1};
     const std::array<double, 3> closedStops{0, .5, 1};
-    const Rect sideBounds{0, 0, sideWidth, height};
+    const Rect sideBounds{0, 0, sideBlockWidth, height};
     sideLight_->setFrame(sideBounds); sideLight_->setContent(plate(sideLight_->id(), sideBounds, sideOpen, openStops, 10));
     sideDone_->setFrame(sideBounds); sideDone_->setContent(plate(sideDone_->id(), sideBounds, sideClosed, closedStops, 10));
     sideDone_->setAnimatable();
@@ -104,18 +108,19 @@ TaskCard::TaskCard(Builder& b, std::string id, std::string title, bool done, boo
     const Rect titleLine{18, 14, bodyWidth - 34, 14.5 * 1.15};
     title_ = &makeText(b, sub(this->id(), "task.title"), title, taskTitleStyle(), titleLine);
     barTrack_ = &b.layer(sub(this->id(), "task.bar"));
-    barTrack_->setFrame({18, 14 + 16.7 + 8 + 4, 150, 3});
+    barTrack_->setFrame({18, 14 + 16.7 + 8 + 4, barWidth, 3});
     bar_ = &b.layer(sub(this->id(), "task.bar.fill"));
     bar_->setAnimatable();
-    bar_->setFrame({0, 0, 150, 3}); bar_->setAnchorPoint({0, .5}); bar_->setPosition({0, 1.5});
+    bar_->setFrame({0, 0, barWidth, 3}); bar_->setAnchorPoint({0, .5}); bar_->setPosition({0, 1.5});
     barTrack_->add(*bar_);
     count_ = &makeText(b, sub(this->id(), "task.count"), "", TextStyle{10.5, FontWeight::bold, fixed::steel2, 1, 0, false, true},
-        {178, 14 + 16.7 + 8 - .5, 40, 10.5});
+        {18 + barWidth + 10, 14 + 16.7 + 8 - .5, 40, 10.5});
     if (redacted) l.add(redaction::bar(b, sub(this->id(), "task.title.redacted"), titleLine, taskTitleStyle(), redaction::width(title, env().characters)));
     else l.add(*title_);
     l.add(*barTrack_); l.add(*count_);
     auto& action = static_cast<Action&>(*action_);
     auto& remove = static_cast<Delete&>(*delete_);
+    remove.layer().setHidden(!deletable);
     remove.layer().setAnimatable();                      // fades in with the card's hover
     remove.layer().setBounds({22, 22});
     remove.layer().setValue(Channel::opacity, 0);
@@ -131,7 +136,10 @@ TaskCard::TaskCard(Builder& b, std::string id, std::string title, bool done, boo
     render(false);
 }
 const TextStyle& TaskCard::titleStyle() { return taskTitleStyle(); }
-std::vector<Control*> TaskCard::controls() { return {this, action_, delete_}; }
+std::vector<Control*> TaskCard::controls() {
+    if (delete_->layer().hidden()) return {this, action_};
+    return {this, action_, delete_};
+}
 void TaskCard::toggle() { setDone(!done_, true); if (onToggle) onToggle(done_); }
 void TaskCard::setDone(bool done, bool animated) { if (done != done_) { done_ = done; render(animated); } }
 void TaskCard::setAttention(bool on) { attention_ = on; diamond_->setHidden(!attention_ || done_); }
@@ -145,7 +153,7 @@ void TaskCard::renderAction() {
     action.glyph->setHidden(!done_);
     const double icon = done_ ? 12 + 6 : 0;
     const double width = 13 + icon + std::ceil(preferredWidth(textOf(*action.text), env().text)) + 13;
-    action.layer().setFrame({sideWidth - 12 - width, 17, width, 26});
+    action.layer().setFrame({side_->bounds().width - 12 - width, 17, width, 26});
     action.plate->setFrame(localBounds(action.layer()));
     setTintedBackground(*action.plate, clear, 13);
     action.glyph->setFrame({13, 7, 12, 12});
@@ -178,11 +186,11 @@ void TaskCard::render(bool animated) {
     renderAction();
 }
 void TaskCard::hoverChanged() {
-    motion::animate(delete_->layer(), Channel::opacity, hovered() ? 1 : 0, .12, clock(), easing::ease);
+    if (!delete_->layer().hidden()) motion::animate(delete_->layer(), Channel::opacity, hovered() ? 1 : 0, .12, clock(), easing::ease);
 }
 // The x is transparent until the card is hovered; screen readers reach it anyway (:169-173).
 void TaskCard::accessibilityItems(const Layer& root, std::vector<AccessibilityItem>& out) const {
-    if (delete_->layer().value(Channel::opacity) >= .5) return;
+    if (delete_->layer().hidden() || !delete_->enabled() || delete_->layer().value(Channel::opacity) >= .5) return;
     out.push_back({delete_->id(), delete_->label, "", AccessibilityRole::button, false, "", 0, 0, 1, 1, delete_->rect(root), true, false});
 }
 
@@ -190,7 +198,7 @@ void TaskCard::accessibilityItems(const Layer& root, std::vector<AccessibilityIt
 // HUDListCard (:180-315)
 // ---------------------------------------------------------------------------
 ListCard::ListCard(Builder& b, std::string id, Kind kind, std::string title, std::string meta, std::string age, bool pinned, double width,
-    std::optional<ImageSource> thumbnail, std::string copyTitle, bool redacted, std::vector<Control*> actions)
+    std::optional<ImageSource> thumbnail, std::string copyTitle, bool redacted, std::vector<Control*> actions, std::optional<Progress> progress)
     : Control(b.env, id, title, b.layer(id)), actions_(std::move(actions)) {
     const auto& p = palette();
     const Rect bounds{0, 0, width, height};
@@ -198,7 +206,8 @@ ListCard::ListCard(Builder& b, std::string id, Kind kind, std::string title, std
     double stripWidth = 0;
     for (const Control* action : actions_) stripWidth += action->layer().bounds().width;
     stripWidth += double(std::max<std::size_t>(1, actions_.size()) - 1) * 6;
-    const double textWidth = width - 64 - 80 - (actions_.empty() ? 0 : stripWidth + 8);
+    const double top = progress ? 7 : 13;
+    const double textWidth = width - 64 - (progress ? 10 : 80) - (actions_.empty() ? 0 : stripWidth + 8);
     const TextStyle titleStyle{13.5, FontWeight::medium, fixed::nearBlack, 1.25}, metaStyle{10.5, FontWeight::regular, fixed::steel2, 1.2};
     const TextStyle metaColumn{10, FontWeight::bold, rgb(0x55564F)};
     Layer& l = layer();
@@ -225,22 +234,36 @@ ListCard::ListCard(Builder& b, std::string id, Kind kind, std::string title, std
     if (thumbnail) {
         Layer& picture = b.layer(sub(this->id(), "card.thumbnail"));
         picture.setFrame({0, 0, 44, 35}); picture.setMasksToBounds(true);
-        picture.setContent(image(picture.id(), {0, 0, 44, 35}, *thumbnail, "resizeAspectFill"));
+        picture.setContent(image(picture.id(), {0, 0, 44, 35}, *thumbnail, progress ? "resizeAspect" : "resizeAspectFill"));
         block.add(picture);
-    } else {
+    } else if (!progress) {
         const Icon icon = kind == Kind::text ? Icon::text : kind == Kind::link ? Icon::link : kind == Kind::image ? Icon::image : Icon::file;
         Layer& glyph = makeIcon(b, sub(this->id(), "card.type.glyph"), icon, 18, rgb(0xF2F2F2));
         glyph.setPosition({22, 20});
         block.add(glyph);
     }
     Layer& strip = b.layer(sub(this->id(), "card.type.strip"));
-    strip.setFrame({0, 35, 44, 10}); setBackground(strip, p.yellow());
+    strip.setFrame({0, 35, 44, 10}); setBackground(strip, progress ? progress->tone : p.yellow());
     const char* word = kind == Kind::text ? "TEXT" : kind == Kind::link ? "LINK" : kind == Kind::image ? "IMAGE" : "FILE";
-    strip.add(makeText(b, sub(this->id(), "card.type.word"), word, TextStyle{6.5, FontWeight::black, fixed::nearBlack, 10 / 6.5, .1},
+    TextStyle stripStyle{6.5, FontWeight::black, fixed::nearBlack, 10 / 6.5, .1};
+    if (progress) {
+        const auto natural = env().text.width(progress->strip, stripStyle);
+        if (natural > 40) { stripStyle.size *= 40 / natural; stripStyle.lineHeight = 10 / stripStyle.size; }
+    }
+    strip.add(makeText(b, sub(this->id(), "card.type.word"), progress ? progress->strip : word, stripStyle,
         {0, 0, 44, 10}, TextAlignment::center));
     block.add(strip);
     for (Layer* child : {plate_, brighten_, flash_, &sheen_->layer(), leftBar_, &block}) l.add(*child);
-    const Rect titleLine{64, 13, textWidth, 16.9}, metaLine{64, 13 + 16.9 + 3, textWidth, 12.6};
+    const Rect titleLine{64, top, textWidth, 16.9}, metaLine{64, top + 16.9 + 3, textWidth, 12.6};
+    if (progress) {
+        const int count = std::max(1, progress->count);
+        Cells cells(b, sub(this->id(), "card.progress"), count, count * (progress->cellWidth + 3) - 3, false);
+        cells.layer().setOrigin({64, metaLine.y + metaLine.height + 5});
+        std::optional<Cells::Tone> tone;
+        if (progress->tone != p.yellow()) tone = Cells::Tone{progress->tone, progress->tone};
+        cells.set(progress->filled, tone, false, false);
+        l.add(cells.layer());
+    }
     if (redacted) {
         l.add(redaction::bar(b, sub(this->id(), "card.title.redacted"), titleLine, titleStyle, redaction::width(title, env().characters)));
         l.add(redaction::bar(b, sub(this->id(), "card.meta.redacted"), metaLine, metaStyle, 96));
@@ -249,27 +272,32 @@ ListCard::ListCard(Builder& b, std::string id, Kind kind, std::string title, std
         l.add(makeText(b, sub(this->id(), "card.meta"), std::move(meta), metaStyle, metaLine));
     }
     // `.mt`: two 16 px lines (age, then the COPY reveal), right-aligned and centred.
-    age_ = &makeText(b, sub(this->id(), "card.age"), std::move(age), metaColumn, {width - 10 - 70, 13, 70, 16}, TextAlignment::right);
-    TextBlock copyBlock(copyTitle, metaColumn);
-    const double copyText = std::ceil(preferredWidth(copyBlock, env().text)), copyWidth = 14 + 4 + copyText;
-    copy_ = &b.layer(sub(this->id(), "card.copy"));
-    copy_->setAnimatable();
-    copy_->setFrame({width - 10 - copyWidth, 29, copyWidth, 16});
-    copy_->setValue(Channel::opacity, 0); copy_->setValue(Channel::translateX, 6);
-    Layer& copyIcon = makeIcon(b, sub(this->id(), "card.copy.icon"), Icon::copy, 14, rgb(0x55564F));
-    copyIcon.setFrame({0, 2, 14, 14});
-    copy_->add(copyIcon);
-    copy_->add(makeText(b, sub(this->id(), "card.copy.text"), std::move(copyTitle), metaColumn, {18, 0, copyText + 1, 16}));
-    l.add(*age_); l.add(*copy_);
+    age_ = &makeText(b, sub(this->id(), "card.age"), std::move(age), metaColumn, {width - 10 - 70, progress ? height - 29 : 13., 70, 16}, TextAlignment::right);
+    l.add(*age_);
+    if (!copyTitle.empty()) {
+        TextBlock copyBlock(copyTitle, metaColumn);
+        const double copyText = std::ceil(preferredWidth(copyBlock, env().text)), copyWidth = 14 + 4 + copyText;
+        copy_ = &b.layer(sub(this->id(), "card.copy"));
+        copy_->setAnimatable();
+        copy_->setFrame({width - 10 - copyWidth, 29, copyWidth, 16});
+        copy_->setValue(Channel::opacity, 0); copy_->setValue(Channel::translateX, 6);
+        Layer& copyIcon = makeIcon(b, sub(this->id(), "card.copy.icon"), Icon::copy, 14, rgb(0x55564F));
+        copyIcon.setFrame({0, 2, 14, 14});
+        copy_->add(copyIcon);
+        copy_->add(makeText(b, sub(this->id(), "card.copy.text"), std::move(copyTitle), metaColumn, {18, 0, copyText + 1, 16}));
+        l.add(*copy_);
+    }
     if (!actions_.empty()) {
         strip_ = &b.layer(sub(this->id(), "card.actions"));
         strip_->setAnimatable();
-        strip_->setFrame({width - 80 - stripWidth, 0, stripWidth, height});
+        double stripHeight = progress ? 0 : height;
+        for (const auto* action : actions_) stripHeight = std::max(stripHeight, action->layer().bounds().height);
+        strip_->setFrame({width - (progress ? 10 : 80) - stripWidth, progress ? top : 0., stripWidth, stripHeight});
         strip_->setValue(Channel::opacity, 0);
         double x = 0;
         for (Control* action : actions_) {
             const auto size = action->layer().bounds();
-            action->layer().setFrame({x, std::round((height - size.height) / 2), size.width, size.height});
+            action->layer().setFrame({x, std::round((stripHeight - size.height) / 2), size.width, size.height});
             strip_->add(action->layer());
             x += size.width + 6;
         }
@@ -309,8 +337,8 @@ void ListCard::renderHighlight() {
     motion::animate(layer(), Channel::translateX, on ? 3 : 0, duration::hover, c);
     motion::animate(*brighten_, Channel::opacity, on ? 1 : 0, duration::hover, c, easing::ease);
     motion::animateTint(*leftBar_, on ? fixed::nearBlack : clear, .1, c, easing::ease);
-    motion::animate(*copy_, Channel::opacity, on ? 1 : 0, .14, c);
-    motion::animate(*copy_, Channel::translateX, on ? 0 : 6, .14, c);
+    if (copy_) motion::animate(*copy_, Channel::opacity, on ? 1 : 0, .14, c);
+    if (copy_) motion::animate(*copy_, Channel::translateX, on ? 0 : 6, .14, c);
     if (strip_) motion::animate(*strip_, Channel::opacity, on ? 1 : 0, .14, c);
 }
 // okflash (:308-314): the inset yellow fill fades out over .6 s.

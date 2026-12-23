@@ -169,6 +169,24 @@ StoredLink stored(const std::filesystem::path&path){Microsoft::WRL::ComPtr<IShel
     std::fill(buffer.begin(),buffer.end(),0);hr(link->GetWorkingDirectory(buffer.data(),static_cast<int>(buffer.size())));out.workingDirectory=buffer.data();return out;}
 void nativeFixtures(){hr(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));struct End{~End(){CoUninitialize();}}end;Temp temp;const auto exe=temp.path/L"中文程序.exe",link=temp.path/L"应用链接.lnk",replacement=temp.path/L"updated.exe";stub(exe);shellLink(link,exe,L"--profile 中文");
     auto operations=n::windowsAppShortcutOS();unsigned launches{};n::AppShortcutResolved last;operations.launch=[&](const auto&r,std::uintptr_t){++launches;last=r;last.lease.reset();return n::AppShortcutLaunchReceipt{123};};n::NativeAppShortcutService service(std::move(operations));
+    // Desktop game launchers often share a binary and differ only by the
+    // command line. Pass an actual shell link through inspect, save and reload.
+    const auto launcher=temp.path/L"Program Files"/L"Hypergryph Launcher"/L"Launcher.exe";
+    const auto game=temp.path/L"Arknights： Endfield.lnk";
+    std::filesystem::create_directories(launcher.parent_path());
+    stub(launcher);
+    shellLink(game,launcher,L"--game=endfield --reason=4");
+    const auto gameLink=service.inspect({n::AppShortcutSelectionKind::file,utf8Path(game)});
+    const auto bare=service.inspect({n::AppShortcutSelectionKind::file,utf8Path(launcher)});
+    const auto gameAgain=service.reinspect(gameLink.locator);
+    check(gameAgain.locator["windowsTarget"]["argumentsKey"]==J("--game=endfield --reason=4") &&
+          !n::NativeAppShortcutService::sameTarget(gameAgain.locator,bare.locator),
+          "A desktop game link retains its launch arguments separately from the launcher");
+    m::ShortcutFile saved;
+    const auto rules=n::nativeShortcutTextRules();
+    m::saveShortcutDraft(saved,bare,bare,bare.name,"original",{},"12345678-1234-4234-8234-123456789001",1,rules,n::NativeAppShortcutService::sameTarget);
+    m::saveShortcutDraft(saved,gameLink,gameAgain,gameLink.name,"original",{},"12345678-1234-4234-8234-123456789002",2,rules,n::NativeAppShortcutService::sameTarget);
+    check(saved.items.size()==2 && saved.items.back().name==gameLink.name,"Launcher and desktop game are independently selectable");
     const auto directory=temp.path/L"相册.2026";
     std::filesystem::create_directory(directory);
     const auto folder=service.inspect({n::AppShortcutSelectionKind::folder,utf8Path(directory)});

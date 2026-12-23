@@ -245,15 +245,19 @@ HRESULT resolveApplicationPickerItem(IShellItem*item,std::string&out)noexcept{re
     if(!item)return E_INVALIDARG;
     SFGAOF attributes{};
     checked(item->GetAttributes(SFGAO_FILESYSTEM|SFGAO_FOLDER|SFGAO_LINK,&attributes));
-    if(attributes&SFGAO_FILESYSTEM){
+    // The Desktop namespace may expose a shortcut as a link without
+    // SFGAO_FILESYSTEM. Preserve its path before trying virtual-app metadata:
+    // replacing it with the launcher's executable loses the game arguments.
+    if(attributes&(SFGAO_FILESYSTEM|SFGAO_LINK)){
         if((attributes&SFGAO_FOLDER)&&!(attributes&SFGAO_LINK))return S_FALSE;
         TaskString path;
         const auto hr=item->GetDisplayName(SIGDN_FILESYSPATH,&path.value);
-        if(FAILED(hr))return hr==E_OUTOFMEMORY?hr:S_FALSE;
-        const auto text=wideTextOptional(path.value,32768);
-        if(!text||!validApplicationFilePath(*text))return S_FALSE;
-        out=*text;
-        return S_OK;
+        if(hr==E_OUTOFMEMORY)return hr;
+        if(SUCCEEDED(hr)){
+            const auto text=wideTextOptional(path.value,32768);
+            if(text && validApplicationFilePath(*text)){out=*text;return S_OK;}
+        }
+        if(attributes&SFGAO_FILESYSTEM)return S_FALSE;
     }
     ComPtr<IShellItem2>store;
     if(FAILED(item->QueryInterface(IID_PPV_ARGS(&store)))||!store)return S_FALSE;

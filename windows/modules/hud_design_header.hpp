@@ -29,6 +29,7 @@ public:
     void configure(std::vector<std::string> crumbs, std::string code, const ModuleTitle&, std::string counter,
         bool showsBack, std::vector<Control*> actions = {});
     void setCounter(std::string);               // in place (TODO count, volume, pins, export %)
+    void setStaysOnDark(bool);                   // maps keep their dark header in both themes
     void applyPalette();                        // recolour after a theme / accent change
     Control* back() const noexcept { return back_; }
     std::vector<Control*> controls() const;     // back + actions
@@ -49,6 +50,7 @@ private:
     Layer *layer_, *crumbs_, *code_, *tail_, *titleGroup_, *title_, *subtitle_, *actions_, *rule_, *counter_;
     Layer *ruleLine_, *lead_, *ladder_, *counterPlate_;
     std::vector<Layer*> crumbPool_; std::size_t crumbCount_{};     // crumb text layers reused across configures
+    bool staysOnDark_{};
     Control* back_{}; IconButton* backButton_{}; std::vector<Control*> actionControls_;
 };
 } // namespace endfield::modules::design

@@ -388,6 +388,7 @@ public:
     // Failed initialization leaves an existing renderer untouched.
     // Call reset() before initializing again on the same HWND: DirectComposition
     // permits only one target at that window's chosen composition layer.
+    void prepareDevice(const RendererOptions& options);
     void initialize(void *window, std::uint32_t width, std::uint32_t height, const RendererOptions &options);
     // Whether this build embeds hud.hlsl bytecode (Windows SDK fxc at build time).
     static bool shadersEmbedded() noexcept;
@@ -639,7 +640,7 @@ public:
     SourceGraphicsStats sourceGraphicsStats() const;
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::unique_ptr<Impl> impl_, preparing_;
 };
 
 } // namespace endfield::native

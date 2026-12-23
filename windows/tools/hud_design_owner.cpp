@@ -59,6 +59,7 @@ struct DesignOwnerCore::Impl {
         core::Projection projection;
         std::optional<gpu::ModuleSurfacePose> pose; // presented this frame (drawn and hit)
         bool shown{}, active{}, input{}, parkWanted{};
+        bool awaitingFirstShow{};                   // bounded launch-idle artwork, still reclaimable
         bool seen{};                                // posed (drawn) since it was last shown
         bool openedPose{};                          // posed since the HUD's opening (its first frame is past)
         std::optional<double> entrance;             // ModuleEntrance::start played
@@ -78,7 +79,11 @@ struct DesignOwnerCore::Impl {
             if (pose || shown || canvas->isShown()) return State::shown;
             return scene->holdsArtwork() ? State::held : State::empty;
         }
-        bool park(gpu::Renderer& r) noexcept override { return scene->park(r); }
+        bool park(gpu::Renderer& r) noexcept override {
+            if (!scene->park(r)) return false;
+            awaitingFirstShow = false;
+            return true;
+        }
     };
     gpu::LayerRasterizer& raster;
     d::Context& context;
@@ -151,7 +156,9 @@ struct DesignOwnerCore::Impl {
     // a still-published part refuses is retried by collected().
     void parkHidden() noexcept {
         for (auto& s : slots) {
-            if (s->pose) continue;
+            // The launch-idle pages stay ready across quick toggles until
+            // first use. They remain held tenants for pressure and idle trim.
+            if (s->pose || s->awaitingFirstShow) continue;
             s->parkWanted = true;
             if (renderer && s->scene->park(*renderer)) s->parkWanted = false;
         }
@@ -257,7 +264,11 @@ void DesignOwnerCore::update(const app::ModuleFrame& frame) {
         const bool active = i.closing ? s.active : i.overlay && attached && sample.requested == s.module;
         s.pose.reset();
         const bool present = shown && (i.overlay || s.shown); // closed: a slot the close left is not shown again
-        if (present && !s.shown) { i.bind(); s.canvas->show(i.time); }
+        if (present && !s.shown) {
+            s.awaitingFirstShow = false;
+            i.bind();
+            s.canvas->show(i.time);
+        }
         // Shown (or prewarmed) but never activated, and dropped (a superseding switch skipped
         // it): it leaves, as the Mac's next transition leaves its skipped screen.
         if (!shown && !s.active && s.canvas->isShown()) { i.bind(); s.canvas->prepareToLeave(i.time); }
@@ -307,10 +318,18 @@ void DesignOwnerCore::prewarm(const app::ModuleFrame& frame) {
     // off the opening frame; nothing is activated, posed or presented.
     auto* s = i.slot(frame.presentation.requested);
     if (!s) return;
-    s->parkWanted = false; // the first opening shows it
+    if (frame.inactiveArtwork && (s->pose || s->shown || s->canvas->isShown() || s->scene->holdsArtwork())) return;
+    s->parkWanted = false;
     i.bind();
-    s->canvas->show(i.time);
+    if (frame.inactiveArtwork) {
+        // show() has observable effects on some pages (Calendar starts its
+        // controller). Only build the detached page. Its real show() still
+        // checks for any appearance or data changes before the first pose.
+        s->canvas->catchUpClock(i.time);
+        if (!s->canvas->renderedLanguage()) s->canvas->rerender();
+    } else s->canvas->show(i.time);
     i.sync(*s);
+    s->awaitingFirstShow = frame.inactiveArtwork;
 }
 bool DesignOwnerCore::requiresFrames(double t) const {
     const auto& i = *impl_;

@@ -116,7 +116,7 @@ void OperationCanvas::dragRow(std::size_t index,d::DragGrip::Phase phase,d::Poin
         for (std::size_t i=0;i<ops.size();++i) if (ops[i]["id"].string()==key) return rows_[i];
         return nullptr;
     };
-    const double pitch=rows_.front()->frame().height+d::metric::rowGap;
+    const double pitch=rows_.front()->frame().height+rowGap;
     if (phase==d::DragGrip::Phase::began) {
         if (!local || rowDrag_) return;
         rowGrab_=*local;

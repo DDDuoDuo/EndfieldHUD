@@ -1,4 +1,5 @@
 #include "native/layer_scene.hpp"
+#include "native/layer_image_source.hpp"
 #include "native/layer_group.hpp"
 #include "native/layer_mask.hpp"
 #include "core/source_camera.hpp"
@@ -60,6 +61,7 @@ void LayerScene::load(const Json& root,const LayerRasterOptions& options){
     next.report_.sourceNodes=count;
     next.structuralIssues_=std::move(next.report_.unsupported);
     next.rebuildReport();
+    hasLiveMaps_=next.hasLiveMaps_;
     for(const auto&id:rasterIDs_)if(std::find(next.rasterIDs_.begin(),next.rasterIDs_.end(),id)==next.rasterIDs_.end())rasterizer_->remove(id);
     surfaces_=std::move(next.surfaces_);draws_=std::move(next.draws_);report_=std::move(next.report_);revision_=next.revision_;
     structuralIssues_=std::move(next.structuralIssues_);
@@ -117,9 +119,11 @@ void LayerScene::append(const Json& node,const Matrix&parent,float parentOpacity
     for(const auto*c:ordered)append(*c,childWorld,opacity,nextMasks,options,depth+1);
 }
 void LayerScene::rebuildReport(){
+    hasLiveMaps_=false;
     report_.surfaces=surfaces_.size();report_.pixelBytes=0;
     report_.unsupported=structuralIssues_;report_.fontSubstitutions.clear();
     for(const auto& surface:surfaces_){const auto& image=*surface.image;
+        if(image.liveMap)hasLiveMaps_=true;
         report_.pixelBytes+=image.pixelBytes(); // held now or given back to the GPU
         report_.unsupported.insert(report_.unsupported.end(),image.unsupported.begin(),image.unsupported.end());
         report_.fontSubstitutions.insert(report_.fontSubstitutions.end(),image.fontSubstitutions.begin(),image.fontSubstitutions.end());
@@ -152,15 +156,35 @@ bool LayerScene::refreshTypography(){
     for(auto&s:surfaces_)if(!s.options.plainTextDocument&&!s.options.richTextDocument)s.fontRevision=generation;
     fontRevision_=generation;if(!pending.empty()){rebuildReport();++resourceRevision_;}return !pending.empty();
 }
+bool LayerScene::refreshMapFrames(){
+    if(!hasLiveMaps_)return false;
+    bool changed=false;
+    for(auto& surface:surfaces_){
+        const auto& frame=surface.image->liveMap;
+        if(!frame || surface.mapRevision==frame->revision)continue;
+        surface.mapRevision=frame->revision;
+        surface.imageRevision=++attempt_;
+        changed=true;
+    }
+    if(changed)++resourceRevision_;
+    return changed;
+}
 void LayerScene::uploadResources(Renderer& renderer){
     need(!resourceOwner_||resourceOwner_==&renderer,"A native scene must release its previous renderer resources first");
     need(renderer.stats().initialized,"Native scene resources require an initialized renderer");
     resourceOwner_=&renderer;
     constexpr std::array<std::uint32_t,6> indices{0,1,2,0,2,3};
     std::vector<std::uint8_t> repainted; // a released surface whose texture and copy are gone
+    const auto retained=uploaded_.size();
+    std::size_t position{};
     for(auto&s:surfaces_){const auto&b=s.image->bounds;const auto x=float(b.x),y=float(b.y),right=float(b.x+b.width),bottom=float(b.y+b.height);
         const std::array<Vertex,4> vertices{{{{x,y,0},{0,0},{1,1,1,1}},{{right,y,0},{1,0},{1,1,1,1}},{{right,bottom,0},{1,1},{1,1,1,1}},{{x,bottom,0},{0,1},{1,1,1,1}}}};
-        auto resident=std::find_if(uploaded_.begin(),uploaded_.end(),[&](const Resident&r){return r.id==s.id;});
+        // After first upload the resident array is in surface order. Search
+        // only when a generation changed that order or retained old entries.
+        auto resident=uploaded_.end();
+        if(position<uploaded_.size() && uploaded_[position].id==s.id)resident=uploaded_.begin()+position;
+        else if(retained)resident=std::find_if(uploaded_.begin(),uploaded_.end(),[&](const Resident&r){return r.id==s.id;});
+        ++position;
         if(resident==uploaded_.end()){uploaded_.push_back({s.id});resident=std::prev(uploaded_.end());}
         renderer.setMesh(s.id,s.meshRevision,{vertices,indices});resident->mesh=true;
         // The renderer holds this revision (on its device or, suspended, in
@@ -170,8 +194,9 @@ void LayerScene::uploadResources(Renderer& renderer){
         // is left (the ten-minute release, a new renderer).
         if(renderer.textureRevision(s.id)!=s.imageRevision&&
            !(s.parked&&s.parked->revision()==s.imageRevision&&renderer.restoreTexture(s.id,*s.parked))){
-            if(s.image->mapPass) {
-                renderer.setMapTexture(s.id,s.imageRevision,s.image->width,*s.image->mapPass);
+            if(s.image->isMap()) {
+                const auto& pass=s.image->liveMap ? s.image->liveMap->pass : s.image->mapPass;
+                renderer.setMapTexture(s.id,s.imageRevision,s.image->width,*pass);
             } else {
                 std::span<const std::uint8_t> pixels=s.image->straightRGBA;
                 if(s.image->pixelsReleased()){rasterizer_->repaint(*s.image,repainted);pixels=repainted;}
@@ -188,8 +213,11 @@ bool LayerScene::release(Renderer& renderer,bool onlyRetired){
     need(!resourceOwner_||resourceOwner_==&renderer,"Native scene resources belong to another renderer");
     if(!renderer.stats().initialized){uploaded_.clear();resourceOwner_=nullptr;uploadedRevision_=0;return true;}
     bool complete=true;
+    std::size_t index{};
     for(auto&resident:uploaded_){
-        const auto surface=std::find_if(surfaces_.begin(),surfaces_.end(),[&](const Surface&s){return s.id==resident.id;});
+        auto surface=index<surfaces_.size() && surfaces_[index].id==resident.id ? surfaces_.begin()+index :
+            std::find_if(surfaces_.begin(),surfaces_.end(),[&](const Surface&s){return s.id==resident.id;});
+        ++index;
         if(onlyRetired&&surface!=surfaces_.end())continue;
         if(resident.mesh&&renderer.removeMesh(resident.id))resident.mesh=false;
         // A released surface's texture holds its only pixels: it is parked
@@ -202,7 +230,7 @@ bool LayerScene::release(Renderer& renderer,bool onlyRetired){
         if(resident.mesh||resident.texture)complete=false;
     }
     uploaded_.erase(std::remove_if(uploaded_.begin(),uploaded_.end(),[](const Resident&r){return !r.mesh&&!r.texture;}),uploaded_.end());
-    if(uploaded_.empty()&&!onlyRetired){resourceOwner_=nullptr;uploadedRevision_=0;}
+    if(!onlyRetired){uploadedRevision_=0;if(uploaded_.empty())resourceOwner_=nullptr;}
     return complete;
 }
 void LayerScene::collectRetiredResources(Renderer& renderer){(void)release(renderer,true);}
@@ -326,7 +354,7 @@ void LayerComposition::setEntries(Renderer& renderer,std::span<const LayerCompos
         for(const auto&draw:entry.after){validateDrawObject(draw);nextDraws.push_back(draw);nextDraws.back().masks.reserve(8);assignCutMask(nextDraws.back().cutMask,entry.cut,Matrix{});nextStage.push_back(draw);nextStage.back().masks.reserve(8);}
     }
     try{
-        for(const auto&entry:next)entry.scene->uploadResources(renderer);
+        for(const auto&entry:next)if(entry.scene->uploadedRevision_!=entry.scene->resourceRevision_)entry.scene->uploadResources(renderer);
         renderer.setDrawList(nextDraws);
     }catch(...){
         // Unpublished candidates cannot leak assets on a failed insertion.

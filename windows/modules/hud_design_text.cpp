@@ -148,7 +148,7 @@ ModuleTitle ModuleTitle::make(std::string_view english, std::string_view chinese
 }
 ModuleTitle::Lines ModuleTitle::lines(core::Language resolved) const {
     const auto region = regionNaming(resolved);
-    if (!region) return {english, std::nullopt, {}};
+    if (!region || localized == english) return {english, std::nullopt, {}};
     return {localized, region, english};
 }
 } // namespace endfield::modules::design

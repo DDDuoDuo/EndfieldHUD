@@ -18,10 +18,10 @@ if(WIN32 AND TARGET hud_application)
   target_sources(hud_native PRIVATE native/map_surface.cpp native/map_shaders.cpp)
   add_library(hud_map_intro modules/map_intro.cpp)
   target_link_libraries(hud_map_intro PUBLIC hud_design hud_native)
-  add_library(hud_operation modules/operation_state.cpp modules/operation_canvas.cpp modules/operation_surface.cpp
+  add_library(hud_operation modules/operation_state.cpp modules/operation_canvas.cpp modules/operation_panel.cpp modules/operation_surface.cpp
     modules/operation_gpu.cpp modules/operation_motion.cpp modules/operation_briefing.cpp
     modules/operation_cycle.cpp modules/operation_editor.cpp)
-  target_link_libraries(hud_operation PUBLIC hud_map_intro hud_archive hud_calendar hud_work_mode hud_profile_native)
+  target_link_libraries(hud_operation PUBLIC hud_map_intro hud_archive hud_calendar hud_work_mode_canvas hud_profile_native)
   add_library(hud_oem modules/oem_data.cpp modules/oem_data_source.cpp modules/oem_canvas.cpp
     modules/oem_live.cpp modules/oem_model.cpp modules/oem_model_overview.cpp modules/oem_model_links.cpp
     modules/oem_3d.cpp modules/oem_gpu.cpp native/oem_transport.cpp)
@@ -35,6 +35,9 @@ if(WIN32 AND TARGET hud_application)
     endif()
   endforeach()
   if(BUILD_TESTING)
+    add_executable(oem_pan_benchmark EXCLUDE_FROM_ALL tests/oem_pan_benchmark.cpp)
+    target_compile_definitions(oem_pan_benchmark PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE NOMINMAX)
+    target_link_libraries(oem_pan_benchmark PRIVATE hud_oem hud_design_native user32 ole32)
     add_executable(oem_render_benchmark EXCLUDE_FROM_ALL tests/oem_render_benchmark.cpp)
     target_link_libraries(oem_render_benchmark PRIVATE hud_oem hud_native d3d11 dxgi)
     # The online probe uses an explicit scratch directory and is opt-in.

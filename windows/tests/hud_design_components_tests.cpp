@@ -334,8 +334,8 @@ void buttons() {
 
     using S = d::IconButton::Style;
     auto& dark = w.b.make<d::IconButton>("icon", "Pin", d::Icon::pin);
-    check(must(dark.layer(), "icon.plate.ring").tracks().tintTrack.keys == 2 && near(must(dark.layer(), "icon.plate.ring").tracks().tintTrack.values[0], d::black(1))
-        && near(must(dark.layer(), "icon.plate").tracks().tintTrack.values[0], d::clear), "Creation fade: border from black, fill from no colour (HUDIconButton.init)");
+    check(must(dark.layer(), "icon.plate.ring").tracks().tintTrack.keys == 0
+        && must(dark.layer(), "icon.plate").tracks().tintTrack.keys == 0, "Rebuilt icons appear at rest without flashing");
     w.host(dark.layer()); dark.layer().setOrigin({300, 300});
     check(dark.layer().bounds().width == 30 && near(must(dark.layer(), "icon.glyph").bounds().width, 15) && !dark.target()->path, "Side 30, glyph 15, square");
     check(near(*fill(must(dark.layer(), "icon.plate")), w.env.palette.token(d::ThemeToken::iconButton)) && near(*border(must(dark.layer(), "icon.plate.ring")), w.env.palette.token(d::ThemeToken::ringIcon)),
@@ -349,7 +349,7 @@ void buttons() {
     check(near(*must(dark.layer(), "icon.plate").tint(), w.env.palette.yellow()) && must(dark.layer(), "icon.plate.ring").tint()->a == 0
         && near(*must(dark.layer(), "icon.glyph").tint(), d::fixed::nearBlack), "isOn: yellow, no ring, #111 glyph");
     auto& back = w.b.make<d::IconButton>("back", "Back", d::Icon::back, S::back);
-    check(near(must(back.layer(), "icon.plate.ring").tracks().tintTrack.duration, .12), "The back style fades in .12 s");
+    check(must(back.layer(), "icon.plate.ring").tracks().tintTrack.keys == 0, "Back is solid before its first hover");
     w.host(back.layer()); back.layer().setOrigin({100, 300});
     check(back.target()->path.has_value() && near(must(back.layer(), "icon.glyph").bounds().width, 14) && near(*border(must(back.layer(), "icon.plate.ring")), w.env.palette.tone(0xDDDDDD)),
         "Back: round, glyph 14, ring DDDDDD");
@@ -855,6 +855,11 @@ void scrolling() {
 void cards() {
     World w;
     auto& task = w.b.make<d::TaskCard>("task", "Calibrate the relay", false, true, false, 280.0);
+    check(near(must(task.layer(), "task.bar").frame().width, 44) && near(d::textOf(must(task.layer(), "task.count")).lineFrame.x, 72),
+        "The count fits the current 112 px task body");
+    auto& implicit = w.b.make<d::TaskCard>("implicit", "Mark as cleared", false, false, false, 282., 140., false);
+    check(implicit.controls().size() == 2 && near(must(implicit.layer(), "task.bar").frame().width, 74),
+        "The narrower Operation side block leaves room for the progress bar and omits the implicit row's delete button");
     w.host(task.layer()); task.layer().setOrigin({10, 100});
     const auto controls = task.controls();
     check(controls.size() == 3 && controls[1]->id() == "task:toggle" && controls[2]->id() == "task:delete" && task.target()->container && !task.pointerDown({5, 5}), "[card, action, delete]");
@@ -993,6 +998,53 @@ void cards() {
 // ---------------------------------------------------------------------------
 // HUDModuleHeader (HUDDesignHeader.swift:31-167)
 // ---------------------------------------------------------------------------
+void mapControls() {
+    World w(true, "A981FE");
+    d::Palette dark;
+    dark.apply("A981FE", false);
+    d::ModuleHeader header(w.env, "map");
+    header.setStaysOnDark(true);
+    w.env.language = endfield::core::Language::japanese;
+    header.configure({"OEM"}, "MOD-14", d::ModuleTitle{"OEM", "OEM", "OEM"}, "07", true);
+    const auto& title = must(header.layer(), "header.title.text");
+    check(header.titleTexts().second.empty() && !d::textOf(title).language, "Untranslated titles appear once");
+    check(near(textColor(title), dark.token(d::ThemeToken::titleText))
+        && near(textColor(must(header.layer(), "header.crumb.2")), dark.token(d::ThemeToken::crumbCurrent))
+        && near(*must(header.back()->layer(), "icon.glyph").tint(), d::white(1)), "Map header and Back stay legible in light mode");
+    using Kind = d::Button::Kind;
+    auto& secondary = w.b.make<d::Button>("secondary", "Cancel", std::nullopt, Kind::secondary, d::Button::Height::compact, true);
+    check(near(*fill(must(secondary.layer(), "button.plate")), dark.token(d::ThemeToken::secondaryButton))
+        && near(textColor(must(secondary.layer(), "button.text")), dark.token(d::ThemeToken::textOnDark)), "Map button uses dark-theme ink and plate");
+    auto& danger = w.b.make<d::Button>("danger", "Delete", std::nullopt, Kind::danger, d::Button::Height::large);
+    check(near(danger.layer().bounds().height, 40) && near(textColor(must(danger.layer(), "button.text")), d::white(1))
+        && danger.target()->path.has_value(), "Destructive panel action uses the large chamfered danger plate");
+    d::Tabs tabs(w.b, "tabs", {{"Map", d::Icon::pin}, {"List", d::Icon::grid}}, 0, 300, false, false, true, 18);
+    check(near(*fill(tabs.layer()), dark.token(d::ThemeToken::tabBar))
+        && near(must(tabs.layer(), "tab.icon").bounds().width, 18)
+        && near(*fill(must(tabs.layer(), "tab.underline")), dark.yellow()), "Map tabs retain the custom accent and specified icon size");
+    auto& mode = w.b.make<d::SegmentedControl>("mode", "Mode", std::vector<std::string>{"2D", "Satellite"}, 0, 160., false,
+        std::vector<std::string>{}, true, std::vector<std::optional<d::Icon>>{d::Icon::pin, d::Icon::grid}, true);
+    const auto& second = mode.segments()[1]->layer();
+    check(second.frame().width > mode.segments()[0]->layer().frame().width && near(second.frame().x + second.frame().width, 160),
+        "Longer segment borrows room and stays within its available width");
+    check(near(*fill(must(second, "segment.fill")), dark.token(d::ThemeToken::control))
+        && near(*must(second, "segment.icon").tint(), textColor(must(second, "segment.text"))), "Map segment label and icon share the same dark-theme foreground");
+    mode.select(1, false);
+    check(near(*must(second, "segment.icon").tint(), d::fixed::nearBlack), "Segment selection updates the icon too");
+    auto& row = w.b.make<d::RowPlate>("op", "Read", std::nullopt, d::RowPlate::Variant::dense, "", 220.);
+    auto& value = w.b.layer("percent");
+    value.setBounds({30, 11});
+    row.setCluster({&value}); row.setTitleInset(34); row.setNotchTone(d::fixed::green);
+    const auto& notch = must(row.layer(), "row.notch");
+    check(near(row.layer().bounds().height, 30) && near(row.titleFrame(), {44, 9, 126, 12})
+        && near(notch.frame(), {0, 6, 2, 18}) && near(value.frame(), {180, 9.5, 30, 11})
+        && must(row.layer(), "row.tag").hidden(), "One 30 px Operation row with a leading code, status notch and trailing progress");
+    w.host(row.layer()); w.move(w.centre(row));
+    check(near(model(notch, Channel::scaleY), 24. / 18.), "Hovered dense notch grows to half its inset");
+    w.move(std::nullopt);
+    check(near(*notch.tint(), d::fixed::green) && w.env.palette.isLight(), "The status colour returns and the app theme remains light");
+}
+
 void header() {
     for (auto language : {endfield::core::Language::english, endfield::core::Language::japanese}) {
         World w; w.env.language = language;
@@ -1322,6 +1374,31 @@ struct OracleWorld : World {
         env.text.measurer = &m; env.language = language; env.text.uiRegion = d::regionFor(language, d::TextRegion::simplifiedChinese);
     }
 };
+// The recorded 1.3.1 tree used Notes' 150 px progress bar even at a 280 px
+// card width. HUDDesignCards.swift now uses min(150, bodyWidth - 68), and
+// places the count 10 px after that bar. Keep comparing the rest of the tree,
+// including the fill's recorded transform, without changing the source fixture.
+Json currentTaskGeometry(Json row) {
+    auto children = row["layer"]["children"].array();
+    constexpr double barWidth = 280 - 168 - 68;
+    for (auto& child : children) {
+        const Json& source = child;
+        if (source["frame"].isArray() && near(rectOf(source["frame"]), {18, 42.7, 150, 3})) {
+            auto fills = source["children"].array();
+            auto& fill = fills.at(0);
+            const auto scale = fill["frame"].array().at(2).number() / 150;
+            fill["bounds"] = Json::Array{0, 0, barWidth, 3};
+            fill["frame"] = Json::Array{0, 0, barWidth * scale, 3};
+            child["children"] = std::move(fills);
+            child["bounds"] = Json::Array{0, 0, barWidth, 3};
+            child["frame"] = Json::Array{18, 42.7, barWidth, 3};
+        }
+        if (const auto& line = source["designText"]["lineFrame"]; line.isArray() && near(rectOf(line), {178, 38.2, 40, 10.5}))
+            child["designText"]["lineFrame"] = Json::Array{18 + barWidth + 10, 38.2, 40, 10.5};
+    }
+    row["layer"]["children"] = std::move(children);
+    return row;
+}
 void oracle(const Json& data) {
     RecordedMeasurer recorded;
     recordText(recorded, data["text"]);
@@ -1341,7 +1418,9 @@ void oracle(const Json& data) {
         const State state = [&](std::string_view s) {
             const Json* row = run.row(name, s, theme.light, hex(theme), "en");
             if (!row) { run.skip(std::string(name) + "/" + std::string(s), theme.light, hex(theme)); return; }
-            run.compare(std::string(name) + "/" + std::string(s) + (theme.light ? "/light/" : "/") + hex(theme), *row, control.layer(), w.root, one);
+            const auto label = std::string(name) + "/" + std::string(s) + (theme.light ? "/light/" : "/") + hex(theme);
+            if (name == "taskCard" || name == "taskCard.redacted") run.compare(label, currentTaskGeometry(*row), control.layer(), w.root, one);
+            else run.compare(label, *row, control.layer(), w.root, one);
         };
         state("rest");
         const auto p = w.centre(control);
@@ -1777,7 +1856,7 @@ void oracle(const Json& data) {
 
 int main(int argc, char** argv) {
     try {
-        controlBase(); rows(); toggles(); buttons(); gripRules(); listReorder(); sliders(); menus(); tabs(); badges(); scrolling(); cards(); header(); redaction(); textFields(); emission();
+        controlBase(); rows(); toggles(); buttons(); gripRules(); listReorder(); sliders(); menus(); tabs(); badges(); scrolling(); cards(); header(); mapControls(); redaction(); textFields(); emission();
         if (const auto data = loadOracle(argc > 1 ? argv[1] : nullptr)) oracle(*data);
         else std::cout << "hud-design-source.json not present: Swift-derived contracts only\n";
         std::cout << "hud_design_components_tests: " << checks << " checks passed\n";

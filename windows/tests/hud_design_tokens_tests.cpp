@@ -357,7 +357,11 @@ void text() {
     rejects([&] { d::TextBlock bad("\xFF", d::type::pill()); d::textNode("x", bad, s); }, "Invalid UTF-8 text is rejected");
 
     // HUDModuleTitle (HUDDesignHeader.swift:7-25).
-    const auto t = d::ModuleTitle::make("Clipboard", "\xE5\x89\xAA\xE8\xB4\xB4\xE6\x9D\xBF", c::Language::japanese);
+    const auto t = d::ModuleTitle::make("Clipboard", "剪贴板缓存", c::Language::japanese);
+    check(t.localized=="クリップボード","Use Clipboard's exact translation key");
+    const auto oemTitle=d::ModuleTitle::make("OEM","OEM",c::Language::japanese).lines(c::Language::japanese);
+    check(oemTitle.title=="OEM" && !oemTitle.titleLanguage && oemTitle.subtitle.empty(),
+          "An unchanged title appears only once, including on non-English maps");
     const auto english = t.lines(c::Language::english);
     check(english.title == "Clipboard" && !english.titleLanguage && english.subtitle.empty(), "English UI: English title alone, no subtitle");
     const auto japanese = t.lines(c::Language::japanese);
@@ -450,7 +454,23 @@ void newerIcon(d::Icon icon, const J& reference) {
     }
 }
 void icons(const char* swiftPath, const char* referencePath) {
-    check(std::size_t(d::Icon::count) == 51, "51 glyphs (HUDIcon.allCases)");
+    // The existing reference covers the original HUD set. The map artwork
+    // comes from OEMGlyphs.swift and keeps its own non-square view boxes.
+    constexpr auto original=std::size_t(d::Icon::oemValleyIV);
+    constexpr std::pair<std::string_view,std::size_t> oem[]{
+        {"oemValleyIV", 2}, {"oemWuling", 5}, {"oemDijiang", 1}, {"oemEtchspace", 7},
+        {"oemLayer", 2}, {"oemLayerPreview", 3}, {"oemSatellite", 2}, {"filter", 1}};
+    check(original==51 && original+std::size(oem)==std::size_t(d::Icon::count),"HUD and OEM glyph counts");
+    for (const auto& [name,count]:oem) {
+        const auto icon=d::iconNamed(name);
+        check(icon && d::iconParts(*icon).size()==count,"OEM SVG element count");
+        const auto art=d::iconNode("logo",*icon,18,d::white(1),{9,9});
+        check(art["children"].array().size()==count,"Each OEM SVG element renders");
+    }
+    const auto valley=d::iconNode("logo",d::Icon::oemValleyIV,18,d::white(1),{9,9});
+    const auto& vertex=valley["children"].array()[0]["shape"]["path"].array()[0]["points"].array()[0].array();
+    check(near(vertex[0].number(),15.21*18/425.67,1e-12) &&
+          near(vertex[1].number(),9+170.68*9/425.67,1e-12),"Valley IV logo uses a centred 425.67 x 170.68 view box");
     check(d::iconName(d::Icon::export_) == "export" && d::iconNamed("export") == d::Icon::export_ && d::iconNamed("pin") == d::Icon::pin && !d::iconNamed("nope"), "Raw values and lookup");
     std::ifstream file(swiftPath, std::ios::binary);
     check(bool(file), "Sources/HUDDesignIcons.swift is readable");
@@ -458,7 +478,7 @@ void icons(const char* swiftPath, const char* referencePath) {
     std::ifstream referenceFile(referencePath, std::ios::binary);
     const auto reference = J::parse(std::string((std::istreambuf_iterator<char>(referenceFile)), {}), 64 * 1024 * 1024);
     std::size_t at{}, seen{};
-    for (std::size_t i = 0; i < std::size_t(d::Icon::count); ++i) {
+    for (std::size_t i = 0; i < original; ++i) {
         const auto icon = d::Icon(i);
         const auto key = "case ." + std::string(d::iconName(icon)) + ": return ";
         // Mac af4924dc (Now Playing's Fill cover), after the pinned 1.3.2.

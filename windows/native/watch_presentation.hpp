@@ -26,6 +26,8 @@ private:
         std::vector<std::pair<std::string,std::size_t>> uniforms;
         std::map<std::string,std::string,std::less<>> textures;
         bool image{};
+        std::string prototypeID;
+        bool matches(const core::source::SourceWatchBatch&) const;
     };
     SourceScene* scene_;
     std::vector<Signature> signature_;

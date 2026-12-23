@@ -1,6 +1,6 @@
 #pragma once
 // The redesign's icon set: the port of Sources/HUDDesignIcons.swift (HUDIcon,
-// HUDIconLayer, HUDSVGPath). LIB-48, LIB-49. 50 glyphs on a 24 x 24 grid as
+// HUDIconLayer, HUDSVGPath). LIB-48, LIB-49. Standard glyphs on a 24 x 24 grid as
 // SVG path data; each part is a stroke (width in grid units, default 2.6;
 // `square` = square cap; miter joins, butt caps otherwise) or a fill. `mirror`
 // has a 2/2 dashed centre line; `warn` has a fixed #111 exclamation over a
@@ -21,7 +21,8 @@ enum class Icon : std::uint8_t {
     check, x, power, plus, minus, copy, text, link, link2, image, file, refresh, reset, rotate,
     play, pause, prev, next, vol, mute, trash, folder, open, ext, export_, todo, pen, eraser,
     timer, watch, devices, apps, bolt, back, left, right, mirror, lyric, coverFill, bookmark, gear,
-    eye, eyeoff, user, help, grid, lock, unlock, warn, rec, pin, count
+    eye, eyeoff, user, help, grid, lock, unlock, warn, rec, pin,
+    oemValleyIV, oemWuling, oemDijiang, oemEtchspace, oemLayer, oemLayerPreview, oemSatellite, filter, count
 };
 std::string_view iconName(Icon) noexcept;            // the Mac raw value ("export" for export_)
 std::optional<Icon> iconNamed(std::string_view) noexcept;
@@ -45,7 +46,7 @@ std::span<const IconPart> iconParts(Icon) noexcept;
 // partial path (the strings are compile-time constants).
 PathBuilder parseSvgPath(std::string_view d);
 
-// HUDIconLayer (:96-141): the 24-unit paths scaled to `size`, stroke width x
+// HUDIconLayer: the 24-unit paths (or OEM view boxes) fitted to `size`, stroke width x
 // size / 24, tinted by `tint` (fills and strokes). The node is `size` x
 // `size`, centred on `center` (the Mac sets position).
 Json iconNode(std::string id, Icon, double size, Color tint, Point center);

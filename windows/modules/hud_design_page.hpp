@@ -156,7 +156,8 @@ public:
     Layer& makeLayer(std::string_view id) { return builder_.layer(id); }
     template <class T, class... A> T& make(A&&... args) { return builder_.make<T>(std::forward<A>(args)...); }
     // Non-control components owned by the page (tabs, chips, plates, cells).
-    Tabs& makeTabs(std::string id, std::vector<Tabs::Title>, int selectedIndex, double width, bool keycaps = true, bool compact = false);
+    Tabs& makeTabs(std::string id, std::vector<Tabs::Title>, int selectedIndex, double width, bool keycaps = true, bool compact = false,
+        bool staysOnDark = false, double iconSize = Tabs::defaultIconSize);
     template <class T, class... A> T& own(A&&... args) {
         auto owned = std::make_unique<T>(builder_, std::forward<A>(args)...);
         auto& result = *owned;

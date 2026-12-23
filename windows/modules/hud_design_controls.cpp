@@ -24,9 +24,6 @@
 //    to the fill is the gradient of the fill), so a drag never re-rasterizes it;
 //  - HUDTabs keeps its separators and only hides the two beside the active tab
 //    (the Mac removes and re-adds them on every layout; same pixels, no layer churn);
-//  - HUDIconButton's first colours animate in like the Mac's init (fill from
-//    no colour, border from CALayer's default black); every other component
-//    renders its initial state without animation, as the Mac does.
 #include "modules/hud_design_controls.hpp"
 #include "modules/hud_design_scroll.hpp"
 #include <algorithm>
@@ -83,7 +80,10 @@ void Sheen::play(bool on, const motion::Clock& clock) {
 RowPlate::RowPlate(Builder& b, std::string id, std::string title, std::optional<std::string> sublabel, Variant variant,
     std::string chevron, double width, std::optional<double> height)
     : Control(b.env, id, title, b.layer(id)), variant_(variant) {
-    const double h = height.value_or(variant == Variant::standard || variant == Variant::nav ? metric::rowHeight : metric::compactRowHeight);
+    const bool dense = variant == Variant::dense;
+    const double h = height.value_or(dense ? metric::denseRowHeight :
+        variant == Variant::standard || variant == Variant::nav ? metric::rowHeight : metric::compactRowHeight);
+    const double cut = dense ? metric::denseRowChamfer : metric::rowChamfer;
     const Rect bounds{0, 0, width, h};
     Layer& l = layer();
     l.setAnimatable();                                   // translateX on hover
@@ -94,7 +94,7 @@ RowPlate::RowPlate(Builder& b, std::string id, std::string title, std::optional<
     sheen_ = std::make_unique<Sheen>(b, sub(this->id(), "sheen"));
     notch_ = &b.layer(sub(this->id(), "row.notch"));
     tag_ = &b.layer(sub(this->id(), "row.tag"));
-    title_ = &makeText(b, sub(this->id(), "row.title"), std::move(title), type::rowLabel(), {18, 0, 10, 18.6});
+    title_ = &makeText(b, sub(this->id(), "row.title"), std::move(title), dense ? type::denseRowLabel() : type::rowLabel(), {18, 0, 10, 18.6});
     sublabel_ = &makeText(b, sub(this->id(), "row.sublabel"), sublabel.value_or(""), type::rowSublabel(), {18, 0, 10, 13.2});
     cluster_ = &b.layer(sub(this->id(), "row.cluster"));
     chevron_ = &makeText(b, sub(this->id(), "row.chevron"), variant == Variant::nav ? std::move(chevron) : std::string(),
@@ -102,21 +102,25 @@ RowPlate::RowPlate(Builder& b, std::string id, std::string title, std::optional<
     for (Layer* child : {plate_, brighten_, &sheen_->layer(), notch_, tag_, title_, sublabel_, cluster_, chevron_}) l.add(*child);
     plate_->setFrame(bounds);
     const std::array<double, 3> stops{0, .55, 1};
-    plate_->setContent(plate(plate_->id(), bounds, fixed::rowPlate, stops, metric::rowChamfer, topRight, true));
-    const auto shapePath = chamfer(bounds, metric::rowChamfer);
+    plate_->setContent(plate(plate_->id(), bounds, fixed::rowPlate, stops, cut, topRight, true));
+    const auto shapePath = chamfer(bounds, cut);
     brighten_->setFrame(bounds); brighten_->setAnimatable();
     brighten_->setContent(shape(brighten_->id(), bounds, shapePath, white(.07)));
     brighten_->setValue(Channel::opacity, 0);
     sheen_->setShape(*plate_, {width, h});
-    notch_->setFrame({0, 9, 3, h - 18});
+    const auto notch = dense ? metric::denseRowNotch : Size{3, 9};
+    notch_->setFrame({0, notch.height, notch.width, h - 2 * notch.height});
     setTintedBackground(*notch_, fixed::notch);
-    const Size tag = microTagSize(env().text);
-    tag_->setFrame({18, 4, tag.width, tag.height});
-    tag_->setContent(microTag(tag_->id(), {0, 0}, false, env().text, palette()));
+    if (dense) tag_->setHidden(true);
+    else {
+        const Size tag = microTagSize(env().text);
+        tag_->setFrame({18, 4, tag.width, tag.height});
+        tag_->setContent(microTag(tag_->id(), {0, 0}, false, env().text, palette()));
+    }
     cluster_->setFrame(bounds);
     if (variant != Variant::nav) chevron_->setHidden(true);
     sublabel_->setHidden(!sublabel.has_value());
-    setTarget(bounds, chamfer(bounds, metric::rowChamfer), variant != Variant::nav);
+    setTarget(bounds, chamfer(bounds, cut), variant != Variant::nav);
     layoutContents();
 }
 void RowPlate::setTitle(std::string text) {
@@ -128,6 +132,10 @@ void RowPlate::setSublabel(std::optional<std::string> text) {
     editText(*sublabel_, [&](TextBlock& block) { block.setText(text.value_or("")); });
     sublabel_->setHidden(!text.has_value());
     layoutContents();
+}
+void RowPlate::setNotchTone(Color value) {
+    restingNotch_ = value;
+    if (!hovered()) notch_->setTint(value);
 }
 void RowPlate::setTitleInset(double inset) { if (inset != titleInset_) { titleInset_ = inset; layoutContents(); } }
 Rect RowPlate::titleFrame() const noexcept { return textOf(*title_).lineFrame; }
@@ -148,28 +156,31 @@ Rect RowPlate::controlArea() const noexcept {
 // layoutContents (:83-107) and clusterLeft (:109-113).
 void RowPlate::layoutContents() {
     const auto size = layer().bounds();
-    const bool nav = variant_ == Variant::nav;
+    const bool nav = variant_ == Variant::nav, dense = variant_ == Variant::dense;
     const double contentTop = 10, contentHeight = size.height - 18;
-    const double labelHeight = 15.5 * 1.2, subHeight = 11 * 1.2;
+    const auto& style = textOf(*title_).style();
+    const double labelHeight = style.size * style.lineHeight, subHeight = 11 * 1.2;
     const double column = 3 + labelHeight + (sublabel_->hidden() ? 0 : 1 + subHeight);
-    const double top = contentTop + (contentHeight - column) / 2 + 3;
+    const double top = dense ? (size.height - labelHeight) / 2 : contentTop + (contentHeight - column) / 2 + 3;
+    const double gap = dense ? metric::denseRowInset : 8;
+    const double trailing = dense ? metric::denseRowInset : 12 + (nav ? 22 : 0);
     double total = 0;
     for (const Layer* item : clusterItems_) total += item->bounds().width;
-    total += double(std::max<std::size_t>(1, clusterItems_.size()) - 1) * 8;
-    const double clusterLeft = size.width - 12 - (nav ? 22 : 0) - total;
-    const double right = variant_ == Variant::slider ? 18 + metric::sliderLabelColumn : clusterLeft - 14;
-    const double left = 18 + titleInset_;
+    total += double(std::max<std::size_t>(1, clusterItems_.size()) - 1) * gap;
+    const double clusterLeft = size.width - trailing - total;
+    const double right = variant_ == Variant::slider ? 18 + metric::sliderLabelColumn : clusterLeft - (dense ? metric::denseRowInset : 14);
+    const double left = (dense ? metric::denseRowInset : 18) + titleInset_;
     setLine(*title_, {left, top, std::max(10.0, right - left), labelHeight});
     setLine(*sublabel_, {left, top + labelHeight + 1, std::max(10.0, right - left), subHeight});
     if (nav) setLine(*chevron_, {size.width - 12 - 20, contentTop + contentHeight / 2 - 8, 20, 16});
-    double x = size.width - 12 - (nav ? 22 : 0);
-    const double centerY = contentTop + contentHeight / 2;
+    double x = size.width - trailing;
+    const double centerY = dense ? size.height / 2 : contentTop + contentHeight / 2;
     for (auto it = clusterItems_.rbegin(); it != clusterItems_.rend(); ++it) {
         Layer& item = **it;
         const auto s = item.bounds(); const auto a = item.anchorPoint();
         x -= s.width;
         item.setPosition({x + s.width * a.x, centerY - s.height / 2 + s.height * a.y});
-        x -= 8;
+        x -= gap;
     }
 }
 // hoverChanged (:115-124).
@@ -178,8 +189,9 @@ void RowPlate::hoverChanged() {
     const auto c = clock();
     motion::animate(layer(), Channel::translateX, on ? 3 : 0, duration::hover, c);
     motion::animate(*brighten_, Channel::opacity, on ? 1 : 0, duration::hover, c, easing::ease);
-    motion::animateTint(*notch_, on ? palette().yellowLow() : fixed::notch, duration::hover, c, easing::ease);
-    const double h = layer().bounds().height, grown = (h - 10) / std::max(1.0, h - 18);
+    motion::animateTint(*notch_, on ? palette().yellowLow() : restingNotch_, duration::hover, c, easing::ease);
+    const double h = layer().bounds().height, inset = metric::denseRowNotch.height;
+    const double grown = variant_ == Variant::dense ? (h - inset) / std::max(1., h - 2 * inset) : (h - 10) / std::max(1., h - 18);
     motion::animate(*notch_, Channel::scaleY, on ? grown : 1, duration::hover, c);
     sheen_->play(on, c);
 }
@@ -259,37 +271,51 @@ void Toggle::accessibilityItems(const Layer& root, std::vector<AccessibilityItem
 // ---------------------------------------------------------------------------
 class SegmentedControl::Segment final : public Control {
 public:
-    Segment(Builder& b, std::string id, std::string title, std::string label, int index, SegmentedControl& owner)
+    static constexpr double iconWidth = Tabs::defaultIconSize + Tabs::iconGap;
+    Segment(Builder& b, std::string id, std::string title, std::string label, int index, SegmentedControl& owner, std::optional<Icon> icon)
         : Control(b.env, id, std::move(label), b.layer(id)), index_(index), owner_(&owner) {
         fill_ = &b.layer(sub(this->id(), "segment.fill"));
         text_ = &makeText(b, sub(this->id(), "segment.text"), std::move(title), type::segmented(palette()).colored(white(1)), {},
-            TextAlignment::center);
+            icon ? TextAlignment::left : TextAlignment::center);
+        if (icon) {
+            glyph_ = &makeIcon(b, sub(this->id(), "segment.icon"), *icon, Tabs::defaultIconSize, white(1));
+            glyph_->setAnimatable();
+        }
         bar_ = &b.layer(sub(this->id(), "segment.bar"));
         ring_ = &b.layer(sub(this->id(), "segment.ring"));
         text_->setAnimatable();
         // The layer's border draws above its sublayers on the Mac: the ring is the top child.
-        for (Layer* child : {fill_, text_, bar_, ring_}) layer().add(*child);
+        for (Layer* child : {fill_, text_, glyph_, bar_, ring_}) if (child) layer().add(*child);
     }
     void place(Rect frame) {
         layer().setFrame(frame);
         const Rect local{0, 0, frame.width, frame.height};
         fill_->setFrame(local); setTintedBackground(*fill_, palette().token(ThemeToken::control));
         ring_->setFrame(local); setTintedBorder(*ring_, palette().token(ThemeToken::ringField), 1);
-        setLine(*text_, {6, 8.75, frame.width - 12, 12.5});
+        const double room = std::max(0., frame.width - 12);
+        if (glyph_) {
+            const double w = std::max(0., std::min(room - iconWidth, preferredWidth(textOf(*text_), env().text)));
+            const double x = (frame.width - w - iconWidth) / 2;
+            glyph_->setFrame({x, (frame.height - Tabs::defaultIconSize) / 2, Tabs::defaultIconSize, Tabs::defaultIconSize});
+            setLine(*text_, {x + iconWidth, 8.75, w + 1, 12.5});
+        } else setLine(*text_, {6, 8.75, room, 12.5});
         bar_->setFrame({0, 0, 3, 30}); setBackground(*bar_, fixed::nearBlack);
         setTarget(local);
     }
     void render(bool selected, bool yellow, bool animated) {
-        const auto& p = palette(); const auto c = clock();
+        const auto p = palette().onSurface(owner_->staysOnDark_); const auto c = clock();
         const bool hover = hovered() && !selected;
         const Color fill = selected ? (yellow ? p.yellow() : fixed::plate) : p.token(ThemeToken::control);
         const Color ring = selected ? clear : (hover ? p.token(ThemeToken::muted) : p.token(ThemeToken::ringField));
         const double time = animated ? duration::hover : 0;
         motion::animateTint(*fill_, fill, time, c, easing::ease);
         motion::animateTint(*ring_, ring, time, c, easing::ease);
-        text_->setTint(selected ? fixed::nearBlack : (hover ? p.foreground(1) : p.token(ThemeToken::segmentedText)));
+        const auto ink = selected ? fixed::nearBlack : hover ? p.foreground(1) : p.token(ThemeToken::segmentedText);
+        text_->setTint(ink);
+        if (glyph_) glyph_->setTint(ink);
         setHiddenIf(*bar_, !selected || yellow);
     }
+    void enabledChanged() override { layer().setValue(Channel::opacity, enabled() ? 1 : fixed::disabledOpacity); }
     void hoverChanged() override { owner_->renderSegments(true); }
     void activate() override {
         if (!enabled()) return;
@@ -305,19 +331,37 @@ public:
     int index_;
 private:
     SegmentedControl* owner_;
-    Layer *fill_, *text_, *bar_, *ring_;
+    Layer *fill_, *text_, *bar_, *ring_, *glyph_{};
 };
 
 SegmentedControl::SegmentedControl(Builder& b, std::string id, std::string text, std::vector<std::string> options,
-    int selectedIndex, double width, bool yellow, std::vector<std::string> labels)
-    : Control(b.env, id, std::move(text), b.layer(id)), selected_(selectedIndex), yellow_(yellow) {
+    int selectedIndex, double width, bool yellow, std::vector<std::string> labels, bool staysOnDark,
+    std::vector<std::optional<Icon>> icons, bool fitsLabels)
+    : Control(b.env, id, std::move(text), b.layer(id)), selected_(selectedIndex), yellow_(yellow), staysOnDark_(staysOnDark) {
     const double gap = 4, count = double(std::max<std::size_t>(1, options.size()));
-    const double segmentWidth = (width - gap * (count - 1)) / count;
+    const double room = width - gap * (count - 1), equal = room / count;
+    const auto icon = [&](std::size_t i) { return i < icons.size() ? icons[i] : std::nullopt; };
+    std::vector<double> widths(options.size(), equal);
+    if (fitsLabels) {
+        // HUDSegmentedControl.widths: the labels that need extra space take
+        // their natural width and the shorter ones split the remaining room.
+        double reserved = 0;
+        std::size_t shortLabels = options.size();
+        for (std::size_t i = 0; i < options.size(); ++i) {
+            const double need = std::ceil(b.env.text.width(options[i], type::segmented(palette()))) + 12 + (icon(i) ? Segment::iconWidth : 0);
+            if (need > equal) { widths[i] = need; reserved += need; --shortLabels; }
+        }
+        if (shortLabels && room - reserved >= 12 * double(shortLabels)) {
+            for (auto& w : widths) if (w == equal) w = (room - reserved) / double(shortLabels);
+        } else std::fill(widths.begin(), widths.end(), equal);
+    }
+    double x = 0;
     layer().setBounds({width, 30});
     for (std::size_t index = 0; index < options.size(); ++index) {
-        auto label = index < labels.size() ? std::move(labels[index]) : options[index];
-        auto& segment = b.make<Segment>(this->id() + ":" + std::to_string(index), std::move(options[index]), std::move(label), int(index), *this);
-        segment.place({double(index) * (segmentWidth + gap), 0, segmentWidth, 30});
+        auto accessibleName = index < labels.size() ? std::move(labels[index]) : options[index];
+        auto& segment = b.make<Segment>(this->id() + ":" + std::to_string(index), std::move(options[index]), std::move(accessibleName), int(index), *this, icon(index));
+        segment.place({x, 0, widths[index], 30});
+        x += widths[index] + gap;
         layer().add(segment.layer());
         segments_.push_back(&segment);
     }
@@ -344,9 +388,10 @@ double buttonHeight(Button::Height h) noexcept { return h == Button::Height::com
 double buttonPadding(Button::Height h) noexcept { return h == Button::Height::compact ? 11 : h == Button::Height::large ? 22 : 16; }
 double buttonFont(Button::Height h) noexcept { return h == Button::Height::compact ? 10.5 : h == Button::Height::large ? 13 : 12; }
 }
-Button::Button(Builder& b, std::string id, std::string title, std::optional<Icon> icon, Kind kind, Height height)
-    : Control(b.env, id, title, b.layer(id)), kind_(kind), height_(height), icon_(icon) {
-    const Color color = kind == Kind::secondary ? palette().token(ThemeToken::textOnDark) : (kind == Kind::light ? fixed::counterBackground : fixed::nearBlack);
+Button::Button(Builder& b, std::string id, std::string title, std::optional<Icon> icon, Kind kind, Height height, bool staysOnDark, std::string detail)
+    : Control(b.env, id, title, b.layer(id)), kind_(kind), height_(height), icon_(icon), staysOnDark_(staysOnDark) {
+    const Color color = kind == Kind::secondary ? palette().onSurface(staysOnDark).token(ThemeToken::textOnDark) :
+        kind == Kind::light ? fixed::counterBackground : kind == Kind::danger ? white(1) : fixed::nearBlack;
     Layer& l = layer();
     l.setAnimatable();                                   // lift, press scale, disabled opacity
     plate_ = &b.layer(sub(this->id(), "button.plate"));
@@ -356,6 +401,10 @@ Button::Button(Builder& b, std::string id, std::string title, std::optional<Icon
     if (icon) { glyph_ = &makeIcon(b, sub(this->id(), "button.icon"), *icon, 15, color); l.add(*glyph_); }
     text_ = &makeText(b, sub(this->id(), "button.text"), std::move(title), type::button().sized(buttonFont(height)).colored(color), {});
     l.add(*text_);
+    if (!detail.empty()) {
+        detail_ = &makeText(b, sub(this->id(), "button.detail"), std::move(detail), type::button().sized(8.5).colored(color), {}, TextAlignment::right);
+        l.add(*detail_);
+    }
     if (kind == Kind::secondary) {
         // The bar and the ▶ it morphs into (barPath :101-107), cross-faded.
         bar_ = &b.layer(sub(this->id(), "button.bar"));
@@ -376,7 +425,7 @@ void Button::setTitle(std::string value) {
 void Button::setIcon(Icon icon) {
     if (!glyph_ || icon_ == icon) return;
     icon_ = icon;
-    design::setIcon(*glyph_, icon, 15, kind_ == Kind::secondary ? palette().token(ThemeToken::textOnDark) : (kind_ == Kind::light ? fixed::counterBackground : fixed::nearBlack));
+    design::setIcon(*glyph_, icon, 15, textOf(*text_).style().color);
 }
 double Button::preferredWidth() const {
     const double padding = buttonPadding(height_);
@@ -405,16 +454,17 @@ void Button::layoutContents() {
         corner_->setFrame({bounds.width - 6 - 4, h - 5 - 4, 4, 4}); setBackground(*corner_, fixed::nearBlack);
         break;
     }
+    case Kind::danger:
     case Kind::light:
-        plate_->setContent(plate(plate_->id(), bounds, fixed::lightButton, {}, metric::buttonChamfer));
+        plate_->setContent(plate(plate_->id(), bounds, kind_ == Kind::danger ? fixed::dangerButton : fixed::lightButton, {}, metric::buttonChamfer));
         brighten_->setContent(shape(brighten_->id(), bounds, chamfer(bounds, metric::buttonChamfer), white(.07)));
         break;
     case Kind::secondary:
-        setTintedBackground(*plate_, palette().token(hover ? ThemeToken::secondaryButtonHover : ThemeToken::secondaryButton));
+        setTintedBackground(*plate_, palette().onSurface(staysOnDark_).token(hover ? ThemeToken::secondaryButtonHover : ThemeToken::secondaryButton));
         brighten_->setContent(shape(brighten_->id(), bounds, PathBuilder().rect(bounds), white(.07)));
         for (Layer* shapeLayer : {bar_, arrow_}) {
             shapeLayer->setFrame({8, (h - 12) / 2, 7, 12});
-            setPath(*shapeLayer, buttonBar(shapeLayer == arrow_), palette().accentInk());
+            setPath(*shapeLayer, buttonBar(shapeLayer == arrow_), palette().onSurface(staysOnDark_).accentInk());
         }
         bar_->setValue(Channel::opacity, hover ? 0 : 1); arrow_->setValue(Channel::opacity, hover ? 1 : 0);
         break;
@@ -424,6 +474,7 @@ void Button::layoutContents() {
     if (glyph_) { glyph_->setFrame({x, (h - 15) / 2, 15, 15}); x += 15 + 8; }
     // An icon-only button's empty line keeps a zero width (the rasterizer refuses negative rects; CA ignores them).
     setLine(*text_, {x, (h - font) / 2, std::max(0.0, bounds.width - x - padding + 2), font});
+    if (detail_) setLine(*detail_, {0, h - 6 - 8.5, bounds.width - 16, 8.5});
     layer().setValue(Channel::opacity, enabled() ? 1 : .35);
     setTarget(bounds, kind_ == Kind::secondary ? std::nullopt : std::optional<PathBuilder>(chamfer(bounds, metric::buttonChamfer)));
 }
@@ -432,7 +483,7 @@ void Button::hoverChanged() {
     if (kind_ != Kind::secondary) return;
     const bool on = hovered() && enabled();
     const auto c = clock();
-    motion::animateTint(*plate_, palette().token(on ? ThemeToken::secondaryButtonHover : ThemeToken::secondaryButton), duration::hover, c, easing::ease);
+    motion::animateTint(*plate_, palette().onSurface(staysOnDark_).token(on ? ThemeToken::secondaryButtonHover : ThemeToken::secondaryButton), duration::hover, c, easing::ease);
     motion::animate(*bar_, Channel::opacity, on ? 0 : 1, .2, c, easing::ease);
     motion::animate(*arrow_, Channel::opacity, on ? 1 : 0, .2, c, easing::ease);
 }
@@ -461,31 +512,26 @@ IconButton::IconButton(Builder& b, std::string id, std::string text, Icon icon, 
     setTintedBackground(*fill_, clear, radius);
     if (border > 0) setTintedBorder(*ring_, clear, border, radius); else { ring_->setAnimatable(); ring_->setTint(clear); }
     l.add(*fill_); l.add(*ring_); l.add(*glyph_);
-    playCreationFade();
+    applyStyle(false);
     setTarget(bounds, radius > 0 ? std::optional<PathBuilder>(PathBuilder().ellipse(bounds)) : std::nullopt);
 }
-// HUDIconButton.init calls applyStyle while the plate already has a
-// superlayer, so its first colours animate (the oracle records them): the fill
-// from no colour (clear) and the border from CALayer's default black, over .22
-// (back .12) ease. Visible: header and pop-over buttons are not in a page
-// stagger, and an in-place re-render rebuilds every button.
-void IconButton::playCreationFade() {
-    fill_->setTint(clear);
-    ring_->setTint(black(1));
-    applyStyle(true);
+void IconButton::setStaysOnDark(bool value) {
+    staysOnDark_ = value;
+    applyStyle(false);
 }
 void IconButton::setOn(bool value) { if (value != on_) { on_ = value; applyStyle(true); } }
 void IconButton::setIcon(Icon icon) { icon_ = icon; design::setIcon(*glyph_, icon, iconSize_, white(1)); }
 // applyStyle (:155-169).
 void IconButton::applyStyle(bool animated) {
-    const auto& p = palette();
+    const auto p = palette().onSurface(staysOnDark_ && style_ == Style::back);
     const bool hover = hovered() && enabled();
     Color fill, ring, icon;
     if (style_ == Style::back) { fill = hover ? p.foreground(1) : clear; ring = p.tone(0xDDDDDD); icon = hover ? p.tone(0x111111) : p.foreground(1); }
     else if (on_) { fill = p.yellow(); ring = clear; icon = fixed::nearBlack; }
     else if (style_ == Style::light) { fill = fixed::lightButton[0]; ring = rgb(0xB9BAB5); icon = fixed::counterBackground; }
     else { fill = p.token(ThemeToken::iconButton); ring = hover ? p.tone(0x888888) : p.token(ThemeToken::ringIcon); icon = p.token(ThemeToken::textOnDark); }
-    const double time = animated ? (style_ == Style::back ? .12 : duration::hover) : 0;
+    // A freshly built control has no previous visible colour to fade from.
+    const double time = animated && layer().parent() ? (style_ == Style::back ? .12 : duration::hover) : 0;
     const auto c = clock();
     motion::animateTint(*fill_, fill, time, c, easing::ease);
     motion::animateTint(*ring_, style_ == Style::on || on_ ? clear : ring, time, c, easing::ease);
@@ -988,7 +1034,7 @@ class Tabs::Tab final : public Control {
 public:
     Tab(Builder& b, std::string id, std::string title, std::optional<Icon> icon, int index, bool compact, Tabs& bar)
         : Control(b.env, id, title, b.layer(id)), index_(index), bar_(&bar) {
-        const auto& p = palette();
+        const auto p = palette().onSurface(bar_->staysOnDark_);
         // Compact (:23) is a fresh 11 px medium style: no tracking.
         style_ = compact ? TextStyle{11, FontWeight::medium, p.token(ThemeToken::tabText)} : type::tab(p).sized(13).weighted(FontWeight::medium);
         Layer& l = layer();
@@ -1005,12 +1051,12 @@ public:
         dot_->setBounds({7, 7}); setBackground(*dot_, fixed::orange);
         dot_->setBaseTransform(Affine::rotation(pi / 4)); dot_->setHidden(true);
         l.add(*hoverFill_); l.add(*fill_); l.add(*underline_);
-        if (icon) { glyph_ = &makeIcon(b, sub(this->id(), "tab.icon"), *icon, 14, white(1)); glyph_->setAnimatable(); l.add(*glyph_); }
+        if (icon) { glyph_ = &makeIcon(b, sub(this->id(), "tab.icon"), *icon, bar_->iconSize_, white(1)); glyph_->setAnimatable(); l.add(*glyph_); }
         l.add(*text_); l.add(*dot_);
     }
     // layout(width:active:) (:37-59).
     void layout(double width, bool active) {
-        const auto& p = palette();
+        const auto p = palette().onSurface(bar_->staysOnDark_);
         const double h = active ? 37 : 34;
         const Rect bounds{0, 0, width, h};
         layer().setBounds({width, h});
@@ -1023,9 +1069,10 @@ public:
         const TextStyle style = style_.weighted(active ? FontWeight::bold : FontWeight::medium);
         const Color ink = active ? fixed::nearBlack : p.token(ThemeToken::tabText);
         editText(*text_, [&](TextBlock& block) { block.setStyle(style.colored(white(1))); });
-        const double textWidth = preferredWidth(textOf(*text_), env().text), iconWidth = glyph_ ? 14 + 7 : 0;
+        const double iconSize = bar_->iconSize_;
+        const double textWidth = preferredWidth(textOf(*text_), env().text), iconWidth = glyph_ ? iconSize + iconGap : 0;
         const double start = (width - textWidth - iconWidth) / 2;
-        if (glyph_) { glyph_->setFrame({start, (h - 14) / 2, 14, 14}); glyph_->setTint(ink); }
+        if (glyph_) { glyph_->setFrame({start, (h - iconSize) / 2, iconSize, iconSize}); glyph_->setTint(ink); }
         text_->setTint(ink);
         setLine(*text_, {start + iconWidth, (h - style_.size) / 2, textWidth + 1, style_.size});
         underline_->setFrame({width * .32, h + 3, width * .36, 3}); setBackground(*underline_, p.accentInk());
@@ -1039,7 +1086,8 @@ public:
         const auto c = clock();
         motion::animate(*hoverFill_, Channel::opacity, on ? 1 : 0, duration::hover, c, easing::ease);
         motion::animate(layer(), Channel::translateY, on ? -1 : 0, duration::hover, c);
-        text_->setTint(on ? palette().foreground(1) : palette().token(ThemeToken::tabText));
+        const auto p = palette().onSurface(bar_->staysOnDark_);
+        text_->setTint(on ? p.foreground(1) : p.token(ThemeToken::tabText));
     }
     void activate() override { if (enabled()) bar_->select(index_, true); }
     std::optional<AccessibilityRole> accessibilityRole() const override { return AccessibilityRole::tab; }
@@ -1056,9 +1104,10 @@ private:
     Layer *hoverFill_, *fill_, *underline_, *dot_, *text_, *glyph_{};
 };
 
-Tabs::Tabs(Builder& b, std::string id, std::vector<Title> titles, int selectedIndex, double width, bool keycaps, bool compact)
-    : builder_(&b), layer_(&b.layer(id)), selected_(selectedIndex), keycaps_(keycaps) {
-    const auto& p = b.env.palette;
+Tabs::Tabs(Builder& b, std::string id, std::vector<Title> titles, int selectedIndex, double width, bool keycaps, bool compact,
+    bool staysOnDark, double iconSize)
+    : builder_(&b), layer_(&b.layer(id)), selected_(selectedIndex), keycaps_(keycaps), staysOnDark_(staysOnDark), iconSize_(iconSize) {
+    const auto p = b.env.palette.onSurface(staysOnDark);
     layer_->setBounds({width, 34});
     setBackground(*layer_, p.token(ThemeToken::tabBar));
     // A layer's own border draws above its sublayers and would cross the raised

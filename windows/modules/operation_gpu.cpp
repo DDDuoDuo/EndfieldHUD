@@ -67,12 +67,12 @@ struct Pipeline {
 
 struct Badge { std::array<int,4> rect{},crop{}; };
 struct TerraConstants {
-    Vector corners{},view{},world{},clouds{};
+    Vector corners{},view{},world{},clouds{},slab{};
     std::array<unsigned,4> masks{},counts{};
     std::array<Vector,32> colors{};
     std::array<Badge,32> badges{};
 };
-static_assert(sizeof(TerraConstants)==(6+32*3)*16);
+static_assert(sizeof(TerraConstants)==(7+32*3)*16);
 
 struct TerraLayers : Pipeline {
     std::weak_ptr<const TerraResources> source;
@@ -96,7 +96,7 @@ struct TerraLayers : Pipeline {
         fog=native::mapTexture(device,grain.width,grain.height,planes.data());
         symbols=bufferView(device,DXGI_FORMAT_R8_UNORM,atlas.mask_data,atlas.mask_data_len);
         fixed.world={float(map.world_size.width),float(map.world_size.height),float(1./grid.step),
-                     float(design::centreBackdropCentre.y-side*.5-design::metric::headerHeight+60)};
+                     float(design::metric::headerHeight-design::centreBackdropCentre.y+side*.5)};
         fixed.clouds={float(grain.origin.x),float(grain.origin.y),float(1./grain.step),float(side)};
         fixed.counts={unsigned(map.sectors_len),atlas.side};
         const auto id=[](hud_str_t value) { return std::string_view(reinterpret_cast<const char*>(value.data),value.len); };
@@ -135,6 +135,9 @@ void projectTerrain(TerraConstants& out,const Terrain& frame,unsigned outputSide
     if (frame.country) {
         if (hud_terra_country_points(resources.view,*frame.country,corners,4,1,disc)!=HUD_STATUS_OK)
             throw std::runtime_error("Terra country projection failed");
+        const auto& sector=resources.surface.map.sectors[*frame.country];
+        const double inverseEnlargement=(disc[1].x-disc[0].x)/(corners[1].x-corners[0].x);
+        out.slab={float(sector.bounds.y),float(sector.bounds.height),float(5*inverseEnlargement),float(sector.has_oval)};
         std::copy_n(disc,4,corners);
     }
     const double width=corners[1].x-corners[0].x;

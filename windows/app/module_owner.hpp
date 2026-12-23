@@ -215,6 +215,7 @@ struct ModuleFrame {
     float opacity{};
     double time{};
     bool focused{};
+    bool inactiveArtwork{}; // optional launch-idle artwork only, never show or activate
 };
 // How the Application applies a consumed pointer event to the source session:
 // whether the HUD pointer/lock environment updates even when unhandled, whether
@@ -311,14 +312,16 @@ public:
     // (tools::DesignOwnerCore::overlayClosing).
     virtual void overlayClosing(double time) { cancelInteraction(time); setOverlayVisible(false, time); }
     virtual void update(const ModuleFrame&) {}
-    // Launch prewarm (Mac AppDelegate prewarmDesktop): called at most once,
+    // Launch prewarm (Mac AppDelegate prewarmDesktop): once for the first page,
     // while the HUD is still closed (setOverlayVisible(false) state) and the
     // run is idle after launch, with the first opening's frame (the selected
     // module's presentation, opacity 0). An owner may do its bounded
     // first-update work here (fixed layout, bundled artwork decode, text
     // shaping, a bounded executor job) so the first opening frame does not;
     // it must not present, open OS providers, start motion or change state
-    // the user can observe. Default: nothing. Built-in owners whose previews
+    // the user can observe. A few design pages also receive a single
+    // inactiveArtwork request at idle to prepare static artwork only.
+    // Default: nothing. Built-in owners whose previews
     // live in an area (Notes, Shelf, Map, Reader, Calendar, Minigame, ...)
     // forward a preview member
     //   void prewarm(const core::Matrix4& center, const core::source::DesktopChromeSettings&,

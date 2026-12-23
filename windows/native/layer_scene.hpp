@@ -101,6 +101,7 @@ public:
     std::uint64_t contentRevision() const noexcept {return revision_;}
     // Local text/image updates keep structure but change resource bindings.
     // Owners use both revisions to republish only on content events.
+    bool refreshMapFrames();
     std::uint64_t resourceRevision() const noexcept {return resourceRevision_;}
     std::span<const DrawObject> draws() const noexcept {return draws_;}
 private:
@@ -115,9 +116,11 @@ private:
         // Texels of a released surface whose texture left the GPU while this
         // scene was dropped (Renderer::parkTexture); restored on its next upload.
         std::shared_ptr<RendererParkedTexture> parked{};
+        std::uint64_t mapRevision{};
     };
     LayerRasterizer* rasterizer_;
     std::vector<Surface> surfaces_;
+    bool hasLiveMaps_{};
     std::vector<DrawObject> draws_;
     std::optional<PlaneShutter> groupShutter_;
     std::optional<PlaneAlphaMask> groupAlphaMask_;

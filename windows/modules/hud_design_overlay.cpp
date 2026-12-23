@@ -77,6 +77,11 @@ ConfirmBand::ConfirmBand(Builder& b, Size size) : env_(&b.env) {
     }
     applyPalette();
 }
+void ConfirmBand::setHeight(double height) {
+    if (height == layer_->bounds().height) return;
+    layer_->setFrame({0, 0, layer_->bounds().width, height});
+    hairlines_.back()->setOrigin({hairlines_.back()->frame().x, height - 1});
+}
 // applyPalette: the standard band in the current Theme (light: a pale band).
 void ConfirmBand::applyPalette() {
     const auto& p = env_->palette;
@@ -158,10 +163,9 @@ void ConfirmBar::configure(const ConfirmRequest& request) {
     pills_ = {&cancel, &confirm};
     const bool alert = request.style == ConfirmRequest::Style::alert;
     const Color tone = alert ? white(1) : request.danger ? fixed::red : p.accentInk();
-    band_->setStyle(alert);                              // the standard band again after an alert
     ConfirmBand::setMarker(*marker_, tone);
     const double columnWidth = size.width - 46 - 34 - 16 - std::max(cancel.layer().bounds().width, confirm.layer().bounds().width);
-    column_->setFrame({46, 18, columnWidth, 80});
+    double growth = 0;
     // Without a description the title may wrap, up to three lines; one too
     // long for three (wide twin pills) steps down to 14 px and four.
     editText(*title_, [&](TextBlock& block) {
@@ -181,11 +185,20 @@ void ConfirmBar::configure(const ConfirmRequest& request) {
             block.setLineFrame({0, 21.25 + 8, columnWidth, 22});
         } else {
             block.runs = {{request.message, alert ? type::confirmDescription(p).colored(white(.9)) : type::confirmDescription(p)}};
-            block.maximumLines = 2;
-            block.setLineFrame({0, 21.25 + 8, columnWidth, 36});
+            // Keep the whole OEM location notice visible, up to the Mac's six-line limit.
+            const double pitch = block.style().size * block.style().lineHeight;
+            block.maximumLines = int(std::clamp<std::size_t>(env.text.lineCount(block.runs, columnWidth, 0), 2, 6));
+            growth = pitch * (block.maximumLines - 2);
+            block.setLineFrame({0, 21.25 + 8, columnWidth, pitch * block.maximumLines});
         }
     });
-    double y = 18;
+    const auto frame = layer_->frame();
+    const double height = size.height + growth;
+    layer_->setFrame({frame.x, frame.y + frame.height - height, size.width, height});
+    column_->setFrame({46, 18, columnWidth, 80 + growth});
+    band_->setHeight(height);
+    band_->setStyle(alert);
+    double y = 18 + growth / 2;
     for (Control* pill : pills_) {
         Layer& l = pill->layer();
         const Size s = l.bounds();

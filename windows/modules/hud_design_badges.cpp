@@ -43,6 +43,15 @@ std::tuple<Color, Color, std::optional<Color>> Chip::colors() const {
     const auto pair = custom_.value_or(std::pair<Color, Color>{clear, fixed::nearBlack});
     return {pair.first, pair.second, std::nullopt};
 }
+void Chip::setVariant(Variant variant, std::optional<std::pair<Color,Color>> custom) {
+    if (variant == variant_ && custom == custom_) return;
+    variant_ = variant;
+    custom_ = custom;
+    const auto [fill, ink, ring] = colors();
+    if (ring) setBorder(*layer_, fill, *ring, 1); else setBackground(*layer_, fill);
+    editText(*text_, [&](TextBlock& block) { block.setColor(ink); });
+    if (glyph_) setIcon(*glyph_, *icon_, 10, ink);
+}
 void Chip::setTitle(std::string title) {
     editText(*text_, [&](TextBlock& block) { block.setText(std::move(title)); });
     double x = 7;

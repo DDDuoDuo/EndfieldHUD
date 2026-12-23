@@ -20,6 +20,7 @@ using ehud::data::Sha256;
 using Frame = std::shared_ptr<const native::NotesImageFrame>;
 using Snapshot = std::shared_ptr<const o::Release>;
 constexpr std::size_t workers = 4, wantedLimit = 160, memoryCount = 512, memoryBytes = 64u << 20;
+constexpr std::size_t visibleTileLimit=64; // OEMRules.Tile.visibleLimit per floor
 
 struct Plan {
     hud_oem_tiles_t result{};
@@ -69,8 +70,26 @@ struct OEMData::Impl {
     Snapshot current;
     bool active{}, failed{};
     std::optional<std::size_t> selected;
+    struct Viewport {
+        std::size_t region,floor;
+        std::uint32_t lighting;
+        bool dark;
+        double zoom;
+        design::Rect bounds;
+        bool operator==(const Viewport&) const = default;
+    };
+    struct WantedTile {
+        Request request;
+        hud_rect_t rect;
+        bool backing;
+        std::size_t priority;
+        bool landed{};
+    };
+    std::optional<Viewport> viewport;
+    std::vector<WantedTile> wanted;
     std::chrono::steady_clock::time_point checked{};
-    struct Entry { std::uint64_t stamp, revision; std::size_t bytes; };
+    struct Entry { std::uint64_t stamp, revision; std::size_t bytes,priority; };
+    static constexpr auto iconPriority=2*visibleTileLimit+1;
     std::unordered_map<std::string,Entry> published;
     std::uint64_t tick{};
     std::size_t memory{};
@@ -78,7 +97,7 @@ struct OEMData::Impl {
 
     // Only these queues cross threads. A stop token belongs to one activation,
     // so a late HTTP response cannot replace a newer viewport or release.
-    struct Completion { std::string key; Frame frame; };
+    struct Completion { std::string key; Frame frame; bool tile; };
     mutable std::mutex mutex;
     std::condition_variable_any wake;
     std::stop_source session;
@@ -168,7 +187,7 @@ struct OEMData::Impl {
             Frame frame;
             try { frame=image(store,request,stop); } catch (...) {}
             lock.lock();
-            if (!stop.stop_requested()) ready.push_back({std::move(request.url),std::move(frame)});
+            if (!stop.stop_requested()) ready.push_back({std::move(request.url),std::move(frame),request.tile});
         }
     }
 
@@ -185,10 +204,26 @@ struct OEMData::Impl {
             if (misses.size() < memoryCount) misses.insert(result.key);
             return;
         }
+        // A full padded satellite view plus its stand-ins can exceed 64 MiB.
+        // Keep the visible details before their coarser stand-ins, centre
+        // first within each floor. An evicted margin tile retries only after
+        // the viewport changes, never in a loop driven by its own completion.
+        auto priority=iconPriority;
+        if (result.tile) {
+            auto tile=std::find_if(wanted.begin(),wanted.end(),
+                [&](const auto& row){return row.request.url==result.key;});
+            if (tile==wanted.end()) { frame.reset(); return; }
+            tile->landed=true;
+            priority=tile->priority;
+        }
         const auto size = frame->straightRGBA.size();
         while (!published.empty() && (memory + size > memoryBytes || published.size() >= memoryCount)) {
             auto old = std::min_element(published.begin(),published.end(),
-                [](const auto& a,const auto& b){return a.second.stamp < b.second.stamp;});
+                [](const auto& a,const auto& b){
+                    return a.second.priority==b.second.priority ? a.second.stamp<b.second.stamp :
+                                                                 a.second.priority<b.second.priority;
+                });
+            if (old->second.priority>priority) { frame.reset(); return; }
             images.retire(old->first);
             memory -= old->second.bytes;
             published.erase(old);
@@ -196,24 +231,28 @@ struct OEMData::Impl {
         auto revision = ++tick;
         images.publish(result.key,revision,frame->width,frame->height,frame->straightRGBA);
         memory += size;
-        published.emplace(std::move(result.key),Entry{tick,revision,size});
+        published.emplace(std::move(result.key),Entry{tick,revision,size,priority});
     }
-    std::optional<design::ImageSource> request(Request job) {
+    std::optional<design::ImageSource> request(const Request& job,std::size_t priority=iconPriority) {
         if (auto pos=published.find(job.url); pos!=published.end()) {
             pos->second.stamp=++tick;
-            return design::ImageSource{design::ImageSource::Kind::memory,std::move(job.url),{},pos->second.revision};
+            pos->second.priority=priority;
+            return design::ImageSource{design::ImageSource::Kind::memory,job.url,{},pos->second.revision};
         }
         if (!active || job.url.size()>native::LayerImageSource::maximumKeyBytes || misses.contains(job.url)
             || !site::allowed(job.url) || (!store.online && job.local.empty() && !store.hasCache())) return {};
         std::lock_guard lock(mutex);
         if (queue.size()<wantedLimit && pending.insert(job.url).second) {
-            queue.push_back(std::move(job));
+            queue.push_back(job);
             wake.notify_one();
         }
         return {};
     }
 
     void discardTiles() {
+        viewport.reset();
+        wanted.clear();
+        for (auto& item:published) item.second.priority=0;
         std::lock_guard lock(mutex);
         std::erase_if(queue,[&](const auto& job) {
             if (!job.tile) return false;
@@ -254,6 +293,8 @@ void OEMData::idle() {
     auto& i=*impl_;
     i.active=false;
     i.misses.clear();
+    i.viewport.reset();
+    i.wanted.clear();
     std::lock_guard lock(i.mutex);
     if (i.loading || i.load) i.checked={};
     i.session.request_stop();
@@ -287,6 +328,7 @@ bool OEMData::poll() {
         if (i.next && i.next!=i.current) {
             if (i.model.release && i.model.release->channel!=i.next->channel) i.resetModel();
             i.current=std::move(i.next);
+            i.viewport.reset();
             i.failed=false;
             i.misses.clear();
             changed=true;
@@ -411,29 +453,46 @@ std::vector<OEMTile> OEMData::tiles(std::size_t region,std::size_t floor,std::ui
     if (!source() || region>=source()->region_count) return {};
     const auto& spec=source()->regions[region];
     if (floor>=spec.floor_count) return {};
-    impl_->discardTiles();
-    std::vector<OEMTile> result;
-    auto append = [&](std::uint32_t light, double level) {
-        Plan plan;
-        auto& viewport=plan.result;
-        if (hud_oem_tiles(source(),region,floor,light,dark,level,rect,&viewport)!=HUD_STATUS_OK) return;
-        auto area=o::text(spec.id), base=o::text(spec.floors[floor]);
-        for (std::size_t i=0; i<viewport.len; ++i) {
-            auto& tile=viewport.tiles[i];
-            auto version=o::text(tile.version);
-            std::filesystem::path local;
-            if (viewport.view==HUD_OEM_FLOOR && viewport.zoom<=1 && safeComponent(area)
-                && safeComponent(base) && safeComponent(version)) {
-                local=std::filesystem::path("tiles")/area/base/std::to_string(viewport.zoom)/
-                    (std::to_string(tile.x)+"_"+std::to_string(tile.y)+"_"+version+".webp");
+    // A completion should only install the newly available images. Re-running
+    // the selector and tearing down queued downloads for every icon or tile
+    // arrival can otherwise starve the outer tiles on a slow connection.
+    const Impl::Viewport desired{region,floor,lighting,dark,zoom,{rect.x,rect.y,rect.width,rect.height}};
+    if (impl_->viewport!=desired) {
+        impl_->discardTiles();
+        auto append = [&](std::uint32_t light, double level, bool backing) {
+            Plan plan;
+            auto& viewport=plan.result;
+            if (hud_oem_tiles(source(),region,floor,light,dark,level,rect,&viewport)!=HUD_STATUS_OK) return;
+            auto area=o::text(spec.id), base=o::text(spec.floors[floor]);
+            for (std::size_t i=0; i<std::min(viewport.len,visibleTileLimit); ++i) {
+                auto& tile=viewport.tiles[i];
+                auto version=o::text(tile.version);
+                std::filesystem::path local;
+                if (viewport.view==HUD_OEM_FLOOR && viewport.zoom<=1 && safeComponent(area)
+                    && safeComponent(base) && safeComponent(version)) {
+                    local=std::filesystem::path("tiles")/area/base/std::to_string(viewport.zoom)/
+                        (std::to_string(tile.x)+"_"+std::to_string(tile.y)+"_"+version+".webp");
+                }
+                impl_->wanted.push_back({{o::text(tile.url),std::move(local),{},true},
+                    {tile.x*viewport.span,tile.y*viewport.span,viewport.span,viewport.span},backing,
+                    (backing?1:2)*visibleTileLimit-i});
             }
-            auto image=impl_->request({o::text(tile.url),std::move(local),{},true});
-            if (image) result.push_back({{tile.x*viewport.span,tile.y*viewport.span,viewport.span,viewport.span},std::move(*image)});
+        };
+        // The built-in z0/1 floor stays behind missing or still loading images.
+        if (lighting!=HUD_OEM_MAP || zoom>=1.5) append(HUD_OEM_MAP,std::min(1.,zoom),true);
+        append(lighting,zoom,false);
+        impl_->viewport=desired;
+    }
+    std::vector<OEMTile> result;
+    result.reserve(impl_->wanted.size());
+    for (auto& tile:impl_->wanted) {
+        if (tile.landed && !impl_->published.contains(tile.request.url)) continue;
+        auto image=impl_->request(tile.request,tile.priority);
+        if (image) {
+            tile.landed=true;
+            result.push_back({tile.rect,std::move(*image),tile.backing});
         }
-    };
-    // The built-in z0/1 floor stays behind missing or still loading images.
-    if (lighting!=HUD_OEM_MAP || zoom>=1.5) append(HUD_OEM_MAP,std::min(1.,zoom));
-    append(lighting,zoom);
+    }
     return result;
 }
 }

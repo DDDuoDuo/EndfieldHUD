@@ -181,9 +181,45 @@ void locationFlow(const std::filesystem::path& resources) {
     check(!account.nextWakeTime(),"Recording ends the hidden Follow window");
 }
 
+void panPacing(Fixture& f) {
+    const auto wake=[&] {
+        f.context.update(d::geometry::baseUnit,2/d::geometry::baseUnit,f.now);
+        f.canvas.wake(f.now);
+    };
+    f.now+=1;
+    wake(); // settle the preceding preference write
+    const auto& tile=f.layer("oem.tile:0");
+    const auto start=tile.position();
+    const auto centre=d::Point{295,304};
+    check(f.canvas.pointerDown(centre,{centre},f.now),"Begin fast pan");
+    const auto step=[&](double dx) {
+        f.now+=1./240;
+        f.canvas.pointerDragged({centre.x+dx,centre.y},f.now);
+    };
+    for (double x:{6.,12.,18.,24.}) step(x);
+    check(tile.position()==start && f.canvas.nextWakeTime(f.now).has_value(),
+          "Four pointer samples wait for one frame");
+    wake();
+    check(std::abs(tile.position().x-start.x-24)<.01,"The latest pan sample reaches the tile");
+    f.canvas.setLive({{},&f.data,[]{return true;}});
+    step(12);
+    const auto due=f.canvas.nextWakeTime(f.now);
+    check(due && *due>f.now+1./120,"Low power mode waits for its 30 Hz frame");
+    wake();
+    check(std::abs(tile.position().x-start.x-24)<.01,"An early wake leaves the last frame intact");
+    step(0);
+    f.canvas.pointerUp(centre,f.now);
+    f.now=*due+.01;
+    wake();
+    check(std::abs(tile.position().x-start.x)<.01 && !f.canvas.nextWakeTime(f.now),
+          "Release presents the final position and stops the map clock");
+    f.canvas.setLive({});
+}
+
 void exercise(Fixture& f) {
     playerProjection(*f.data.source());
     check(f.item("oem.mapView:1").on,"Switch to the main floor in 2D");
+    panPacing(f);
     f.press("oem.credit");
     check(f.opened=="https://opendfieldmap.org/","Use the international attribution link");
     f.press("oem.mapView:2");

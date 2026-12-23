@@ -103,6 +103,7 @@
 #include <chrono>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
@@ -197,7 +198,7 @@ public:
     void opening(Clock::time_point at);                          // an opening of the concealed HUD was requested
     void frame(Clock::time_point begin, Clock::time_point end);  // a presented frame and its present() duration
     void opened(Clock::time_point at);                           // the source entrance completed
-    void stage(const char* name, Clock::time_point begin, Clock::time_point end); // prewarm stages
+    void stage(const char* name, Clock::time_point begin, Clock::time_point end, const gpu::LayerRasterizer* = nullptr);
     bool complete() const noexcept { return count_ >= openings_.size() && !recording_; }
     bool recordsOpening() const noexcept { return count_ < openings_.size(); }
     Json report(const Json::Array& startupStages, double preparedMS) const;
@@ -342,7 +343,7 @@ struct Application::Impl {
     void recordFrameTrace(Clock::time_point start, const std::array<double, LiveProbe::count>& before, std::string_view module);
     // --- memory trace (app/application_memory.cpp) --------------------------------
     int runMemoryTrace();       // hidden --memory-trace: launch, cold opening, every module, closing, cycles
-    void releaseConcealedGraphics(); // after the overlayConcealed broadcast: publish, release frame targets, trim
+    void releaseConcealedGraphics(bool preparePages); // publish, release frame targets, trim
     // A HUD that stays closed for closedGraphicsGrace() seconds (ten minutes,
     // app/application.hpp closedGraphicsGraceSeconds; hidden traces shorten
     // it) releases its swap chain, composition target and graphics device
@@ -498,6 +499,10 @@ struct Application::Impl {
     // once, while the HUD is still closed and idle after launch.
     void prewarm();
     bool prewarmed{};
+    static constexpr std::array artworkPages{core::Module::profile,core::Module::display,core::Module::system,core::Module::calendar};
+    void prewarmNextPage(double time);
+    std::optional<double> artworkPrewarmAt;
+    std::size_t artworkPrewarmIndex{};
     void publishNative();
     bool pointerLocked();
     std::vector<modules::NotesShelfChoice> shelfChoices();
@@ -786,7 +791,7 @@ struct Application::Impl {
     void constructNotes();
     void constructNotesCentre();
     void constructShelf();
-    void constructOperation();
+    void constructOperation(modules::OperationOptions);
     void constructOEM();
     void constructReader();
     void constructProjection();
@@ -857,6 +862,11 @@ struct Application::Impl {
     Clock::time_point preparation{Clock::now()};
     double preparedMS{};
     StartupStages startup;
+    struct ShellAssets {
+        std::unique_ptr<source::WatchRuntimeInput> input;
+        std::unique_ptr<gpu::SourceScene> catalog;
+    };
+    std::future<ShellAssets> shellLoad; // started before the owner-thread font and rasterizer setup
     std::optional<gpu::DesktopBackdropAnimation> backdropAnimation;
     std::unique_ptr<source::WatchRuntimeInput> runtime;
     std::unique_ptr<packet::Package> package;

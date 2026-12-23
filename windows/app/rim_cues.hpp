@@ -10,7 +10,7 @@ class RimCues final {
 public:
     explicit RimCues(native::LayerRasterizer& rasterizer):scene_(rasterizer){}
     void update(const RimCueFrame&);
-    native::LayerScene* scene()noexcept{return shown_?&scene_:nullptr;}
+    native::LayerScene* scene()noexcept{return scene_.report().surfaces?&scene_:nullptr;}
 private:
     // One slot per level on each side plus a spare for fractional spacing.
     static constexpr auto tickSlots=2*modules::design::metric::rimTickOpacity.size()+1;

@@ -402,13 +402,23 @@ struct ProfileOwner::Impl:std::enable_shared_from_this<Impl> {
         advance(f.time);
         poseArt();
     }
-    // aspect-fill of the photo in the picture layer's bounds (contentsGravity resizeAspectFill).
-    void buildQuad(const d::Layer&picture){
-        const auto b=picture.bounds();const double ia=double(artSource->image.width)/artSource->image.height,pa=b.width/b.height;
-        float u0=0,v0=0,u1=1,v1=1;
-        if(ia>pa){const auto k=float((1-pa/ia)/2);u0=k;u1=1-k;}else{const auto k=float((1-ia/pa)/2);v0=k;v1=1-k;}
-        const float w=float(b.width),h=float(b.height);
-        quad={{{{0,0,0},{u0,v0}},{{w,0,0},{u1,v0}},{{w,h,0},{u1,v1}},{{0,h,0},{u0,v1}}}};
+    // Keep the layer's centre, pan and zoom. The 950 x 650 editing area is
+    // shorter than the disc. Extend the photo behind its entire fade at the
+    // default framing so neither edge of that rectangle becomes visible.
+    void buildQuad(const d::Layer& picture){
+        const auto b=picture.bounds();
+        const auto mask=m::ProfileCanvas::maskFrame();
+        constexpr auto art=m::ProfileCanvas::artFrame;
+        const double cx=art.x+art.width/2,cy=art.y+art.height/2;
+        const double halfWidth=std::max({b.width/2,cx-mask.x,mask.x+mask.width-cx});
+        const double halfHeight=std::max({b.height/2,cy-mask.y,mask.y+mask.height-cy});
+        const auto& photo=artSource->image;
+        const double scale=std::max(halfWidth/photo.width,halfHeight/photo.height);
+        const auto u=float(halfWidth/(2*scale*photo.width)),v=float(halfHeight/(2*scale*photo.height));
+        const auto left=float(b.width/2-halfWidth),right=float(b.width/2+halfWidth);
+        const auto top=float(b.height/2-halfHeight),bottom=float(b.height/2+halfHeight);
+        quad={{{{left,top,0},{.5f-u,.5f-v}},{{right,top,0},{.5f+u,.5f-v}},
+               {{right,bottom,0},{.5f+u,.5f+v}},{{left,bottom,0},{.5f-u,.5f+v}}}};
     }
     void poseArt(){
         drawCount=0;const d::Layer*after=nullptr;
@@ -418,14 +428,12 @@ struct ProfileOwner::Impl:std::enable_shared_from_this<Impl> {
         if(artWanted&&artSource!=background){artSource=background;artUploaded=meshUploaded=false;}
         if(pose&&artWanted&&artUploaded&&meshUploaded&&rampUploaded){
             const auto&root=canvas->root();
-            const auto host=d::sampleLayer(*canvas->artSlot(),root,time),box=d::sampleLayer(*canvas->artBox(),root,time),picture=d::sampleLayer(*canvas->artPicture(),root,time);
+            const auto host=d::sampleLayer(*canvas->artSlot(),root,time),picture=d::sampleLayer(*canvas->artPicture(),root,time);
             after=canvas->artSlot();
             if(picture.visible&&picture.opacity>0){
                 auto&draw=draws[0];draw.sourceID="profile.art.draw";draw.meshID=artMesh;draw.textureID=artTexture;
                 draw.world=pose->boxWorld*gpu::designMatrix(picture.world);draw.opacity=float(pose->opacity*picture.opacity);
                 draw.masks.assign(pose->ownerMasks.begin(),pose->ownerMasks.end());
-                const auto boxBounds=canvas->artBox()->bounds();
-                draw.masks.push_back(gpu::PlaneMask{core::source::inverseSourceMatrix(pose->boxWorld*gpu::designMatrix(box.world)),{0,0,boxBounds.width,boxBounds.height},0});
                 // The ramp in the art host's plane: mask-local = host-local - (maskFrame - hostFrame) origins.
                 const auto mask=m::ProfileCanvas::maskFrame(),hostFrame=m::ProfileCanvas::artHostFrame();
                 draw.alphaMask=gpu::PlaneAlphaMask{M::translation(-(mask.x-hostFrame.x),-(mask.y-hostFrame.y),0)*core::source::inverseSourceMatrix(pose->boxWorld*gpu::designMatrix(host.world)),ramp->bounds,std::string(rampTexture)};

@@ -21,7 +21,8 @@ public:
     static constexpr double height = 60, sideWidth = 168;
     // HUDTaskCard.titleStyle: 14.5 medium #111, line height 1.15 (Notes' in-place title editor).
     static const TextStyle& titleStyle();
-    TaskCard(Builder&, std::string id, std::string title, bool done, bool attention, bool redacted, double width);
+    TaskCard(Builder&, std::string id, std::string title, bool done, bool attention, bool redacted, double width,
+        double sideBlockWidth = sideWidth, bool deletable = true);
     bool done() const noexcept { return done_; }
     void toggle();                                 // setDone(!done, animated) then onToggle
     void setDone(bool, bool animated);
@@ -54,9 +55,17 @@ class ListCard final : public Control {
 public:
     enum class Kind : std::uint8_t { text, link, image, file }; // TEXT / LINK / IMAGE / FILE
     static constexpr double height = 58;
+    // Assignment cards have a labelled type strip, bottom-right progress
+    // and one small cell per operation under their metadata.
+    struct Progress {
+        std::string strip;
+        Color tone;
+        int count, filled;
+        double cellWidth;
+    };
     ListCard(Builder&, std::string id, Kind, std::string title, std::string meta, std::string age, bool pinned,
         double width, std::optional<ImageSource> thumbnail = {}, std::string copyTitle = "COPY", bool redacted = false,
-        std::vector<Control*> actions = {});
+        std::vector<Control*> actions = {}, std::optional<Progress> progress = {});
     bool focused() const noexcept { return focused_; }
     void setFocused(bool);
     void setAge(std::string);
@@ -67,7 +76,7 @@ public:
     void accessibilityItems(const Layer& root, std::vector<AccessibilityItem>&) const override;
 private:
     bool focused_{}; std::vector<Control*> actions_;
-    Layer *plate_, *brighten_, *flash_, *leftBar_, *age_, *copy_, *strip_{};
+    Layer *plate_, *brighten_, *flash_, *leftBar_, *age_, *copy_{}, *strip_{};
     std::unique_ptr<Sheen> sheen_;
     void renderHighlight();
 };

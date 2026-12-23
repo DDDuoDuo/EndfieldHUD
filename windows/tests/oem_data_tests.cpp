@@ -8,6 +8,7 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -178,6 +179,22 @@ void snapshot(const std::filesystem::path& root) {
           ready.front().rect.y==4800, "Use the bundled floor beneath an uncached satellite tile");
     const auto& tile=ready.front().image;
     check(data.images().acquire(tile.key,tile.revision)!=nullptr, "The WIC decoder publishes an actual offline map tile");
+    // At low zoom the packaged tiles and type images together can outgrow
+    // the 64 MiB image LRU. Repeated polls must not request its evictions.
+    const auto full=[&]{return data.tiles(index,r.main_floor,HUD_OEM_MAP,false,1,r.bounds);};
+    full();
+    drain(data);
+    std::set<std::string> kinds;
+    for (std::size_t i=0;i<spec->region_count;++i)
+        for (const auto& p:data.points(i)) kinds.insert(p.kind);
+    for (const auto& kind:kinds) data.icon(kind);
+    drain(data);
+    const auto before=data.images().stats();
+    const auto retainedTiles=full();
+    check(!retainedTiles.empty() && retainedTiles.size()<=64 && before.cachedBytes<=(64u<<20),
+          "Bound the active floor and image cache");
+    check(!data.busy() && full().size()==retainedTiles.size() && !data.busy(),
+          "A stable viewport does not requeue evicted padding tiles");
     data.idle();
     check(!data.busy(),"Closing cancels pending image work");
     data.start();

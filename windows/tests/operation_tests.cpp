@@ -53,10 +53,11 @@ std::shared_ptr<const MapPass> command(const m::OperationCanvas& canvas,const en
     const auto* layer=findLayer(canvas.root(),canvas.briefingActive() ? "map.briefing.scene" : "operation.surface");
     check(layer && layer->animatable() && layer->content() && layer->children().empty(),"Dedicated map image layer");
     const auto& source=(*layer->content())["contents"];
-    unsigned size{};
-    auto pass=images.acquireMap(source["memoryImage"].string(),std::uint64_t(source["revision"].integer()),&size);
-    check(pass && size==side && !images.stats().liveBytes,"Full-size GPU command without CPU pixels");
-    return pass;
+    const auto frame=images.bindMap(source["memoryImage"].string(),std::uint64_t(source["revision"].integer()));
+    const auto stats=images.stats();
+    check(frame && frame->pass && frame->side==side && stats.liveBytes==stats.liveImages*102*102*4,
+          "Only 102 px emblem thumbnails use CPU pixels; terrain and DEPLOY are native GPU commands");
+    return frame->pass;
 }
 std::vector<std::uint8_t> picture(MapTestDevice& device,const MapPass& pass) {
     device.render(pass);
@@ -128,6 +129,9 @@ void exercise(m::OperationOptions options) {
     check(context.overlay().isConfirming() && !canvas.heldMask(),"First sector asks before committing");
     context.overlay().decide(d::ConfirmState::Decision::confirm);
     check(canvas.heldMask()==1,"First sector committed");
+    const auto* emblem=findLayer(canvas.root(),"map.location.emblem");
+    check(findLayer(canvas.root(),"map.location.name") && findLayer(canvas.root(),"map.location.chip.0")
+          && emblem && emblem->content(),"LOCATION includes the held sector, stats and emblem");
     click("map.new");
     click("map.pickDate");
     click("map.date.next");
@@ -135,11 +139,17 @@ void exercise(m::OperationOptions options) {
     check(canvas.setAccessibilityText("map.title","集成测试",2),"Assignment input");
     click("map.save");
     check(canvas.camera().is_flat,"Country view");
-    click("map.op:0");
+    const auto* mask=findLayer(canvas.root(),"map.panel.host");
+    check(mask && mask->masksToBounds() && mask->maskCornerRadius()==side/2 && mask->bounds().width==side &&
+          mask->bounds().height==side,"Assignment sheet slides inside the fixed Terra disc");
+    click("map.next");
     click("map.addItem");
-    check(canvas.setAccessibilityText("map.item","Read notes",2),"Checklist input");
-    click("map.save");
-    click("map.focus.custom");
+    check(!findLayer(canvas.root(),"map.save") && canvas.setAccessibilityText("map.item","Read notes",2),
+          "An empty add leaves the checklist open for inline input");
+    click("map.addItem");
+    const auto* remove=findLayer(canvas.root(),"map.item:0:delete");
+    check(remove && !remove->hidden(),"Added checklist row has a delete action");
+    click("map.preset:3");
     check(canvas.setAccessibilityText("map.duration","24:59",2),"Custom focus duration");
     click("map.save");
     click("map.focus");
@@ -154,18 +164,22 @@ void exercise(m::OperationOptions options) {
     check(canvas.ownsFocus(),"Resuming the same session keeps ownership");
 
     // Work Mode can reset and restart the very same preset between two
-    // map wakes. Even a click on the stale Stop button cannot end that timer.
+    // map wakes. A stale operation action cannot end that timer.
     const auto duration=work.snapshot(2.4).duration;
     work.reset(2.5);
     work.start(2.6);
     check(work.snapshot(2.6).operation.empty() && work.snapshot(2.6).sector.empty(),"No label leaks into a standalone timer");
     check(!canvas.ownsFocus() && work.snapshot(2.6).duration==duration,"New owner, same duration");
     time=2.7;
+    const auto* deploy=findLayer(canvas.root(),"map.focus");
+    check(deploy && deploy->value(d::Channel::opacity)==d::fixed::disabledOpacity,
+          "The currently focused operation has a disabled DEPLOY action");
     click("map.focus");
     check(work.snapshot(time).active() && !canvas.ownsFocus() && !context.overlay().isConfirming(),
-          "Stale Stop leaves the replacement session running");
+          "The disabled action leaves the replacement session running");
     work.reset(2.8);
     time=3;
+    canvas.wakeFocus(time);
     click("map.focus");
     canvas.setActive(false,4);
     work.wake(1503); // The Work Mode owner may wake first.
@@ -175,7 +189,7 @@ void exercise(m::OperationOptions options) {
     time=1505;
     click("map.focus");
     work.pause(time);
-    click("map.toggle:0");
+    click("map.item:0:toggle");
     check(!canvas.ownsFocus() && work.snapshot(time).phase==m::WorkModePhase::idle,
           "Clearing a focused operation ends its paused timer");
     check(!canvas.performAccessibilityAction("map.focus",time),"Cleared operation cannot deploy");
@@ -183,15 +197,15 @@ void exercise(m::OperationOptions options) {
     d::KeyInput back;
     back.virtualKey=d::key::escape;
     check(canvas.keyDown(back,time),"Return to the assignment");
+    check(canvas.setAccessibilityText("map.title","Next step",time),"Inline second operation input");
     click("map.addOperation");
-    check(canvas.setAccessibilityText("map.title","Next step",time),"Second operation input");
-    click("map.save");
     const auto moveUp=[&] {
         std::vector<d::AccessibilityItem> items;
         canvas.accessibilityItems(items);
         for (const auto& item:items) if (item.id=="map.op:1") {
-            const d::Point start{item.rect.x-10,item.rect.y+item.rect.height/2};
-            const d::Point end{start.x,start.y-item.rect.height-d::metric::rowGap};
+            check(std::abs(item.rect.height-d::metric::denseRowHeight)<1e-6,"Operation uses the 30 px dense plate");
+            const d::Point start{item.rect.x+item.rect.width/2,item.rect.y+item.rect.height/2};
+            const d::Point end{start.x,start.y-item.rect.height-3*860./850};
             check(canvas.pointerDown(start,{},time),"Grip hit");
             canvas.pointerDragged(end,time);
             canvas.pointerUp(end,time);
@@ -343,7 +357,7 @@ void motionAndMarkers(m::OperationOptions options,bool benchmark) {
     check(distance(tagged,moved,true)<1.e-12,"Tag did not move its pin");
     check(distance(tagged,moved,false)>1.e-8,"Tag moved");
     click("operation.tag:0");
-    click("map.toggle:0");
+    click("map.item:0:toggle");
     click("map.focus");
     check(canvas.briefingActive() && canvas.ownsFocus(),"Deployment begins immediately with the focus session");
     cadence(60);
@@ -397,6 +411,9 @@ void multiDraft(m::OperationOptions options) {
     click("map.new");
     type("map.title","Research project");
     type("map.codename","RS");
+    d::KeyInput key;
+    key.character=U'q';
+    check(canvas.keyDown(key,2),"Q cannot change sectors during creation");
     click("map.form.sector");
     click("map.form.sectors:"+first.sectorID(1));
     for (int i=0;i<8;++i) {
@@ -421,8 +438,23 @@ void multiDraft(m::OperationOptions options) {
     m::OperationState edited(options,resources);
     check(edited.assignments().front()["codename"].string()=="RD" && edited.assignments().front()["code"]==assignment["code"],
           "Rename edits codename and preserves assignment code");
-    d::KeyInput key;
-    key.character=U'q';
+    check(findLayer(canvas.root(),"map.limit") && !findLayer(canvas.root(),"map.addOperation"),
+          "Eight rows replace the add field with the limit note");
+    click("map.next");
+    click("map.rename");
+    type("map.title","Do not persist");
+    click("map.preset:2");
+    click("map.cancel");
+    m::OperationState cancelled(options,resources);
+    check(cancelled.assignments()==edited.assignments(),"Cancelling a title and focus change leaves the operation intact");
+    click("map.rename");
+    type("map.title","Edited operation");
+    click("map.preset:0");
+    click("map.save");
+    m::OperationState renamed(options,resources);
+    const auto& changed=renamed.assignments().front()["operations"].array().front();
+    check(changed["title"].string()=="Edited operation" && changed["focusSeconds"].number()==900 && changed["id"]==tasks.front()["id"],
+          "The operation editor applies title and focus together without changing identity");
     check(canvas.keyDown(key,2),"Previous held sector from an assignment");
     m::OperationState previous(options,resources);
     check(previous.progress()["home"].string()==first.sectorID(0),"Q cycles in unlock order");
@@ -512,9 +544,14 @@ void cycle(m::OperationOptions options) {
     canvas.setActive(false,3);
 }
 
-void reopen(const m::OperationOptions& options) {
-    auto resources=std::make_shared<m::TerraResources>(options.resources);
-    m::OperationState state(options,resources);
+void reopen(m::OperationOptions options) {
+    options.preparedTerra = std::async(std::launch::async, [root=options.resources] {
+        return std::make_shared<const m::TerraResources>(root);
+    }).share();
+    options.resources.clear(); // A second disk decode would fail.
+    m::OperationState state(options);
+    const auto resources=options.preparedTerra.get();
+    check(resources && state.resourceHandle()==resources,"First activation reuses the off-thread Terra decode");
     check(state.heldMask()==1 && state.assignments().size()==1,"Reopen held sector and assignment");
     const auto& a=state.assignments()[0];
     check(a["title"].string()=="集成测试","Preserve UTF-8");

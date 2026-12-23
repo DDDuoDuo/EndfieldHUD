@@ -231,8 +231,16 @@ void StartupTrace::opened(Clock::time_point at){
     if(!recording_||!count_)return;
     auto&o=openings_[count_-1];o.openedMS=sinceMS(launch_,at)-o.requestedMS;recording_=false;
 }
-void StartupTrace::stage(const char*name,Clock::time_point begin,Clock::time_point end){
-    if(stages_.size()<64)stages_.push_back(Json::Object{{"stage",name},{"startMilliseconds",sinceMS(launch_,begin)},{"milliseconds",sinceMS(begin,end)}});
+void StartupTrace::stage(const char*name,Clock::time_point begin,Clock::time_point end,const gpu::LayerRasterizer* raster){
+    if(stages_.size()>=64)return;
+    Json::Object row{{"stage",name},{"startMilliseconds",sinceMS(launch_,begin)},{"milliseconds",sinceMS(begin,end)}};
+    if(raster){
+        const auto stats=raster->stats();
+        row["rasterEntries"]=std::int64_t(stats.entries);
+        row["retainedRasterBytes"]=std::int64_t(stats.resourceBytes-stats.releasedPixelBytes);
+        row["processPrivateBytes"]=std::int64_t(processUsage().privateBytes);
+    }
+    stages_.emplace_back(std::move(row));
 }
 Json StartupTrace::report(const Json::Array&startupStages,double preparedMS)const{
     Json::Array openings;
@@ -255,6 +263,11 @@ Json StartupTrace::report(const Json::Array&startupStages,double preparedMS)cons
 // Construction
 Application::Impl::Impl(ApplicationOptions options)
     :args(std::move(options)),faults(args.mode!=ApplicationMode::production&&(args.mode==ApplicationMode::visiblePreview||args.moduleCoverage)),
+     // Parsing and checking the packaged input and catalog need no COM, UI or
+     // D3D state. Let DirectWrite prepare the private fonts at the same time.
+     shellLoad(args.runtimeInput ? std::async([packetRoot=args.packet,cache=gpu::CompiledSourceScene{args.cache,args.cachePin}] {
+         return ShellAssets{std::make_unique<source::WatchRuntimeInput>(packetRoot),std::make_unique<gpu::SourceScene>(cache)};
+     }) : std::future<ShellAssets>{}),
      headerClock([]{SYSTEMTIME value{};GetLocalTime(&value);return modules::LocalClockFields{value.wMonth,value.wDay,value.wDayOfWeek,value.wHour,value.wMinute,value.wSecond};}),
      registry(args.isolateModuleFailures){
     focused=!visibleMode();
@@ -464,8 +477,20 @@ void Application::Impl::construct(){
     need(std::isfinite(args.closedGraphicsGrace)&&args.closedGraphicsGrace>=1&&args.closedGraphicsGrace<=86400&&
          (!production()||args.isolatedDataRoot||args.closedGraphicsGrace==closedGraphicsGraceSeconds),
          "The closed graphics grace is 1 s...1 day, ten minutes in production outside an isolated data root");
+    startup.mark("host-and-fonts");
+    gpu::RendererOptions rendererOptions{args.warp?gpu::Driver::warpForTests:gpu::Driver::hardware,args.shader,visibleMode()?gpu::RenderTarget::composition:gpu::RenderTarget::offscreenForTests,!args.dataRoot.empty()};
+    // The HUD submits a few hundred quads per frame from one thread: the
+    // driver's internal threading optimizations bring it nothing, while on
+    // the measured NVIDIA driver they keep a worker pool (41 threads at
+    // launch, 59 after use) and large command queues for the device.
+    rendererOptions.preventDriverThreads=true;
+    renderer.prepareDevice(rendererOptions);
     if(!args.watchBlur.empty())backdropAnimation=loadWatchBlur(args.watchBlur);startup.mark("original-backdrop-animation");
-    if(args.runtimeInput){runtime=std::make_unique<source::WatchRuntimeInput>(args.packet,[&](std::string_view name){const std::string label(name);startup.mark(label.c_str());});}
+    if(args.runtimeInput){
+        auto assets=shellLoad.get();
+        runtime=std::move(assets.input);materials=std::move(assets.catalog);
+        startup.mark("runtime-input-and-catalog-join");
+    }
     else {
         package=std::make_unique<packet::Package>(args.packet);startup.mark("packet-manifest");metadata=package->loadAnimation();startup.mark("animation-json");
         legacyScene.emplace(source::SceneDefinition::fromJson(metadata["scene"]));startup.mark("scene-definition");
@@ -488,7 +513,7 @@ void Application::Impl::construct(){
     idCardBaseline=desktop; // the bottom-left ID card's packet baseline (IdCardPresenter)
     desktopBaseline=desktop;findCenterLogoNodes(); // center logo overrides without the presenter
     const auto sourceManifestSHA256=runtime?runtime->sourceManifestSHA256():package->manifestSHA256();
-    materials=std::make_unique<gpu::SourceScene>(gpu::CompiledSourceScene{args.cache,args.cachePin});
+    if(!materials)materials=std::make_unique<gpu::SourceScene>(gpu::CompiledSourceScene{args.cache,args.cachePin});
     need(materials->provenance().packetSHA256==sourceManifestSHA256,"Compiled material cache source manifest SHA-256 differs from the input package");
     materialPresentation=std::make_unique<gpu::WatchMaterialPresentation>(*materials);startup.mark("compiled-material-cache");
     if(package)for(const auto&asset:package->metadata()["nativeRasterAssets"].array())(void)package->loadNativeRaster(asset["file"].string());
@@ -562,13 +587,26 @@ void Application::Impl::construct(){
         // The idle and animation traces schedule frames for their never-shown window at the traced display refresh.
         if(realClockTrace()){windowOptions.offscreenScheduling=true;windowOptions.refreshRate=args.idleTraceRefreshRate;windowOptions.testDpi=args.animationTraceDpi;}}
     host.create(windowOptions,callbacks());metrics=host.metrics();updateContentScale();startup.mark("hidden-window");
-    {gpu::RendererOptions rendererOptions{args.warp?gpu::Driver::warpForTests:gpu::Driver::hardware,args.shader,visibleMode()?gpu::RenderTarget::composition:gpu::RenderTarget::offscreenForTests,!args.dataRoot.empty()};
-     // The HUD submits a few hundred quads per frame from one thread: the
-     // driver's internal threading optimizations bring it nothing, while on
-     // the measured NVIDIA driver they keep a worker pool (41 threads at
-     // launch, 59 after use) and large command queues for the device.
-     rendererOptions.preventDriverThreads=true;
-     renderer.initialize(host.hwnd(),metrics.pixelWidth,metrics.pixelHeight,rendererOptions);}startup.mark("renderer-device-target");
+    if(args.nativeClipboard||args.nativeActivity||args.activityFixture||args.reader||args.calendar||!args.mapGeography.empty()||!args.oemAssets.empty()||args.eventLogFixture||args.nativeEventLog||!args.settingsAssets.empty()||args.archive||args.storageFixture||args.nativeStorage||!args.modules.empty()){
+        const auto window=static_cast<HWND>(host.hwnd());utility=std::make_unique<UtilityExecutor>([window]{need(PostMessageW(window,utilityMessage,serviceGeneration,0)!=FALSE,"Post utility completion");},32,utilityIdleExit,"EndfieldHUD utility");
+        attributeCompletions(*utility);
+    }
+    // The first page is Operation. Decode the immutable Terra assets while the
+    // driver and the other owners start. The worker fulfills its own future,
+    // so an early first opening never waits on a UI-thread completion.
+    modules::OperationOptions operationOptions;
+    if(!args.mapGeography.empty()&&!args.notesFormatAssets.empty()&&chromePlan){
+        const auto route=utility->makeRoute();
+        auto task=std::make_shared<std::packaged_task<std::shared_ptr<const modules::TerraResources>()>>(
+            [root=args.mapGeography]{return std::make_shared<const modules::TerraResources>(root);});
+        auto result=task->get_future();
+        if(utility->submit(route,[task]{(*task)();},[](std::exception_ptr){}))
+            operationOptions.preparedTerra=result.share();
+        // Keep accepted work, discard the unused UI callback. Its wake
+        // must not get lost while the hidden HWND is still starting up.
+        utility->invalidate(route,false);
+    }
+    renderer.initialize(host.hwnd(),metrics.pixelWidth,metrics.pixelHeight,rendererOptions);startup.mark("renderer-device-target");
     if(visibleMode()){
         backdropQueue=std::make_unique<BackdropQueue>();
         const BOOL known=FALSE;const auto result=DwmSetWindowAttribute(static_cast<HWND>(host.hwnd()),DWMWA_USE_HOSTBACKDROPBRUSH,&known,sizeof(known));
@@ -597,11 +635,9 @@ void Application::Impl::construct(){
     if(args.fileShelf&&!args.shelfDataRoot.empty()&&designOverlay)optional("file shelf",[&]{constructShelf();});
     materials->upload(renderer.sourceGraphics());publishNative();host.setCursor(cursor.handle());ready=true;updatePointer();startup.mark("initial-gpu-upload");
     environment.viewport={metrics.width,metrics.height};const auto start=visibleMode()?now():hostTime(args.benchmarkEpoch);session->setEnvironment(environment,start);
-    if(args.nativeClipboard||args.nativeActivity||args.activityFixture||args.reader||args.calendar||!args.mapGeography.empty()||!args.oemAssets.empty()||args.eventLogFixture||args.nativeEventLog||!args.settingsAssets.empty()||args.archive||args.storageFixture||args.nativeStorage||!args.modules.empty()){
-        const auto window=static_cast<HWND>(host.hwnd());utility=std::make_unique<UtilityExecutor>([window]{need(PostMessageW(window,utilityMessage,serviceGeneration,0)!=FALSE,"Post utility completion");},32,utilityIdleExit,"EndfieldHUD utility");
-        attributeCompletions(*utility);
+    if(utility){
         // The Shelf reads item properties and writes Migration/relink.json on the
-        // shared executor (tools/shelf_owner.hpp); it was constructed before it.
+        // shared executor (tools/shelf_owner.hpp).
         if(shelf)isolate(shelfModuleOwner,"utility",[&]{shelf->setUtility(utility.get());});
         // Notes' relink ledger writes (relinks, deletions) run on the
         // shared executor; the teardown destroys Notes before the executor.
@@ -619,7 +655,7 @@ void Application::Impl::construct(){
     if(args.eventLogFixture||args.nativeEventLog)optional("event log",[&]{constructEventLog();});
     if(args.batteryFixture||args.nativeBattery)optional("power",[&]{constructBattery();});
     if((args.workModeFixture||production())&&notes)optional("work mode",[&]{constructWorkMode();});
-    if(!args.mapGeography.empty()&&designOverlay)optional("operation",[&]{constructOperation();});
+    if(!args.mapGeography.empty()&&designOverlay)optional("operation",[&]{constructOperation(std::move(operationOptions));});
     if(!args.oemAssets.empty()&&designOverlay)optional("OEM",[&]{constructOEM();});
     if(args.nativeVolume)optional("audio",[&]{constructAudio();});
     if(args.volumeFixture||args.nativeVolume)optional("volume",[&]{constructVolume();});
@@ -921,7 +957,7 @@ void Application::Impl::concealed(double time){
     // The density the next opening deploys at: as the retract would have left it, then the deploy.
     if(!designDensityRetracted)retractDesignDensity(); // (a delivered shelf drag's retract was modelled when it settled)
     designDensityRetracted=false;
-    releaseConcealedGraphics();
+    releaseConcealedGraphics(visibleMode());
     // ENDFIELDHUD_MEMORY_TRACE: the first closings (the hidden run records its own stages).
     if(lifecycleTraced()&&memoryTrace->closings<8)recordMemory("closed-"+std::to_string(++memoryTrace->closings),true);
 }
@@ -936,18 +972,20 @@ void Application::Impl::concealed(double time){
 // NVIDIA GPU, with the four-byte textures: 229 -> 189 MiB private at launch
 // idle, 543 -> 335 MiB after the first close, 548 -> 255 MiB after ten more
 // open/close cycles).
-void Application::Impl::releaseConcealedGraphics(){
+void Application::Impl::releaseConcealedGraphics(bool preparePages){
     if(!ready||stopping||!renderer.stats().initialized)return;
-    try{shellPlateCutWanted=false;publishNative();if(moduleContrast&&moduleContrast->scene.park(renderer))moduleContrast->posed=false;(void)shellPlateCut.release(renderer);(void)renderer.releaseFrameTargets();}
+    try{shellPlateCutWanted=false;publishNative();if(moduleContrast&&moduleContrast->scene.park(renderer))moduleContrast->posed=false;(void)renderer.releaseFrameTargets();}
     catch(const std::exception&e){
         if(!production())throw;
         const auto line=std::string("EndfieldHUD could not release the closed HUD's graphics (")+typeid(e).name()+")\n";
         std::fputs(line.c_str(),stderr);OutputDebugStringA(line.c_str());
     }
-    // The process heaps keep the blocks freed by the owners' releases (raster
-    // and decode buffers, document models) committed: decommit them as well.
-    HEAP_OPTIMIZE_RESOURCES_INFORMATION heaps{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,0};
-    (void)HeapSetInformation(nullptr,HeapOptimizeResources,&heaps,sizeof(heaps));
+    // A launch that opened immediately (including a visible preview) gets
+    // its first idle period at the first close. Resume only the unvisited
+    // part of the same bounded pass if a summon interrupted the previous one.
+    if(preparePages&&artworkPrewarmIndex<artworkPages.size()&&designOverlay&&notes&&chromePlan&&
+       chromePlan->projection().center&&!settings.lowPower&&!suspensions&&!rasterizer.crowded())
+        artworkPrewarmAt=now()+.5;
     // Still closed after the grace: the presentation and the device go too.
     idleGraphicsAttempted=idleGraphicsRefused=false;graphicsIdleAt=now()+closedGraphicsGrace();scheduleDeadline();
 }
@@ -964,7 +1002,7 @@ void Application::Impl::releaseConcealedGraphics(){
 // through the shared video owner, Media Assembly's processors), and the
 // release follows shortly after the last one let go (scheduleDeadline).
 void Application::Impl::releaseIdleGraphics(double time){
-    (void)time;graphicsIdleAt.reset();
+    (void)time;graphicsIdleAt.reset();artworkPrewarmAt.reset();
     if(!ready||stopping||!renderer.stats().initialized||session->phase()!=core::VisibilityPhase::concealed||
        projectionHandoff.active()||projectionShown())return;
     idleGraphicsAttempted=true;idleGraphicsRefused=false;
@@ -972,10 +1010,23 @@ void Application::Impl::releaseIdleGraphics(double time){
         // Media the closed owners retired after the concealment (a movie
         // poster kept for its fade) leaves the composition and the renderer
         // first; nothing of it is copied aside.
-        if(!renderer.deviceSuspended())publishNative();
+        if(!renderer.deviceSuspended()){
+            publishNative();
+            (void)rasterizer.relieve(renderer,true);
+        }
+        // The shared 1146-square A8 cut stays warm across quick toggles.
+        // Drop it here, before suspension copies retained textures to RAM.
+        (void)shellPlateCut.release(renderer);
         // Only together: a device a media owner still holds keeps its swap chain too.
         idleDeviceSuspended=renderer.suspendDevice()||renderer.deviceSuspended();
         idleGraphicsRefused=!idleDeviceSuspended;
+        // Compact the process heaps once, after the idle cache trim. Doing
+        // this on every last animation frame also forces a quick reopen to
+        // fault in the same pages it has just given back.
+        if(idleDeviceSuspended){
+            HEAP_OPTIMIZE_RESOURCES_INFORMATION heaps{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,0};
+            (void)HeapSetInformation(nullptr,HeapOptimizeResources,&heaps,sizeof(heaps));
+        }
     }
     catch(const std::exception&e){
         if(!production())throw;
@@ -2082,6 +2133,7 @@ void Application::Impl::selectModule(core::Module module,double time){
     automationChanged();
 }
 void Application::Impl::open(double time){
+    artworkPrewarmAt.reset();
     time=hostTime(time);closing=false;canvasOpenedAt=time;session->open(time,0x5eed);
     concealedBroadcast=false;designDensityRetracted=false;designDensityFrameTime.reset();
     // The swap chain and composition target released while the HUD stayed
@@ -2423,7 +2475,7 @@ void Application::Impl::scheduleDeadline(){if(!liveScheduling()||!ready||stoppin
     if(!graphicsIdleAt&&idleGraphicsAttempted&&session->phase()==core::VisibilityPhase::concealed&&renderer.stats().initialized&&!renderer.deviceSuspended()&&
        !projectionHandoff.active()&&!projectionShown()&&(idleDeviceSuspended||(idleGraphicsRefused&&renderer.deviceReleasable()))){
         idleGraphicsAttempted=false;graphicsIdleAt=now()+std::min(closedGraphicsRelease,closedGraphicsGrace());}
-    include(calendarNextWake);include(graphicsIdleAt);if(lifecycleOpening||lifecycleClosing)include(transitionDeadline);include(preparedGraphicsUntil);include(trayFocusLossAt);if(projection)include(projection->dismissalDeadline());include(headerClock.nextDeadline());include(registry.nextWakeTime(now()));
+    include(calendarNextWake);include(graphicsIdleAt);include(artworkPrewarmAt);if(lifecycleOpening||lifecycleClosing)include(transitionDeadline);include(preparedGraphicsUntil);include(trayFocusLossAt);if(projection)include(projection->dismissalDeadline());include(headerClock.nextDeadline());include(registry.nextWakeTime(now()));
     if(mediaBroker){const auto wake=mediaBroker->nextWakeTime();if(wake&&*wake>now())include(wake);}if(eventOwner)include(eventOwner->saveDeadline());if(activityProbe)include(activityPlan.nextWakeTime());include(lifecycle.nextWakeTime());host.setDeadline(next);
 }
 void Application::Impl::markPointerDirty(bool automation){
@@ -2541,7 +2593,7 @@ void Application::Impl::publishNative(){
     // count alone cannot detect those resource-identity changes.
     if(!changed)changed=!composition.supplementalBindingsMatch(ordered);
     if(changed){composition.setEntries(renderer,ordered);published.clear();for(const auto&e:ordered)published.push_back({e.scene,e.scene->contentRevision(),e.scene->resourceRevision(),e.after.data(),e.after.size(),e.cut});
-        registry.forEach([&](ModuleOwner&o){o.collected(renderer);},"collect");if(moduleContrast)(void)moduleContrast->scene.collectRetired(renderer);if(!shellPlateCutWanted)(void)shellPlateCut.release(renderer);if(mediaBroker)mediaBroker->collectRetired();
+        registry.forEach([&](ModuleOwner&o){o.collected(renderer);},"collect");if(moduleContrast)(void)moduleContrast->scene.collectRetired(renderer);if(mediaBroker)mediaBroker->collectRetired();
         // Once every owner gave its replaced parts back, a crowded shared
         // cache parks the pages of modules switched away, the page left
         // longest ago first; the page left last only near the hard bounds
@@ -2593,8 +2645,8 @@ const WatchSessionFrame* Application::Impl::poseShell(double time){
 // source shell poses its held first opening pose - navigation captions,
 // chrome text, bound appearance and compiled materials rasterized and
 // uploaded, one draw submitted to the hidden back buffer and never presented
-// - then conceals again; Map's bundled geography decode (the first summon
-// opens on Map) is queued on the shared executor. Owners are not opened.
+// - then conceals again. The shared executor started decoding Terra during
+// construction, before the first summon. Owners are not opened.
 // Posted once after the preference record applied (no timer, no polling);
 // skipped once anything opened the HUD. A production failure only skips it.
 void Application::Impl::prewarm(){
@@ -2624,13 +2676,37 @@ void Application::Impl::prewarm(){
         // The prewarm frame drew into full-size frame targets and grew the
         // driver's pools; the HUD stays closed after launch, so give them back
         // as a close does (the first opening creates the targets again).
-        releaseConcealedGraphics();
+        releaseConcealedGraphics(true);
     };
     if(!production())work();
     else try{work();}catch(const std::exception&e){
         const auto line=std::string("EndfieldHUD launch prewarm was skipped (")+typeid(e).name()+")\n";std::fputs(line.c_str(),stderr);OutputDebugStringA(line.c_str());}
-    if(startupTrace)startupTrace->stage("launch-prewarm",begin,Clock::now());
+    if(startupTrace)startupTrace->stage("launch-prewarm",begin,Clock::now(),&rasterizer);
     if(memoryTrace&&production())recordMemory("launch-prewarm",true);
+}
+
+// A single bounded pass, one page on each idle deadline. A summon or
+// memory pressure pauses it. Never pose a hidden page or start its providers.
+void Application::Impl::prewarmNextPage(double time){
+    artworkPrewarmAt.reset();
+    if(artworkPrewarmIndex>=artworkPages.size()||!ready||stopping||suspensions||settings.lowPower||
+       session->phase()!=core::VisibilityPhase::concealed||lifecycle.phase()!=core::SystemOverlayPhase::closed||
+       projectionHandoff.active()||projectionShown()||rasterizer.crowded()||!chromePlan->projection().center||
+       (visibleMode()&&HIWORD(GetQueueStatus(QS_INPUT|QS_HOTKEY))))return;
+    const auto module=artworkPages[artworkPrewarmIndex++];
+    if(auto*owner=registry.presenter(module);owner&&notes->selected()!=module){
+        const auto begin=Clock::now();
+        const auto chromeForPage=chromeSettings(module);
+        auto sample=notes->modulePresentation();
+        sample.requested=module;
+        const ModuleFrame frame{*chromePlan->projection().center,chromeForPage,sample,0.f,hostTime(time),false,true};
+        (void)registry.guard(*owner,[&]{
+            try{owner->prewarm(frame);}
+            catch(const std::exception&){if(!production())throw;} // optional work cannot disable a module
+        },"idle artwork");
+        if(startupTrace)startupTrace->stage(("idle-"+std::string(core::moduleIdentifier(module))).c_str(),begin,Clock::now(),&rasterizer);
+    }
+    if(artworkPrewarmIndex<artworkPages.size()&&!rasterizer.crowded())artworkPrewarmAt=now()+.25;
 }
 // The design raster density the settled HUD measures (DesignOverlayOwner),
 // derived from the layout: the hysteresis (tools::designDensity) stepped from

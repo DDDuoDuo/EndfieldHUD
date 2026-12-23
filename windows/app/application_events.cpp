@@ -341,6 +341,7 @@ void Application::Impl::onDeadline(double time){
     // by a failure (its call skipped) keeps no past wake for the host.
     if(calendarNextWake&&*calendarNextWake<=time){calendarNextWake.reset();isolate(calendarModuleOwner,"midnight",[&]{calendarSystemChanged();updateCalendarWake();});artwork=true;}
     if(graphicsIdleAt&&*graphicsIdleAt<=time)releaseIdleGraphics(time);
+    if(artworkPrewarmAt&&*artworkPrewarmAt<=time)prewarmNextPage(time);
     if(transitionDeadline&&*transitionDeadline<=time){transitionDeadlineExpired(time);if(stopping)return;time=hostTime(time);}
     // The tray icon was pointed at but no opening came: the device prepared
     // for it goes again (Renderer::discardPreparedDevice).

@@ -216,24 +216,45 @@ AppShortcutResolved inspectWindows(const AppShortcutSelection&s){selection(s);if
     if(s.kind==AppShortcutSelectionKind::folder)return inspectFolder(s);
     auto hold=std::make_shared<Handles>();auto selectedFile=file(s.value,hold);AppShortcutResolved r;r.selection={AppShortcutSelectionKind::file,selectedFile.path};r.selectedFileKey=selectedFile.key;r.applicationKey=pathKey(selectedFile.path);r.lease=hold;
     if(suffix(selectedFile.path)==".exe"){DWORD type{};need(GetBinaryTypeW(extended(wide(selectedFile.path)).c_str(),&type)&&(type==SCS_32BIT_BINARY||type==SCS_64BIT_BINARY));r.executablePath=selectedFile.path;r.name=description(r.executablePath);return r;}
-    need(suffix(selectedFile.path)==".lnk");ComPtr<IShellLinkW>link;hr(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link)));ComPtr<IPersistFile>persist;hr(link.As(&persist));hr(persist->Load(extended(wide(selectedFile.path)).c_str(),STGM_READ));
-    // Inspection reads recorded fields only. Normal Shell execution of the
-    // selected .lnk later handles installer-managed targets and arguments.
-    // No Resolve/search, installer action or link rewrite occurs on inspect.
-    // The Shell runs the selected .lnk itself (launchWindows passes neither
-    // field), so recorded arguments or a working directory that is not valid
-    // UTF-16 is dropped (empty: none) and the shortcut is kept, as the Mac
-    // (AppShortcutStore.applicationMetadata) keeps an app whose optional
-    // CFBundleIdentifier is not a readable string; a target path that cannot
-    // be converted only gives no resolvedApplicationKey.
-    std::vector<wchar_t>buffer(32768,0);hr(link->GetArguments(buffer.data(),static_cast<int>(buffer.size())));need(buffer.back()==0);r.arguments=utf8Optional(buffer.data()).value_or(std::string{});
-    std::fill(buffer.begin(),buffer.end(),0);hr(link->GetPath(buffer.data(),static_cast<int>(buffer.size()),nullptr,SLGP_RAWPATH));need(buffer.back()==0);const auto path=expand(buffer.data());
-    ComPtr<IShellLinkDataList>data;hr(link.As(&data));DWORD flags{};hr(data->GetFlags(&flags));r.runAsUser=(flags&SLDF_RUNAS_USER)!=0;r.launchKind=AppShortcutLaunchKind::shellLink;
-    std::fill(buffer.begin(),buffer.end(),0);hr(link->GetWorkingDirectory(buffer.data(),static_cast<int>(buffer.size())));need(buffer.back()==0);r.workingDirectory=utf8Optional(expand(buffer.data())).value_or(std::string{});
-    if(!path.empty()){const auto recorded=utf8Optional(path);if(recorded&&ehud::data::validWindowsFilePath(*recorded))r.resolvedApplicationKey=pathKey(*recorded);}
-    PIDLIST_ABSOLUTE id{};hr(link->GetIDList(&id));struct PIDL{PIDLIST_ABSOLUTE value;~PIDL(){CoTaskMemFree(value);}}pidl{id};
-    need(!path.empty()||id!=nullptr||(flags&SLDF_HAS_DARWINID));
-    if(path.empty()&&id){ComPtr<IShellItem2>item;if(SUCCEEDED(SHCreateItemFromIDList(id,IID_PPV_ARGS(&item)))){try{const auto app=modelID(item.Get());if(aumid(app))r.resolvedApplicationKey="package:"+app;}catch(const std::exception&){}}}
+    need(suffix(selectedFile.path)==".lnk");
+    ComPtr<IShellLinkW>link;
+    hr(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link)));
+    ComPtr<IPersistFile>persist;
+    hr(link.As(&persist));
+    const auto selected=wide(selectedFile.path);
+    hr(persist->Load((selected.size()<MAX_PATH?selected:extended(selected)).c_str(),STGM_READ));
+    // Inspect the recorded fields only. The Shell will open the selected
+    // .lnk itself. Its directory and PIDL are optional, and no executable
+    // lookup, Resolve, installer action or link rewrite belongs here.
+    ComPtr<IShellLinkDataList>data;
+    hr(link.As(&data));
+    DWORD flags{};
+    hr(data->GetFlags(&flags));
+    r.runAsUser=(flags&SLDF_RUNAS_USER)!=0;
+    r.launchKind=AppShortcutLaunchKind::shellLink;
+    std::vector<wchar_t>buffer(32768);
+    const auto capacity=static_cast<int>(buffer.size());
+    hr(link->GetArguments(buffer.data(),capacity));
+    need(!buffer.back());
+    r.arguments=utf8Optional(buffer.data()).value_or(std::string{});
+    buffer.front()=buffer.back()=0;
+    if(SUCCEEDED(link->GetWorkingDirectory(buffer.data(),capacity)) && !buffer.back())
+        r.workingDirectory=utf8Optional(expand(buffer.data())).value_or(std::string{});
+    buffer.front()=buffer.back()=0;
+    if(SUCCEEDED(link->GetPath(buffer.data(),capacity,nullptr,SLGP_RAWPATH)) && !buffer.back() && buffer.front()){
+        const auto recorded=utf8Optional(expand(buffer.data()));
+        if(recorded&&ehud::data::validWindowsFilePath(*recorded))r.resolvedApplicationKey=pathKey(*recorded);
+    }else if(!(flags&SLDF_HAS_DARWINID)){
+        PIDLIST_ABSOLUTE id{};
+        hr(link->GetIDList(&id));
+        struct PIDL{PIDLIST_ABSOLUTE value;~PIDL(){CoTaskMemFree(value);}}pidl{id};
+        need(id!=nullptr);
+        ComPtr<IShellItem2>item;
+        if(SUCCEEDED(SHCreateItemFromIDList(id,IID_PPV_ARGS(&item)))){
+            try{const auto app=modelID(item.Get());if(aumid(app))r.resolvedApplicationKey="package:"+app;}
+            catch(const std::exception&){}
+        }
+    }
     r.name=fileName(selectedFile.path);return r;
 }
 // Mac AppShortcutLauncher (createsNewApplicationInstance=false): a visible

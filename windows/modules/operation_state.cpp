@@ -11,9 +11,9 @@ using Bytes = const std::uint8_t*;
 Bytes bytes(const std::string& data) { return reinterpret_cast<Bytes>(data.data()); }
 
 std::string asset(const std::filesystem::path& path) {
-    const auto contents = ehud::data::detail::readFile(path, 8 * 1024 * 1024);
+    auto contents = ehud::data::detail::readFile(path, 8 * 1024 * 1024);
     if (!contents || contents->empty()) throw std::runtime_error("Missing Terra resource");
-    return *contents;
+    return std::move(*contents);
 }
 
 struct OwnedBytes {
@@ -65,6 +65,8 @@ CalendarDay OperationState::today() const {
 
 OperationState::OperationState(const OperationOptions& options, std::shared_ptr<const TerraResources> resources)
     : resources_(std::move(resources)), zone_(options.zone ? options.zone : calendarUTC) {
+    if (!resources_ && options.preparedTerra.valid()) resources_ = options.preparedTerra.get();
+    if (!resources_) resources_ = std::make_shared<TerraResources>(options.resources);
     if (!options.dataRoot.empty()) {
         ehud::data::detail::validateRoot(options.dataRoot);
         path_ = options.dataRoot / "WorldMap" / "operations.json";
