@@ -120,7 +120,7 @@ struct HUDOverlayLayout: Equatable {
         showsTitle = stored.showsTitle ?? true; showsSanity = stored.showsSanity ?? true
         showsChargeBadge = stored.showsChargeBadge ?? true
         titleText = stored.titleText ?? ""; subtitleText = stored.subtitleText ?? ""
-        openModule = stored.openModule.flatMap(HUDModule.init(rawValue:))
+        openModule = stored.openModule == "hotkeys" ? .system : stored.openModule.flatMap(HUDModule.init(rawValue:))
         self = normalized
     }
 
@@ -142,7 +142,8 @@ struct HUDOverlayLayout: Equatable {
     static let firstModule: HUDModule = .map
 
     static func lastModule(in defaults: UserDefaults?) -> HUDModule {
-        defaults?.string(forKey: lastModuleKey).flatMap(HUDModule.init(rawValue:)) ?? firstModule
+        let name = defaults?.string(forKey: lastModuleKey)
+        return name == "hotkeys" ? .system : name.flatMap(HUDModule.init(rawValue:)) ?? firstModule
     }
 
     static func saveLastModule(_ module: HUDModule, to defaults: UserDefaults?) {

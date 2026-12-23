@@ -343,7 +343,7 @@ enum HUDShellPosition {
         switch module {
         case .system: return CGPoint(x: 417, y: 396)
         case .display: return CGPoint(x: 376, y: 520)
-        case .hotkeys: return CGPoint(x: 357, y: 655)
+        case .volume, .hotkeys: return CGPoint(x: 357, y: 655)
         case .about: return CGPoint(x: 380, y: 784)
         case .notes: return CGPoint(x: 1444, y: 416)
         case .fileShelf: return CGPoint(x: 1550, y: 413)
@@ -352,7 +352,6 @@ enum HUDShellPosition {
         case .mediaAssembly: return CGPoint(x: 1485, y: 621)
         case .minigame: return CGPoint(x: 1593, y: 616)
         case .nowPlaying: return CGPoint(x: 1442, y: 730)
-        case .volume: return CGPoint(x: 1552, y: 725)
         case .projection: return CGPoint(x: 1381, y: 837)
         case .reader: return CGPoint(x: 1490, y: 833)
         case .workMode: return CGPoint(x: 1330, y: 945)

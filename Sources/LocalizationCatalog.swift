@@ -785,6 +785,7 @@ enum LocalizationCatalog {
         "The personal card changed in another app instance. Restart before editing\u{1F}个人名片已由另一个应用实例更改，请重启后编辑": "다른 앱 인스턴스에서 개인 카드가 변경되었습니다. 재시작한 후 편집하세요",
         "The personal card could not be saved: \u{1F}无法保存个人名片：": "개인 카드를 저장할 수 없습니다: ",
         "Adjust each audio process independently. 100% is full volume and keeps an enabled route running\u{1F}独立调整每个音频进程。100% 为原始音量，已启用的路由会继续运行": "각 오디오 프로세스의 음량을 개별적으로 조절합니다. 100%는 최대 음량이며 활성화된 경로를 계속 실행합니다",
+        "Audio\u{1F}音频": "오디오",
         "Output volume\u{1F}输出音量": "출력 음량",
         "Left/right balance\u{1F}左右声道平衡": "좌우 밸런스",
         " volume\u{1F} 音量": " 음량",
@@ -1657,6 +1658,7 @@ enum LocalizationCatalog {
         Entry("The personal card could not be saved: ", "无法保存个人名片：", "無法儲存個人名片：", "プロフィールカードを保存できませんでした："),
         // VolumeCanvas.swift
         Entry("Adjust each audio process independently. 100% is full volume and keeps an enabled route running", "独立调整每个音频进程。100% 为原始音量，已启用的路由会继续运行", "獨立調整每個音訊程序。100% 為原始音量，已啟用的路由會繼續執行", "各オーディオプロセスを個別に調整します。100%は元の音量で、有効なルートは動作を継続します"),
+        Entry("Audio", "音频", "音訊", "オーディオ"),
         Entry("Output volume", "输出音量", "輸出音量", "出力音量"),
         Entry("Left/right balance", "左右声道平衡", "左右聲道平衡", "左右のバランス"),
         Entry(" volume", " 音量", " 音量", " の音量"),

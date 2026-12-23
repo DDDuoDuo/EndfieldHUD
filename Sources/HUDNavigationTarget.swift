@@ -1,5 +1,19 @@
 import AppKit
 
+// The event log still decodes historical module names (including Hotkeys).
+// Keep those raw values stable and define the current desktop separately.
+extension HUDModule {
+    var desktopGroup: HUDModuleGroup { self == .volume ? .left : group }
+    var desktopTitle: String { self == .volume ? L10n.text("Audio", "音频") : title }
+    static let desktopModules: [HUDModule] = allCases.compactMap { module in
+        switch module {
+        case .volume: return nil
+        case .hotkeys: return .volume
+        default: return module
+        }
+    }
+}
+
 /// A saved application is an action with its own identity, never an alias for
 /// the Add App module. Module selection remains independent of launch clicks.
 enum HUDNavigationTarget: Hashable {
@@ -10,7 +24,7 @@ enum HUDNavigationTarget: Hashable {
         if case .module(let module) = self { return module }
         return nil
     }
-    var group: HUDModuleGroup { module?.group ?? .right }
+    var group: HUDModuleGroup { module?.desktopGroup ?? .right }
     var identifier: String {
         switch self {
         case .module(let module): return module.rawValue
@@ -43,13 +57,12 @@ enum HUDDesktopWatchNavigation {
         "GemEnhanceBtnShadow", "MissionBtnShadow", "MapBtnShadow", "SNSBtnShadow",
         "QuestionnaireBtnShadow", "GameToolShadow"
     ]
-    /// Row-major desktop order; saved apps retain their own order between
-    /// Power and the always-last Add App action.
+    /// Default desktop order. Add App remains the final action.
     static let rightModules: [HUDModule] = [
         .notes, .fileShelf,
         .clipboard, .archive,
         .mediaAssembly, .minigame,
-        .nowPlaying, .volume,
+        .nowPlaying,
         .projection, .reader,
         .workMode, .calendar,
         .map, .oem,
@@ -57,7 +70,8 @@ enum HUDDesktopWatchNavigation {
         .account, .power,
         .addApp
     ]
-    static let fixedModules: [HUDModule] = [.system, .display, .hotkeys, .about, .storage, .activityMonitor]
+    static let leftModules = HUDModule.desktopModules.filter { $0.desktopGroup == .left }
+    static let fixedModules = leftModules + [.storage, .activityMonitor]
 
     /// The right-hand modules follow the user's layout (Display > Modules);
     /// hidden ones get no entry, so pointer, accessibility and recycled rows
@@ -66,14 +80,14 @@ enum HUDDesktopWatchNavigation {
                         layout: HUDModuleLayout = HUDRuntimeAppearance.configuration.moduleLayout) -> [Entry] {
         var seen: Set<UUID> = []
         let unique = shortcuts.filter { seen.insert($0.id).inserted }
-        let targets = (fixedModules + layout.visible).map { (HUDNavigationTarget.module($0), $0.title) }
-            + unique.map { (HUDNavigationTarget.appShortcut($0.id), $0.name) }
-            + [(HUDNavigationTarget.module(.addApp), HUDModule.addApp.title)]
         let byID = Dictionary(uniqueKeysWithValues: unique.map { ($0.id, $0) })
-        return targets.enumerated().map { index, item in
+        let layout = layout.resolved(shortcuts: unique.map(\.id))
+        let targets = fixedModules.map(HUDNavigationTarget.module) + layout.visibleTargets + [.module(.addApp)]
+        return targets.enumerated().map { index, target in
             let shortcut: HUDAppShortcutPresentation?
-            if case .appShortcut(let id) = item.0 { shortcut = byID[id] } else { shortcut = nil }
-            return Entry(sourceName: sourceName(at: index), target: item.0, title: item.1, shortcut: shortcut)
+            if case .appShortcut(let id) = target { shortcut = byID[id] } else { shortcut = nil }
+            return Entry(sourceName: sourceName(at: index), target: target,
+                         title: target.module?.desktopTitle ?? shortcut?.name ?? "", shortcut: shortcut)
         }
     }
     static func sourceName(at index: Int) -> String {
@@ -81,46 +95,64 @@ enum HUDDesktopWatchNavigation {
     }
 }
 
-/// The user's order and visibility of the modules in the right-hand list
-/// (Display > Modules). Saved apps and Add App keep following the visible
-/// modules; modules outside that list are not configurable. Every value is
-/// normalized: each configurable module appears once, unknown or duplicate
-/// entries are dropped, and at least one module stays visible.
+/// The right-hand list is keyed by stable navigation identifiers. Module
+/// visibility and the HUD's reopening choice apply only to built-in modules.
 struct HUDModuleLayout: Equatable {
     /// Keys added after v1.2.0, which shares the defaults domain and ignores them.
     static let orderKey = "hudModuleOrder", hiddenKey = "hudHiddenModules"
     /// The configurable modules in their default desktop order.
     static let configurable = HUDDesktopWatchNavigation.rightModules.filter { $0 != .addApp }
-    /// Arrange on HUD's VoiceOver help for a right-hand tile: a module tile
-    /// (`draggable`) is dragged to reorder; saved apps and Add App do nothing
-    /// until arranging ends.
     static func arrangeHelp(draggable: Bool) -> String {
         draggable ? L10n.text("Drag to reorder", "拖动以调整顺序") : L10n.text("Unavailable while arranging", "排列时不可用")
     }
     /// The help is one `arrangeHelp(draggable:)` gives.
     static func isArrangeHelp(_ help: String?) -> Bool { help == arrangeHelp(draggable: true) || help == arrangeHelp(draggable: false) }
-    private(set) var order: [HUDModule]
+    private(set) var targets: [HUDNavigationTarget]
     private(set) var hidden: Set<HUDModule>
+    var order: [HUDModule] { targets.compactMap(\.module) }
+    var visibleTargets: [HUDNavigationTarget] { targets.filter { !hiddenTarget($0) } }
+    private func hiddenTarget(_ target: HUDNavigationTarget) -> Bool {
+        target.module.map(hidden.contains) ?? false
+    }
 
     init(order: [HUDModule] = configurable, hidden: Set<HUDModule> = []) {
-        var seen = Set<HUDModule>()
-        let kept = order.filter { Self.configurable.contains($0) && seen.insert($0).inserted }
-        // Modules a later version adds (or a damaged list misses) join at the end.
-        self.order = kept + Self.configurable.filter { !seen.contains($0) }
+        self.init(targets: order.map(HUDNavigationTarget.module), hidden: hidden)
+    }
+
+    init(targets: [HUDNavigationTarget], hidden: Set<HUDModule>) {
+        var seen = Set<HUDNavigationTarget>()
+        let kept = targets.filter { Self.draggable($0) && seen.insert($0).inserted }
+        self.targets = kept + Self.configurable.map(HUDNavigationTarget.module).filter { !seen.contains($0) }
         self.hidden = hidden.intersection(Self.configurable)
-        if self.hidden.count == Self.configurable.count { self.hidden.remove(self.order[0]) }
+        if self.hidden.count == Self.configurable.count, let first = order.first { self.hidden.remove(first) }
     }
 
     init(defaults: UserDefaults) {
-        let read = { (key: String) in (defaults.stringArray(forKey: key) ?? []).compactMap(HUDModule.init(rawValue:)) }
-        self.init(order: defaults.object(forKey: Self.orderKey) == nil ? Self.configurable : read(Self.orderKey),
-                  hidden: Set(read(Self.hiddenKey)))
+        let targets = (defaults.stringArray(forKey: Self.orderKey) ?? []).compactMap { name -> HUDNavigationTarget? in
+            if name.hasPrefix("app."), let id = UUID(uuidString: String(name.dropFirst(4))) { return .appShortcut(id) }
+            return HUDModule(rawValue: name).map(HUDNavigationTarget.module)
+        }
+        let hidden = (defaults.stringArray(forKey: Self.hiddenKey) ?? []).compactMap(HUDModule.init(rawValue:))
+        self.init(targets: targets, hidden: Set(hidden))
+    }
+
+    /// Resolve against a loaded store only. Missing shortcuts disappear and
+    /// new shortcuts keep the store's order until the user moves a tile.
+    func resolved(shortcuts: [UUID]) -> Self {
+        var result = self
+        var remaining = Set(shortcuts)
+        result.targets = targets.filter {
+            guard case .appShortcut(let id) = $0 else { return true }
+            return remaining.remove(id) != nil
+        }
+        for id in shortcuts where remaining.remove(id) != nil { result.targets.append(.appShortcut(id)) }
+        return result
     }
 
     /// The default layout leaves no keys behind.
     func save(to defaults: UserDefaults) {
-        if order == Self.configurable { defaults.removeObject(forKey: Self.orderKey) }
-        else { defaults.set(order.map(\.rawValue), forKey: Self.orderKey) }
+        if targets == Self.configurable.map(HUDNavigationTarget.module) { defaults.removeObject(forKey: Self.orderKey) }
+        else { defaults.set(targets.map(\.identifier), forKey: Self.orderKey) }
         if hidden.isEmpty { defaults.removeObject(forKey: Self.hiddenKey) }
         else { defaults.set(order.filter(hidden.contains).map(\.rawValue), forKey: Self.hiddenKey) }
     }
@@ -129,7 +161,7 @@ struct HUDModuleLayout: Equatable {
     /// The module to reopen the HUD on: a hidden one is not restored, the
     /// first visible module of the list stands in for it.
     func restorable(_ module: HUDModule) -> HUDModule { hidden.contains(module) ? visible[0] : module }
-    var isDefault: Bool { order == Self.configurable && hidden.isEmpty }
+    var isDefault: Bool { targets == Self.configurable.map(HUDNavigationTarget.module) && hidden.isEmpty }
     func isHidden(_ module: HUDModule) -> Bool { hidden.contains(module) }
     /// False when the change would hide the last visible module.
     func canSetHidden(_ module: HUDModule, _ value: Bool) -> Bool {
@@ -142,30 +174,34 @@ struct HUDModuleLayout: Equatable {
         return true
     }
 
-    /// Moves `module` to `index` in the full order (clamped).
     @discardableResult mutating func move(_ module: HUDModule, to index: Int) -> Bool {
-        guard let from = order.firstIndex(of: module) else { return false }
-        let to = min(order.count - 1, max(0, index))
+        moveTarget(.module(module), to: index)
+    }
+
+    @discardableResult mutating func moveTarget(_ target: HUDNavigationTarget, to index: Int) -> Bool {
+        guard let from = targets.firstIndex(of: target) else { return false }
+        let to = min(targets.count - 1, max(0, index))
         guard to != from else { return false }
-        order.remove(at: from); order.insert(module, at: to)
+        targets.remove(at: from)
+        targets.insert(target, at: to)
         return true
+    }
+
+    static func draggable(_ target: HUDNavigationTarget) -> Bool {
+        target.module.map(configurable.contains) ?? true
     }
 
     /// A tile of the right-hand list: a configurable module, a saved app or Add App.
     static func listsTarget(_ target: HUDNavigationTarget) -> Bool {
-        guard let module = target.module else { return true }
-        return module == .addApp || configurable.contains(module)
+        target == .module(.addApp) || draggable(target)
     }
 
-    /// Display > Modules > Arrange on HUD: the layout with the visible
-    /// `module` dragged over `target`, a tile of the right-hand list. Over
-    /// another module it takes that module's place; over a saved app or Add
-    /// App it goes after the last visible module. Nil when nothing moves.
-    func arranging(_ module: HUDModule, over target: HUDNavigationTarget?) -> HUDModuleLayout? {
-        guard Self.configurable.contains(module), !hidden.contains(module), let target, Self.listsTarget(target) else { return nil }
-        let other = target.module.flatMap { $0 == .addApp ? nil : $0 } ?? visible.last
-        guard let other, other != module, !hidden.contains(other), let index = order.firstIndex(of: other) else { return nil }
+    /// A drop takes the target's slot, or the final visible slot for Add App.
+    func arranging(_ item: HUDNavigationTarget, over target: HUDNavigationTarget?) -> HUDModuleLayout? {
+        guard targets.contains(item), !hiddenTarget(item), let target, Self.listsTarget(target) else { return nil }
+        let destination = target == .module(.addApp) ? visibleTargets.last : target
+        guard let other = destination, !hiddenTarget(other), let index = targets.firstIndex(of: other) else { return nil }
         var next = self
-        return next.move(module, to: index) ? next : nil
+        return next.moveTarget(item, to: index) ? next : nil
     }
 }

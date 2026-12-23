@@ -1277,7 +1277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                     check(overlay.systemPhase == .closed && overlay.systemAnimationCount == 0
                                           && overlay.lastClosedAnimationCount == 0,
                                           "Stale callbacks must not revive hidden content or animations")
-                                    print("PASS: \(assertionCount) navigation assertions; all \(HUDModule.allCases.filter { $0 != .projection }.count) center sections; retained panel, shell, source scene and center host; one source display clock; one settled center and at most two during swaps; latest request wins; stationary-pointer opening and refreshed reopening poses; close-during-swap cleanup; safe immediate reopen; zero hidden animations")
+                                    print("PASS: \(assertionCount) navigation assertions; all \(HUDModule.desktopModules.filter { $0 != .projection }.count) center sections; retained panel, shell, source scene and center host; one source display clock; one settled center and at most two during swaps; latest request wins; stationary-pointer opening and refreshed reopening poses; close-during-swap cleanup; safe immediate reopen; zero hidden animations")
                                     NSApp.terminate(nil)
                                 }
                             }
@@ -1303,7 +1303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             func visit(_ index: Int) {
-                let centerModules = HUDModule.allCases.filter { $0 != .projection }
+                let centerModules = HUDModule.desktopModules.filter { $0 != .projection }
                 guard index < centerModules.count else { verifyRapidRequests(); return }
                 let module = centerModules[index]
                 overlay.selectSystemModule(module)

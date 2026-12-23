@@ -279,7 +279,7 @@ enum HUDSettingsScope: CaseIterable {
         }
     }
 
-    /// Kept by every scope: the hotkey has its own Restore on the Hotkeys page,
+    /// Kept by every scope: the hotkey has its own Restore on the System page,
     /// and the device popup has no setting to show.
     /// The clipboard history size is the Clipboard header's own choice, which no Restore takes back, so none deletes
     /// clipboard history

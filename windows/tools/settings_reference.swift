@@ -5,7 +5,7 @@ import QuartzCore
 // Sources/HUDSettingsCanvas.swift, with ConfigurationStore on temporary defaults):
 //  - the controller's preference transactions at fixed checkpoints (`controller`, unchanged since
 //    v1.2.0: tests/settings_tests.cpp);
-//  - the four redesigned canvases (System, Display, Hotkeys, About) built by the unchanged Mac code in
+//  - the three redesigned canvases (System with Hotkeys, Display, About) built by the unchanged Mac code in
 //    scripted states (`pages`: sub-pages, menus, dark / Light, English / Simplified Chinese, a module
 //    layout, alerts switched off, shortcut recording, the update strip, Display > Modules and
 //    Display > HUD elements, each scoped Restore asked and the System and Display ones confirmed)
@@ -30,7 +30,7 @@ private func configurationRow(_ c: AppConfiguration) -> [String: Any] {
      "applicationIcon": c.applicationIcon.rawValue, "alertMetric": c.alertMetric.rawValue, "displayMode": c.displayMode.rawValue,
      "batteryAlertsEnabled": c.batteryAlertsEnabled, "displayDuration": c.displayDuration, "placement": c.placement.rawValue,
      "scale": c.scale, "ambientAnimation": c.ambientAnimation, "reduceMotion": c.reduceMotion,
-     "lowPowerVisualMode": c.lowPowerVisualMode, "recordingMode": c.recordingMode, "dailyBootLog": c.dailyBootLog,
+     "lowPowerVisualMode": c.lowPowerVisualMode.rawValue, "recordingMode": c.recordingMode, "bootLog": c.bootLog.rawValue,
      "facilityAlerts": c.facilityAlerts, "summonHotkeyEnabled": c.summonHotkeyEnabled,
      "hudModuleOrder": c.moduleLayout.order.map(\.rawValue), "hudHiddenModules": c.moduleLayout.order.filter { c.moduleLayout.isHidden($0) }.map(\.rawValue)]
 }
@@ -98,7 +98,7 @@ private func toast(_ t: HUDToastRequest?) -> Any {
         var update = HUDUpdateState(); update.automaticallyInstalls = true
         controller.receiveUpdateState(update)
         var canvases: [HUDModule: HUDSettingsCanvas] = [:]
-        for module in [HUDModule.system, .display, .hotkeys, .about] {
+        for module in [HUDModule.system, .display, .about] {
             canvases[module] = HUDSettingsCanvas(module: module, controller: controller, context: context, displayProvider: { [display] })
         }
         var pages: [[String: Any]] = [], requests: [[String: Any]] = []
@@ -214,12 +214,13 @@ private func toast(_ t: HUDToastRequest?) -> Any {
         show(.display); try row(.display, "main"); hide(.display)
         L10n.language = .english; language = .english
 
-        // Hotkeys
-        show(.hotkeys)
-        try row(.hotkeys, "main")
-        control(.hotkeys, "capture").activate(); try row(.hotkeys, "capture")
-        canvases[.hotkeys]!.cancelCapture()
-        hide(.hotkeys)
+        // System scrolled to the shortcut recorder.
+        show(.system)
+        _ = canvases[.system]!.scroll(at: CGPoint(x: 300, y: 300), delta: CGPoint(x: 0, y: 120))
+        try row(.system, "main.bottom")
+        control(.system, "capture").activate(); try row(.system, "capture")
+        canvases[.system]!.cancelCapture()
+        hide(.system)
 
         // About
         show(.about)

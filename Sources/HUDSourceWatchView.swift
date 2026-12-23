@@ -29,7 +29,7 @@ final class HUDSourceWatchView: NSView {
         "BackPackBtnShadow": .fileShelf, "AchievementBtn2Shadow": .activityMonitor,
         "GemEnhanceBtnShadow": .display, "MissionBtnShadow": .notes,
         "MapBtnShadow": .map, "SNSBtnShadow": .addApp,
-        "QuestionnaireBtnShadow": .about, "GameToolShadow": .hotkeys,
+        "QuestionnaireBtnShadow": .about, "GameToolShadow": .system,
     ]
     // Paths resolve the actual LuaReference settingBtn/mailBtn/announcementBtn;
     // the numeric TopLeft names are not their visual or sibling order.
@@ -98,7 +98,7 @@ final class HUDSourceWatchView: NSView {
     private static var desktopReportIconArtwork: CGImage?
     private var desktopIconIDs: [HUDSourceID: HUDSourceID] = [:]
     private lazy var desktopRightButtonIDs = Set(desktopButtons.filter { $0.path.contains("/RightBottomNode/") }.map(\.nodeID))
-    /// The four left buttons (System, Display, Hotkeys, About) and their captions.
+    /// The four left buttons (System, Display, Audio, About) and their captions.
     private lazy var desktopLeftLabelIDs: [HUDSourceID: HUDSourceID] = Dictionary(uniqueKeysWithValues:
         document.buttons.prefix(4).compactMap { button in button.label.map { (button.nodeID, $0.nodeID) } })
     /// Left icons share one box; each glyph's visible bottom sits this far
@@ -452,7 +452,7 @@ final class HUDSourceWatchView: NSView {
                 guard let node = document.scene.nodes.first(where: { $0.name == name }),
                       let label = document.scene.nodes.first(where: { $0.path.hasPrefix(node.path + "/") && $0.name == "BtnName" }) else { continue }
                 desktopSupplementalButtons.append(HUDSourceWatchButton(nodeID: node.id, path: node.path,
-                    labels: [.init(nodeID: label.id, textID: "desktop." + module.rawValue, literal: module.title)]))
+                    labels: [.init(nodeID: label.id, textID: "desktop." + module.rawValue, literal: module.desktopTitle)]))
                 // Keep Report's source glyph available until its desktop
                 // replacement loads; IconShadow is also the glyph's parent.
                 for shadow in document.scene.nodes where shadow.path.hasPrefix(node.path + "/") && ["IconShadow", "ForbidIcon", "LockIcon"].contains(shadow.name) {
@@ -485,7 +485,7 @@ final class HUDSourceWatchView: NSView {
             let element = HUDSourceWatchAccessibilityButton()
             element.setAccessibilityRole(.button)
             element.setAccessibilityLabel(button.label?.literal ?? node.name)
-            element.setAccessibilityHelp(module.title)
+            element.setAccessibilityHelp(module.desktopTitle)
             element.setAccessibilityParent(self)
             element.performPress = { [weak self] in
                 guard let self else { return false }
@@ -2034,7 +2034,7 @@ final class HUDSourceWatchView: NSView {
         if !desktopArrangeTargets.isEmpty, entry.target.group == .right {
             return HUDModuleLayout.arrangeHelp(draggable: desktopArrangeTargets.contains(entry.target))
         }
-        return entry.target.module?.title ?? (L10n.text("Open ", "打开 ") + entry.title)
+        return entry.target.module?.desktopTitle ?? (L10n.text("Open ", "打开 ") + entry.title)
     }
 
     /// Arranging started, ended or lifted another tile: the bound buttons'

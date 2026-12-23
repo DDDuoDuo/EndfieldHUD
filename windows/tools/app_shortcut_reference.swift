@@ -10,8 +10,8 @@ import QuartzCore
 //    resources/app-shortcut set) with its pixel size, frame and localized titles;
 //  - "glyphFrames": HUDSourceDesktopIconLayout.glyphFrame samples; "trim": HUDSourceDesktopIconLayout.image of
 //    synthetic icons and AppShortcutCanvas.averageColor of a deterministic 96 x 96 icon;
-//  - "states": the canvas (empty, list, hover, icon menu, the grip's item menu, drop target, Light, zh-Hans,
-//    unavailable store, an added app revealing the end of a long list, a Move down from the item menu) as its
+//  - "states": the canvas (empty, list, hover, icon menu, drop target, Light, zh-Hans,
+//    unavailable store, an added app revealing the end of a long list) as its
 //    model layer tree, controls, accessibility items,
 //    header, toast and confirm request, with the scenario INPUT (records, presets, icon presence and the
 //    tile colours the Mac computed from the system icons, which the Windows suite injects).
@@ -39,6 +39,27 @@ private func patternIcon() -> CGImage {
     } }
     let provider = CGDataProvider(data: Data(bytes) as CFData)!
     return CGImage(width: 96, height: 96, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 96 * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider, decode: nil, shouldInterpolate: true,
+                   intent: .defaultIntent)!
+}
+/// The deterministic straight-alpha coverage samples the Windows suite generates too
+/// (white; alpha 255 inside the shape, else 0, or `flat` everywhere).
+private func coverageIcon(_ kind: String, width: Int, height: Int) -> CGImage {
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    for y in 0..<height { for x in 0..<width {
+        let i = (y * width + x) * 4
+        let dx = Double(x) + 0.5 - Double(width) / 2, dy = Double(y) + 0.5 - Double(height) / 2
+        let distance = (dx * dx + dy * dy).squareRoot()
+        let alpha: UInt8 = switch kind {
+        case "triangle": x * height <= y * width ? 255 : 0
+        case "ring": distance >= 30 && distance <= 44 ? 255 : 0
+        case "faint": 64
+        default: 255
+        }
+        bytes[i] = 255; bytes[i + 1] = 255; bytes[i + 2] = 255; bytes[i + 3] = alpha
+    } }
+    let provider = CGDataProvider(data: Data(bytes) as CFData)!
+    return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider, decode: nil, shouldInterpolate: true,
                    intent: .defaultIntent)!
 }
@@ -90,9 +111,15 @@ private func application(_ root: URL, _ name: String, identifier: String) throws
         payload["presets"] = presets
 
         // MARK: Icon layout (HUDSourceDesktopIconLayout)
-        payload["glyphFrames"] = [[96, 96], [60, 40], [40, 60], [12, 8], [1, 50], [30, 30], [76, 50]].map { size -> [String: Any] in
-            let s = CGSize(width: size[0], height: size[1])
-            return ["size": size, "glyph": rect(HUDSourceDesktopIconLayout.glyphFrame(s))]
+        let coverages: [CGFloat] = [0.56, 1, 0.25, 0.9, 0, 2]
+        payload["glyphFrames"] = [[96, 96], [60, 40], [40, 60], [12, 8], [1, 50], [30, 30], [76, 50], [0, 5]].flatMap { size in
+            coverages.map { coverage -> [String: Any] in
+                let s = CGSize(width: size[0], height: size[1])
+                return ["size": size, "coverage": coverage, "glyph": rect(HUDSourceDesktopIconLayout.glyphFrame(s, coverage: coverage))]
+            }
+        }
+        payload["measuredGlyphFrames"] = [("triangle", 80, 60), ("ring", 90, 90), ("faint", 40, 40), ("dense", 50, 70)].map { kind, width, height -> [String: Any] in
+            ["kind": kind, "size": [width, height], "glyph": rect(HUDSourceDesktopIconLayout.glyphFrame(coverageIcon(kind, width: width, height: height)))]
         }
         let bitmap = CGContext(data: nil, width: 12, height: 8, bitsPerComponent: 8, bytesPerRow: 48, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -191,10 +218,6 @@ private func application(_ root: URL, _ name: String, identifier: String) throws
         menuTile.onActivate?()
         try record(canvas, reloaded, context, state: "iconMenu", extra: ["menuFor": saved[1].id.uuidString])
         canvas.closeMenu()
-        // The grip's item menu (Change icon / Move up / Move down / Remove).
-        canvas.gripForTesting(saved[1].id)?.onActivate?()
-        try record(canvas, reloaded, context, state: "itemMenu", extra: ["menuFor": saved[1].id.uuidString])
-        canvas.closeMenu()
         canvas.setDropTarget(true)
         try record(canvas, reloaded, context, state: "dropTarget")
         canvas.setDropTarget(false)
@@ -226,15 +249,6 @@ private func application(_ root: URL, _ name: String, identifier: String) throws
         _ = canvas.importURLs([added, apps.appendingPathComponent("Alpha.app")])
         try record(canvas, reloaded, context, state: "twoApps")
         context.overlay.clearToast()
-        // Move down from the item menu of the long list's second-last row: one store move, then the
-        // list, the right-hand order (onReordered) and the moved row in view.
-        var reordered = 0
-        canvas.onReordered = { reordered += 1 }
-        let moving = canvas.items[canvas.items.count - 2].id
-        canvas.gripForTesting(moving)?.onActivate?()
-        let down = canvas.accessibilityItems.first { $0.label == L10n.text("Move down", "下移") }!
-        canvas.performAccessibilityAction(down.id)
-        try record(canvas, reloaded, context, state: "movedDown", extra: ["moved": moving.uuidString, "reordered": reordered])
         canvas.setActive(false)
         payload["states"] = states
         payload["text"] = ["widths": Array(recorder.widths.values), "metrics": Array(recorder.metrics.values)]

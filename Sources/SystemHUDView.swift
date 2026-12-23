@@ -1501,7 +1501,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             let nudge = CAKeyframeAnimation(keyPath: "transform")
             let baseline = artwork.frame.transform
             nudge.values = [NSValue(caTransform3D: from),
-                NSValue(caTransform3D: CATransform3DRotate(baseline, module.group == .left ? -0.065 : 0.065, 0, 0, 1)),
+                NSValue(caTransform3D: CATransform3DRotate(baseline, module.desktopGroup == .left ? -0.065 : 0.065, 0, 0, 1)),
                 NSValue(caTransform3D: baseline)]
             nudge.keyTimes = [0, 0.48, 1]
             nudge.duration = HUDModuleContent.transitionDuration
@@ -1525,7 +1525,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
                                                        y: HUDChargeBadge.frame.midY + self.chargeSourceOffset)
             self.industryWordmark.backgroundColor = (self.industryWordmark.contents != nil ? NSColor.clear : (self.currentDark ? NSColor.white : NSColor(white: 0.12, alpha: 1))).cgColor
             self.artwork?.update(dark: self.currentDark, chargeColor: color, accentColor: self.currentAccent)
-            self.setAccessibilityLabel(L10n.text("System interface", "系统界面") + ", " + self.selectedModule.title)
+            self.setAccessibilityLabel(L10n.text("System interface", "系统界面") + ", " + self.selectedModule.desktopTitle)
         }
         updateLegacyProgress(color: color, animated: true)
         updateMapOcclusionPresentation()
@@ -1849,7 +1849,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // other tiles of the list do nothing.
         if rightRowTarget(atView: location) != nil {
             if let module = arrangeableModule(atView: location) {
-                arrangeDrag = (module, location, false, configuration.moduleLayout)
+                arrangeDrag = (module, location, false, arrangedLayout)
                 refreshArrangeCursor()
             }
             window?.makeFirstResponder(self)
@@ -2536,10 +2536,13 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             self?.updateButtonStates()
         }
         if let settingsController {
-            for module: HUDModule in [.system, .display, .hotkeys, .about] {
+            for module: HUDModule in [.system, .display, .about] {
                 let settings = HUDSettingsCanvas(module: module, controller: settingsController, context: designContext)
                 settings.onEditOverlay = { [weak self] in self?.beginOverlayPlacement() }
                 settings.onArrangeModules = { [weak self] in self?.setModuleArrangement($0) }
+                settings.moduleShortcuts = { [weak self] in
+                    self?.appShortcutStore?.items.map { ($0.id, $0.name) } ?? []
+                }
                 settings.macHasBattery = macHasBattery
                 settingsCanvases[module] = settings
                 register(design: settings)
@@ -2908,7 +2911,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             // Arrange on HUD: the module tiles say they are dragged, the other
             // right-hand tiles that they do nothing meanwhile.
             if arrangingModules, entry.group == .right {
-                button.setAccessibilityHelp(HUDModuleLayout.arrangeHelp(draggable: entry.module.map(HUDModuleLayout.configurable.contains) == true))
+                button.setAccessibilityHelp(HUDModuleLayout.arrangeHelp(draggable: HUDModuleLayout.draggable(entry.target)))
             } else if HUDModuleLayout.isArrangeHelp(button.accessibilityHelp()) { button.setAccessibilityHelp(nil) }
             button.setAccessibilityValue(entry.isSelected ? L10n.text("Selected", "已选择") : L10n.text("Not selected", "未选择"))
         }
@@ -3056,7 +3059,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             // Display > Close hint. The line sits alone below
             // the design box, so hiding it leaves no gap to close.
             self.hintLabel.isHidden = !self.configuration.showsCloseHint
-            self.setAccessibilityLabel(L10n.text("System interface", "系统界面") + ", " + self.selectedModule.title)
+            self.setAccessibilityLabel(L10n.text("System interface", "系统界面") + ", " + self.selectedModule.desktopTitle)
             self.updateContentsScale()
         }
     }
@@ -3634,11 +3637,11 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     /// to reorder instead of opening; saved apps and Add App do nothing.
     private var arrangingModules = false
     /// The module pressed, where, whether it has lifted, and the order it previews.
-    private var arrangeDrag: (module: HUDModule, start: CGPoint, lifted: Bool, preview: HUDModuleLayout)?
+    private var arrangeDrag: (module: HUDNavigationTarget, start: CGPoint, lifted: Bool, preview: HUDModuleLayout)?
     /// The order the right-hand list shows: a lifted drag's preview, else the saved one.
     private var arrangedLayout: HUDModuleLayout {
         if let drag = arrangeDrag, drag.lifted { return drag.preview }
-        return configuration.moduleLayout
+        return configuration.moduleLayout.resolved(shortcuts: appShortcutStore?.items.map(\.id) ?? [])
     }
 
     /// Esc, or arranging ending, dropped the press: its drags and release do nothing.
@@ -3685,14 +3688,14 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     /// Moves the lifted tile in the shell in use to the pointer at `location`.
     private func moveArrangedTile(to location: CGPoint) {
         guard let drag = arrangeDrag, drag.lifted else { return }
-        let target = HUDNavigationTarget.module(drag.module)
+        let target = drag.module
         if usesSourceShell { sourceWatch?.setDesktopArrangeDrag(target, pointer: sourceWatchPoint(designPoint(location))) }
         else if let local = navigationPoint(designPoint(location)) { navigation.setArrangeDrag(target, pointer: local) }
     }
 
     private func updateArrangeMarks() {
-        let targets = arrangingModules ? Set(HUDModuleLayout.configurable.map { HUDNavigationTarget.module($0) }) : []
-        let lifted = arrangeDrag.flatMap { $0.lifted ? HUDNavigationTarget.module($0.module) : nil }
+        let targets = arrangingModules ? Set(arrangedLayout.targets) : []
+        let lifted = arrangeDrag.flatMap { $0.lifted ? $0.module : nil }
         sourceWatch?.desktopArrangeTargets = targets
         sourceWatch?.desktopArrangeLifted = lifted
         navigation.setArrangeMarks(usesSourceShell ? [] : targets, lifted: lifted)
@@ -3768,13 +3771,13 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
     }
 
     /// The module button under a view point while arranging (it can be dragged).
-    private func arrangeableModule(atView location: CGPoint) -> HUDModule? {
-        guard let module = rightRowTarget(atView: location)?.module, HUDModuleLayout.configurable.contains(module) else { return nil }
+    private func arrangeableModule(atView location: CGPoint) -> HUDNavigationTarget? {
+        guard let module = rightRowTarget(atView: location), HUDModuleLayout.draggable(module) else { return nil }
         return module
     }
 
     /// Past the lift distance the pressed module lifts and follows the pointer:
-    /// over another module it takes that place, over an app or Add App it goes
+    /// over another tile it takes that place, over Add App it goes
     /// after the last visible module, and the others slide to make room. The
     /// Modules page follows. `edgeScroll` false: a wheel already scrolled.
     private func dragArrangedModule(to location: CGPoint, edgeScroll: Bool = true) {
@@ -3799,7 +3802,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         if let next = drag.preview.arranging(drag.module, over: rightRowTarget(atView: location)) {
             drag.preview = next; arrangeDrag = drag
             refreshAppNavigation(animated: !HUDRuntimeAppearance.reduceMotion)
-            settingsCanvases[.display]?.previewModuleOrder(next.order)
+            settingsCanvases[.display]?.previewModuleOrder(next.targets)
         }
         moveArrangedTile(to: location)
         if !usesSourceShell { refreshArrangeCursor() }
@@ -3825,9 +3828,9 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             // shown changes nothing in either list.
             navigation.setArrangeDrag(nil, pointer: nil, animated: animate)
             sourceWatch?.setDesktopArrangeDrag(nil, pointer: nil, animated: animate)
-            if save, drag.preview.order != configuration.moduleLayout.order, let settingsController {
+            if save, drag.preview.targets != arrangedLayout.targets, let settingsController {
                 // The saved layout comes back through set(snapshot:configuration:), which rebinds the list.
-                settingsController.update { $0.moduleLayout = HUDModuleLayout(order: drag.preview.order, hidden: $0.moduleLayout.hidden) }
+                settingsController.update { $0.moduleLayout = HUDModuleLayout(targets: drag.preview.targets, hidden: $0.moduleLayout.hidden) }
             } else { refreshAppNavigation(animated: animate) }
             settingsCanvases[.display]?.previewModuleOrder(nil)
             updateArrangeMarks()
@@ -4113,7 +4116,6 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         appShortcutCanvas.onLaunch = { [weak self] id in self?.onLaunchAppShortcut?(id) }
         appShortcutCanvas.onSaved = { [weak self] _ in self?.refreshAppNavigation(animated: true) }
         appShortcutCanvas.onRemoved = { [weak self] _ in self?.refreshAppNavigation(animated: true) }
-        appShortcutCanvas.onReordered = { [weak self] in self?.refreshAppNavigation(animated: true) }
         profileCanvas.onGeometryPreview = { [weak self] profile in self?.applyIdentityProfile(profile) }
         nowPlayingCanvas.onEvent = { [weak self] event in
             let action: String, source: NowPlayingSource

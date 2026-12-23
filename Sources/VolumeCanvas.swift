@@ -148,7 +148,7 @@ final class VolumeCanvas: HUDDesignCanvas {
         page.tabs = tabs
         page.add(tabs.controls)
         if tab == 0 { buildDevices(page) } else { buildApplications(page) }
-        header.configure(crumbs: ["VOLUME"], code: "MOD-08", title: HUDModuleTitle("Volume", "音量"), counter: counterText, showsBack: false)
+        header.configure(crumbs: ["AUDIO"], code: "SYS-03", title: HUDModuleTitle("Audio", "音频"), counter: counterText, showsBack: false)
         binders.append { [weak self, weak tabs] in
             guard let self else { return }
             let adjustable = self.hasAdjustableApplication

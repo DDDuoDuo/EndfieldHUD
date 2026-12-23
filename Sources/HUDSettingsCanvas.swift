@@ -1,9 +1,8 @@
 import AppKit
 import QuartzCore
 
-/// The four left-navigation screens of the redesign (spec §3.1–§3.5):
-/// System, Display (with its Modules, HUD elements, Battery alert and App icon pages),
-/// Hotkeys and About. Preferences and platform side effects belong to
+/// System (including the summon shortcut), Display and About.
+/// Audio uses the dedicated Volume canvas. Preferences and platform side effects belong to
 /// HUDSettingsController; this canvas only presents and edits them.
 final class HUDSettingsCanvas: HUDDesignCanvas {
     var onChooseColor: ((NSColor) -> Void)?
@@ -52,11 +51,13 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     private var updateStamp: CALayer?
     private var keycaps: HUDKeycapGroup?
     /// Display > Modules: one row per right-hand module, keyed by module.
-    private struct ModuleRow { let plate: HUDRowPlate, grip: HUDDragGrip, glyph: CALayer, toggle: HUDToggle, up: HUDIconButton, down: HUDIconButton }
-    private var moduleRows: [HUDModule: ModuleRow] = [:]
+    private struct ModuleRow { let plate: HUDRowPlate, grip: HUDDragGrip, glyph: CALayer, toggle: HUDToggle?, up: HUDIconButton, down: HUDIconButton }
+    var moduleShortcuts: () -> [(id: UUID, name: String)] = { [] }
+    private var currentLayout: HUDModuleLayout { config.moduleLayout.resolved(shortcuts: moduleShortcuts().map(\.id)) }
+    private var moduleRows: [HUDNavigationTarget: ModuleRow] = [:]
     private weak var modulesScroll: HUDScrollArea?
     /// The row being dragged: its grab offset and the slot it would drop into.
-    private var moduleDrag: (module: HUDModule, grab: CGFloat, slot: Int)?
+    private var moduleDrag: (module: HUDNavigationTarget, grab: CGFloat, slot: Int)?
     /// Display > Modules > Arrange on HUD: while it is on, the HUD's right-hand
     /// module buttons are dragged to reorder instead of opening. Never saved.
     private(set) var isArrangingModules = false
@@ -64,8 +65,8 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     var onArrangeModules: ((Bool) -> Void)?
     private weak var arrangeToggle: HUDToggle?
     /// The order a drag on the HUD previews; the rows follow it until the drop.
-    private var previewedModuleOrder: [HUDModule]?
-    var isCapturingShortcut: Bool { module == .hotkeys && controller.isCapturingShortcut }
+    private var previewedModuleOrder: [HUDNavigationTarget]?
+    var isCapturingShortcut: Bool { module == .system && controller.isCapturingShortcut }
     private var config: AppConfiguration { controller.configuration }
     var customLogoRevision: String? { config.centerLogoRevision }
     var selectedLogo: HUDCenterLogo { config.centerLogo }
@@ -73,7 +74,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
 
     init(module: HUDModule, controller: HUDSettingsController, context: HUDDesignContext,
          displayProvider: @escaping () -> [HUDDisplayDescriptor] = { HUDDisplayPolicy.connectedDisplays() }) {
-        precondition([HUDModule.system, .display, .hotkeys, .about].contains(module))
+        precondition([HUDModule.system, .display, .about].contains(module))
         self.controller = controller; self.displayProvider = displayProvider
         super.init(module: module, context: context)
         displays = module == .system ? displayProvider() : []
@@ -141,8 +142,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
 
     private var currentStatus: String? {
         switch module {
-        case .system: return controller.loginStatus ?? controller.status
-        case .hotkeys: return controller.shortcutStatus ?? controller.status
+        case .system: return controller.loginStatus ?? controller.shortcutStatus ?? controller.status
         case .about: return controller.updateState.phase == .failed ? controller.updateState.detail : nil
         default: return controller.status
         }
@@ -199,7 +199,6 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         case (.display, .battery): buildBattery(page)
         case (.display, .icons): buildIcons(page)
         case (.display, _): buildDisplay(page)
-        case (.hotkeys, _): buildHotkeys(page)
         case (.about, .credits): buildCredits(page)
         default: buildAbout(page)
         }
@@ -212,6 +211,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     }
 
     private func buildSystem(_ page: HUDDesignPage) {
+        let scroll = page.scrollArea(id: "system", frame: CGRect(x: 0, y: HUDMetric.headerHeight, width: HUDMetric.box.width, height: HUDMetric.bodyHeight))
         let c = config
         var rows: [HUDRowPlate] = []
         let language = dropdown("language", L10n.text("Language", "语言"), languageTitle(c.language),
@@ -237,9 +237,10 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
             screen?.setValue(HUDDisplayPolicy.selectionTitle(configuration: self.config, displays: self.displays))
         }
         rows.append(row("screen", L10n.text("Display", "显示器"), [screen], page))
-        // Battery alerts live on Display > Battery alert, and Modules on Display > Modules.
+        appendHotkeys(to: &rows, page: page)
         rows.append(restoreRow(.system, page))
-        stack(rows, in: page.layer, page: page, top: HUDMetric.headerHeight)
+        scroll.setContentHeight(stack(rows, in: scroll.content, page: page, top: 0))
+        page.restoreOffset(of: scroll)
         header.configure(crumbs: ["SYSTEM"], code: "SYS-01", title: HUDModuleTitle("System", "系统设置"),
                          counter: HUDFormat.pad2(rows.count), showsBack: false)
     }
@@ -329,8 +330,8 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     // MARK: Modules (Display > Modules)
 
     private var modulesCount: String {
-        let layout = config.moduleLayout
-        return "\(layout.visible.count) / \(layout.order.count)"
+        let layout = currentLayout
+        return "\(layout.visibleTargets.count) / \(layout.targets.count)"
     }
     private static let modulePitch = HUDMetric.rowHeight + HUDMetric.rowGap
 
@@ -351,7 +352,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     /// (the others reflow) or use its move buttons; the switch shows or hides it.
     /// Above the list, Arrange on HUD lets the HUD's own module buttons be dragged.
     private func buildModules(_ page: HUDDesignPage) {
-        let layout = config.moduleLayout, width = rowWidth(page)
+        let layout = currentLayout, width = rowWidth(page)
         let title = L10n.text("Arrange on HUD", "在界面上排列"), hint = L10n.text("Drag the module buttons on the right", "拖动右侧的模块按钮")
         // VoiceOver hears the hint with the switch: the row itself is not spoken.
         let arrange = HUDToggle(id: "modulesArrange", label: title + ", " + hint, isOn: isArrangingModules, env: env)
@@ -363,13 +364,14 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
                                                                   width: HUDMetric.box.width, height: HUDMetric.bodyHeight - Self.modulePitch))
         modulesScroll = scroll
         var plates: [HUDRowPlate] = []
-        for module in layout.order {
-            let title = module.title
-            let grip = HUDDragGrip(id: "grip:" + module.rawValue, size: CGSize(width: 20, height: 30), dotsAt: CGPoint(x: 7, y: 10), env: env)
+        let names = Dictionary(moduleShortcuts().map { (HUDNavigationTarget.appShortcut($0.id), $0.name) }, uniquingKeysWith: { first, _ in first })
+        for module in layout.targets {
+            let title = module.module?.title ?? names[module] ?? ""
+            let grip = HUDDragGrip(id: "grip:" + module.identifier, size: CGSize(width: 20, height: 30), dotsAt: CGPoint(x: 7, y: 10), env: env)
             grip.onDrag = { [weak self] phase, point in self?.dragModule(module, phase, at: point) }
-            let up = HUDIconButton(id: "up:" + module.rawValue, label: title + ", " + L10n.text("Move up", "上移"),
+            let up = HUDIconButton(id: "up:" + module.identifier, label: title + ", " + L10n.text("Move up", "上移"),
                                    icon: .left, style: .light, side: 26, iconSize: 13, env: env)
-            let down = HUDIconButton(id: "down:" + module.rawValue, label: title + ", " + L10n.text("Move down", "下移"),
+            let down = HUDIconButton(id: "down:" + module.identifier, label: title + ", " + L10n.text("Move down", "下移"),
                                      icon: .right, style: .light, side: 26, iconSize: 13, env: env)
             // The back/forward chevrons, turned to point up and down.
             HUDMotion.perform {
@@ -378,10 +380,16 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
             }
             up.onActivate = { [weak self] in self?.moveModule(module, by: -1) }
             down.onActivate = { [weak self] in self?.moveModule(module, by: 1) }
-            let toggle = HUDToggle(id: "show:" + module.rawValue, label: title, isOn: !layout.isHidden(module), env: env)
-            toggle.onChange = { [weak self] on in self?.controller.update { $0.moduleLayout.setHidden(module, !on) } }
-            let plate = row("module:" + module.rawValue, title, [up.layer, down.layer, toggle.layer], page, controls: [grip, up, down, toggle])
-            let glyph = HUDNavigationEntry.glyphLayer(for: module, side: 24, ink: NSColor(white: 0.12, alpha: 1), scale: env.renderScale)
+            var controls: [HUDControl] = [grip, up, down]
+            var toggle: HUDToggle?
+            if let builtIn = module.module {
+                let show = HUDToggle(id: "show:" + module.identifier, label: title, isOn: !layout.isHidden(builtIn), env: env)
+                show.onChange = { [weak self] on in self?.controller.update { $0.moduleLayout.setHidden(builtIn, !on) } }
+                controls.append(show)
+                toggle = show
+            }
+            let plate = row("module:" + module.identifier, title, controls.dropFirst().map(\.layer), page, controls: controls)
+            let glyph = HUDNavigationEntry.glyphLayer(for: module.module ?? .addApp, side: 24, ink: NSColor(white: 0.12, alpha: 1), scale: env.renderScale)
             HUDMotion.perform {
                 plate.titleInset = 56
                 let middle = 10 + (plate.layer.bounds.height - 18) / 2 + 1
@@ -398,31 +406,33 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         plates.append(row("modulesReset", L10n.text("Restore default layout", "恢复默认布局"), [restore.layer], page, controls: [restore]))
         scroll.setContentHeight(stack(plates, in: scroll.content, page: page, top: 0, width: width))
         page.restoreOffset(of: scroll)
-        renderModuleStates()
+        let defaults = HUDModuleLayout().resolved(shortcuts: moduleShortcuts().map(\.id))
+        renderModuleStates(layout)
         binders.append { [weak self, weak restore] in
             guard let self else { return }
-            self.renderModuleStates()
-            restore?.isEnabled = !self.config.moduleLayout.isDefault
+            let current = self.currentLayout
+            self.renderModuleStates(current)
+            restore?.isEnabled = current != defaults
             // A drag in progress (here or on the HUD) owns the positions until it drops.
-            if self.moduleDrag == nil { self.layoutModuleRows(self.previewedModuleOrder ?? self.config.moduleLayout.order, animated: true) }
+            if self.moduleDrag == nil { self.layoutModuleRows(self.previewedModuleOrder ?? current.targets, animated: true) }
         }
-        restore.isEnabled = !layout.isDefault
+        restore.isEnabled = layout != defaults
         header.configure(crumbs: ["DISPLAY", "MODULES"], code: "SYS-02", title: HUDModuleTitle("Modules", "模块"),
-                         counter: HUDFormat.pad2(layout.order.count), showsBack: true)
+                         counter: HUDFormat.pad2(layout.targets.count), showsBack: true)
         wireBack(page) { [weak self] in self?.go(.main, forward: false) }
     }
 
     /// Switches, move buttons and the hidden rows' dimmed glyph and title.
-    private func renderModuleStates() {
-        let layout = config.moduleLayout
-        for (index, module) in layout.order.enumerated() {
+    private func renderModuleStates(_ layout: HUDModuleLayout) {
+        for (index, module) in layout.targets.enumerated() {
             guard let row = moduleRows[module] else { continue }
-            let hidden = layout.isHidden(module)
-            row.toggle.setOn(!hidden, animated: true)
-            // The last visible module cannot be hidden.
-            row.toggle.isEnabled = layout.canSetHidden(module, true)
+            let hidden = module.module.map(layout.isHidden) ?? false
+            if let builtIn = module.module {
+                row.toggle?.setOn(!hidden, animated: true)
+                row.toggle?.isEnabled = layout.canSetHidden(builtIn, true)
+            }
             row.up.isEnabled = index > 0
-            row.down.isEnabled = index < layout.order.count - 1
+            row.down.isEnabled = index < layout.targets.count - 1
             HUDMotion.animate(row.glyph, "opacity", to: Float(hidden ? 0.35 : 1), duration: HUDDuration.hover, timing: HUDEasing.ease, env: env)
         }
     }
@@ -440,14 +450,14 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
 
     /// The rows follow a drag on the HUD (`order`) and return to the saved
     /// order with nil, when it drops or is cancelled.
-    func previewModuleOrder(_ order: [HUDModule]?) {
+    func previewModuleOrder(_ order: [HUDNavigationTarget]?) {
         guard order != previewedModuleOrder else { return }
         previewedModuleOrder = order
-        if moduleDrag == nil, !moduleRows.isEmpty { layoutModuleRows(order ?? config.moduleLayout.order, animated: true) }
+        if moduleDrag == nil, !moduleRows.isEmpty { layoutModuleRows(order ?? currentLayout.targets, animated: true) }
     }
 
     /// Places each row at its slot of `order`; the dragged row follows the pointer instead.
-    private func layoutModuleRows(_ order: [HUDModule], animated: Bool) {
+    private func layoutModuleRows(_ order: [HUDNavigationTarget], animated: Bool) {
         for (index, module) in order.enumerated() where module != moduleDrag?.module {
             guard let plate = moduleRows[module]?.plate.layer else { continue }
             let y = CGFloat(index) * Self.modulePitch + plate.bounds.height / 2
@@ -457,10 +467,15 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         }
     }
 
-    private func moveModule(_ module: HUDModule, by offset: Int) {
-        guard let index = config.moduleLayout.order.firstIndex(of: module) else { return }
-        controller.update { $0.moduleLayout.move(module, to: index + offset) }
-        guard let scroll = modulesScroll, let next = config.moduleLayout.order.firstIndex(of: module) else { return }
+    private func commitMove(_ target: HUDNavigationTarget, to slot: Int) {
+        var layout = currentLayout
+        if layout.moveTarget(target, to: slot) { controller.update { $0.moduleLayout = layout } }
+    }
+
+    private func moveModule(_ module: HUDNavigationTarget, by offset: Int) {
+        guard let index = currentLayout.targets.firstIndex(of: module) else { return }
+        commitMove(module, to: index + offset)
+        guard let scroll = modulesScroll, let next = currentLayout.targets.firstIndex(of: module) else { return }
         // Keep the moved row in view.
         let rect = CGRect(x: 0, y: CGFloat(next) * Self.modulePitch, width: 1, height: HUDMetric.rowHeight)
         let target = rect.minY < scroll.offset ? rect.minY
@@ -468,9 +483,9 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         if target != scroll.offset { scroll.setOffset(target, animated: true, env: env) }
     }
 
-    private func dragModule(_ module: HUDModule, _ phase: HUDDragGrip.Phase, at point: CGPoint) {
+    private func dragModule(_ module: HUDNavigationTarget, _ phase: HUDDragGrip.Phase, at point: CGPoint) {
         guard let scroll = modulesScroll, let row = moduleRows[module] else { return }
-        let plate = row.plate.layer, order = config.moduleLayout.order
+        let plate = row.plate.layer, order = currentLayout.targets
         let y = scroll.content.convert(point, from: row.grip.layer).y
         switch phase {
         case .began:
@@ -496,8 +511,8 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
             moduleDrag = nil
             HUDMotion.animate(plate, "opacity", to: Float(1), duration: HUDDuration.hover, env: env)
             // Leaving the page or closing the HUD mid-drag puts the row back.
-            if !isCancellingGestures { controller.update { $0.moduleLayout.move(module, to: drag.slot) } }
-            layoutModuleRows(config.moduleLayout.order, animated: true)
+            if !isCancellingGestures { commitMove(module, to: drag.slot) }
+            layoutModuleRows(currentLayout.targets, animated: true)
             HUDMotion.perform { plate.zPosition = 0 }
         }
     }
@@ -702,7 +717,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     }
 
     private func openModuleTitle(_ module: HUDModule?) -> String {
-        module?.title ?? L10n.text("Last opened", "上次打开的模块")
+        module?.desktopTitle ?? L10n.text("Last opened", "上次打开的模块")
     }
 
     /// Last opened, then every module the navigation can open (not Add App).
@@ -710,7 +725,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         let chosen = config.overlayLayout.openModule
         var items = [HUDMenu.Item(id: "last", title: openModuleTitle(nil), selected: chosen == nil)]
         for (index, module) in HUDOverlayLayout.openableModules.enumerated() {
-            items.append(HUDMenu.Item(id: module.rawValue, title: module.title, selected: chosen == module, separatorBefore: index == 0))
+            items.append(HUDMenu.Item(id: module.rawValue, title: module.desktopTitle, selected: chosen == module, separatorBefore: index == 0))
         }
         openMenu(id: "openModule", items: items, anchor: anchor) { [weak self] item in
             let module = HUDModule(rawValue: item.id)
@@ -997,9 +1012,8 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         wireBack(page) { [weak self] in self?.go(.main, forward: false) }
     }
 
-    private func buildHotkeys(_ page: HUDDesignPage) {
+    private func appendHotkeys(to rows: inout [HUDRowPlate], page: HUDDesignPage) {
         let c = config
-        var rows: [HUDRowPlate] = []
         let summon = HUDKeycapGroup(id: "capture", label: L10n.text("Summon HUD", "呼出界面") + ", " + c.summonShortcut.displayName,
                                     keys: Self.keycaps(c.summonShortcut), interactive: true, env: env)
         summon.onActivate = { [weak self] in
@@ -1025,9 +1039,6 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
             else { self.toast(icon: .check, "Hotkey restored", "已恢复默认快捷键") }
         }
         rows.append(row("keyReset", L10n.text("Restore default hotkey", "恢复默认快捷键"), [defaults.layer, restore.layer], page, controls: [restore]))
-        stack(rows, in: page.layer, page: page, top: HUDMetric.headerHeight)
-        header.configure(crumbs: ["HOTKEYS"], code: "SYS-03", title: HUDModuleTitle("Hotkeys", "快捷键"),
-                         counter: HUDFormat.pad2(rows.count), showsBack: false)
     }
 
     /// Keycap labels in the Mac's order: CTRL, OPT, SHIFT, CMD, then the key.
@@ -1270,7 +1281,8 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     }
 
     private func rowWidth(_ page: HUDDesignPage) -> CGFloat {
-        (module == .display && [.main, .overlay].contains(section)) || section == .modules ? HUDMetric.box.width - 10 : HUDMetric.box.width
+        let scrolls = module == .system || (module == .display && [.main, .overlay, .modules].contains(section))
+        return scrolls ? HUDMetric.box.width - 10 : HUDMetric.box.width
     }
 
     private func navRow(_ id: String, _ title: String, _ page: HUDDesignPage, chevron: String = "›", cluster: [CALayer] = [],

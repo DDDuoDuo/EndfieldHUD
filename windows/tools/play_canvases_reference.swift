@@ -196,7 +196,7 @@ private final class ScriptedBackend: NowPlayingBackend {
             applicationActivitySupported: false, applicationActivityMessage: nil))
         let routes = PerAppAudioController.fixture()
         let playContext = HUDDesignContext(env: env)
-        let player = NowPlayingCanvas(context: playContext, controller: controller, audio: audio, perAppAudio: routes,
+        let player = NowPlayingCanvas(context: playContext, controller: controller, audio: AudioDeviceLeases(controller: audio), perAppAudio: routes,
                                       now: { now }, scheduleDisplayUpdate: { _, _ in {} })
         func playInput(_ state: String) -> [String: Any] {
             let s = controller.snapshot

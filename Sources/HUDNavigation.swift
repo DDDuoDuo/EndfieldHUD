@@ -60,7 +60,7 @@ final class HUDNavigation {
         isArtworkPrepared = prepareArtwork
         selectedModule = selected
         var items: [(HUDModule, CGRect)] = []
-        let left: [HUDModule] = [.system, .display, .hotkeys, .about]
+        let left = HUDDesktopWatchNavigation.leftModules
         for (index, module) in Self.rightModules.enumerated() {
             items.append((module, Self.rightRect(index: index, offset: 0)))
         }
@@ -272,7 +272,7 @@ final class HUDNavigation {
         let shortcuts = shortcuts.filter { seen.insert($0.id).inserted }
         let previousTargets = rightEntries.map(\.target)
         let previousByTarget = Dictionary(uniqueKeysWithValues: entries.map { ($0.target, $0) })
-        let shown = layout.visible.filter { $0.group == .right }
+        let shown = layout.resolved(shortcuts: shortcuts.map(\.id)).visibleTargets.filter { $0.group == .right }
         let appEntries = shortcuts.enumerated().map { index, shortcut -> HUDNavigationEntry in
             let target = HUDNavigationTarget.appShortcut(shortcut.id)
             let entry = previousByTarget[target] ?? HUDNavigationEntry(target: target,
@@ -284,8 +284,8 @@ final class HUDNavigation {
             return entry
         }
         let modules = entries.filter { $0.module != nil } + parkedEntries.values
-        let right = shown.compactMap { module in modules.first { $0.module == module } }
-            + appEntries + modules.filter { $0.module == .addApp }
+        let byTarget = Dictionary(uniqueKeysWithValues: (modules + appEntries).map { ($0.target, $0) })
+        let right = (shown + [.module(.addApp)]).compactMap { byTarget[$0] }
         let wanted = Set(right.map(\.target))
         if let hoveredTarget, !wanted.contains(hoveredTarget), hoveredTarget.group == .right { hoverTarget(nil) }
         for entry in entries where entry.group == .right && !wanted.contains(entry.target) {
@@ -610,7 +610,7 @@ final class HUDNavigationEntry {
     let target: HUDNavigationTarget
     var module: HUDModule? { target.module }
     var group: HUDModuleGroup { target.group }
-    var navigationTitle: String { shortcut?.name ?? module?.navigationTitle ?? "" }
+    var navigationTitle: String { shortcut?.name ?? (module == .power ? module?.navigationTitle : module?.desktopTitle) ?? "" }
     private var shortcut: HUDAppShortcutPresentation?
     private(set) var rect: CGRect
     fileprivate var clipRect: CGRect?
@@ -705,7 +705,7 @@ final class HUDNavigationEntry {
         switch module {
         case .system: rotation = -0.015
         case .display: rotation = -0.008
-        case .hotkeys: rotation = 0.004
+        case .volume: rotation = 0.004
         case .about: rotation = 0.016
         default: rotation = 0
         }
@@ -1202,7 +1202,7 @@ final class HUDNavigationEntry {
     }
 
     private func updateTitle() {
-        var text = shortcut?.name ?? module?.title ?? ""
+        var text = shortcut?.name ?? module?.desktopTitle ?? ""
         var size: CGFloat = module == .power ? 14 : labelSize
         let japanese = L10n.resolvedLanguage == .japanese
         let hasTwoLines = (!L10n.isCJK && (module == .fileShelf || module == .clipboard))
@@ -1420,7 +1420,7 @@ final class HUDNavigationEntry {
         switch module {
         case .system: return 9
         case .display: return 5
-        case .hotkeys: return 1
+        case .volume: return 1
         case .about: return -8
         case .storage: return 2
         case .activityMonitor: return -2

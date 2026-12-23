@@ -127,7 +127,7 @@ final class HUDModuleContent {
             layer.addSublayer(current.wrapper)
         }
         let placeholder = HUDPlaceholderContentFactory()
-        for module in HUDModule.allCases where module != .power { factories[module] = placeholder }
+        for module in HUDModule.desktopModules where module != .power { factories[module] = placeholder }
     }
 
     deinit { removeAnimations(in: layer) }
@@ -515,17 +515,17 @@ final class HUDModuleContent {
     }
 
     static func direction(from: HUDModule, to: HUDModule) -> CGPoint {
-        if from.group == to.group {
-            let a = HUDModule.allCases.firstIndex(of: from) ?? 0
-            let b = HUDModule.allCases.firstIndex(of: to) ?? 0
+        if from.desktopGroup == to.desktopGroup {
+            let a = HUDModule.desktopModules.firstIndex(of: from) ?? 0
+            let b = HUDModule.desktopModules.firstIndex(of: to) ?? 0
             return CGPoint(x: 0, y: b > a ? 1 : -1)
         }
-        switch to.group {
+        switch to.desktopGroup {
         case .left: return CGPoint(x: -1, y: 0)
         case .right: return CGPoint(x: 1, y: 0)
         case .bottom: return CGPoint(x: 0, y: 1)
         case .power:
-            switch from.group {
+            switch from.desktopGroup {
             case .left: return CGPoint(x: 1, y: 0)
             case .right: return CGPoint(x: -1, y: 0)
             case .bottom, .power: return CGPoint(x: 0, y: -1)
@@ -571,7 +571,7 @@ private struct HUDPlaceholderContentFactory: HUDModuleContentFactory {
         let primary = NSColor(white: style.dark ? 0.92 : 0.13, alpha: 1)
         let muted = NSColor(white: style.dark ? 0.61 : 0.40, alpha: 1)
         let line = style.accent.withAlphaComponent(style.dark ? 0.72 : 0.82)
-        label(module.title, frame: CGRect(x: 20, y: 20, width: 360, height: 32), size: 23,
+        label(module.desktopTitle, frame: CGRect(x: 20, y: 20, width: 360, height: 32), size: 23,
               color: primary, parent: root, scale: style.contentsScale)
         label(L10n.text("Not configured yet", "尚未配置"), frame: CGRect(x: 20, y: 270, width: 360, height: 25),
               size: 14, color: muted, parent: root, scale: style.contentsScale)
