@@ -354,6 +354,8 @@ public:
     virtual void release(native::Renderer&) {}
 
     virtual bool covers(core::Point) const { return false; }
+    // A meter wins over empty canvas space, never over a visible control.
+    virtual bool controlCovers(core::Point p) const { return covers(p); }
     // The owner's HUD element on the top layer (elementEntries: an alert tag
     // control, the Sanity gauge, the power bar) is under the point. The host
     // routes such a press, release and hover to this owner before the other

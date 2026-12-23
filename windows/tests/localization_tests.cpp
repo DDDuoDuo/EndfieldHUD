@@ -29,7 +29,7 @@ int main(){try{
     // + Clipboard history size (de76d32c) + Pointer (59413264) + TODO note text size (0e14a7f9)
     // + Open the HUD at launch (28b619af) + Fill cover (af4924dc) + Folder shortcuts (6a45e87a).
     // File Explorer icon is Windows-only and stays out of the shared catalog.
-    const auto catalog=translationCatalog();check(catalog.size()==1333,"Full pinned five-language catalog");
+    const auto catalog=translationCatalog();check(catalog.size()==1338,"Full pinned five-language catalog");
     using Row=std::array<std::string_view,5>;
     const auto five=[&](const Row&r,const char*why){const auto*e=translationEntry(r[0],r[1]);check(e&&e->traditionalChinese==r[2]&&e->japanese==r[3]&&e->korean==r[4],why);};
     for(const auto&r:std::array<Row,6>{{
@@ -41,6 +41,8 @@ int main(){try{
         {"Delete this document?","删除此文档？","刪除此文件？","この文書を削除しますか？","이 문서를 삭제할까요?"}}})five(r,"Redesign pair in all five languages");
     five({"Add Folder","添加文件夹","新增資料夾","フォルダを追加","폴더 추가"},"Add Folder in all five languages");
     five({"Choose one app or folder","请选择一个应用或文件夹","請選擇一個應用程式或資料夾","アプリまたはフォルダを1つ選択してください","앱 또는 폴더를 하나 선택하세요"},"Single shortcut selection in all five languages");
+    five({"Volume on the rim","外环调节音量","外環調節音量","外周リングで音量を調整","외곽 링으로 음량 조절"},"Volume on the rim");
+    five({"Brightness on the rim","外环调节亮度","外環調節亮度","外周リングで明るさを調整","외곽 링으로 밝기 조절"},"Brightness on the rim");
     five({"Level HUD","界面回正","介面回正","HUDの傾きを補正","HUD 기울기 보정"},"Level HUD in all five languages");
     five({"Choose another reading to show the bar","请选择其他显示数据以显示电池条","請選擇其他顯示資料以顯示電池條","バーを表示するには別の表示データを選んでください","막대를 표시하려면 다른 표시 데이터를 선택하세요"},"No-battery bar hint in all five languages");
     five({"Boot log","启动日志","啟動日誌","起動ログ","부팅 로그"},"Boot log in all five languages");

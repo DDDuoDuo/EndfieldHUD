@@ -1,5 +1,7 @@
 #include "app/source_watch_session.hpp"
 #include "core/source_native_labels.hpp"
+#include "core/source_desktop_chrome.hpp"
+#include "modules/hud_design_motion.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -10,6 +12,7 @@
 namespace endfield::app {
 using namespace core;
 using namespace source;
+namespace design=modules::design;
 namespace {
 void need(bool value,const char*message){if(!value)throw std::invalid_argument(message);}
 bool finite(Point p){return std::isfinite(p.x)&&std::isfinite(p.y);}
@@ -38,6 +41,63 @@ void clipPolygon(Polygon&subject,const Polygon&clip){
 bool projectQuad(Polygon&out,const SourceRect&rect,const Matrix4&world,const Matrix4&vp,const Rect&viewport){
     out.n=0;for(const auto&corner:rect.corners()){const auto p=projectNativePoint(corner,world,vp,viewport);if(!p)return false;out.push(*p);}return true;
 }
+std::optional<Rect> quadBounds(const Polygon&quad){
+    double x0=INFINITY,y0=INFINITY,x1=-INFINITY,y1=-INFINITY;
+    for(std::size_t n=0;n<quad.n;++n){x0=std::min(x0,quad.p[n].x);y0=std::min(y0,quad.p[n].y);x1=std::max(x1,quad.p[n].x);y1=std::max(y1,quad.p[n].y);}
+    if(!(x1-x0>0)||!(y1-y0>0))return {};return Rect{x0,y0,x1-x0,y1-y0};
+}
+
+struct RimCueState {
+    Rect box,pressBox;
+    std::vector<RimCueFrame::Tick> ticks;
+    double spacingCount{};
+    bool emphasized{};
+    design::Track growth,fade;
+    double value(const design::Track& track,double time)const{
+        return track.active(time)?track.sample(time):double(emphasized);
+    }
+    void emphasize(bool next,double time,bool snap){
+        if(snap){growth={};fade={};}
+        else if(next!=emphasized){
+            growth=design::Track::basic(value(growth,time),double(next),time,design::duration::thumb,design::easing::ease);
+            fade=design::Track::basic(value(fade,time),double(next),time,design::duration::hover,design::easing::ease);
+        }
+        emphasized=next;
+    }
+    // Local x follows the rail, y goes inwards. Growth around the outer
+    // edge leaves its position unchanged, like HUDSliderThumb(anchor: .5,0).
+    static Matrix4 turn(const RimMeters::Cue&cue,double units,double width,double inset){
+        const Matrix4 axes{{cue.along.x,cue.along.y,0,0, cue.inward.x,cue.inward.y,0,0,
+                            0,0,1,0, cue.point.x,cue.point.y,0,1}};
+        return axes*Matrix4::scale(units,units)*Matrix4::translation(-width/2,inset);
+    }
+    void prepare(const RimMeters&meters,RimKind kind,double units){
+        using namespace design::metric;
+        box=meters.bounds(kind,(rimTickInset+rimTickSize.height)*units);
+        pressBox=meters.bounds(kind,rimPressMargin*units);
+        spacingCount=meters.arcLength(kind)/(rimTickSpacing*units);
+        const auto count=std::lround(spacingCount);
+        for(long i=1;i<count;++i){
+            const auto fraction=double(i)/double(count);
+            const auto cue=meters.cue(kind,fraction*SliderRange::percent().maximum);
+            ticks.push_back({fraction,turn(cue,units,rimTickSize.width,rimTickInset)});
+        }
+    }
+    std::optional<Matrix4> plane(const Matrix4&world,const Matrix4&vp,const Rect&viewport)const{
+        const auto x=box.x+box.width,y=box.y+box.height;
+        const std::array<Point,4> corners{{{x,y},{box.x,y},{box.x,box.y},{x,box.y}}};
+        std::array<Point,4> projected;
+        for(std::size_t i=0;i<corners.size();++i){
+            const auto p=projectNativePoint({corners[i].x,corners[i].y,0},world,vp,viewport);
+            if(!p)return {};
+            projected[i]=*p;
+        }
+        const auto a=projected[0],b=projected[1],d=projected[3];
+        if(std::abs((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x))<=.001)return {};
+        return nativeProjectiveTextTransform(projected,{box.width,box.height})
+              *Matrix4::translation(x,y)*Matrix4::scale(-1,-1);
+    }
+};
 bool redDot(std::string_view name){if(name.size()<6)return false;name.remove_prefix(name.size()-6);constexpr std::string_view target="reddot";for(unsigned i=0;i<6;++i){const auto c=static_cast<unsigned char>(name[i]);if((c>='A'&&c<='Z'?c+32:c)!=static_cast<unsigned char>(target[i]))return false;}return true;}
 }
 struct SourceWatchSession::Impl {
@@ -54,6 +114,62 @@ struct SourceWatchSession::Impl {
     std::optional<std::string> centerNodeID;
     struct RestingCenterCache {Vec2 viewport{};std::optional<SourceCamera::RestingCenter> value;};
     std::optional<RestingCenterCache> restingCenterCache;
+
+    std::optional<RimMeters> rim;
+    RimReadings readings;
+    double rimUnits{};
+    std::vector<double> restingAlpha;
+    std::array<RimCueState,2> cues;
+    // Resolve only after a provider has a reading. The reference camera,
+    // authored rail spacing and inherited opacity at rest are immutable.
+    void prepareRim(){
+        if(!centerNodeID)return;
+        constexpr Vec2 reference{desktopReferenceViewport.width,desktopReferenceViewport.height};
+        const auto center=cameraModel.restingCenter(scene,animation,*centerNodeID,reference);
+        if(!center||!center->pixelsPerUnit||!(*center->pixelsPerUnit>0))return;
+        rim=RimMeters::resolve(scene,document);
+        if(!rim)return;
+        rimUnits=rim->unitsPerPoint(*center->pixelsPerUnit);
+        for(const auto kind:rimKinds)cues[static_cast<unsigned>(kind)].prepare(*rim,kind,rimUnits);
+        SourceCanvasPlan canvas(scene,document,0);
+        canvas.updateAlpha(animation.pose(animation.entrance().lastKeyTime,{},{},cameraModel.layout(reference).canvasSize));
+        const auto alpha=canvas.inheritedAlpha();
+        restingAlpha.assign(alpha.begin(),alpha.end());
+    }
+    const ResolvedNode* ring()const{
+        return rim&&hasFrame&&!hidden?&rendered.sourceFrame->resolved[rim->ringIndex()]:nullptr;
+    }
+    void updateCues(double time){
+        const auto* node=ring();if(!node||(!readings.volume&&!readings.brightness))return;
+        const auto world=rendered.camera.worldRoot*node->worldMatrix;
+        const auto vp=rendered.camera.projection*rendered.camera.view;
+        for(const auto kind:rimKinds)if(const auto& reading=readings[kind]){
+            const auto index=static_cast<unsigned>(kind);
+            const auto& state=cues[index];
+            const auto plane=state.plane(world,vp,viewport());if(!plane)continue;
+            const auto cue=rim->cue(kind,reading->percent);
+            const auto rest=restingAlpha[cue.rail];
+            const auto alpha=rest>0?std::clamp(rendered.sourceFrame->inheritedAlpha[cue.rail]/rest,0.,1.):0.;
+            const auto scale=std::lerp(1.,design::SliderThumb::growth,state.value(state.growth,time));
+            constexpr auto face=design::metric::rimThumb;
+            constexpr auto width=face.width+2*design::metric::rimThumbCut;
+            auto& out=rendered.rimCues.meters[index];
+            out.plane=*plane;
+            out.thumb=state.turn(cue,rimUnits,width,-face.height/2)*Matrix4::scale(1,scale);
+            out.opacity=static_cast<float>(alpha*(reading->dimmed?design::fixed::disabledOpacity:1.));
+            out.tickFade=static_cast<float>(state.value(state.fade,time));
+            out.fraction=RimMeters::share(reading->percent);
+            out.spacingCount=state.spacingCount;
+            out.ticks=state.ticks;
+        }
+    }
+    bool rimAnimating(double time)const{
+        for(const auto kind:rimKinds)if(readings[kind]){
+            const auto& cue=cues[static_cast<unsigned>(kind)];
+            if(cue.growth.running(time)||cue.fade.running(time))return true;
+        }
+        return false;
+    }
     std::optional<Vec2> levelSwingViewport;
     std::optional<Quaternion> levelSwingTurn;
     std::optional<SourceCamera::LevelSwing> levelSwing;
@@ -342,11 +458,65 @@ SourceWatchSession::SourceWatchSession(const SceneDefinition&s,const MountedLayo
     :impl_(std::make_unique<Impl>(s,d,l,c,r,b,t,std::move(p),std::move(settings))){}
 SourceWatchSession::~SourceWatchSession()=default;
 void SourceWatchSession::setSettings(WatchSessionSettings value,double time){need(valid(value),"Invalid Watch session settings");auto&p=*impl_;const auto at=p.advance(time);if(!at||p.settings==value)return;p.settings=value;
-    if(value.reduceMotion){p.scrollMotion.reset(p.scrollMotion.target(),*at);p.scrollPosition=p.scrollMotion.position();p.gyro.retarget({},*at,p.cameraModel.gyro().duration,true);}p.invalidatePose();}
+    if(value.reduceMotion){for(auto&cue:p.cues)cue.emphasize(cue.emphasized,*at,true);p.scrollMotion.reset(p.scrollMotion.target(),*at);p.scrollPosition=p.scrollMotion.position();p.gyro.retarget({},*at,p.cameraModel.gyro().duration,true);}p.invalidatePose();}
 void SourceWatchSession::setEnvironment(WatchSessionEnvironment value,double time){need(valid(value),"Invalid Watch presentation environment");auto&p=*impl_;if(!p.advance(time)||p.environment==value)return;if(p.environment.viewport!=value.viewport){p.cancelDrag(*p.clock);p.invalidatePose();}p.environment=value;}
-void SourceWatchSession::setInputEnabled(bool value,double time){auto&p=*impl_;const auto at=p.advance(time);if(!at||p.input==value)return;p.input=value;if(!value){p.cancelDrag(*at);p.hovered.reset();p.pressed.reset();p.updateStates(*at);}p.lastHit.reset();}
+void SourceWatchSession::setInputEnabled(bool value,double time){auto&p=*impl_;const auto at=p.advance(time);if(!at||p.input==value)return;p.input=value;if(!value){setRimEmphasis({},{},*at);p.cancelDrag(*at);p.hovered.reset();p.pressed.reset();p.updateStates(*at);}p.lastHit.reset();}
+void SourceWatchSession::setRimReadings(RimReadings next,double time){
+    auto&p=*impl_;const auto at=p.advance(time);if(!at||next==p.readings)return;
+    if(!p.rim)p.prepareRim();
+    if(!p.rim)return;
+    for(const auto kind:rimKinds)if(!next[kind])p.cues[static_cast<unsigned>(kind)].emphasize(false,*at,true);
+    p.readings=next;
+    p.builder.setRimOverrides(p.rim->overrides(next));
+}
+void SourceWatchSession::setRimEmphasis(std::optional<RimKind> hovered,std::optional<RimKind> held,double time){
+    auto&p=*impl_;const auto at=p.advance(time);if(!at)return;
+    for(const auto kind:rimKinds){
+        const bool active=p.readings[kind]&&(hovered==kind||held==kind);
+        p.cues[static_cast<unsigned>(kind)].emphasize(active,*at,p.settings.reduceMotion||p.hidden||!p.hasFrame);
+    }
+}
+std::optional<RimKind> SourceWatchSession::rimMeter(Point point)const{
+    const auto&p=*impl_;const auto* node=p.ring();
+    if(!node||!p.input||p.playback.phase()!=VisibilityPhase::visible||!p.environment.onScreen||
+       (!p.readings.volume&&!p.readings.brightness)||!p.viewport().contains(point))return {};
+    const auto local=p.viewportPlane(*node).unproject(point);if(!local)return {};
+    const auto kind=p.rim->hit(*local,design::metric::rimPressMargin*p.rimUnits);
+    // The gaps between visible cards are part of the press band.
+    if(!kind||!p.readings[*kind]||sourceControlAt(point,p.logoMain,false))return {};
+    return kind;
+}
+std::optional<double> SourceWatchSession::rimFraction(RimKind kind,Point point)const{
+    const auto&p=*impl_;const auto* node=p.ring();if(!node||!p.readings[kind]||!finite(point))return {};
+    const auto local=p.viewportPlane(*node).unproject(point);if(!local)return {};
+    return p.rim->fraction(kind,*local);
+}
+std::optional<Rect> SourceWatchSession::rimBounds(RimKind kind)const{
+    const auto&p=*impl_;const auto* node=p.ring();if(!node||!p.readings[kind])return {};
+    const Rect box=p.cues[static_cast<unsigned>(kind)].pressBox;
+    Polygon quad;
+    const auto& camera=p.rendered.camera;
+    if(!projectQuad(quad,{{box.x,box.y},{box.width,box.height}},camera.worldRoot*node->worldMatrix,camera.projection*camera.view,p.viewport()))return {};
+    return quadBounds(quad);
+}
+std::optional<Point> SourceWatchSession::rimPoint(RimKind kind,double percent)const{
+    const auto&p=*impl_;const auto* node=p.ring();if(!node||!std::isfinite(percent))return {};
+    const auto& camera=p.rendered.camera;
+    const auto pos=p.rim->cue(kind,percent).point;
+    return projectNativePoint({pos.x,pos.y,0},camera.worldRoot*node->worldMatrix,camera.projection*camera.view,p.viewport());
+}
 void SourceWatchSession::setDesktopSettings(SourceDesktopFrameSettings value){auto&p=*impl_;p.baseSettings=value;p.appliedSettings=std::move(value);for(const auto&id:p.hoverFeedback.sideEdgeIDs())p.appliedSettings.graphicStyles[id].opacity=DesktopHoverFeedback::sideEdgeOpacity;(void)p.applyLogoStyles(p.logoOpacity);(void)p.applyIndicatorStyles();
     for(const auto&id:p.navigationInput.managedButtons){if(p.actions.contains(id))p.appliedSettings.hiddenNodes.erase(id);else p.appliedSettings.hiddenNodes.insert(id);}p.builder.setDesktopSettings(p.appliedSettings);p.lastHit.reset();}
+void WatchSessionNavigation::bindAudio(std::optional<std::uint64_t> hotkeys,std::optional<std::uint64_t> volume){
+    if(!volume)return;
+    for(auto& [id,action]:fixedActions){
+        if(action==hotkeys||action==*volume){
+            action=*volume;
+            std::erase(rightActions,*volume);
+            return;
+        }
+    }
+}
 void SourceWatchSession::setNavigation(WatchSessionNavigation value,double time,bool animated){auto&p=*impl_;const auto at=p.advance(time);if(!at||(p.hasNavigation&&p.navigationInput==value))return;
     for(const auto&[id,action]:value.fixedActions){(void)action;need(p.scene.node(id),"Navigation action node is absent");}for(const auto&id:value.managedButtons)need(p.scene.node(id),"Managed source button is absent");
     std::unique_ptr<DesktopNavigationLayout> navigation;if(!value.rightActions.empty())navigation=std::make_unique<DesktopNavigationLayout>(p.scene,p.document,static_cast<std::int64_t>(value.rightActions.size()));
@@ -369,7 +539,7 @@ std::uint64_t SourceWatchSession::open(double time,std::uint64_t seed,bool held)
 bool SourceWatchSession::releaseOpening(std::uint64_t token,double time){auto&p=*impl_;if(token!=p.lifecycleToken||!p.heldTime||p.hidden||p.playback.phase()!=VisibilityPhase::opening||!std::isfinite(time))return false;const auto at=*p.advance(time);p.heldTime.reset();p.buttons.reset(at,p.settings.reduceMotion);p.playback.open(at,p.settings.reduceMotion);p.updateStates(at);if(p.settings.reduceMotion)p.completion=p.lifecycleToken;return true;}
 void SourceWatchSession::showStable(double time,std::uint64_t seed){auto&p=*impl_;const auto at=p.advance(time);if(!at)return;++p.lifecycleToken;p.completion.reset();if(p.playback.phase()==VisibilityPhase::concealed){p.ambient=DesktopAmbientMotion(p.animation,seed);p.selectable.reset(*at);p.snapLevelOnNextSample=true;}p.hidden=false;p.heldTime.reset();p.playback.showStable(*at);p.invalidatePose();}
 void SourceWatchSession::close(double time){auto&p=*impl_;const auto at=p.advance(time);if(!at)return;++p.lifecycleToken;p.logoStart.reset();p.completion.reset();p.heldTime.reset();p.scrollMotion.reset(p.scrollPosition,*at);p.scrollPosition=p.scrollMotion.position();setInputEnabled(false,*at);p.playback.close(*at,p.settings.reduceMotion);p.invalidatePose();if(p.playback.phase()==VisibilityPhase::concealed){p.hidden=true;p.hasFrame=false;p.completion=p.lifecycleToken;}}
-void SourceWatchSession::conceal(double time){auto&p=*impl_;const auto at=p.advance(time);if(!at)return;++p.lifecycleToken;p.logoStart.reset();p.completion.reset();p.heldTime.reset();p.scrollMotion.reset(p.scrollPosition,*at);p.playback.conceal();p.navigationDrag.reset();p.input=false;p.hovered.reset();p.pressed.reset();p.hidden=true;p.gyro=GyroMotion(p.cameraModel.rootRotation());p.levelMotion=GyroMotion{};p.levelSwing.reset();p.levelSwingTurn.reset();p.levelSwingViewport.reset();p.snapLevelOnNextSample=false;p.hasFrame=false;p.finalPose.reset();p.invalidatePose();}
+void SourceWatchSession::conceal(double time){auto&p=*impl_;const auto at=p.advance(time);if(!at)return;++p.lifecycleToken;p.logoStart.reset();p.completion.reset();p.heldTime.reset();p.scrollMotion.reset(p.scrollPosition,*at);p.playback.conceal();for(auto&cue:p.cues)cue.emphasize(false,*at,true);p.navigationDrag.reset();p.input=false;p.hovered.reset();p.pressed.reset();p.hidden=true;p.gyro=GyroMotion(p.cameraModel.rootRotation());p.levelMotion=GyroMotion{};p.levelSwing.reset();p.levelSwingTurn.reset();p.levelSwingViewport.reset();p.snapLevelOnNextSample=false;p.hasFrame=false;p.finalPose.reset();p.invalidatePose();}
 void SourceWatchSession::pointerMove(std::optional<Point> point,double time){
     need(!point||finite(*point),"Invalid Watch pointer");auto&p=*impl_;const auto at=p.advance(time);if(!at)return;p.environment.pointer=point;
     if(point&&p.navigationDrag){auto&drag=*p.navigationDrag;
@@ -503,6 +673,7 @@ const WatchSessionFrame* SourceWatchSession::sample(double value){auto&p=*impl_;
     else if(interactive&&p.environment.pointer&&!(p.navigationDrag&&p.navigationDrag->active))next=p.hit(*p.environment.pointer,true);
     if(next!=p.hovered){p.hovered=next;p.updateStates(time);const auto&updated=p.selectable.colors(time,reduce);p.refreshStyles(updated);
         p.makePose(*visibility,camera.layout.canvasSize,time,reduce,false);p.rendered.sourceFrame=&p.builder.build(*p.finalPose,camera.worldRoot,p.scrollPosition,p.navigation.get(),updated);++p.stats.hoverRebuilds;}
+    p.updateCues(time);
     p.lastHit=Impl::HitQuery{p.environment.pointer,p.builder.presentationRevision(),interactive};++p.stats.samples;
     // Last, once this frame is the one hits test against: only while a tile is
     // dragged; recorded first, so the host's answer cannot repeat it.
@@ -510,7 +681,7 @@ const WatchSessionFrame* SourceWatchSession::sample(double value){auto&p=*impl_;
     return &p.rendered;
     }catch(...){conceal(*at);throw;}
 }
-FrameDemand SourceWatchSession::demand(double time){auto&p=*impl_;if(!std::isfinite(time)||p.hidden||!p.environment.presented||p.playback.phase()==VisibilityPhase::concealed)return {};const auto sampleTime=std::max(time,p.clock.value_or(time));const bool finite=p.playback.phase()!=VisibilityPhase::visible||p.gyro.isAnimating()||p.levelMotion.isAnimating()||p.buttons.requiresFrames(sampleTime)||p.selectable.requiresFrames(sampleTime)||(p.scrollMotion.requiresFrames()&&!(p.navigationDrag&&p.navigationDrag->active))||p.logoStart.has_value()||p.arrange.requiresFrames();
+FrameDemand SourceWatchSession::demand(double time){auto&p=*impl_;if(!std::isfinite(time)||p.hidden||!p.environment.presented||p.playback.phase()==VisibilityPhase::concealed)return {};const auto sampleTime=std::max(time,p.clock.value_or(time));const bool finite=p.playback.phase()!=VisibilityPhase::visible||p.gyro.isAnimating()||p.levelMotion.isAnimating()||p.buttons.requiresFrames(sampleTime)||p.selectable.requiresFrames(sampleTime)||(p.scrollMotion.requiresFrames()&&!(p.navigationDrag&&p.navigationDrag->active))||p.logoStart.has_value()||p.arrange.requiresFrames()||p.rimAnimating(sampleTime);
     return {p.playback.phase(),!p.hidden&&p.environment.presented,p.environment.onScreen,p.environment.canAdvanceTransition,p.heldTime.has_value(),finite,p.settings.ambientEnabled,p.settings.reduceMotion,p.settings.lowPower};}
 VisibilityPhase SourceWatchSession::phase()const noexcept{return impl_->playback.phase();}
 std::uint64_t SourceWatchSession::generation()const noexcept{return impl_->lifecycleToken;}
@@ -569,12 +740,10 @@ std::optional<core::Rect> SourceWatchSession::scrollIndicatorFrame(int direction
     const auto&p=*impl_;if((direction!=-1&&direction!=1)||p.hidden||!p.hasFrame)return {};const auto id=p.indicatorIDs[direction<0?0:1];
     const auto*node=id.empty()?nullptr:p.resolved(id);if(!node||!node->activeInHierarchy||!node->rect)return {};
     Polygon quad;if(!projectQuad(quad,*node->rect,p.rendered.camera.worldRoot*node->worldMatrix,p.rendered.camera.projection*p.rendered.camera.view,p.viewport()))return {};
-    double x0=INFINITY,y0=INFINITY,x1=-INFINITY,y1=-INFINITY;
-    for(std::size_t n=0;n<quad.n;++n){x0=std::min(x0,quad.p[n].x);y0=std::min(y0,quad.p[n].y);x1=std::max(x1,quad.p[n].x);y1=std::max(y1,quad.p[n].y);}
-    if(!(x1-x0>0)||!(y1-y0>0))return {};return Rect{x0,y0,x1-x0,y1-y0};
+    return quadBounds(quad);
 }
 bool SourceWatchSession::scrollIndicatorEnabled(int direction)const noexcept{return (direction==-1||direction==1)&&impl_->indicatorEnabled[direction<0?0:1];}
-bool SourceWatchSession::sourceControlAt(Point point,std::string_view logo)const{
+bool SourceWatchSession::sourceControlAt(Point point,std::string_view logo,bool includeViewport)const{
     const auto&p=*impl_;if(p.hidden||!p.hasFrame||!finite(point))return true;
     const auto viewport=p.viewport();if(!viewport.contains(point))return false;
     const auto vp=p.rendered.camera.projection*p.rendered.camera.view;
@@ -583,7 +752,7 @@ bool SourceWatchSession::sourceControlAt(Point point,std::string_view logo)const
         Polygon quad;if(!projectQuad(quad,*node->rect,p.rendered.camera.worldRoot*node->worldMatrix,vp,viewport)||quad.n<3)return false;
         return polygonContains(std::span<const Point>(quad.p.data(),quad.n),point);};
     if(const auto&info=p.rendered.sourceFrame->layoutReport.scroll){
-        if(inside(info->viewportID))return true;
+        if(includeViewport&&inside(info->viewportID))return true;
         if(info->hiddenLength>0)for(const auto id:p.scrollIndicators)if(inside(id))return true;
     }
     return !logo.empty()&&inside(logo);
@@ -608,9 +777,7 @@ bool SourceWatchSession::logoContains(Point point)const{
 }
 std::optional<core::Rect> SourceWatchSession::logoFrame()const{
     const auto&p=*impl_;Polygon quad;if(!p.logoQuad(quad))return {};
-    double x0=INFINITY,y0=INFINITY,x1=-INFINITY,y1=-INFINITY;
-    for(std::size_t n=0;n<quad.n;++n){x0=std::min(x0,quad.p[n].x);y0=std::min(y0,quad.p[n].y);x1=std::max(x1,quad.p[n].x);y1=std::max(y1,quad.p[n].y);}
-    if(!(x1-x0>0)||!(y1-y0>0))return {};return Rect{x0,y0,x1-x0,y1-y0};
+    return quadBounds(quad);
 }
 std::optional<std::string_view> SourceWatchSession::pressed()const noexcept{return impl_->pressed;}
 const std::map<std::string,std::uint64_t,std::less<>>& SourceWatchSession::actions()const noexcept{return impl_->actions;}

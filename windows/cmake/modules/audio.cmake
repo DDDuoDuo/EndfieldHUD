@@ -35,12 +35,14 @@ endif()
 
 # Production owner: the one AudioService worker + the Volume provider binding
 # + localized failure text, Event Log device labels and Now Playing routes.
-add_library(hud_audio_runtime native/audio_runtime.cpp)
+add_library(hud_audio_runtime native/audio_runtime.cpp native/rim_devices.cpp)
 target_include_directories(hud_audio_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(hud_audio_runtime PUBLIC hud_audio_service hud_volume_model hud_localization)
 if(WIN32)
   # The provider binding (volume_provider.cpp) compiles into hud_native.
-  target_link_libraries(hud_audio_runtime PUBLIC hud_native)
+  target_sources(hud_audio_runtime PRIVATE native/rim_brightness_wmi.cpp)
+  target_compile_definitions(hud_audio_runtime PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE NOMINMAX)
+  target_link_libraries(hud_audio_runtime PUBLIC hud_native PRIVATE wbemuuid setupapi oleaut32 ole32)
 else()
   # hud_native (which owns volume_provider.cpp on Windows) is Windows-only.
   target_sources(hud_audio_runtime PRIVATE native/volume_provider.cpp)
@@ -98,6 +100,10 @@ if(BUILD_TESTING)
   # The production audio owner over injected backends (votes, drain fan-out,
   # Event Log device labels, Now Playing routes, language, power, stop, and
   # the Volume canvas leaving and entering over its binding).
+  add_executable(rim_devices_tests tests/rim_devices_tests.cpp)
+  target_link_libraries(rim_devices_tests PRIVATE hud_audio_runtime)
+  add_test(NAME rim_devices_contracts COMMAND rim_devices_tests)
+
   add_executable(audio_runtime_tests tests/audio_runtime_tests.cpp)
   # The Volume canvas over the runtime's binding (a module switch's entrance).
   target_link_libraries(audio_runtime_tests PRIVATE hud_audio_runtime hud_utility_canvases hud_data)

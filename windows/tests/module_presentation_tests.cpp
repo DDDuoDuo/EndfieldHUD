@@ -126,7 +126,7 @@ void designMotion(){
     checkNear(first.x,(power.x-975)/fl*44,"The first module enters from the disc centre");checkNear(first.y,(power.y-575)/fl*44,"The first module enters from the disc centre (Y)");
     check(ShellPosition::entranceOffset(Module::map,Module::map).x==0&&ShellPosition::entranceOffset(Module::map,Module::map).y==0,"A zero-length vector does not move");
     check(ShellPosition::subpageOffset(1).x==44&&ShellPosition::subpageOffset(-1).x==-44&&ShellPosition::subpageOffset(0,1).y==44,"Sub-pages enter from the right, left or below");
-    check(ShellPosition::position(Module::activityMonitor).x==1100&&ShellPosition::position(Module::addApp).y==1250&&ShellPosition::position(Module::volume).x==1552,"Spec Appendix A positions");
+    check(ShellPosition::position(Module::activityMonitor).x==1100&&ShellPosition::position(Module::addApp).y==1250&&ShellPosition::position(Module::volume)==MotionPoint{357,655},"Spec Appendix A positions");
     // HUDDesignGeometry.
     const auto box=DesignBox::rect();const double u=1470./(1920*1.15);
     checkNear(box.x,500-295*u,"Box left");checkNear(box.y,320-305*u,"Box top");checkNear(box.width,590*u,"Box width");checkNear(box.height,510*u,"Box height");

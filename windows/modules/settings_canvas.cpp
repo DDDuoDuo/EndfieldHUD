@@ -57,6 +57,8 @@ bool flag(const Settings& s, std::string_view key) {
     if (key == "facilityAlerts") return s.facilityAlerts();
     if (key == "showsCloseHint") return s.showsCloseHint();
     if (key == "levelHUD") return s.levelHUD();
+    if (key == "volumeOnRim") return s.volumeOnRim();
+    if (key == "brightnessOnRim") return s.brightnessOnRim();
     if (key == "opensHUDAtLaunch") return s.opensHUDAtLaunch();
     const auto& v = s.fields[key];
     return v.isBool() && v.boolean();
@@ -205,8 +207,8 @@ private:
 
 SettingsCanvas::SettingsCanvas(core::Module module, d::Context& context, SettingsController& controller, SettingsCanvasHooks hooks)
     : Canvas(module, context), controller_(&controller), hooks_(std::move(hooks)) {
-    if (module != core::Module::system && module != core::Module::display && module != core::Module::hotkeys && module != core::Module::about)
-        throw std::invalid_argument("Settings presents System, Display, Hotkeys and About");
+    if (module != core::Module::system && module != core::Module::display && module != core::Module::about)
+        throw std::invalid_argument("Settings presents System, Display and About");
     if (module == core::Module::system && hooks_.displays) displays_ = hooks_.displays();
     checkTimer_ = timerGroup();
     observer_ = controller_->addObserver([this] { controllerChanged(); });
@@ -281,8 +283,10 @@ void SettingsCanvas::controllerChanged() {
 std::optional<std::string> SettingsCanvas::currentStatus() const {
     const auto some = [](const std::string& s) { return s.empty() ? std::nullopt : std::optional(s); };
     switch (module()) {
-    case core::Module::system: return some(controller_->loginStatus()).has_value() ? some(controller_->loginStatus()) : some(controller_->status());
-    case core::Module::hotkeys: return some(controller_->shortcutStatus()).has_value() ? some(controller_->shortcutStatus()) : some(controller_->status());
+    case core::Module::system:
+        if (auto status = some(controller_->loginStatus())) return status;
+        if (auto status = some(controller_->shortcutStatus())) return status;
+        return some(controller_->status());
     case core::Module::about: return controller_->updateStatus().phase == SettingsUpdatePhase::failed ? some(controller_->updateStatus().detail) : std::nullopt;
     default: return some(controller_->status());
     }
@@ -359,7 +363,6 @@ void SettingsCanvas::buildPage(d::Page& page) {
         default: buildDisplay(page); break;
         }
         break;
-    case core::Module::hotkeys: buildHotkeys(page); break;
     default: section_ == Section::credits ? buildCredits(page) : buildAbout(page); break;
     }
 }
@@ -371,6 +374,7 @@ void SettingsCanvas::go(Section next, bool forward) {
 
 // buildSystem (:166-208).
 void SettingsCanvas::buildSystem(d::Page& page) {
+    auto& scroll = page.scrollArea("system", {0, d::metric::headerHeight, d::metric::boxWidth, d::metric::bodyHeight});
     const auto& c = config();
     std::vector<d::RowPlate*> rows;
     const auto languageSetting = stringOr(c, "language");
@@ -395,9 +399,10 @@ void SettingsCanvas::buildSystem(d::Page& page) {
     auto& screen = dropdown(page, "screen", text("Display", "显示器"), displaySelectionTitle(), std::nullopt, [this](const d::Dropdown& anchor) { openDisplayMenu(anchor); });
     binders_.push_back([this, &screen] { screen.setValue(displaySelectionTitle()); });
     rows.push_back(&row("screen", text("Display", "显示器"), screen, page));
-    // Battery alerts live on Display > Battery alert, and Modules on Display > Modules.
+    appendHotkeys(rows, page);
     rows.push_back(&restoreRow(Settings::Scope::system, page));
-    stack(rows, page.layer(), page, d::metric::headerHeight);
+    scroll.setContentHeight(stack(rows, scroll.content(), page, 0));
+    page.restoreOffset(scroll);
     header().configure({"SYSTEM"}, "SYS-01", title("System", "系统设置"), d::format::pad2(std::int64_t(rows.size())), false);
 }
 
@@ -485,8 +490,18 @@ void SettingsCanvas::confirmRestore(Settings::Scope scope) {
 }
 
 // MARK: Modules (Display > Modules, :302-489)
+void SettingsCanvas::setModuleShortcuts(const ehud::data::ModuleLayout::Shortcuts& shortcuts) {
+    if (shortcuts == moduleShortcuts_) return;
+    moduleShortcuts_ = shortcuts;
+    if (!renderedLanguage()) return;
+    if (isShown()) rerender();
+    else deferRerender();
+}
+ehud::data::ModuleLayout SettingsCanvas::currentLayout() const {
+    return config().moduleLayout().resolved(moduleShortcuts_);
+}
 std::string SettingsCanvas::modulesCount() const {
-    const auto layout = config().moduleLayout();
+    const auto layout = currentLayout();
     return std::to_string(layout.visible().size()) + " / " + std::to_string(layout.order.size());
 }
 // modulesRow (:310-322): the Display row that opens Modules, with the shown / total count.
@@ -512,7 +527,7 @@ void SettingsCanvas::setArrangingModules(bool on) {
 void SettingsCanvas::previewModuleOrder(std::optional<std::vector<std::string>> order) {
     if (order == previewedModuleOrder_) return;
     previewedModuleOrder_ = std::move(order);
-    if (!moduleDrag_ && !moduleRows_.empty()) layoutModuleRows(previewedModuleOrder_ ? *previewedModuleOrder_ : config().moduleLayout().order, true);
+    if (!moduleDrag_ && !moduleRows_.empty()) layoutModuleRows(previewedModuleOrder_ ? *previewedModuleOrder_ : currentLayout().order, true);
 }
 // Order and visibility of the right-hand list: drag a row by its grip (the
 // others reflow) or use its move buttons; the switch shows or hides it.
@@ -520,7 +535,7 @@ void SettingsCanvas::previewModuleOrder(std::optional<std::vector<std::string>> 
 // Windows: a row's slot is its model translateY from where it was built (the
 // Mac animates position.y; same model geometry for hits, same .24 s SNAP).
 void SettingsCanvas::buildModules(d::Page& page) {
-    const auto layout = config().moduleLayout();
+    const auto layout = currentLayout();
     const double width = rowWidth();
     const auto arrangeTitle = text("Arrange on HUD", "在界面上排列"), hint = text("Drag the module buttons on the right", "拖动右侧的模块按钮");
     // A screen reader hears the hint with the switch: the row itself is not spoken.
@@ -531,8 +546,11 @@ void SettingsCanvas::buildModules(d::Page& page) {
     auto& scroll = page.scrollArea("modules", {0, d::metric::headerHeight + modulePitch, d::metric::boxWidth, d::metric::bodyHeight - modulePitch});
     modulesScroll_ = &scroll;
     std::vector<d::RowPlate*> plates;
+    std::map<std::string_view,std::string_view> names;
+    for (const auto& [id,name] : moduleShortcuts_) names.emplace(id,name);
     for (const auto& module : layout.order) {
-        const auto title = moduleTitle(module, env().language).value_or(module);
+        const auto app = names.find(module);
+        const auto title = app == names.end() ? moduleTitle(module, env().language).value_or(module) : std::string(app->second);
         auto& grip = page.make<d::DragGrip>("grip:" + module, "", d::Size{20, 30}, d::Point{7, 10});
         grip.onDrag = [this, module](d::DragGrip::Phase phase, d::Point point) { dragModule(module, phase, point); };
         auto& up = page.make<d::IconButton>("up:" + module, title + ", " + text("Move up", "上移"), d::Icon::left, d::IconButton::Style::light, false, false, 26., 13.);
@@ -542,19 +560,26 @@ void SettingsCanvas::buildModules(d::Page& page) {
         down.layer().setBaseTransform(d::Affine::rotation(std::numbers::pi / 2));
         up.onActivate = [this, module] { moveModule(module, -1); };
         down.onActivate = [this, module] { moveModule(module, 1); };
-        auto& toggle = page.make<d::Toggle>("show:" + module, title, !layout.isHidden(module));
-        toggle.onChange = [this, module](bool on) { update([&](Settings& s) { auto l = s.moduleLayout(); l.setHidden(module, !on); s.setModuleLayout(l); }); };
-        auto& plate = row("module:" + module, title, {&up.layer(), &down.layer(), &toggle.layer()}, page, {}, {&grip, &up, &down, &toggle});
+        d::Toggle* toggle = nullptr;
+        std::vector<d::Layer*> cluster{&up.layer(), &down.layer()};
+        std::vector<d::Control*> controls{&grip, &up, &down};
+        if (app == names.end()) {
+            toggle = &page.make<d::Toggle>("show:" + module, title, !layout.isHidden(module));
+            toggle->onChange = [this, module](bool on) { update([&](Settings& s) { auto l = s.moduleLayout(); l.setHidden(module, !on); s.setModuleLayout(l); }); };
+            cluster.push_back(&toggle->layer());
+            controls.push_back(toggle);
+        }
+        auto& plate = row("module:" + module, title, std::move(cluster), page, {}, std::move(controls));
         d::Layer& glyph = page.makeLayer("module:" + module + ".glyph");
         glyph.setFrame({0, 0, 24, 24}); glyph.setAnimatable();
-        if (const auto found = hooks_.moduleGlyphs.find(module); found != hooks_.moduleGlyphs.end())
+        if (const auto found = hooks_.moduleGlyphs.find(toggle ? module : "addApp"); found != hooks_.moduleGlyphs.end())
             if (auto node = glyphNode(glyph.id(), found->second, 24)) glyph.setContent(std::move(*node));
         plate.setTitleInset(56);
         const double middle = 10 + (plate.layer().bounds().height - 18) / 2 + 1;
         grip.layer().setPosition({26, middle});
         glyph.setPosition({54, middle});
         plate.layer().add(glyph); plate.layer().add(grip.layer());
-        moduleRows_[module] = {&plate, &grip, &glyph, &toggle, &up, &down, 0};
+        moduleRows_[module] = {&plate, &grip, &glyph, toggle, &up, &down, 0};
         plates.push_back(&plate);
     }
     auto& restore = page.make<d::Button>("modulesReset", text("Restore", "恢复"), d::Icon::reset, d::Button::Kind::secondary, d::Button::Height::compact);
@@ -564,28 +589,30 @@ void SettingsCanvas::buildModules(d::Page& page) {
     scroll.setContentHeight(stack(plates, scroll.content(), page, 0, width));
     page.restoreOffset(scroll);
     for (auto& [module, entry] : moduleRows_) entry.top = entry.plate->layer().frame().y;
-    renderModuleStates();
-    binders_.push_back([this, &restore] {
-        renderModuleStates();
-        restore.setEnabled(!config().moduleLayout().isDefault());
+    const auto defaults = ehud::data::ModuleLayout{}.resolved(moduleShortcuts_);
+    renderModuleStates(layout);
+    binders_.push_back([this, &restore, defaults] {
+        const auto current = currentLayout();
+        renderModuleStates(current);
+        restore.setEnabled(current != defaults);
         // A drag in progress (here or on the HUD) owns the positions until it drops.
-        if (!moduleDrag_) layoutModuleRows(previewedModuleOrder_ ? *previewedModuleOrder_ : config().moduleLayout().order, true);
+        if (!moduleDrag_) layoutModuleRows(previewedModuleOrder_ ? *previewedModuleOrder_ : current.order, true);
     });
-    restore.setEnabled(!layout.isDefault());
+    restore.setEnabled(layout != defaults);
     header().configure({"DISPLAY", "MODULES"}, "SYS-02", title("Modules", "模块"), d::format::pad2(std::int64_t(layout.order.size())), true);
     wireBack(page, [this] { go(Section::main, false); });
 }
 // renderModuleStates (:312-325): switches, move buttons and the hidden rows' dimmed glyph.
-void SettingsCanvas::renderModuleStates() {
-    const auto layout = config().moduleLayout();
+void SettingsCanvas::renderModuleStates(const ehud::data::ModuleLayout& layout) {
     for (std::size_t index = 0; index < layout.order.size(); ++index) {
         const auto found = moduleRows_.find(layout.order[index]);
         if (found == moduleRows_.end()) continue;
         auto& row = found->second;
         const bool hidden = layout.isHidden(layout.order[index]);
-        row.toggle->setOn(!hidden, true);
-        // The last visible module cannot be hidden.
-        row.toggle->setEnabled(layout.canSetHidden(layout.order[index], true));
+        if (row.toggle) {
+            row.toggle->setOn(!hidden, true);
+            row.toggle->setEnabled(layout.canSetHidden(layout.order[index], true));
+        }
         row.up->setEnabled(index > 0);
         row.down->setEnabled(index < layout.order.size() - 1);
         d::motion::animate(*row.glyph, d::Channel::opacity, hidden ? .35 : 1, d::duration::hover, env().clock(), d::easing::ease);
@@ -604,15 +631,19 @@ void SettingsCanvas::layoutModuleRows(const std::vector<std::string>& order, boo
         else plate.setValue(d::Channel::translateY, offset);
     }
 }
+void SettingsCanvas::commitMove(const std::string& module, std::ptrdiff_t slot) {
+    auto layout = currentLayout();
+    if (layout.move(module, slot)) update([&](Settings& settings) { settings.setModuleLayout(layout); });
+}
 // moveModule (:337-346).
 void SettingsCanvas::moveModule(const std::string& module, int offset) {
-    const auto order = config().moduleLayout().order;
+    const auto order = currentLayout().order;
     const auto found = std::find(order.begin(), order.end(), module);
     if (found == order.end()) return;
     const auto index = found - order.begin();
-    update([&](Settings& s) { auto l = s.moduleLayout(); l.move(module, index + offset); s.setModuleLayout(l); });
+    commitMove(module, index + offset);
     auto* scroll = modulesScroll_;
-    const auto next = config().moduleLayout().order;
+    const auto next = currentLayout().order;
     const auto moved = std::find(next.begin(), next.end(), module);
     if (!scroll || moved == next.end()) return;
     // Keep the moved row in view.
@@ -627,7 +658,7 @@ void SettingsCanvas::dragModule(const std::string& module, d::DragGrip::Phase ph
     if (!scroll || found == moduleRows_.end()) return;
     auto& row = found->second;
     auto& plate = row.plate->layer();
-    const auto order = config().moduleLayout().order;
+    const auto order = currentLayout().order;
     const auto converted = d::convert(point, row.grip->layer(), scroll->content());
     if (!converted) return;
     const double y = converted->y;
@@ -662,9 +693,9 @@ void SettingsCanvas::dragModule(const std::string& module, d::DragGrip::Phase ph
         moduleDrag_.reset();
         d::motion::animate(plate, d::Channel::opacity, 1, d::duration::hover, env().clock());
         // Leaving the page or closing the HUD mid-drag puts the row back.
-        if (!cancellingGestures()) update([&](Settings& s) { auto l = s.moduleLayout(); l.move(module, slot); s.setModuleLayout(l); });
+        if (!cancellingGestures()) commitMove(module, slot);
         // The update re-ran the binders (an unchanged order does not): settle every row.
-        layoutModuleRows(config().moduleLayout().order, true);
+        layoutModuleRows(currentLayout().order, true);
         plate.setZPosition(0);
         break;
     }
@@ -709,6 +740,8 @@ void SettingsCanvas::buildDisplay(d::Page& page) {
     // Perspective drives the plane's tilt live while dragging (spec §1.3).
     rows.push_back(&percentRow("perspective", text("Perspective intensity", "透视强度"), 200, "perspectiveIntensity", page, false, tilts));
     rows.push_back(&toggleRow("levelHUD", text("Level HUD", "界面回正"), "levelHUD", page));
+    rows.push_back(&toggleRow("volumeOnRim", text("Volume on the rim", "外环调节音量"), "volumeOnRim", page));
+    rows.push_back(&toggleRow("brightnessOnRim", text("Brightness on the rim", "外环调节亮度"), "brightnessOnRim", page));
     rows.push_back(&percentRow("darkness", text("Background brightness", "背景亮度"), 100, "backgroundDarkness", page, true));
     rows.push_back(&percentRow("blur", text("Blur amount", "模糊程度"), 100, "blurAmount", page));
     auto& theme = dropdown(page, "theme", text("Theme", "主题"), themeTitle(stringOr(c, "theme")), std::nullopt, [this](const d::Dropdown& anchor) {
@@ -1152,11 +1185,8 @@ void SettingsCanvas::buildIcons(d::Page& page) {
     wireBack(page, [this] { go(Section::main, false); });
 }
 
-// buildHotkeys (:704-735).
-void SettingsCanvas::buildHotkeys(d::Page& page) {
-    const auto& c = config();
-    std::vector<d::RowPlate*> rows;
-    const auto shortcut = settingsShortcut(c);
+void SettingsCanvas::appendHotkeys(std::vector<d::RowPlate*>& rows, d::Page& page) {
+    const auto shortcut = settingsShortcut(config());
     auto& summon = page.make<d::KeycapGroup>("capture", text("Summon HUD", "呼出界面") + ", " + settingsShortcutTitle(shortcut), keycaps(shortcut), true);
     summon.onActivate = [this] {
         if (capturingShortcut()) cancelCapture(); else controller_->beginShortcutCapture();
@@ -1175,8 +1205,6 @@ void SettingsCanvas::buildHotkeys(d::Page& page) {
         else toast(d::Icon::check, "Hotkey restored", "已恢复默认快捷键");
     };
     rows.push_back(&row("keyReset", text("Restore default hotkey", "恢复默认快捷键"), {&defaults.layer(), &restore.layer()}, page, {}, {&restore}));
-    stack(rows, page.layer(), page, d::metric::headerHeight);
-    header().configure({"HOTKEYS"}, "SYS-03", title("Hotkeys", "快捷键"), d::format::pad2(std::int64_t(rows.size())), false);
 }
 // keycaps (:738-746): the Mac's CTRL, OPT, SHIFT, CMD become the Windows
 // modifiers in settingsShortcutTitle's order (CTRL, ALT, SHIFT, WIN), then the key.
@@ -1189,7 +1217,7 @@ std::vector<std::string> SettingsCanvas::keycaps(SettingsShortcut shortcut) {
     keys.push_back(d::asciiUppercase(split(settingsShortcutTitle(shortcut), " + ").back()));
     return keys;
 }
-bool SettingsCanvas::capturingShortcut() const noexcept { return module() == core::Module::hotkeys && controller_->capturingShortcut(); }
+bool SettingsCanvas::capturingShortcut() const noexcept { return module() == core::Module::system && controller_->capturingShortcut(); }
 // Live capture (spec §3.4, :748-767): Esc cancels, modifier-only presses are
 // ignored, a modifier plus a key saves.
 bool SettingsCanvas::interceptKey(const d::KeyInput& input) {
@@ -1436,7 +1464,9 @@ d::RowPlate& SettingsCanvas::row(const std::string& id, const std::string& title
     return row(id, title, {&field.layer()}, page, {}, {&field});
 }
 double SettingsCanvas::rowWidth() const {
-    return (module() == core::Module::display && (section_ == Section::main || section_ == Section::overlay)) || section_ == Section::modules ? d::metric::boxWidth - 10 : d::metric::boxWidth;
+    const bool scrolls = module() == core::Module::system || (module() == core::Module::display &&
+        (section_ == Section::main || section_ == Section::overlay || section_ == Section::modules));
+    return scrolls ? d::metric::boxWidth - 10 : d::metric::boxWidth;
 }
 d::RowPlate& SettingsCanvas::navRow(const std::string& id, const std::string& title, d::Page& page, std::function<void()> action, std::string chevron,
     std::vector<d::Layer*> cluster) {

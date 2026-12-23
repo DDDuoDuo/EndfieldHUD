@@ -21,6 +21,12 @@ struct SourceImageParameters {
     static SourceImageParameters fromComponent(const WatchComponent&);
     bool operator==(const SourceImageParameters&) const=default;
 };
+// Keep dot(normal, local position) >= offset on a desktop rail.
+struct ImageHalfPlane {
+    Vec2 normal{};
+    double offset{};
+    bool operator==(const ImageHalfPlane&)const=default;
+};
 struct SourceImageMesh {
     std::vector<std::array<float,4>> positions;
     std::vector<std::array<float,2>> uv;
@@ -39,7 +45,8 @@ class ImageGeometryBuilder final {
 public:
     static constexpr std::size_t maximumCellQuads=16250,maximumQuads=9*maximumCellQuads;
     const SourceImageMesh& build(const SourceImageParameters&,const SourceSprite*,const SourceRect&,
-        Vec2 pivot,double canvasReferencePPU=100,std::optional<double> fillAmount={});
+        Vec2 pivot,double canvasReferencePPU=100,std::optional<double> fillAmount={},
+        std::optional<ImageHalfPlane> cut={});
     const SourceImageMesh& mesh() const noexcept {return mesh_;}
     void reset() noexcept;
     void release() noexcept;
@@ -47,10 +54,10 @@ public:
 private:
     struct Key {
         SourceImageParameters image;std::optional<SourceSprite> sprite;SourceRect rect;Vec2 pivot;
-        double canvasPPU{};std::optional<double> fill;
+        double canvasPPU{};std::optional<double> fill;std::optional<ImageHalfPlane> cut;
         bool operator==(const Key&) const=default;
     };
-    SourceImageMesh mesh_;
+    SourceImageMesh mesh_,clipScratch_;
     std::optional<Key> previous_;
     ImageGeometryStats counts_;
     void quad(const std::array<Vec2,4>& positions,const std::array<Vec2,4>& texture);

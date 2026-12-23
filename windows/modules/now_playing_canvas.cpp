@@ -136,7 +136,7 @@ public:
         thumb_ = &b.layer("seek.thumb");
         thumb_->setAnimatable();
         thumb_->setBounds({9, 13}); thumb_->setPosition({0, 9.5});
-        d::setBackground(*thumb_, p.tone(0xEDEDED));
+        d::setBackground(*thumb_, p.tone(d::fixed::lightFaceHex));
         auto& core = b.layer("seek.core");
         core.setFrame({3.5, 3, 2, 7}); d::setBackground(core, p.tone(0x111111));
         thumb_->add(core);

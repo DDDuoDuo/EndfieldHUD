@@ -184,6 +184,9 @@ void SystemOverlayLifecycle::tearDown(SystemOverlayEffects& out) {
 }
 
 SystemOverlayLaunch SystemOverlayLaunch::decide(const SystemOverlayStartup& args, bool firstRun, const SystemOverlayLaunchConditions& c, bool diagnostic) {
+    // A toast can start the COM server after Quit. Like forwardedActivation,
+    // leave the HUD closed unless an explicit launch action was also requested.
+    if (args.notificationActivation && !args.settings && !args.power && !args.preview) return {};
     const bool onboarding = !args.login && !args.noOnboarding && (firstRun || args.settings);
     const bool marks = onboarding && !diagnostic;
     if (onboarding && args.settings) return {Target::settings, marks};

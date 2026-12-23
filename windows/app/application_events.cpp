@@ -67,7 +67,7 @@ ModuleCursor Application::Impl::cursorAt(core::Point p){
     // its release, wherever the pointer goes.
     if(arrangingModules&&arrangeDrag)return ModuleCursor::closedHand;
     // A HUD element keeps the source cursor over a text editor under it.
-    if(topElementAt(p))return ModuleCursor::source;
+    if(rimHeld||topElementAt(p)||rimAt(p))return ModuleCursor::source;
     chosen.reset();bool covered=false;
     (void)registry.first(C::pointer,[&](ModuleOwner&o,const ModuleRouting&){chosen=o.cursorAt(p);covered=!chosen&&o.covers(p);return chosen.has_value()||covered;},"cursor");
     // The open hand over a module tile wherever a press would drag it
@@ -167,6 +167,7 @@ bool Application::Impl::onPointer(const PointerEvent&e){
             host.capturePointer(locked);if(e.kind==PointerKind::move)markPointerDirty(false);else{if(handled)automationChanged();refresh(hostTime(time));}}return true;
     }
     using C=ModuleRegistry::Chain;
+    if(rimHeld)return rimPointer(e,p,hostTime(time));
     // Arrange on HUD: a press Esc or arranging turning off dropped swallows
     // its drags and its release; any new press starts afresh.
     if((e.kind==PointerKind::down||e.kind==PointerKind::doubleClick)&&e.button==PointerButton::left)swallowsArrangePress=false;
@@ -195,6 +196,7 @@ bool Application::Impl::onPointer(const PointerEvent&e){
     // Arrange on HUD: below pointer captures, above the owners (a pinned note
     // or the charge capsule over a tile keeps its press: rightRowTarget).
     if(session->inputEnabled()&&arrangePointer(e,p,hostTime(time)))return true;
+    if(rimPointer(e,p,hostTime(time)))return true;
     if(registry.first(C::pointer,[&](ModuleOwner&o,const ModuleRouting&r){return routePointer(o,r.pointerPolicy,e,hostTime(time),p);},"pointer"))return true;
     // The clock sits below popovers and workspace notes, beside navigation:
     // a style indicator selects that style, the rest opens Work Mode.
@@ -232,6 +234,9 @@ bool Application::Impl::onWheel(const WheelEvent&e){
     // Placing the HUD elements: the wheel neither scrolls nor turns anything.
     if(placingOverlay())return true;
     if(registry.first(C::wheelCapture,[&](ModuleOwner&o,const ModuleRouting&){return o.capturesWheel()&&session->inputEnabled()&&o.wheel(e,hostTime(time));},"wheel")){automationChanged();refresh(time);return true;}
+    if(!e.horizontal&&rimAt({e.x,e.y})&&session->wheel({e.x,e.y},e.steps,e.linesPerStep,hostTime(time))){
+        refresh(hostTime(time));return true;
+    }
     if(auto*owner=registry.first(C::wheel,[&](ModuleOwner&o,const ModuleRouting&){return session->inputEnabled()&&o.wheel(e,hostTime(time));},"wheel")){
         automationChanged();
         if(owner->routing().wheelRefreshesPointerLock){environment.pointerLocked=pointerLocked();session->setEnvironment(environment,hostTime(time));}
@@ -671,17 +676,20 @@ std::optional<std::intptr_t> Application::Impl::onAppMessage(const NativeMessage
     if(ready&&m.wParam==serviceGeneration){
         // Utility completions run under their submitting owner's isolation.
         if(m.message==utilityMessage){utilityCompleted();refresh(now());return 0;}
-        if(m.message==audioMessage&&audio){
+        if(m.message==audioMessage&&(audio||rimDevices)){
             // The shared AudioRuntime posted one coalesced notice: adopt the
             // publication, feed the Event Log device list and the areas. The
             // Volume binding republishes under Volume's isolation only.
-            const FatalStage audioStage("audio");const auto changes=drainAudio(registry,volumeModuleOwner.get(),*audio);const auto time=now();
+            const FatalStage audioStage("audio");const auto changes=audio?drainAudio(registry,volumeModuleOwner.get(),*audio):gpu::AudioRuntimeChanges{};
+            const auto time=now();
+            const bool rimChanged=rimDevices&&rimDevices->drain();
+            if(rimChanged)syncRim(time);
             if(changes.devices&&eventRecorder)if(const auto deviceNames=audio->deviceLabels())eventRecorder->receiveAudioDevices(*deviceNames);
             std::uint32_t flags{};
             if(changes.snapshot)flags|=HostEvent::audioSnapshot;if(changes.volume)flags|=HostEvent::audioVolume;
             if(changes.applications)flags|=HostEvent::audioApplications;if(changes.devices)flags|=HostEvent::audioDevices;
             if(flags)broadcast(HostEvent::Kind::audioChanged,time,flags);
-            if(changes.volume)refresh(time);return 0;
+            if(changes.volume||rimChanged)refresh(time);return 0;
         }
         if(m.message==hudDropMessage){receiveDrop(now());return 0;}
         if(m.message==prewarmMessage){prewarm();return 0;}

@@ -15,7 +15,7 @@
 //                                          module below needs it (File Shelf,
 //                                          Archive, Clipboard, Storage and
 //                                          Activity Monitor need nothing else)
-//   common.applicationIcons +              System/Display/Hotkeys/About
+//   common.applicationIcons +              System/Display/About
 //   common.watchAppearance                 (Settings) and the Minigame
 //   common.applicationIcons                tray icon (independent of Notes, so
 //                                          Quit stays reachable)

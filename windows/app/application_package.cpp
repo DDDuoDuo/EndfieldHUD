@@ -11,9 +11,9 @@ constexpr std::array<std::string_view, 11> ids{
     "common.notesFormat", "common.applicationIcons",
     "common.watchAppearance", "common.mapPlayer",
     "map.geography", "orbipom"};
-constexpr std::array<M, 19> provided{
+constexpr std::array<M, 18> provided{
     M::notes, M::fileShelf, M::clipboard, M::volume, M::workMode, M::eventLog, M::map, M::projection, M::reader,
-    M::archive, M::calendar, M::minigame, M::system, M::display, M::hotkeys, M::about, M::storage, M::activityMonitor, M::power};
+    M::archive, M::calendar, M::minigame, M::system, M::display, M::about, M::storage, M::activityMonitor, M::power};
 }
 
 std::span<const std::string_view> packagedResourceIDs() noexcept { return ids; }
@@ -59,7 +59,7 @@ PackagedResources resolvePackagedResources(core::ResourceLocator& locator) {
         // exactly like the development layout.
         const bool settings = !icons.empty() && !appearance.empty();
         if (settings) r.settingsAssets = icons.parent_path();
-        else disabled.insert({M::system, M::display, M::hotkeys, M::about});
+        else disabled.insert({M::system, M::display, M::about});
         if (!geography.empty() && !mapPlayer.empty()) { r.mapGeography = geography; r.mapPlayerAssets = mapPlayer; }
         else disabled.insert(M::map);
         // The Minigame runtime root contains OrbiPom/ (staged as orbipom/OrbiPom)

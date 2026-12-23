@@ -8,8 +8,8 @@
 
 namespace endfield::core {
 
-// Keep this order equal to HUDModule.allCases: same-group transition direction
-// uses declaration order, not navigation order or translated labels.
+// Preserve the packet's numeric identities. Audio (volume) now occupies
+// the former Hotkeys slot in the left column. See moduleDirection.
 enum class Module {
     notes, fileShelf, clipboard, volume, workMode, eventLog, map, addApp,
     nowPlaying, account, projection, reader, archive, mediaAssembly, calendar, minigame,

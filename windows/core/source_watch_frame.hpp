@@ -1,6 +1,6 @@
 #pragma once
 #include "core/source_canvas.hpp"
-#include "core/source_image_geometry.hpp"
+#include "core/source_rim_meters.hpp"
 #include "core/source_watch_layout.hpp"
 #include <memory>
 
@@ -99,6 +99,7 @@ public:
     SourceWatchFrameBuilder(const SourceWatchFrameBuilder&)=delete;
     SourceWatchFrameBuilder& operator=(const SourceWatchFrameBuilder&)=delete;
     void setDesktopSettings(SourceDesktopFrameSettings);
+    void setRimOverrides(RimOverrides);
     const SourceWatchFrame& build(const Pose&,const Matrix4& worldRoot,double scroll=1,
         const DesktopNavigationLayout* navigation=nullptr,const SourceFrameTints& selectableTints=emptyTints(),bool forceRebuild=false);
     // Binds a rotation-only sample to the last full/pointer presentation. A

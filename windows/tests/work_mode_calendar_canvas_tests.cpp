@@ -244,11 +244,13 @@ struct WorkWorld {
     m::WorkModeCanvas* canvasPointer{};
     m::WorkModeController controller{{[this] { if (canvasPointer) canvasPointer->controllerChanged(); }, {}}};
     bool hudVisible{};
+    std::vector<std::optional<std::string>> countdownNotices;
     std::unique_ptr<m::WorkModeCanvas> canvas;
     explicit WorkWorld(OracleMeasurer& measurer, L language = L::english, std::string accent = "FAD41F", bool light = false) : harness(measurer, language, std::move(accent), light) {
         m::WorkModeCanvasOptions options;
         options.clock = [this] { return now; };
         options.hudVisible = [this] { return hudVisible; };
+        options.countdownCompletion = [this](auto duration) { countdownNotices.push_back(std::move(duration)); };
         canvas = std::make_unique<m::WorkModeCanvas>(harness.context, controller, options);
         canvasPointer = canvas.get();
         harness.context.env().now = now;
@@ -440,6 +442,26 @@ void workMode(Run& run) {
         check(w.key(d::key::enter, U'\r'), "Return resumes");
         w.advance(29 * 60); snap("countdownCompleted", w);
         check(!w.harness.context.overlay().toastState().current(), "Without a visible HUD window a finished countdown shows no toast (:261)");
+        check(w.countdownNotices.size() == 1 && w.countdownNotices.front() == "30:00",
+            "A hidden completion requests the full length, including time before a pause");
+        w.controller.start(w.now);
+        check(w.countdownNotices.size() == 2 && !w.countdownNotices.back(), "Restart invalidates a completion still waiting on permission");
+    }
+    {
+        WorkWorld w(run.measurer);
+        w.controller.chooseCountdown(3600, w.now);
+        w.controller.start(w.now);
+        w.controller.setSuspended(true, w.now);
+        w.advance(3601);
+        w.controller.setSuspended(false, w.now);
+        w.controller.refresh(w.now);
+        check(w.countdownNotices.size() == 1 && w.countdownNotices.front() == "60:00",
+            "Resuming past the deadline posts once and keeps HUDFormat.clock minutes above 59");
+        w.controller.reset(w.now);
+        check(w.countdownNotices.size() == 2 && !w.countdownNotices.back(), "Reset withdraws the pending banner");
+        w.controller.chooseStopwatch(w.now);
+        w.controller.start(w.now); w.advance(5); w.controller.stop(w.now);
+        check(w.countdownNotices.size() == 2, "Stopping a stopwatch creates no countdown notice");
     }
     {
         // The oracle has no window; with the HUD on screen (any module) the completion toasts.
@@ -447,6 +469,7 @@ void workMode(Run& run) {
         w.hudVisible = true;
         w.canvas->primaryAction(); w.advance(1801);
         const auto& toast = w.harness.context.overlay().toastState().current();
+        check(w.countdownNotices.empty(), "A visible HUD never sends a second system notification");
         check(toast && toast->title == "Session complete" && toast->icon == d::Icon::timer && toast->caption.empty(),
             "A countdown finishing while the HUD shows toasts Session complete (:255-263)");
     }

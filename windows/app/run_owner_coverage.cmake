@@ -100,10 +100,28 @@ endif()
 message(STATUS "Centre contrast: ${contrast}")
 string(JSON modules LENGTH "${report}" moduleResults)
 string(JSON lifecycle GET "${report}" productionLifecycleChecks)
-# Every module cycle and every production lifecycle/quit assertion ran.
-if(NOT modules EQUAL 54 OR NOT lifecycle EQUAL CHECKS)
+# Require each built-in screen exactly once per cycle. The hotkey controls
+# are exercised on System, and the Audio screen retains its volume ID.
+set(expected_screens notes fileShelf clipboard volume eventLog workMode power archive storage
+    activityMonitor reader calendar map minigame system display about)
+list(SORT expected_screens)
+list(LENGTH expected_screens screen_count)
+math(EXPR expected_results "${screen_count} * 3")
+if(NOT modules EQUAL expected_results OR NOT lifecycle EQUAL CHECKS)
   message(FATAL_ERROR "Owner coverage incomplete: ${modules} module results, ${lifecycle} lifecycle checks")
 endif()
+math(EXPR last_result "${modules}-1")
+foreach(index RANGE ${last_result})
+  string(JSON cycle GET "${report}" moduleResults ${index} cycle)
+  string(JSON screen GET "${report}" moduleResults ${index} module)
+  list(APPEND screens_${cycle} "${screen}")
+endforeach()
+foreach(cycle RANGE 0 2)
+  list(SORT screens_${cycle})
+  if(NOT "${screens_${cycle}}" STREQUAL "${expected_screens}")
+    message(FATAL_ERROR "Unexpected screens in cycle ${cycle}: ${screens_${cycle}}")
+  endif()
+endforeach()
 # Host integration: the UI Automation root over every module group and the
 # local peers, keyboard focus (GetFocus), the source navigation buttons, the
 # Power entry, area services, the center logo, the clock, the I-beam cursor

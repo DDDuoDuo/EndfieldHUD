@@ -93,8 +93,8 @@ void run(const std::filesystem::path& shader, const std::filesystem::path& resou
     tools::SettingsPreview settings(raster, context, std::move(options));
     auto ownerPtr = settings.takeOwner();
     auto& owner = *ownerPtr;
-    check(owner.name() == "settings" && owner.presents(core::Module::system) && owner.presents(core::Module::display) && owner.presents(core::Module::hotkeys)
-        && owner.presents(core::Module::about) && !owner.presents(core::Module::notes), "One owner presents System, Display, Hotkeys and About");
+    check(owner.name() == "settings" && owner.presents(core::Module::system) && owner.presents(core::Module::display) && !owner.presents(core::Module::volume)
+        && owner.presents(core::Module::about) && !owner.presents(core::Module::notes), "Settings presents System, Display and About while Audio keeps its own canvas");
     const app::ClientMetrics metrics{1000, 640, 96, 1, 1000, 640};
     owner.resize(metrics); overlay.resize(metrics);
     app::ModuleAppearance appearance; appearance.accentSRGB = {250. / 255, 212. / 255, 31. / 255}; appearance.reduceMotion = true;
@@ -246,7 +246,7 @@ void run(const std::filesystem::path& shader, const std::filesystem::path& resou
 // The left group on the released 1.3.0 settings (Simplified Chinese, motion
 // on, update status "Up to date": the stamp) at a held design density: the
 // real switches (core::ModulePresentation, directional leave and entrance)
-// System -> Display -> Hotkeys -> About, the update check moving checking ->
+// System -> Display -> About, the update check moving checking ->
 // current while About is shown, Credits and a credit link, back, the feedback
 // and GitHub links, Check (published synchronously, as the windowsUpdates
 // area does), away and back; then a close and a fresh opening straight on
@@ -314,7 +314,7 @@ void aboutTour(const std::filesystem::path& shader, const std::filesystem::path&
     overlay.holdDensity(density);
     core::source::DesktopChromeSettings chrome; chrome.viewport = {0, 0, 1000, 640};
     const auto center = core::Matrix4{};
-    constexpr std::array left{core::Module::system, core::Module::display, core::Module::hotkeys, core::Module::about};
+    constexpr std::array left{core::Module::system, core::Module::display, core::Module::about};
     std::optional<core::ModulePresentation> presentation;
     double t{}, opened{};
     std::size_t peakRaster{}, peakRenderer{};
@@ -402,7 +402,6 @@ void aboutTour(const std::filesystem::path& shader, const std::filesystem::path&
     open(core::Module::system);
     where = "System"; play(1.2);
     select(core::Module::display, "Display");
-    select(core::Module::hotkeys, "Hotkeys");
     select(core::Module::about, "About");
     check(about.section() == "main" && settings.inputModule() == core::Module::about, "About shows and takes input");
     // The daily check runs while About is shown: checking, then the stamp again.

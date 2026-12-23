@@ -44,12 +44,12 @@ bool validScroll(double delta, double hiddenLength, double time) {
 
 ModuleGroup moduleGroup(Module module) {
     switch (module) {
-    case Module::notes: case Module::fileShelf: case Module::clipboard: case Module::volume:
+    case Module::notes: case Module::fileShelf: case Module::clipboard:
     case Module::workMode: case Module::eventLog: case Module::map: case Module::addApp:
     case Module::nowPlaying: case Module::account: case Module::projection: case Module::reader:
     case Module::archive: case Module::mediaAssembly: case Module::calendar: case Module::minigame:
         return ModuleGroup::right;
-    case Module::system: case Module::display: case Module::hotkeys: case Module::about:
+    case Module::system: case Module::display: case Module::volume: case Module::hotkeys: case Module::about:
         return ModuleGroup::left;
     case Module::storage: case Module::activityMonitor:
         return ModuleGroup::bottom;
@@ -87,8 +87,10 @@ MotionRect moduleLocalContentFrame(Module module) {
     return result;
 }
 MotionPoint moduleDirection(Module from, Module to) {
-    if (moduleGroup(from) == moduleGroup(to))
-        return {0, static_cast<int>(to) > static_cast<int>(from) ? 1.0 : -1.0};
+    if (moduleGroup(from) == moduleGroup(to)) {
+        const auto slot = [](Module m) { return m == Module::volume ? Module::hotkeys : m; };
+        return {0, slot(to) > slot(from) ? 1.0 : -1.0};
+    }
     switch (moduleGroup(to)) {
     case ModuleGroup::left: return {-1, 0};
     case ModuleGroup::right: return {1, 0};
@@ -251,7 +253,7 @@ MotionPoint ShellPosition::position(Module module) {
     switch (module) {
     case Module::system: return {417, 396};
     case Module::display: return {376, 520};
-    case Module::hotkeys: return {357, 655};
+    case Module::volume: case Module::hotkeys: return {357, 655};
     case Module::about: return {380, 784};
     case Module::notes: return {1444, 416};
     case Module::fileShelf: return {1550, 413};
@@ -260,7 +262,6 @@ MotionPoint ShellPosition::position(Module module) {
     case Module::mediaAssembly: return {1485, 621};
     case Module::minigame: return {1593, 616};
     case Module::nowPlaying: return {1442, 730};
-    case Module::volume: return {1552, 725};
     case Module::projection: return {1381, 837};
     case Module::reader: return {1490, 833};
     case Module::workMode: return {1330, 945};

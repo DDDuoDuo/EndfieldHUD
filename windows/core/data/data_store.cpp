@@ -188,7 +188,7 @@ void validateSettings(const Settings& value) {
     for(const auto& [key,expected]:defaults.fields.object()) {
         // Additive 1.3.1+ keys are read by their typed accessors (a wrong type
         // is the default), never rejected with the whole file.
-        if(key=="showsCloseHint"||key=="levelHUD"||key=="opensHUDAtLaunch"||key=="nowPlayingFillsCover"||key=="clipboardHistorySize"||key=="todoTextSize"||key.starts_with("pointer")) continue;
+        if(key=="showsCloseHint"||key=="levelHUD"||key=="volumeOnRim"||key=="brightnessOnRim"||key=="opensHUDAtLaunch"||key=="nowPlayingFillsCover"||key=="clipboardHistorySize"||key=="todoTextSize"||key.starts_with("pointer")) continue;
         const auto& actual=value.fields[key];
         require(expected.isNull() || (expected.isString()&&actual.isString()) || (expected.isNumber()&&actual.isNumber()) ||
             (expected.isBool()&&actual.isBool()) || (expected.isObject()&&actual.isObject()),"Invalid setting value type");
@@ -207,7 +207,7 @@ void validateSettings(const Settings& value) {
     // D3: absent = default; present = an array of module names (unknown and
     // repeated names stay valid and are dropped on read, as on the Mac).
     for(const auto key:{"hudModuleOrder","hudHiddenModules"}) if(f.contains(key)) {
-        require(f[key].isArray()&&f[key].array().size()<=64,"Invalid module layout setting");
+        require(f[key].isArray()&&f[key].array().size()<=(std::string_view(key)=="hudModuleOrder"?1024u:64u),"Invalid module layout setting");
         for(const auto& name:f[key].array()) require(name.isString()&&clean(name.string(),256),"Invalid module layout setting");
     }
 }
@@ -236,6 +236,8 @@ Settings saved(Settings value,const CharacterPrefix& characters) {
     if(value.fields.contains("chargeBarLength")) value.setChargeBarLength(value.chargeBarLength());
     if(!std::as_const(value.fields)["showsCloseHint"].isBool()) value.set("showsCloseHint",value.showsCloseHint());
     if(!std::as_const(value.fields)["levelHUD"].isBool()) value.set("levelHUD",value.levelHUD());
+    if(!std::as_const(value.fields)["volumeOnRim"].isBool()) value.set("volumeOnRim",value.volumeOnRim());
+    if(!std::as_const(value.fields)["brightnessOnRim"].isBool()) value.set("brightnessOnRim",value.brightnessOnRim());
     if(!std::as_const(value.fields)["opensHUDAtLaunch"].isBool()) value.set("opensHUDAtLaunch",value.opensHUDAtLaunch());
     if(!std::as_const(value.fields)["nowPlayingFillsCover"].isBool()) value.set("nowPlayingFillsCover",value.nowPlayingFillsCover());
     value.setClipboardHistorySize(value.clipboardHistorySize());
@@ -320,6 +322,7 @@ Settings Settings::defaults() {
         {"displayMode","whenChargingStarts"},{"displayDuration",3},{"accentHex","FAD41F"},{"theme","dark"},{"scale",1},
         {"placement","topCenter"},{"customScreenID",nullptr},{"customPositionX",.5},{"customPositionY",.9},{"language","system"},
         {"hudScale",1},{"hudOffsetX",0},{"hudOffsetY",0},{"parallaxIntensity",1},{"perspectiveIntensity",1},{"levelHUD",false},
+        {"volumeOnRim",true},{"brightnessOnRim",true},
         {"backgroundDarkness",.63},{"blurAmount",.75},{"reduceMotion",false},{"ambientAnimation",true},{"closeOnFocusLost",true},
         {"openOnActiveDisplay",true},{"hudDisplayUUID",nullptr},{"hudDisplayName",nullptr},{"launchAtLogin",true},{"opensHUDAtLaunch",false},
         {"batteryAlertsEnabled",true},{"devicePopupEnabled",true},{"lowPowerVisualMode",false},{"applicationIcon","endfield"},
@@ -418,6 +421,8 @@ void Settings::setLowPowerVisualMode(LowPowerMode mode) {
 bool Settings::facilityAlerts() const {return flag(fields,"facilityAlerts",true);}
 bool Settings::showsCloseHint() const {return flag(fields,"showsCloseHint",true);}
 bool Settings::levelHUD() const {return flag(fields,"levelHUD",false);}
+bool Settings::volumeOnRim() const {return flag(fields,"volumeOnRim",true);}
+bool Settings::brightnessOnRim() const {return flag(fields,"brightnessOnRim",true);}
 bool Settings::opensHUDAtLaunch() const {return flag(fields,"opensHUDAtLaunch",false);}
 bool Settings::nowPlayingFillsCover() const {return flag(fields,"nowPlayingFillsCover",false);}
 std::string Settings::pointerStyle() const {return typedSetting("pointerStyle",*this).string();}
@@ -465,19 +470,39 @@ bool Settings::consumeDailyBootLog(std::string_view today) {
 }
 ModuleLayout ModuleLayout::normalized(std::vector<std::string> order,std::vector<std::string> hidden) {
     ModuleLayout value;value.order.clear();
-    for(auto& name:order) if(configurableModule(name)&&!contains(value.order,name)) value.order.push_back(std::move(name));
+    std::set<std::string> seen;
+    for(auto& name:order) {
+        if(name.starts_with("app.")) {
+            const auto id=canonicalUUID(std::string_view(name).substr(4));
+            if(!id) continue;
+            name="app."+*id;
+        } else if(!configurableModule(name)) continue;
+        if(seen.insert(name).second) value.order.push_back(std::move(name));
+    }
     for(const auto name:configurable) if(!contains(value.order,name)) value.order.emplace_back(name);
-    for(const auto& name:value.order) if(contains(hidden,name)) value.hidden.push_back(name);
+    for(const auto& name:value.order) if(configurableModule(name)&&contains(hidden,name)) value.hidden.push_back(name);
     if(value.hidden.size()==configurable.size()) value.hidden.erase(value.hidden.begin());
     return value;
+}
+ModuleLayout ModuleLayout::resolved(const Shortcuts& shortcuts) const {
+    auto layout=*this;
+    std::set<std::string> pending;
+    for(const auto& [id,title]:shortcuts) if(id.starts_with("app.")&&draggable(id)) pending.insert(id);
+    std::erase_if(layout.order,[&](const auto& id){return id.starts_with("app.")&&!pending.erase(id);});
+    for(const auto& [id,title]:shortcuts) if(pending.erase(id)) layout.order.push_back(id);
+    return layout;
 }
 bool ModuleLayout::isOpenable(std::string_view module) noexcept {return std::find(openable.begin(),openable.end(),module)!=openable.end();}
 bool ModuleLayout::isModule(std::string_view module) noexcept {return module=="addApp"||isOpenable(module);}
 std::vector<std::string> ModuleLayout::visible() const {std::vector<std::string> out;for(const auto& name:order) if(!contains(hidden,name)) out.push_back(name);return out;}
-std::string ModuleLayout::restorable(std::string_view module) const {return isHidden(module)?visible().front():std::string(module);}
+std::string ModuleLayout::restorable(std::string_view module) const {
+    if(module=="hotkeys") return "system";
+    if(isHidden(module)) for(const auto& id:order) if(configurableModule(id)&&!isHidden(id)) return id;
+    return std::string(module);
+}
 bool ModuleLayout::isDefault() const {return hidden.empty()&&std::equal(order.begin(),order.end(),configurable.begin(),configurable.end());}
 bool ModuleLayout::isHidden(std::string_view module) const {return contains(hidden,module);}
-bool ModuleLayout::canSetHidden(std::string_view module,bool value) const {return !value||!configurableModule(module)||isHidden(module)||visible().size()>1;}
+bool ModuleLayout::canSetHidden(std::string_view module,bool value) const {return !value||!configurableModule(module)||isHidden(module)||hidden.size()+1<configurable.size();}
 bool ModuleLayout::setHidden(std::string_view module,bool value) {
     if(!configurableModule(module)||!canSetHidden(module,value)) return false;
     if(value&&!isHidden(module)) {std::vector<std::string> next;for(const auto& name:order) if(contains(hidden,name)||name==module) next.push_back(name);hidden=std::move(next);}
@@ -490,11 +515,13 @@ bool ModuleLayout::move(std::string_view module,std::ptrdiff_t index) {
     auto moved=std::move(*found);order.erase(found);order.insert(order.begin()+to,std::move(moved));
     std::vector<std::string> next;for(const auto& name:order) if(contains(hidden,name)) next.push_back(name);hidden=std::move(next);return true;
 }
-bool ModuleLayout::listsTarget(std::string_view target) noexcept {return target.empty()||target=="addApp"||configurableModule(target);}
+bool ModuleLayout::draggable(std::string_view target) noexcept {
+    return configurableModule(target)||(target.starts_with("app.")&&validUUID(target.substr(4)));
+}
+bool ModuleLayout::listsTarget(std::string_view target) noexcept {return target=="addApp"||draggable(target);}
 std::optional<ModuleLayout> ModuleLayout::arranging(std::string_view module,std::optional<std::string_view> target) const {
-    if(!configurableModule(module)||isHidden(module)||!target||!listsTarget(*target)) return std::nullopt;
-    // Over a saved app or Add App: after the last visible module.
-    std::string other;if(!target->empty()&&*target!="addApp") other=std::string(*target);else if(const auto shown=visible();!shown.empty()) other=shown.back();
+    if(!draggable(module)||isHidden(module)||!target||!listsTarget(*target)) return std::nullopt;
+    std::string other;if(*target!="addApp") other=std::string(*target);else if(const auto shown=visible();!shown.empty()) other=shown.back();
     if(other.empty()||other==module||isHidden(other)) return std::nullopt;
     const auto index=std::find(order.begin(),order.end(),other);if(index==order.end()) return std::nullopt;
     auto next=*this;if(!next.move(module,index-order.begin())) return std::nullopt;return next;
@@ -538,6 +565,7 @@ OverlayLayout OverlayLayout::normalized(const CharacterPrefix& prefix) const {
     auto result=*this;
     for(const auto element:{Element::title,Element::sanity,Element::alerts}) result[element]=(*this)[element].normalized();
     result.titleText=cleanText(titleText,prefix);result.subtitleText=cleanText(subtitleText,prefix);
+    if(result.openModule=="hotkeys") result.openModule="system";
     if(result.openModule&&!ModuleLayout::isOpenable(*result.openModule)) result.openModule.reset();
     return result;
 }
@@ -657,9 +685,11 @@ bool SettingsStore::markLaunched() {
 }
 std::string SettingsStore::lastOpenedModule() const {
     const auto& stored=envelope_["hudLastOpenedModule"];
+    if(stored.isString()&&stored.string()=="hotkeys") return "system";
     return stored.isString()&&ModuleLayout::isModule(stored.string())?stored.string():std::string("map");
 }
 bool SettingsStore::saveLastOpenedModule(std::string_view module) {
+    if(module=="hotkeys") module="system";
     require(ModuleLayout::isModule(module),"Unknown HUD module");
     if(const auto& stored=std::as_const(envelope_)["hudLastOpenedModule"];stored.isString()&&stored.string()==module) return false;
     writeBeside("hudLastOpenedModule",std::string(module));return true;

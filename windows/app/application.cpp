@@ -516,6 +516,10 @@ void Application::Impl::construct(){
         if(node.name=="QuitBtn"){quitButtons.insert(node.id);sessionNavigation.fixedActions.try_emplace(node.id,quitAction);}
         else if(path.ends_with("/CloseButtonNode/Btn_BackNode")||path.ends_with("/FullScreenCloseBtn"))sessionNavigation.fixedActions.try_emplace(node.id,closeAction);
     }
+    // The captured-content verifier needs its original action/slot pairs.
+    // The live appearance renderer fits the Audio caption and icon on the left.
+    if(!args.settingsAssets.empty())
+        sessionNavigation.bindAudio(contentCatalog->actionForTarget("hotkeys"),contentCatalog->actionForTarget("volume"));
     baseNavigation=sessionNavigation; // saved app shortcuts join it (bindNavigation)
     session->setNavigation(std::move(sessionNavigation),0);
     if(args.settingsAssets.empty())nativeContent=std::make_unique<gpu::NativeWatchContent>(*contentCatalog,layers,rasterOptions);
@@ -633,6 +637,7 @@ void Application::Impl::construct(){
     // An isolated data root (--data-root, the section 9 gate) never writes a startup entry.
     if(production()&&!args.isolatedDataRoot){std::wstring path(32768,L'\0');const auto length=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));
         if(length&&length<path.size()){path.resize(length);loginItem=std::make_unique<LoginItemRegistration>(LoginItemLocation::production(fs::path(path)));}}
+    if(notes)constructRimControls();
     if(notes)constructClockAutomation(); // SystemHUDView.layoutClockControls
     if(!production()){
         std::cout<<(archive?"Synthetic module preview with Archive, rich Notes and shared media; all files remain references in the explicit temporary data root. ESC finishes editing, then animates closing.\n":notes?"Synthetic shell with rich Notes, File Shelf and isolated Clipboard history; other modules and remaining Notes tools are not connected yet. ESC finishes editing, then animates closing.\n":"Synthetic source-shell feasibility only: no module bodies/providers; font substitutions and explicit source-content variant coverage remain. ESC animates closing.\n");
@@ -905,6 +910,7 @@ void Application::Impl::concealed(double time){
     // The hidden HUD's deactivation clears the hover kept through the close.
     setClockHovered(false);
     if(concealedBroadcast)return;concealedBroadcast=true;
+    presentRim(false,time);
     // The hidden HUD has no projected controls for UI Automation.
     if(automation)automation->disconnectOwners();
     broadcast(HostEvent::Kind::overlayConcealed,time);
@@ -1637,7 +1643,11 @@ void Application::Impl::constructWorkMode(){
     auto core=std::make_unique<tools::DesignOwnerCore>(rasterizer,designOverlay->context(),std::move(options));
     // The area clock: hidden coverage never moves the controller's time to the wall clock.
     modules::WorkModeCanvasOptions canvasOptions;canvasOptions.clock=[this]{return areaClock();};
-    canvasOptions.hudVisible=[this]{return session&&session->phase()!=core::VisibilityPhase::concealed;};
+    canvasOptions.hudVisible=[this]{return session&&hudShowing();};
+    if(production()&&!diagnosticRun()&&!args.isolatedDataRoot&&calendarNotifications)
+        canvasOptions.countdownCompletion=[this](std::optional<std::string> duration){
+            if(!stopping&&calendarNotifications)calendarNotifications->setCountdownCompletion(std::move(duration));
+        };
     auto canvas=std::make_unique<modules::WorkModeCanvas>(designOverlay->context(),*workMode,std::move(canvasOptions));workModeCanvas=canvas.get();core->add(std::move(canvas));
     workModeModuleOwner=std::make_unique<tools::DesignModuleOwner>(std::move(core));registerModule(workModeModuleOwner);
     workModeModuleOwner->resize(metrics);workModeModuleOwner->setOverlayVisible(session->phase()!=core::VisibilityPhase::concealed,visibleMode()?now():hostTime(args.benchmarkEpoch));
@@ -2060,10 +2070,14 @@ gpu::DisplayPreference Application::Impl::displayPreference()const{
 // display's cover rectangle (monitorCoverRect) and leaves a window already
 // there alone, so an opening on the same display resizes nothing.
 void Application::Impl::placeOnDisplay(const gpu::DisplayDescriptor&display){
+    if(production())rimDisplay.reset();
+    const auto&b=display.bounds;
+    if(!host.place(b.left,b.top,b.right-b.left,b.bottom-b.top))return;
     hudDisplay=display.handle;hudDisplayID=displayKey(display);
-    const auto&b=display.bounds;(void)host.place(b.left,b.top,b.right-b.left,b.bottom-b.top);
+    if(production())rimDisplay=display;
 }
 void Application::Impl::targetDisplay(){
+    if(production())rimDisplay.reset();
     // OverlayController: every opening chooses HUDDisplayPolicy.targetScreen.
     // Topology is read only at this opening; the window keeps its pixels.
     const auto displays=gpu::readConnectedDisplays();
@@ -2084,6 +2098,7 @@ void Application::Impl::repositionHUD(double time){
     if(!index){POINT pointer{};(void)GetCursorPos(&pointer);index=gpu::resolveDisplay(preference,displays,{pointer.x,pointer.y});}
     if(!index){const auto closed=lifecycle.forceClose();forceConceal(time);perform(closed,time);return;} // an accepted Quit still quits (tearDownSystemPresentation)
     placeOnDisplay(displays[*index]);
+    presentRim(true,hostTime(time),true);
 }
 void Application::Impl::openPresentation(core::Module initial,double time){
     // First of all: a device released after a long close starts being
@@ -2166,6 +2181,7 @@ void Application::Impl::open(double time){
     quitPromptOpen=false;
     automationChanged();
     if(audio)(void)volumeBindingCall(registry,volumeModuleOwner.get(),*audio,"open",[&]{audio->volume().setVisible(true);});
+    presentRim(true,hostTime(time),true);
     if(visibleMode()&&headerClock.setActive(true,time))updateClock();
 }
 void Application::Impl::close(double time){
@@ -2181,6 +2197,7 @@ void Application::Impl::close(double time){
     // close() leave the arrangement alone), so the drop runs here, before the
     // capture release below, whose synchronous captureLost would otherwise
     // end the press first.
+    finishRimGesture(true,time);
     if(arrangeDrag)swallowsArrangePress=true;
     endModuleArrangeDrag(false,true,time);
     pendingClose=false;pendingModule.reset();headerClock.setActive(false,time);if(mediaPicker)mediaPicker->cancel();pickerOwner=PickerOwner::none;pendingArchivePicker.reset();if(archive)isolate(archiveModuleOwner,"close",[&]{(void)archive->media().cancelImport();});if(readerOwner)isolate(readerModuleOwner,"close",[&]{readerOwner->cancelImport();});pendingReaderPicker.reset();pendingReaderAction.reset();
@@ -2213,6 +2230,7 @@ void Application::Impl::close(double time){
     if(session->phase()==core::VisibilityPhase::concealed&&!shelfDragFrame(time,true)&&!stopping)finishConcealment(time,true);
 }
 void Application::Impl::forceConceal(double time){
+    finishRimGesture(true,hostTime(time));
     // OverlayController.forceCloseSystemOverlay: sleep, session end and
     // termination cannot wait for visible animations or editor retries.
     time=hostTime(time);
@@ -2415,6 +2433,7 @@ void Application::Impl::applyConfiguration(double time){
     if(visibleMode()){BOOL animations=TRUE;if(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0))systemAnimationsOff=animations==FALSE;}
     settings={configuration.boolean("reduceMotion")||systemAnimationsOff,configuration.boolean("ambientAnimation"),effectiveLowPower(),configuration.appliedParallaxIntensity(),configuration.appliedPerspectiveIntensity(),configuration.number("hudScale"),{configuration.number("hudOffsetX"),configuration.number("hudOffsetY")},configuration.levelHUD()};
     session->setSettings(settings,time);
+    if(!closing&&session->phase()!=core::VisibilityPhase::concealed)presentRim(true,time);
     // The Clipboard header's history size (AppDelegate, Mac de76d32c), at start
     // and on change: a smaller size drops the oldest unpinned records at once.
     if(systemServices)(void)systemServices->set_clipboard_capacity(configuration.clipboardHistorySize());
@@ -2515,7 +2534,7 @@ void Application::Impl::refresh(double time,bool invalidate){
         if(action){pendingReaderAction=std::move(*action);need(PostMessageW(static_cast<HWND>(host.hwnd()),readerActionMessage,serviceGeneration,0)!=FALSE,"Post Reader import action");readerActionQueued=true;}}
     if(workMode)updateClock();host.setFrameDemand(demand(time));scheduleDeadline();if(invalidate)host.invalidate();}}
 // A lifted Arrange on HUD tile holds the parallax like a module's drag (isModuleInputLocked).
-bool Application::Impl::pointerLocked(){return registry.pointerLocked()||(arrangeDrag&&arrangeDrag->lifted);}
+bool Application::Impl::pointerLocked(){return rimHeld.has_value()||registry.pointerLocked()||(arrangeDrag&&arrangeDrag->lifted);}
 std::vector<modules::NotesShelfChoice> Application::Impl::shelfChoices(){std::vector<modules::NotesShelfChoice>choices;
     if(shelf)for(const auto&item:shelf->items()){
         auto extension=utf8(utf8Path(item.lastKnownPath).extension());std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){return c>='A'&&c<='Z'?char(c+32):char(c);});
@@ -2527,6 +2546,7 @@ void Application::Impl::publishNative(){
     // The Arrange on HUD marks draw right after the watch labels.
     if(arrangeMarks)(void)arrangeMarks->upload(renderer);
     ordered.clear();ordered.push_back({&layers,arrangeMarks?arrangeMarks->draws():std::span<const gpu::DrawObject>{}});appendedOwners.clear();
+    if(rimCues&&rimCues->scene())ordered.push_back({rimCues->scene(),{}});
     // The clock style push's two pages sit right above the status panel.
     if(chrome)if(auto*pages=chrome->transitionScene())ordered.push_back({pages,{}});
     registry.forEach([&](ModuleOwner&o){const auto begin=probe.enabled?Clock::now():Clock::time_point{};o.upload(renderer);if(probe.enabled)probe.owner(o.name(),true,begin);},"upload");
@@ -2609,6 +2629,7 @@ void Application::Impl::publishNative(){
 // the bound appearance and the chrome. Null when nothing is shown.
 const WatchSessionFrame* Application::Impl::poseShell(double time){
     const WatchSessionFrame*sample=nullptr;{auto stage=probe.measure(LiveProbe::sourcePose);sample=session->sample(time);}if(!sample)return nullptr;
+    if(rimCues)rimCues->update(sample->rimCues);
     if(!closing&&sample->visibility.phase==core::VisibilityPhase::visible&&!session->inputEnabled())session->setInputEnabled(true,time);
     // Scrolling rebinds the navigation's source buttons: their UI Automation
     // names follow once a client asked (one integer compare per frame otherwise).
@@ -2623,7 +2644,7 @@ const WatchSessionFrame* Application::Impl::poseShell(double time){
     const auto raised=session->raisedButton();
     for(auto&button:available){const auto found=session->actions().find(button.buttonID);button.enabled=found!=session->actions().end();button.expandFileShelfCaption=button.enabled&&nativeAppearance&&nativeAppearance->expandsFileShelfCaption(found->second,watchAppearance.language);
         const auto action=arrangingModules?session->rowAction(button.buttonID):std::nullopt;const auto*entry=action?navigationEntry(*action):nullptr;
-        button.arrangeMark=entry&&entry->module&&std::find(ehud::data::ModuleLayout::configurable.begin(),ehud::data::ModuleLayout::configurable.end(),entry->target)!=ehud::data::ModuleLayout::configurable.end();
+        button.arrangeMark=entry&&ehud::data::ModuleLayout::draggable(entry->target);
         button.liftedMark=button.arrangeMark&&arrangeDrag&&arrangeDrag->lifted&&entry->target==arrangeDrag->module;button.raised=raised==button.buttonID;}
     if(idCard)(void)idCard->advance(time,settings.reduceMotion); // the UID bar's wipe (B2b)
     const core::Rect viewport{0,0,metrics.width,metrics.height};labels->update(*sample->sourceFrame,sample->camera,viewport,available);
@@ -2979,7 +3000,8 @@ void Application::Impl::presentQuitConfirmation(double time){
 void Application::Impl::bindNavigation(double time,bool animated){
     navigationDirty=false;if(!nativeAppearance)return;
     std::vector<gpu::WatchAppearanceEntry>entries;
-    for(const auto&e:contentCatalog->entries())entries.push_back({e.action,e.target,moduleCaption(e.target,watchAppearance.language,e.title),"module:"+e.target,true});
+    for(const auto&e:contentCatalog->entries())if(e.target!="hotkeys")
+        entries.push_back({e.action,e.target,moduleCaption(e.target,watchAppearance.language,e.title),"module:"+e.target,true});
     // Display > Modules: the visible right-hand modules in their order (B2b).
     auto navigation=baseNavigation;navigation.rightActions=layoutRightActions(baseNavigation.rightActions);const auto right=navigation.rightActions;
     if(auto*apps=appNavigation()){
@@ -2993,6 +3015,25 @@ void Application::Impl::bindNavigation(double time,bool animated){
             const auto line=std::string("EndfieldHUD app shortcut navigation failed (")+typeid(e).name()+")\n";std::fputs(line.c_str(),stderr);OutputDebugStringA(line.c_str());
             navigation=baseNavigation;navigation.rightActions=right;
         }
+    }
+    // The store owns targets and artwork. Display owns their positions, keyed by
+    // the saved UUID so renaming an app cannot move it or redirect a launch.
+    ehud::data::ModuleLayout::Shortcuts shortcuts;
+    for(const auto& entry:entries)if(!entry.module)shortcuts.emplace_back(entry.target,entry.title);
+    if(shortcuts!=moduleShortcuts){
+        moduleShortcuts=std::move(shortcuts);
+        if(settingsUI)isolate(settingsModuleOwner,"shortcut list",[&]{
+            settingsUI->canvas(core::Module::display).setModuleShortcuts(moduleShortcuts);
+        });
+    }
+    if(!moduleShortcuts.empty()){
+        std::map<std::string_view,std::uint64_t> actions;
+        for(const auto& entry:entries)actions.emplace(entry.target,entry.action);
+        std::vector<std::uint64_t> orderedActions;
+        for(const auto& target:arrangedLayout().resolved(moduleShortcuts).visible())
+            if(const auto found=actions.find(target);found!=actions.end())orderedActions.push_back(found->second);
+        if(const auto add=actions.find("addApp");add!=actions.end())orderedActions.push_back(add->second);
+        navigation.rightActions=std::move(orderedActions);
     }
     navigationEntries=entries; // the navigation's UI Automation names (application_navigation.cpp)
     nativeAppearance->setEntries(entries);
@@ -3135,6 +3176,7 @@ void Application::Impl::refreshAutomation(){if(automation&&automationDirty){auto
 // on the owner presenting the requested module.
 Application::Impl::AutomationInputs Application::Impl::automationInputs(){
     AutomationInputs value;if(!notes)return value;
+    value.notesMenu=notes->menuOpen();
     const auto&sample=notes->modulePresentation();
     value.requested=sample.requested;value.current=sample.current.module;
     if(sample.incoming)value.incoming=sample.incoming->module;

@@ -79,7 +79,7 @@ struct SourceWatchFrameBuilder::Impl {
     struct SoftPlan {std::size_t node{},outer{};const SourceSprite*sprite{};std::string texture;std::array<float,2> textureSize{};std::array<float,4> textureST{};bool sliced{},pixelPerfect{};double ppu{};std::string error;};
     struct SoftMask {Matrix4 worldToUnit;std::string texture;std::array<float,4> st{},inner{},innerUV{};bool sliced{};};
     const SceneDefinition*scene;const MountedLayoutDocument*document;const SourceWatchFrameResources*resources;
-    SourceDesktopFrameSettings settings;SourceLayout layout;WatchLayout writer;IncrementalResolver resolver;SourceCanvasPlan canvas;
+    SourceDesktopFrameSettings settings;RimOverrides rim;SourceLayout layout;WatchLayout writer;IncrementalResolver resolver;SourceCanvasPlan canvas;
     std::vector<NodePlan> nodes;std::vector<Graphic> graphics;std::vector<SoftPlan> softPlans;std::size_t cut{};
     SourceWatchFrame frame;SourceWatchFrameStats counts;std::optional<Pose> previousInput,layoutInput;Pose layoutPose,beforeSlant;std::vector<ResolvedNode> beforeSlantResolved;std::vector<unsigned char> slantWritten;Matrix4 previousRoot,layoutRoot;
     double previousScroll{},layoutScroll{};std::optional<std::size_t> previousEntries,layoutEntries;SourceFrameTints previousTints;
@@ -188,7 +188,14 @@ struct SourceWatchFrameBuilder::Impl {
         if(g.raw){if(!force&&g.rawRect==rect){++counts.localImageReuses;return g.rawMesh;}g.rawRect=rect;g.rawMesh.reset();const auto&o=rect.origin;const auto&s=rect.size;const auto&u=g.uv;
             g.rawMesh.positions={{f32(o[0]),f32(o[1]),0,1},{f32(o[0]),f32(o[1]+s[1]),0,1},{f32(o[0]+s[0]),f32(o[1]+s[1]),0,1},{f32(o[0]+s[0]),f32(o[1]),0,1}};
             g.rawMesh.uv={{f32(u[0]),f32(u[1])},{f32(u[0]),f32(u[1]+u[3])},{f32(u[0]+u[2]),f32(u[1]+u[3])},{f32(u[0]+u[2]),f32(u[1])}};g.rawMesh.indices={0,1,2,2,3,0};++counts.localImageBuilds;++g.rawRevision;return g.rawMesh;}
-        if(force)g.generator.reset();const auto before=g.generator.stats();const auto&mesh=g.generator.build(g.image,sp,rect,pivot,100,fill);const auto after=g.generator.stats();counts.localImageBuilds+=after.builds-before.builds;counts.localImageReuses+=after.reuses-before.reuses;return mesh;
+        std::optional<ImageHalfPlane> cut;
+        if(!rim.cuts.empty()){
+            const auto entry=rim.cuts.find(scene->nodes()[g.node].id);
+            if(entry!=rim.cuts.end())cut=entry->second;
+        }
+        if(force)g.generator.reset();const auto before=g.generator.stats();
+        const auto&mesh=g.generator.build(g.image,sp,rect,pivot,100,fill,cut);
+        const auto after=g.generator.stats();counts.localImageBuilds+=after.builds-before.builds;counts.localImageReuses+=after.reuses-before.reuses;return mesh;
     }
     void baked(Graphic&g,const SourceImageMesh&mesh,const SourceRect&rect,const Matrix4&toCanvas,bool desktopUV,bool force){
         // Generator counts distinguish topology/trim changes from a world-only
@@ -359,7 +366,9 @@ struct SourceWatchFrameBuilder::Impl {
         // Failed frames are not eligible for reuse. Local immutable mesh caches
         // can survive a failure; frame spans remain invalid until success.
         previousInput.reset();Pose pose=input;
-        for(const auto&[id,properties]:settings.properties)for(const auto&[name,value]:properties)pose.properties[id][name]=value;
+        for(const auto&[id,properties]:settings.properties)if(!rim.properties.contains(id))
+            for(const auto&[name,value]:properties)pose.properties[id][name]=value;
+        for(const auto&[id,properties]:rim.properties)for(const auto&[name,value]:properties)pose.properties[id][name]=value;
         for(const auto&id:settings.hiddenNodes)pose.transforms[id].active=false;
         for(const auto&[id,image]:settings.images)if(image.displaySize)pose.transforms[id].sizeDelta=*image.displaySize;
         const bool reuseLayout=!force&&layoutInput&&layoutInput->transforms==pose.transforms&&layoutRoot==root&&layoutScroll==scroll&&layoutEntries==entries;
@@ -426,6 +435,11 @@ struct SourceWatchFrameBuilder::Impl {
 };
 SourceWatchFrameBuilder::SourceWatchFrameBuilder(const SceneDefinition&s,const MountedLayoutDocument&d,const SourceWatchFrameResources&r,SourceDesktopFrameSettings settings):impl_(std::make_unique<Impl>(s,d,r,std::move(settings))){}
 SourceWatchFrameBuilder::~SourceWatchFrameBuilder()=default;
+// A changed fill or trim is a graphic edit, not a layout dependency.
+void SourceWatchFrameBuilder::setRimOverrides(RimOverrides value){
+    auto&p=*impl_;if(p.rim==value)return;
+    p.rim=std::move(value);p.previousInput.reset();p.ambientSupported=false;++p.revision;
+}
 void SourceWatchFrameBuilder::setDesktopSettings(SourceDesktopFrameSettings value){auto&p=*impl_;if(p.settings==value)return;p.settings=std::move(value);p.previousInput.reset();p.layoutInput.reset();p.ambientSupported=false;++p.revision;}
 const SourceWatchFrame&SourceWatchFrameBuilder::build(const Pose&p,const Matrix4&root,double scroll,const DesktopNavigationLayout*nav,const SourceFrameTints&tints,bool force){return impl_->build(p,root,scroll,nav,tints,force);}
 const SourceWatchFrame*SourceWatchFrameBuilder::buildSettledAmbient(const Pose&p,std::uint64_t revision,const Matrix4&root,Vec2 size,double scroll,const DesktopNavigationLayout*nav,const SourceFrameTints&tints){return impl_->settled(p,revision,root,size,scroll,nav,tints);}

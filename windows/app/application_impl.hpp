@@ -13,6 +13,8 @@
 #include "app/latest_file_save.hpp"
 #include "app/archive_service.hpp"
 #include "app/source_watch_session.hpp"
+#include "app/rim_cues.hpp"
+#include "native/rim_devices.hpp"
 #include "app/projection_handoff.hpp"
 #include "app/application_login_item.hpp"
 #include "app/frame_trace.hpp"
@@ -620,6 +622,14 @@ struct Application::Impl {
     bool clockWheel(const WheelEvent&, double time);
     void selectClockStyle(unsigned index, double time);
     void constructClockAutomation();
+    void constructRimControls();
+    void presentRim(bool visible, double time, bool reread = false);
+    void syncRim(double time);
+    bool rimAcceptsInput();
+    std::optional<source::RimKind> rimAt(core::Point);
+    gpu::RimDeviceControl& rimControl(source::RimKind);
+    bool rimPointer(const PointerEvent&, core::Point, double time);
+    void finishRimGesture(bool cancelled, double time);
     // HUDClockPageViewport.transition after a style change (applyConfiguration).
     void clockStyleChanged(source::DesktopClockStyle previous, double time);
     // HUDSourceWatchView industry logo: press/release over the logo flickers it.
@@ -877,6 +887,7 @@ struct Application::Impl {
     std::unique_ptr<gpu::NativeWatchAppearance> nativeAppearance;
     gpu::WatchAppearance watchAppearance;
     std::unique_ptr<gpu::WatchLabelPresentation> labels;
+    std::unique_ptr<RimCues> rimCues;
     std::unique_ptr<gpu::WatchArrangeMarks> arrangeMarks; // drawn after `layers` (its `after` draws)
     std::vector<std::array<core::Rect,gpu::WatchArrangeMarks::rectangles>> arrangeMarkRects; // per mark, this frame
     std::vector<gpu::WatchButtonAvailability> available;
@@ -944,6 +955,10 @@ struct Application::Impl {
     // The ONE production audio worker (Volume binding, Event Log device list,
     // Now Playing routes); null in development and hidden coverage.
     std::unique_ptr<gpu::AudioRuntime> audio;
+    std::unique_ptr<gpu::RimDevices> rimDevices;
+    std::optional<gpu::DisplayDescriptor> rimDisplay;
+    std::optional<source::RimKind> rimHeld, rimHovered;
+    std::unique_ptr<ModuleOwner> rimAutomation;
     std::unique_ptr<modules::OrbiPomSession> gameSession;
     modules::OrbiPomCanvas* game{};             // owned by gameModuleOwner's design core
     std::int64_t gameBest{};
@@ -1047,6 +1062,7 @@ struct Application::Impl {
     std::uint32_t registeredMessages{};                  // registerMessage(): areas and design owners
     // The applied record's Display > Modules layout (ApplicationHost::moduleLayout).
     ehud::data::ModuleLayout moduleLayout;
+    ehud::data::ModuleLayout::Shortcuts moduleShortcuts;
     std::uint64_t moduleLayoutRevision{};
     // SystemHUDView.animateEntrance: the first module of a session enters from
     // the disc centre as the HUD deploys (ModulePresentation::beginEntrance),
@@ -1125,7 +1141,7 @@ struct Application::Impl {
     struct AutomationInputs {
         core::Module requested{}, current{};
         std::optional<core::Module> incoming, departing;
-        bool transitioning{}, moduleInput{}, hudInput{}, modal{};
+        bool transitioning{}, moduleInput{}, hudInput{}, modal{}, notesMenu{};
         const ModuleOwner* active{};
         bool operator==(const AutomationInputs&) const = default;
     };

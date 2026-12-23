@@ -327,7 +327,7 @@ private func png(width: Int, height: Int) -> Data {
         var controller = AudioDeviceController(snapshot: snapshot)
         let routes = PerAppAudioController.fixture()
         let volumeContext = HUDDesignContext(env: env)
-        var volume = VolumeCanvas(context: volumeContext, controller: controller, perAppAudio: routes)
+        var volume = VolumeCanvas(context: volumeContext, audio: AudioDeviceLeases(controller: controller), perAppAudio: routes)
         func volumeInput() -> [String: Any] {
             let s = controller.snapshot
             func device(_ d: AudioDeviceInfo) -> [String: Any] { ["id": String(d.id), "name": d.name, "canBeDefaultOutput": d.canBeDefaultOutput, "canBeDefaultInput": d.canBeDefaultInput] }
@@ -366,7 +366,7 @@ private func png(width: Int, height: Int) -> Data {
         volume.setActive(false)
         snapshot.outputMuted = true; snapshot.canSetBalance = false; snapshot.balance = nil; snapshot.canSetDefaultOutput = false
         controller = AudioDeviceController(snapshot: snapshot)
-        volume = VolumeCanvas(context: volumeContext, controller: controller, perAppAudio: routes)
+        volume = VolumeCanvas(context: volumeContext, audio: AudioDeviceLeases(controller: controller), perAppAudio: routes)
         showVolume(); volume.setActive(true)
         volumeRows.append(try pageRow(volume, recorder, state: "mutedReadOnly", language: .english, light: false, input: volumeInput()))
         volume.page.tabs!.tabs[1].activate()
@@ -387,7 +387,7 @@ private func png(width: Int, height: Int) -> Data {
         volume.setActive(false)
         snapshot.applicationActivitySupported = false; snapshot.applicationActivityMessage = "Audio app detection is unavailable."
         controller = AudioDeviceController(snapshot: snapshot)
-        volume = VolumeCanvas(context: volumeContext, controller: controller, perAppAudio: PerAppAudioController.fixture())
+        volume = VolumeCanvas(context: volumeContext, audio: AudioDeviceLeases(controller: controller), perAppAudio: PerAppAudioController.fixture())
         showVolume(); volume.setActive(true); volume.page.tabs!.tabs[1].activate()
         volumeRows.append(try pageRow(volume, recorder, state: "appsUnsupported", language: .english, light: false, input: volumeInput()))
         volume.setActive(false)

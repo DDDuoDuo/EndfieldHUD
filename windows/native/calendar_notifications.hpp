@@ -11,6 +11,9 @@ std::optional<CalendarNotificationKey>calendarNotificationKey(std::string_view i
 // Unknown/corrupt or non-Calendar activation never becomes a module action.
 std::string calendarNotificationArguments(std::string_view eventID,std::string_view signature);
 std::optional<std::string>calendarNotificationEvent(std::string_view arguments);
+// A single replacement slot outside Calendar's group, also used as the
+// inert launch string. Windows toast tags have a 16-character bound.
+inline constexpr std::string_view countdownNotificationTag = "WorkModeComplete";
 struct CalendarScheduledNotification {
     std::string identifier,signature,title,body;double delivery{}; // Foundation seconds
     bool catchUp{}; // source native trigger uses max(1, delivery-now), even after FIFO delay
@@ -24,6 +27,8 @@ public:virtual ~CalendarNotificationProvider()=default;
     virtual std::vector<CalendarScheduledNotification>pending()=0;
     virtual void remove(std::string_view identifier)=0;
     virtual void add(const CalendarScheduledNotification&)=0;
+    // Setup-only and fixture providers never show an immediate toast.
+    virtual void show(std::string_view /*tag*/,std::string_view /*title*/,std::string_view /*body*/) {}
 };
 struct CalendarNotificationOptions {
     std::string establishedAppUserModelID; // installer/app identity helper owns registration
@@ -71,7 +76,8 @@ void reconcileCalendarNotifications(CalendarNotificationProvider&,std::span<cons
 void cancelObsoleteCalendarNotifications(CalendarNotificationProvider&,std::span<const std::string>keepingIDs);
 struct CalendarNotificationStatus {bool busy{};std::size_t pending{};std::optional<std::string>error;};
 // UI owner borrows ONE app FIFO executor. Construction starts no thread/IO.
-// At most one accepted operation plus four bounded pending requests; admission
+// At most one accepted job, four pending Calendar jobs and one replaceable
+// countdown notice. Admission
 // retries on the app's existing completion drain, never a timer. Accepted work
 // finishes after destruction, without UI callbacks. State must die first.
 // flush is an explicit shutdown barrier, never an input/paint operation.
@@ -84,6 +90,9 @@ public:
     NativeCalendarNotifications&operator=(const NativeCalendarNotifications&)=delete;
     modules::CalendarScheduling scheduling();
     void setLanguage(core::Language); // caller then asks CalendarState to reconcile
+    // WorkModeCompletionNotifier: the completed timer's full mm:ss length.
+    // Reset/restart invalidates a notice still waiting on the worker.
+    void setCountdownCompletion(std::optional<std::string> duration);
     void queueCapacityAvailable();
     const CalendarNotificationStatus&status()const;
     bool flush();

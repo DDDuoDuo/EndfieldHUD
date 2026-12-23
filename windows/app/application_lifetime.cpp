@@ -25,6 +25,7 @@ void Application::Impl::cleanup(){if(cleaned)return;cleaned=true;ready=false;sto
     if(renderer.stats().initialized){try{(void)shellPlateCut.release(renderer);}catch(...){}}
     // Owners are destroyed in the established order after every GPU release.
     const auto drop=[&](std::unique_ptr<ModuleOwner>&adapter){unregisterModule(adapter);};
+    if(rimAutomation){registry.remove(*rimAutomation);rimAutomation.reset();}
     if(clockAutomation){registry.remove(*clockAutomation);clockAutomation.reset();}
     if(navigationAutomation){registry.remove(*navigationAutomation);navigationAutomation.reset();}
     // Added module owners may borrow Notes' TSF manager: destroy them first,
@@ -58,6 +59,7 @@ void Application::Impl::cleanup(){if(cleaned)return;cleaned=true;ready=false;sto
     // writes finish on its existing shutdown barrier, with callbacks dead.
     // The audio worker restores owned per-app levels and joins before the HWND
     // that receives its notice is destroyed.
+    rimDevices.reset();rimCues.reset();
     if(audio)audio->stop();audio.reset();
     if(clipboardProvider)clipboardProvider->close();clipboardProvider.reset();
     if(systemServices)systemServices->stop();systemServices.reset();

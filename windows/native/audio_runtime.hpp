@@ -56,6 +56,8 @@ public:
     // only Volume while every later message keeps draining.
     AudioRuntimeChanges drain();
     VolumeProviderBinding&volume()noexcept;
+    // The rim borrows this runtime's existing endpoint path with its own vote.
+    VolumeProviderAccess rimAccess();
     const AudioEndpointSnapshot&snapshot()const noexcept;
     std::uint64_t revision()const noexcept;
     // Localized Volume failure text (source AudioDeviceError messages).

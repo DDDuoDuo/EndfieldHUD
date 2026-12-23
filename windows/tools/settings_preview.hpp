@@ -1,7 +1,7 @@
 #pragma once
 // The Settings owner: one preference controller (modules/settings.hpp,
-// HUDSettingsController) shown by four design canvases (System, Display,
-// Hotkeys, About: modules/settings_canvas.hpp, HUDSettingsCanvas) in one
+// HUDSettingsController) shown by three design canvases (System, Display,
+// About: modules/settings_canvas.hpp, HUDSettingsCanvas) in one
 // DesignOwnerCore (tools/hud_design_owner.hpp), plus the host side of
 // HUDSettingsInteraction that is not the app's own: the right-hand list
 // glyphs (resources/watch-appearance), the app icon roster and images
@@ -52,7 +52,7 @@ public:
     ~SettingsPreview();
     SettingsPreview(const SettingsPreview&) = delete;
     SettingsPreview& operator=(const SettingsPreview&) = delete;
-    // The ModuleOwner to register (once): it presents system, display, hotkeys
+    // The ModuleOwner to register (once): it presents system, display
     // and about. This object outlives it (the canvases read the controller).
     std::unique_ptr<DesignModuleOwner> takeOwner();
     DesignOwnerCore& core() noexcept;

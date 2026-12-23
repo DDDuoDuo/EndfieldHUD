@@ -305,11 +305,15 @@ void WorkModeCanvas::controllerChanged() {
     // Motion and the toast run on the controller's clock.
     if (const double t = time(); t > env().now) env().now = t;
     const auto value = snapshot();
-    const bool finished = lastPhase_ == WorkModePhase::running && value.phase == WorkModePhase::completed;
-    lastPhase_ = value.phase;
-    // The countdown keeps its deadline while the module is hidden; the toast
-    // appears whenever the HUD is on screen.
-    if (finished && options_.hudVisible && options_.hudVisible()) toast(d::Icon::timer, "Session complete", "专注结束");
+    // WorkModeCompletionNotifier.workChanged: only the transition counts.
+    // A wake from sleep may publish the same completed snapshot twice.
+    const auto previous = std::exchange(lastPhase_, value.phase);
+    if (previous == WorkModePhase::running && value.phase == WorkModePhase::completed) {
+        if (options_.hudVisible && options_.hudVisible()) toast(d::Icon::timer, "Session complete", "专注结束");
+        else if (options_.countdownCompletion) options_.countdownCompletion(d::format::clock(static_cast<std::int64_t>(value.duration)));
+    } else if (previous == WorkModePhase::completed && value.phase != previous && options_.countdownCompletion) {
+        options_.countdownCompletion(std::nullopt);
+    }
     if (!applying_) refresh(true);
 }
 // Structure changes re-render in place; anything else updates the digits, the

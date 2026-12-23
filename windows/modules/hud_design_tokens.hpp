@@ -141,7 +141,19 @@ inline constexpr std::array<std::pair<Hex, Hex>, 25> libraryTones{{
 
 // Fixed colours (:76-128), identical in both themes: plates, the ink on them,
 // small dark tags and the semantic statuses never follow Theme.
+// HUDSliderThumb shares one set of proportions between the flat slider and rim.
+struct SliderThumb {
+    static constexpr Size size{9, 17}, coreSize{2, 11};
+    static constexpr double growth = 21. / 17.;
+    static constexpr Size coreFor(Size face) noexcept {
+        return {face.width * coreSize.width / size.width, face.height * coreSize.height / size.height};
+    }
+};
+
 namespace fixed {
+inline constexpr Hex lightFaceHex = 0xEDEDED;
+inline constexpr Color lightFace = rgb(lightFaceHex);
+inline constexpr double disabledOpacity = .35;
 inline constexpr Color ink = rgb(0x121212), charcoal = rgb(0x262626), steel2 = rgb(0x6C6D68);
 inline constexpr Color plate = rgb(0xD3D4CF), plateHigh = rgb(0xE4E5E0), plateLow = rgb(0xB3B4AF);
 inline constexpr Color cyan = rgb(0x22A6F2), orange = rgb(0xF97501), red = rgb(0xE5383B), green = rgb(0x8CE03C);
@@ -254,6 +266,10 @@ inline constexpr double headerHeight = 81; // breadcrumb 14 + 6 + title row 30 +
 inline constexpr double bodyHeight = boxHeight - headerHeight;
 inline constexpr double rowHeight = 50, compactRowHeight = 44, rowGap = 6, rowChamfer = 11, buttonChamfer = 9;
 inline constexpr double sliderLabelColumn = 170;
+// Source rim meters, in points on the 1470 x 956 reference display.
+inline constexpr Size rimThumb{7, 9}, rimTickSize{1, 5};
+inline constexpr double rimThumbCut = 1, rimTickInset = 7.5, rimTickSpacing = 8, rimPressMargin = 6;
+inline constexpr std::array<double, 4> rimTickOpacity{1, .8, .6, .35};
 // A settings row's segmented choice (Time format, TODO note text size; HUDMetric.choiceWidth).
 inline constexpr double choiceWidth = 178;
 inline constexpr core::Rect box{0, 0, boxWidth, boxHeight};

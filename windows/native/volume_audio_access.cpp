@@ -5,10 +5,10 @@ namespace {
 constexpr std::int32_t rejected=static_cast<std::int32_t>(0x8000000Au); // E_PENDING: queue closed/full
 std::int32_t accepted(bool value)noexcept{return value?0:rejected;}
 }
-VolumeProviderAccess volumeProviderAccess(AudioService&service){
+VolumeProviderAccess volumeProviderAccess(AudioService&service,AudioVoter voter){
     VolumeProviderAccess a;
     a.readSnapshot=[&service]() -> const AudioEndpointSnapshot&{return service.snapshot();};
-    a.requestActive=[&service](bool active){return service.vote(AudioVoter::volume,active);};
+    a.requestActive=[&service,voter](bool active){return service.vote(voter,active);};
     a.setVolume=[&service](std::wstring_view endpoint,float value){return accepted(service.setVolume(std::wstring(endpoint),value));};
     a.setBalance=[&service](std::wstring_view endpoint,float value){return accepted(service.setBalance(std::wstring(endpoint),value));};
     a.setMute=[&service](std::wstring_view endpoint,bool value){return accepted(service.setMute(std::wstring(endpoint),value));};

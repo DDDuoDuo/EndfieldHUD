@@ -47,7 +47,7 @@ ApplicationArguments parseApplicationArguments(std::span<const std::string_view>
         else if (value == "--settings") result.startup.settings = true;
         else if (value == "--power") result.startup.power = true;
         else if (value == "--preview") result.startup.preview = true;
-        else if (value == "--notification-activation") result.notificationActivation = true;
+        else if (value == "--notification-activation") result.startup.notificationActivation = true;
         else ++result.ignored;
     }
     return result;
@@ -56,7 +56,7 @@ ApplicationArguments parseApplicationArguments(std::span<const std::string_view>
 ForwardedActivation forwardedActivation(const ApplicationArguments& value) noexcept {
     if (value.toggle) return ForwardedActivation::toggle;
     if (value.startup.settings) return ForwardedActivation::settings;
-    if (value.notificationActivation) return ForwardedActivation::none;
+    if (value.startup.notificationActivation) return ForwardedActivation::none;
     return ForwardedActivation::reopen;
 }
 

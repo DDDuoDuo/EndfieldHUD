@@ -88,13 +88,47 @@ void ImageGeometryBuilder::radial(const Quad& xy,const Quad& uv,double amount,bo
     const double angle=(invert?1-amount:amount)*std::numbers::pi/2;const double cosine=std::cos(angle),sine=std::sin(angle);
     quad(radialCut(xy,cosine,sine,invert,corner),radialCut(uv,cosine,sine,invert,corner));
 }
-const SourceImageMesh& ImageGeometryBuilder::build(const SourceImageParameters& image,const SourceSprite* sprite,const SourceRect& rect,Vec2 pivot,double canvas,std::optional<double> fill){
+// HUDSourceImageGeometry.clipped: cut each source triangle in its own
+// plane, interpolating position and UV together and retaining its winding.
+static void clipImage(SourceImageMesh& mesh,SourceImageMesh& out,ImageHalfPlane cut){
+    require(finite(cut.normal)&&std::isfinite(cut.offset),"Invalid desktop image cut");
+    out.reset();
+    const auto side=[&](std::uint32_t i){
+        const auto&p=mesh.positions[i];
+        return p[0]*cut.normal[0]+p[1]*cut.normal[1]-cut.offset;
+    };
+    for(std::size_t start=0;start+2<mesh.indices.size();start+=3){
+        const auto first=static_cast<std::uint32_t>(out.positions.size());
+        for(unsigned k=0;k<3;++k){
+            const auto i=mesh.indices[start+k],j=mesh.indices[start+(k+1)%3];
+            const double a=side(i),b=side(j);
+            if(a>=0){
+                out.positions.push_back(mesh.positions[i]);
+                out.uv.push_back(mesh.uv[i]);
+            }
+            if((a>=0)==(b>=0))continue;
+            const auto t=static_cast<float>(a/(a-b));
+            const auto crossing=[&](const auto& values){
+                auto value=values[i];
+                for(std::size_t n=0;n<value.size();++n)value[n]+=(values[j][n]-value[n])*t;
+                return value;
+            };
+            out.positions.push_back(crossing(mesh.positions));
+            out.uv.push_back(crossing(mesh.uv));
+        }
+        for(auto k=first+1;k+1<out.positions.size();++k)
+            out.indices.insert(out.indices.end(),{first,k,k+1});
+    }
+    std::swap(mesh,out);
+}
+const SourceImageMesh& ImageGeometryBuilder::build(const SourceImageParameters& image,const SourceSprite* sprite,const SourceRect& rect,Vec2 pivot,double canvas,std::optional<double> fill,std::optional<ImageHalfPlane> cut){
     try{
         validate(image,sprite,rect,pivot,canvas,fill);
-        if(previous_&&previous_->image==image&&previous_->rect==rect&&previous_->pivot==pivot&&previous_->canvasPPU==canvas&&previous_->fill==fill&&bool(previous_->sprite)==bool(sprite)&&(!sprite||*previous_->sprite==*sprite)){++counts_.reuses;return mesh_;}
+        if(previous_&&previous_->image==image&&previous_->rect==rect&&previous_->pivot==pivot&&previous_->canvasPPU==canvas&&previous_->fill==fill&&previous_->cut==cut&&bool(previous_->sprite)==bool(sprite)&&(!sprite||*previous_->sprite==*sprite)){++counts_.reuses;return mesh_;}
         mesh_.reset();
         auto finish=[&]() -> const SourceImageMesh& {
-            if(!previous_)previous_.emplace();auto& key=*previous_;key.image=image;key.rect=rect;key.pivot=pivot;key.canvasPPU=canvas;key.fill=fill;
+            if(!previous_)previous_.emplace();auto& key=*previous_;key.image=image;key.rect=rect;key.pivot=pivot;key.canvasPPU=canvas;key.fill=fill;key.cut=cut;
+            if(cut)clipImage(mesh_,clipScratch_,*cut);
             if(sprite){if(key.sprite)*key.sprite=*sprite;else key.sprite.emplace(*sprite);}else key.sprite.reset();
             ++counts_.builds;return mesh_;
         };
@@ -140,8 +174,13 @@ const SourceImageMesh& ImageGeometryBuilder::build(const SourceImageParameters& 
     }catch(...){mesh_.reset();previous_.reset();throw;}
 }
 void ImageGeometryBuilder::reset()noexcept{mesh_.reset();previous_.reset();}
-void ImageGeometryBuilder::release()noexcept{mesh_.release();previous_.reset();}
-ImageGeometryStats ImageGeometryBuilder::stats()const noexcept{auto result=counts_;result.retainedBytes=mesh_.positions.capacity()*sizeof(mesh_.positions.front())+mesh_.uv.capacity()*sizeof(mesh_.uv.front())+mesh_.indices.capacity()*sizeof(mesh_.indices.front());return result;}
+void ImageGeometryBuilder::release()noexcept{mesh_.release();clipScratch_.release();previous_.reset();}
+ImageGeometryStats ImageGeometryBuilder::stats()const noexcept{
+    auto result=counts_;
+    for(const auto* mesh:{&mesh_,&clipScratch_})result.retainedBytes+=mesh->positions.capacity()*sizeof(mesh->positions.front())+
+        mesh->uv.capacity()*sizeof(mesh->uv.front())+mesh->indices.capacity()*sizeof(mesh->indices.front());
+    return result;
+}
 } // namespace endfield::core::source
 #if defined(_MSC_VER)
 #pragma float_control(pop)

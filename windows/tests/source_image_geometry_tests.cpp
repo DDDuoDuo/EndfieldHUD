@@ -23,6 +23,36 @@ void check(bool value,const char* message){++checks;if(!value)throw std::runtime
 template<class F>void rejects(F action,const char* message){bool rejected=false;try{action();}catch(const std::exception&){rejected=true;}check(rejected,message);}
 SourceSprite sprite(){SourceSprite s;s.size={100,100};s.border={10,10,10,10};s.outer={0,0,1,1};s.inner={.1,.1,.9,.9};s.textureID="synthetic.texture-long-enough-to-exercise-retained-string-storage";return s;}
 double area(const SourceImageMesh& m){double total=0;for(std::size_t i=0;i<m.indices.size();i+=3){const auto&a=m.positions[m.indices[i]],&b=m.positions[m.indices[i+1]],&c=m.positions[m.indices[i+2]];total+=std::abs(double((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])))*.5;}return total;}
+void desktopCut(){
+    ImageGeometryBuilder builder;
+    const auto source=sprite();
+    auto image=[&](std::optional<ImageHalfPlane> plane)->const SourceImageMesh&{
+        return builder.build({},&source,{{0,0},{100,100}},{.5,.5},100,{},plane);
+    };
+    const ImageHalfPlane right{{1,0},25};
+    const auto& clipped=image(right);
+    check(area(clipped)==7500&&clipped.indices.size()==9,"One triangle and one clipped quad cover the retained band");
+    for(std::size_t i=0;i<clipped.positions.size();++i){
+        const auto p=clipped.positions[i];
+        check(p[0]>=25&&p[2]==0&&p[3]==1,"Clipped vertices stay on the kept side in the source plane");
+        for(std::size_t k=0;k<2;++k)check(std::abs(clipped.uv[i][k]*100-p[k])<.0001,"Clipped UV follows source edges");
+    }
+    for(std::size_t i=0;i<clipped.indices.size();i+=3){
+        const auto& a=clipped.positions[clipped.indices[i]];
+        const auto& b=clipped.positions[clipped.indices[i+1]];
+        const auto& c=clipped.positions[clipped.indices[i+2]];
+        check((b[0]-a[0])*(c[1]-a[1])<(b[1]-a[1])*(c[0]-a[0]),"Triangulation retains original winding");
+    }
+    const auto before=builder.stats();
+    image(right);
+    check(builder.stats().reuses==before.reuses+1,"An unchanged reading reuses its clipped local mesh");
+    check(area(image(ImageHalfPlane{{-1,0},25}))==0,"Changing the cut alone replaces the retained geometry");
+    check(area(image({}))==10000,"Removing the cut restores the authored image");
+    rejects([&]{image(ImageHalfPlane{{0,1},NAN});},"Nonfinite cut rejected");
+    check(area(image(right))==7500,"A failed cut cannot poison the next reading");
+    builder.release();
+    check(builder.stats().retainedBytes==0,"Clip scratch is released with the image mesh");
+}
 void synthetic(){
     ImageGeometryBuilder builder;SourceImageParameters parameters;auto s=sprite();SourceRect rect{{0,0},{100,100}};
     const auto& simple=builder.build(parameters,&s,rect,{.5,.5});check(simple.positions.size()==4&&simple.indices==std::vector<std::uint32_t>{0,1,2,2,3,0},"Simple image preserves source negative-Z triangle order");
@@ -89,6 +119,6 @@ void oracle(std::istream& inputStream){
     std::cout<<"Compared "<<cases<<" original Swift image cases; "<<errorCases<<" matching errors\n";
 }
 }
-int main(int argc,char**argv){try{synthetic();if(argc==2){std::ifstream file(argv[1],std::ios::binary);check(bool(file),"Explicit owned oracle opens");oracle(file);}
+int main(int argc,char**argv){try{synthetic();desktopCut();if(argc==2){std::ifstream file(argv[1],std::ios::binary);check(bool(file),"Explicit owned oracle opens");oracle(file);}
     else check(argc==1,"Pass at most one explicit Swift oracle JSON");std::cout<<"PASS "<<checks<<" source image geometry checks\n";return 0;
 }catch(const std::exception& e){countAllocations=false;std::cerr<<"FAIL after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

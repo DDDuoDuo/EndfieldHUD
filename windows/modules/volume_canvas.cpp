@@ -177,7 +177,7 @@ void VolumeCanvas::buildPage(d::Page& page) {
     page.tabs = &tabs;
     page.add(tabs.controls());
     if (tab_ == 0) buildDevices(page); else buildApplications(page);
-    header().configure({"VOLUME"}, "MOD-08", title("Volume", "音量"), counterText(), false);
+    header().configure({"AUDIO"}, "SYS-03", title("Audio", "音频"), counterText(), false);
     binders_.push_back([this] {
         const bool adjustable = hasAdjustableApplication();
         if (tabs_ && news_ != adjustable) { news_ = adjustable; tabs_->setNews(1, adjustable); }
@@ -216,7 +216,7 @@ void VolumeCanvas::buildDevices(d::Page& page) {
         mute.setOn(muted); mute.label = muteLabel();
         mute.setEnabled(snapshot_.canSetMute && snapshot_.muted.has_value());
     });
-    const auto volume = sliderRow(page, "volume", text("Volume", "音量"), text("Output volume", "输出音量"), {0, 100, 1, std::nullopt},
+    const auto volume = sliderRow(page, "volume", text("Volume", "音量"), text("Output volume", "输出音量"), d::Slider::Range::percent(),
         d::ValueFormat::percent, &mute, d::metric::boxWidth, std::nullopt,
         [this]() -> std::optional<double> { return snapshot_.volume ? std::optional(*snapshot_.volume * 100) : std::nullopt; },
         [this] { return snapshot_.canSetVolume && snapshot_.volume.has_value(); },
@@ -384,7 +384,7 @@ void VolumeCanvas::buildStatus(d::Page& page, double top) {
 d::RowPlate& VolumeCanvas::applicationRow(d::Page& page, const native::VolumeApplication& app, double width) {
     const std::string appID = app.id;
     const std::string identity = app.name == pid(app) ? app.name : app.name + " / " + pid(app);
-    const auto row = sliderRow(page, "app:" + appID, "", identity + text(" volume", " 音量"), {0, 100, 1, std::nullopt},
+    const auto row = sliderRow(page, "app:" + appID, "", identity + text(" volume", " 音量"), d::Slider::Range::percent(),
         d::ValueFormat::percent, nullptr, width, appRowHeight,
         [this, appID]() -> std::optional<double> { const auto* a = application(appID); return (a && a->gain ? *a->gain : 1.0) * 100; },
         [this, appID] { const auto* a = application(appID); return a && routeAdjustable(*a); },

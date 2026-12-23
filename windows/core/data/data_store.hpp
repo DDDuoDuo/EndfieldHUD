@@ -52,11 +52,11 @@ constexpr std::array<std::string_view, A + B> joinedModules(const std::array<std
     return out;
 }
 struct ModuleLayout {
-    static constexpr std::array<std::string_view, 17> configurable{"notes", "fileShelf", "clipboard", "archive", "mediaAssembly",
-        "minigame", "nowPlaying", "volume", "projection", "reader", "workMode", "calendar", "map", "eventLog", "profile", "account", "power"};
+    static constexpr std::array<std::string_view, 16> configurable{"notes", "fileShelf", "clipboard", "archive", "mediaAssembly",
+        "minigame", "nowPlaying", "projection", "reader", "workMode", "calendar", "map", "eventLog", "profile", "account", "power"};
     // HUDDesktopWatchNavigation.fixedModules (Sources/HUDNavigationTarget.swift:59):
     // the modules outside Display > Modules, always in the navigation.
-    static constexpr std::array<std::string_view, 6> fixed{"system", "display", "hotkeys", "about", "storage", "activityMonitor"};
+    static constexpr std::array<std::string_view, 6> fixed{"system", "display", "volume", "about", "storage", "activityMonitor"};
     // HUDOverlayLayout.openableModules: every module the navigation can open,
     // in navigation order (fixed, then configurable). Add App is an action,
     // never a place to open on.
@@ -66,6 +66,10 @@ struct ModuleLayout {
     static bool isModule(std::string_view module) noexcept;
     std::vector<std::string> order{configurable.begin(), configurable.end()}, hidden;
     static ModuleLayout normalized(std::vector<std::string> order, std::vector<std::string> hidden);
+    // Shortcut identities match WatchAppearanceEntry::target ("app." + UUID).
+    // Resolve only against the loaded list. New entries retain store order.
+    using Shortcuts = std::vector<std::pair<std::string, std::string>>; // id, display name
+    ModuleLayout resolved(const Shortcuts&) const;
     std::vector<std::string> visible() const;
     // The module to reopen the HUD on: a hidden one is not restored, the
     // first visible module stands in for it (HUDModuleLayout.restorable).
@@ -75,15 +79,9 @@ struct ModuleLayout {
     bool canSetHidden(std::string_view module, bool value) const; // false when hiding the last visible
     bool setHidden(std::string_view module, bool value);
     bool move(std::string_view module, std::ptrdiff_t index);    // clamped; false when unchanged
-    // HUDModuleLayout.listsTarget: a tile of the right-hand list. `target` is a
-    // module raw value ("addApp" for Add App) or empty for a saved app.
+    static bool draggable(std::string_view target) noexcept;
     static bool listsTarget(std::string_view target) noexcept;
-    // HUDModuleLayout.arranging(_:over:) (Display > Modules > Arrange on HUD):
-    // the layout with the visible `module` dragged over `target`, a tile of
-    // the right-hand list (nullopt: nothing under the pointer; empty: a saved
-    // app). Over another visible module it takes that module's place; over a
-    // saved app or Add App it goes after the last visible module. Nullopt
-    // when nothing moves; hidden modules never move or act as targets.
+    // A drop takes the other tile's slot. Add App stays last.
     std::optional<ModuleLayout> arranging(std::string_view module, std::optional<std::string_view> target) const;
     bool operator==(const ModuleLayout&) const = default;
 };
@@ -159,7 +157,7 @@ enum class SettingsScope : std::uint8_t { system, display, hudElements };
 // the key (the hotkey has its own Restore; the others are not settings rows).
 // A key not listed here (another build's) is never reset either.
 struct ScopedSetting { std::string_view key; std::optional<SettingsScope> scope; };
-inline constexpr std::array<ScopedSetting, 61> scopedSettings{{
+inline constexpr std::array<ScopedSetting, 63> scopedSettings{{
     // System, plus the Windows display choice beside the Mac one.
     {"language", SettingsScope::system}, {"launchAtLogin", SettingsScope::system}, {"opensHUDAtLaunch", SettingsScope::system},
     {"closeOnFocusLost", SettingsScope::system},
@@ -167,7 +165,8 @@ inline constexpr std::array<ScopedSetting, 61> scopedSettings{{
     {"windowsDisplayID", SettingsScope::system}, {"windowsDisplayName", SettingsScope::system},
     // Display
     {"hudScale", SettingsScope::display}, {"hudOffsetX", SettingsScope::display}, {"hudOffsetY", SettingsScope::display},
-    {"parallaxIntensity", SettingsScope::display}, {"perspectiveIntensity", SettingsScope::display}, {"levelHUD", SettingsScope::display}, {"backgroundDarkness", SettingsScope::display},
+    {"parallaxIntensity", SettingsScope::display}, {"perspectiveIntensity", SettingsScope::display}, {"levelHUD", SettingsScope::display},
+    {"volumeOnRim", SettingsScope::display}, {"brightnessOnRim", SettingsScope::display}, {"backgroundDarkness", SettingsScope::display},
     {"blurAmount", SettingsScope::display}, {"theme", SettingsScope::display}, {"clockFormat", SettingsScope::display},
     {"clockStyle", SettingsScope::display}, {"centerLogo", SettingsScope::display}, {"centerLogoRevision", SettingsScope::display},
     {"pointerStyle", SettingsScope::display}, {"pointerRevision", SettingsScope::display}, {"pointerClickX", SettingsScope::display},
@@ -301,6 +300,8 @@ struct Settings {
     // absent or non-Boolean reads as false and the next save stores the Boolean.
     // While on, both applied tilt intensities read as 0 while keeping the saved values.
     bool levelHUD() const;
+    bool volumeOnRim() const;
+    bool brightnessOnRim() const;
     // System > Open the HUD at launch (Mac 28b619af): off by default; absent or
     // non-Boolean reads as off and the next save stores the Boolean. System's
     // Restore turns it off (core::SystemOverlayLaunch has the start rule).

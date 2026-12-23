@@ -1,4 +1,5 @@
 #include "native/audio_runtime.hpp"
+#include "native/rim_devices.hpp"
 #include "native/volume_strings.hpp"
 #include "tests/interface_text_rules.hpp"
 #include "modules/volume_canvas.hpp"
@@ -32,6 +33,7 @@ struct World {
     std::mutex m;
     std::vector<n::AudioEndpointRecord>outputs,inputs;std::wstring defaultOutput,defaultInput;
     float master{.5f};bool muted{};
+    std::string endpointCommands;
     n::AudioEndpointBackend::Wake topologyWake,volumeWake;bool endpointOpen{};std::wstring bound;
     std::vector<n::AudioSessionRecord>sessions;n::AudioSessionBackend::Wake sessionWake;
     unsigned endpointsCreated{},sessionsCreated{};
@@ -58,8 +60,8 @@ public:
     std::int32_t defaultEndpoint(n::AudioFlow flow,std::wstring&out)override{std::lock_guard l(w->m);out=flow==n::AudioFlow::output?w->defaultOutput:w->defaultInput;return out.empty()?static_cast<std::int32_t>(0x80070490u):0;}
     std::int32_t bind(std::wstring_view id,Wake wake)override{std::lock_guard l(w->m);w->bound=id;w->volumeWake=id.empty()?Wake{}:std::move(wake);return 0;}
     std::int32_t read(n::AudioEndpointVolumeState&v)override{std::lock_guard l(w->m);v={};v.scalar=w->master;v.muted=w->muted;v.channels=1;v.minimumDecibels=-65;v.maximumDecibels=0;v.incrementDecibels=.5f;v.steps=100;return 0;}
-    std::int32_t setVolume(float value)override{std::lock_guard l(w->m);w->master=value;return 0;}
-    std::int32_t setMute(bool value)override{std::lock_guard l(w->m);w->muted=value;return 0;}
+    std::int32_t setVolume(float value)override{std::lock_guard l(w->m);w->endpointCommands+='v';w->master=value;return 0;}
+    std::int32_t setMute(bool value)override{std::lock_guard l(w->m);w->endpointCommands+='m';w->muted=value;return 0;}
     std::int32_t readChannel(unsigned,float&)override{return -1;}
     std::int32_t writeChannel(unsigned,float)override{return -1;}
 };
@@ -150,6 +152,56 @@ void devices(){
     h.until([&]{return h.seen.devices;},"Reopening reports a fresh baseline");
     check(h.runtime->deviceLabels()->size()==2,"Baseline after reopening");
     h.runtime->stop();
+}
+void rimVolume() {
+    Harness h;
+    auto& w = *h.world;
+    w.outputs = {{speaker,L"Speakers",L"HDAUDIO",1u},{usb,L"USB Headset",L"USB",5u}};
+    w.defaultOutput = speaker;
+    w.muted = true;
+    n::RimDevices rim(h.runtime.get(), {}, {});
+    auto& meter = rim.volume();
+    rim.setVolumePresented(true);
+    h.until([&]{rim.drain();return meter.reading().has_value();}, "Rim reads the default output");
+    check(meter.reading()->dimmed && meter.reading()->percent == 50, "A muted endpoint dims the rim at its actual volume");
+    check(h.runtime->snapshot().applicationsPaused && !h.runtime->snapshot().canSetDefaultOutput, "The rim alone needs no app mixer or endpoint selector");
+    check(meter.begin(.34) && meter.isDragging() && !meter.reading()->dimmed, "Press requests unmute and shows the held level");
+    meter.drag(.341);
+    meter.adjust(90);
+    h.until([&]{rim.drain();return h.runtime->snapshot().volume == .34f;}, "The held level reaches the endpoint");
+    {
+        std::lock_guard lock(w.m);
+        check(w.endpointCommands == "mv" && !w.muted && w.sessionsCreated == 0, "Unmute precedes the only whole-percent write, without sessions");
+        w.defaultOutput = usb;
+        w.master = .9f;
+    }
+    h.wake(&World::topologyWake);
+    h.until([&]{rim.drain();return !meter.isDragging();}, "Changing the default ends the drag");
+    meter.drag(.12);
+    check(meter.reading()->percent == 90, "The abandoned gesture never reaches the new endpoint");
+    auto& binding = h.runtime->volume();
+    binding.setVisible(true);
+    binding.callbacks().setActive(true);
+    h.until([&]{rim.drain();return h.runtime->snapshot().canSetDefaultOutput;}, "Volume may request the selector while the rim owns an endpoint vote");
+    rim.setVolumePresented(false);
+    check(!meter.reading() && !meter.begin(.5), "A dismissed rim takes no presses");
+    {
+        std::lock_guard lock(w.m);
+        check(w.endpointCommands == "mv" && w.bound == usb, "Volume keeps its own control after the rim hides");
+        w.muted = true;
+    }
+    h.wake(&World::volumeWake);
+    h.until([&]{return h.runtime->snapshot().muted.value_or(false);}, "External mute");
+    rim.setVolumePresented(true);
+    meter.adjust(64);
+    h.until([&]{rim.drain();return meter.reading()->percent == 64;}, "An automation step writes the current output");
+    {
+        std::lock_guard lock(w.m);
+        check(w.endpointCommands == "mvmv" && !w.muted, "An automation step also unmutes before writing");
+    }
+    binding.setVisible(false);
+    rim.stop();
+    h.until([&]{return h.runtime->snapshot().paused;}, "The last voter releases the endpoint");
 }
 void volume(){
     Harness h;
@@ -561,7 +613,7 @@ void nowPlaying(){
 }
 }
 int main(int argc,char**argv){
-    try{construction();coalescing();devices();volume();volumeRevisit();malformedAppName();longEndpointName();endpointLabelsInEventLog();
+    try{construction();coalescing();devices();rimVolume();volume();volumeRevisit();malformedAppName();longEndpointName();endpointLabelsInEventLog();
 #ifdef EHUD_AUDIO_RUNTIME_REGISTRY
         check(argc==2,"Pass the application source directory (app/)");
         volumeFailure();noticeRetry();appWiring(argv[1]);

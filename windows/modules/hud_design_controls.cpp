@@ -530,7 +530,7 @@ Pill::Pill(Builder& b, std::string id, std::string title, Icon icon, Kind kind) 
     const Rect glyphRect{width - 5 - 28, 5, 28, 28};
     circle_->setAnimatable();                            // scale 1.1 and -8 deg on hover
     circle_->setFrame(glyphRect);
-    setBackground(*circle_, kind == Kind::cancel ? p.tone(0xEDEDED) : (kind == Kind::danger ? fixed::red : p.tone(0x1B1B1B)), 14);
+    setBackground(*circle_, kind == Kind::cancel ? p.tone(fixed::lightFaceHex) : (kind == Kind::danger ? fixed::red : p.tone(0x1B1B1B)), 14);
     glyph_ = &makeIcon(b, sub(this->id(), "pill.glyph.icon"), icon, 14, glyphColor);
     glyph_->setPosition({14, 14});
     circle_->add(*glyph_);
@@ -739,13 +739,6 @@ void ListReorder::simulate(Point start, int slots, double pitch, const std::func
 // ---------------------------------------------------------------------------
 // HUDSlider (HUDDesignSlider.swift:8-170)
 // ---------------------------------------------------------------------------
-double Slider::Range::clamp(double v) const noexcept {
-    const double snapped = step > 0 ? std::round((v - minimum) / step) * step + minimum : v;
-    return std::min(maximum, std::max(minimum, snapped));
-}
-double Slider::Range::fraction(double v) const noexcept {
-    return maximum > minimum ? (std::min(maximum, std::max(minimum, v)) - minimum) / (maximum - minimum) : 0;
-}
 Slider::Slider(Builder& b, std::string id, std::string text, double value, Range range, ValueFormat format, double width,
     bool dark, bool showsReadout, bool showsTicks)
     : Control(b.env, id, std::move(text), b.layer(id)), range_(range), format_(format),
@@ -772,10 +765,11 @@ Slider::Slider(Builder& b, std::string id, std::string text, double value, Range
     ticks_->setHidden(!showsTicks);
     thumb_ = &b.layer(sub(this->id(), "slider.thumb"));
     thumb_->setAnimatable();                             // follows the value; scaleY on hover/drag
-    thumb_->setBounds({9, 17});
-    setBackground(*thumb_, dark_ ? rgb(0xEDEDED) : fixed::counterBackground);
+    thumb_->setBounds(SliderThumb::size);
+    setBackground(*thumb_, dark_ ? fixed::lightFace : fixed::counterBackground);
     core_ = &b.layer(sub(this->id(), "slider.core"));
-    core_->setFrame({3.5, 3, 2, 11});
+    constexpr auto face = SliderThumb::size, center = SliderThumb::coreSize;
+    core_->setFrame({(face.width-center.width)/2, (face.height-center.height)/2, center.width, center.height});
     setBackground(*core_, dark_ ? fixed::nearBlack : p.yellow());
     thumb_->add(*core_);
     readout_ = &makeText(b, sub(this->id(), "slider.readout"), "", type::readout(), {width - readoutWidth, 9, readoutWidth, 12}, TextAlignment::right);
@@ -852,10 +846,10 @@ void Slider::cancelDrag() {
     if (bubble_) bubble_->setVisible(false, clock());
 }
 void Slider::hoverChanged() { renderThumbGrowth(); }
-void Slider::enabledChanged() { layer().setValue(Channel::opacity, enabled() ? 1 : .35); }
+void Slider::enabledChanged() { layer().setValue(Channel::opacity, enabled() ? 1 : fixed::disabledOpacity); }
 void Slider::renderThumbGrowth() {
     const bool grown = (hovered() || dragging_) && enabled();
-    motion::animate(*thumb_, Channel::scaleY, grown ? 21.0 / 17.0 : 1, duration::thumb, clock(), easing::ease);
+    motion::animate(*thumb_, Channel::scaleY, grown ? SliderThumb::growth : 1, duration::thumb, clock(), easing::ease);
 }
 void Slider::showBubble() {
     if (!bubbleHost_) return;

@@ -47,7 +47,8 @@ public:
 // resulting demand. Volume needs every tier, Now Playing needs per-app routes,
 // and the Event Log needs only the device list (allowed while the HUD is
 // closed, as the source keeps one device-list listener for the app lifetime).
-enum class AudioVoter : unsigned { volume=1,nowPlaying=2,eventLog=4 };
+// The rim binds endpoint levels only. It needs neither application sessions nor device switching.
+enum class AudioVoter : unsigned { volume=1,nowPlaying=2,eventLog=4,rim=8 };
 struct AudioServiceOptions {
     std::function<std::unique_ptr<AudioEndpointBackend>()>endpoints;
     AudioSessionWorker::Factory sessions;

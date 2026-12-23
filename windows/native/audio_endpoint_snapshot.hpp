@@ -23,7 +23,7 @@ struct AudioTopologyDevice {
 // Immutable value published by the audio worker and adopted on the owner
 // thread. Three independent tiers follow the shared activation votes:
 //   topology      any vote; device list only (Event Log, closed HUD allowed)
-//   endpoints     Volume visible; default-output volume/mute/balance
+//   endpoints     Volume or the rim visible; default-output volume/mute/balance
 //   applications  Volume or Now Playing visible; per-app routes on the
 //                 default output
 // The controlled output is always the Windows default console render endpoint,

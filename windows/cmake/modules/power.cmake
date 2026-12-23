@@ -40,7 +40,7 @@ if(WIN32)
   # Power production owner (provider observer, alert rules, recorder, tray text).
   add_library(hud_charge_panel native/charge_indicator_panel.cpp native/charge_alert_automation.cpp)
   target_include_directories(hud_charge_panel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(hud_charge_panel PUBLIC hud_charge_scene hud_design_native PRIVATE user32 shcore uiautomationcore oleaut32 ole32)
+  target_link_libraries(hud_charge_panel PUBLIC hud_charge_scene hud_design_native PRIVATE hud_services user32 shcore uiautomationcore oleaut32 ole32)
   target_compile_definitions(hud_charge_panel PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE)
   add_library(hud_power_owner tools/power_owner.cpp)
   target_include_directories(hud_power_owner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

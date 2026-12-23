@@ -3,6 +3,8 @@
 #include "core/shell_packet.hpp"
 #include "core/source_native_labels.hpp"
 #include "tests/source_watch_list_fixture.hpp"
+#include "modules/hud_design_tokens.hpp"
+#include <numbers>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -62,6 +64,17 @@ struct Synthetic {
 };
 WatchSessionEnvironment environment(){return {{1280,800},true,true,true,false,{}};}
 void synthetic(){
+    {
+        WatchSessionNavigation nav;
+        nav.fixedActions={{"system",1},{"display",2},{"former-hotkeys",3},{"about",4}};
+        nav.rightActions={5,6,7};
+        nav.bindAudio(3,6);
+        check(nav.fixedActions.at("former-hotkeys")==6 && nav.fixedActions.at("display")==2 &&
+              nav.rightActions==std::vector<std::uint64_t>{5,7},"Audio replaces the third left action and leaves the other right rows in order");
+        const auto live=nav;
+        nav.bindAudio(3,6);
+        check(nav==live,"Reopening the HUD never duplicates Audio");
+    }
     Synthetic data;SourceWatchSession session(data.scene,data.doc,data.library,data.camera,data.resources,{},emptyTransitions());
     auto env=environment();session.setEnvironment(env,0);WatchSessionSettings settings;settings.ambientEnabled=false;session.setSettings(settings,0);
     WatchSessionNavigation navigation;navigation.fixedActions["button"]=7;navigation.managedButtons.insert("button");session.setNavigation(navigation,0);
@@ -147,6 +160,116 @@ void compare(const WatchSessionFrame&frame,const packet::FrameData&oracle,const 
     check(actual.hits.size()==value["hits"].array().size(),"Session original hit count");
     for(const auto&expected:value["nodes"].array()){const auto id=expected["id"].string();const auto n=std::find_if(actual.resolved.begin(),actual.resolved.end(),[&](const auto&node){return node.node->id==id;});check(n!=actual.resolved.end()&&n->activeInHierarchy==expected["active"].boolean(),"Session original resolved visibility");
         for(unsigned c=0;c<4;++c)for(unsigned r=0;r<4;++r)checkNear(n->worldMatrix.values[c*4+r],expected["worldMatrix"].array()[c].array()[r].number(),1e-10,"Session original resolved world");}
+}
+// HUDSourceRimMetersTests and RimHUDVerification against the shipped scene.
+// No endpoint hardware, global settings, user profile or oracle packet needed.
+void rimSession(const std::filesystem::path&path){
+    namespace design=endfield::modules::design;
+    WatchRuntimeInput input(std::filesystem::absolute(path));
+    const auto meters=RimMeters::resolve(input.scene(),input.document());
+    check(meters.has_value(),"Bundled MiddleRing01 resolves from the authored zero-scale root");
+    const auto& volume=meters->meter(RimKind::volume);
+    const auto& brightness=meters->meter(RimKind::brightness);
+    const auto& six=volume.rails.at(0);
+    const auto& five=volume.rails.at(1);
+    const auto& two=brightness.rails.at(0);
+    const auto degrees=[](double angle){return 180+angle*180/std::numbers::pi;};
+    const auto matches=[&](double angle,double expected){return std::abs(std::remainder(degrees(angle)-expected,360.))<=.1;};
+    check(matches(volume.zero,49.15)&&matches(volume.full,-9.05),"Volume rises from the lower end of rail six through rail five");
+    check(matches(brightness.zero,162.19)&&matches(brightness.full,191.55),"Brightness turns opposite volume on rail two");
+    check(std::abs(six.endFraction-five.startFraction)*std::abs(volume.full-volume.zero)*180/std::numbers::pi<.05,"Volume rails meet at the seam");
+    check(six.filled.size()==2&&five.filled.empty()&&two.filled.empty(),"Only rail six and its track use Filled images");
+    check(RimMeters::percent(.555)==56&&RimMeters::percent(NAN)==0&&RimMeters::share(-1)==0&&RimMeters::share(150)==1,
+          "Rim percentages use the slider's limits and whole steps");
+    check(RimMeters::tickOpacity(.4)==0&&RimMeters::tickOpacity(1)==1&&RimMeters::tickOpacity(-2)==.8f&&RimMeters::tickOpacity(4.5)==0,
+          "No ticks under the thumb or beyond the final fade");
+    const auto quarter=meters->overrides({RimReading{25,false},{}});
+    check(quarter.cuts.size()==1&&quarter.cuts.contains(six.id)&&quarter.properties.at(five.id).at("m_Color.a")==0,
+          "25 percent clips six and hides the unlit rail");
+    for(const auto& id:six.filled)check(quarter.properties.at(id).at("m_FillAmount")==1,"Both Filled images draw their entire length before clipping");
+    const auto& cut=quarter.cuts.at(six.id);
+    const auto kept=[&](Point ring){
+        const auto& a=six.local.values;
+        const auto x=ring.x-a[12],y=ring.y-a[13];
+        return (cut.normal[0]*(a[5]*x-a[4]*y)+cut.normal[1]*(a[0]*y-a[1]*x))/(a[0]*a[5]-a[4]*a[1])-cut.offset;
+    };
+    checkNear(kept({}),0,1e-6,"Cut crosses the ring centre");
+    checkNear(kept(meters->cue(RimKind::volume,25).point),0,1e-6,"Cut reaches the thumb centre");
+    check(kept(meters->cue(RimKind::volume,0).point)>0&&kept(meters->cue(RimKind::volume,49).point)<0,"The zero side stays lit");
+    for(const auto kind:rimKinds){
+        const auto& m=meters->meter(kind);
+        for(double percent:{0.,25.,50.,75.,100.}){
+            const auto cue=meters->cue(kind,percent);
+            checkNear(meters->fraction(kind,cue.point),percent/100,1e-9,"The ring point inverts its percentage");
+            check(meters->hit(cue.point,6)==kind,"The painted rail belongs to its meter");
+            check(!meters->hit({cue.point.x+45*cue.inward.x,cue.point.y+45*cue.inward.y},6),"Off-rail points miss");
+        }
+        auto beyond=[&](double angle){return meters->fraction(kind,{std::cos(angle),std::sin(angle)});};
+        check(beyond(m.zero-.1*m.turn())==0&&beyond(m.full+.1*m.turn())==1,"A captured drag holds at either endpoint");
+    }
+
+    SourceWatchSession session(input.scene(),input.document(),input.library(),input.camera(),input.resources(),input.animators(),
+        input.controllerTransitions(),input.profile(),input.desktopSettings());
+    input.releaseSetupJSON();
+    auto env=environment();env.pointerLocked=true;session.setEnvironment(env,0);
+    WatchSessionSettings settings;settings.reduceMotion=true;settings.ambientEnabled=false;session.setSettings(settings,0);
+    RimReadings readings{RimReading{25,false},RimReading{60,true}};
+    session.setRimReadings(readings,0);
+    session.showStable(0,0x5eed);session.setInputEnabled(true,0);
+    const auto* first=session.sample(0);
+    check(first&&first->sourceFrame,"A shown session projects the ring");
+    const auto railRevision=[&](const std::string& id){
+        for(const auto& b:session.currentFrame()->sourceFrame->batches)if(b.sourceNodeID==id&&b.geometry)return b.geometry->revision;
+        return std::uint64_t{};
+    };
+    const auto before=railRevision(six.id);
+    check(before&&railRevision(two.id)&&!railRevision(five.id),"Cut, dimmed and hidden images reach the frame builder");
+    for(const auto kind:rimKinds){
+        const auto& cue=first->rimCues.meters[static_cast<unsigned>(kind)];
+        checkNear(cue.opacity,readings[kind]->dimmed?design::fixed::disabledOpacity:1.,1e-5,"Cue follows its rail's strength");
+        check(cue.tickFade==0&&cue.ticks.size()>2&&cue.ticks.front().fraction>0&&cue.ticks.back().fraction<1,"Ticks rest hidden inside the rail endpoints");
+        checkNear(cue.ticks.front().fraction*cue.spacingCount,1,.1,"Ticks are one spacing apart");
+        constexpr auto face=design::metric::rimThumb;
+        const auto pos=(cue.plane*cue.thumb)*Matrix4::translation(face.width/2+design::metric::rimThumbCut,face.height/2);
+        const auto expected=session.rimPoint(kind,readings[kind]->percent);
+        check(expected.has_value(),"Centre line projects into logical client coordinates");
+        checkNear(pos.values[12]/pos.values[15],expected->x,1e-8,"Projected thumb centre x");
+        checkNear(pos.values[13]/pos.values[15],expected->y,1e-8,"Projected thumb centre y");
+        const auto bounds=session.rimBounds(kind);
+        bool hittable=false;
+        for(unsigned percent=0;percent<=100;++percent){
+            const auto point=session.rimPoint(kind,percent);
+            check(point&&bounds&&bounds->contains(*point),"Projected accessibility frame encloses the rail");
+            checkNear(session.rimFraction(kind,*point).value_or(-1),percent/100.,1e-8,"Logical client points map back to the captured fraction");
+            if(session.sourceControlAt(*point,{},false))check(!session.rimMeter(*point),"Visible source buttons retain priority over a meter");
+            else if(session.rimMeter(*point)==kind)hittable=true;
+        }
+        check(hittable,"The uncovered band accepts a press");
+    }
+    session.setRimEmphasis(RimKind::volume,{},1);
+    const auto& grown=session.sample(1)->rimCues.meters[0];
+    check(grown.tickFade==1&&!session.demand(1).finiteAnimation,"Reduce Motion snaps the emphasis");
+    const auto grownThumb=grown.thumb;
+    readings.volume=RimReading{32,false};
+    const auto stats=session.frameStats();
+    session.setRimReadings(readings,2);
+    session.sample(2);
+    check(railRevision(six.id)>before&&session.frameStats().layoutBuilds==stats.layoutBuilds,"Changing only the trim revises the mesh without relayout");
+    settings.reduceMotion=false;session.setSettings(settings,3);
+    session.setRimEmphasis({},RimKind::volume,3);
+    check(session.sample(3)->rimCues.meters[0].tickFade==1,"A captured thumb remains emphasized outside the band");
+    session.setRimEmphasis({},{},4);
+    const auto halfway=session.sample(4.06)->rimCues.meters[0].tickFade;
+    check(halfway>0&&halfway<1&&session.demand(4.06).finiteAnimation,"Releasing a thumb starts finite easing");
+    session.setRimEmphasis(RimKind::volume,{},4.06);
+    checkNear(session.sample(4.06)->rimCues.meters[0].tickFade,halfway,1e-6,"Interrupted easing resumes at the presentation value");
+    readings.volume=RimReading{25,false};session.setRimReadings(readings,5);
+    check(session.sample(5)->rimCues.meters[0].thumb==grownThumb&&!session.demand(5).finiteAnimation,"Motion settles at the same grown size and stops");
+    readings.volume.reset();session.setRimReadings(readings,6);
+    const auto& single=session.sample(6)->rimCues;
+    check(single.meters[0].opacity==0&&!session.rimBounds(RimKind::volume)&&single.meters[1].opacity>0,"Removing a reading restores only its source rail");
+    session.conceal(7);
+    check(!session.rimBounds(RimKind::brightness),"Concealing clears projected input");
 }
 void actual(const std::filesystem::path&path,const std::filesystem::path&runtimeRoot={}){
     packet::Package package(std::filesystem::absolute(path));const auto metadata=package.loadAnimation();const auto referenceScene=SceneDefinition::fromJson(metadata["scene"]);const auto referenceDocument=MountedLayoutDocument::fromJson(metadata["mountedDocument"]);
@@ -680,4 +803,4 @@ void wheelDuringNavigationDrag(){
     }
     check(offRoot&&onRoot&&*offRoot!=*onRoot,"Wheel-during-drag test exercised distinct unlevelled and levelled worldRoot transforms");
 }
-int main(int argc,char**argv){try{synthetic();entranceEnd();arrangeMotion();arrangeSession();levelSession();wheelDuringNavigationDrag();check(argc<=3,"Pass original packet and optional compact runtime input");if(argc>=2)actual(argv[1],argc==3?std::filesystem::path(argv[2]):std::filesystem::path{});std::cout<<"PASS "<<checks<<" source Watch session checks\n";return 0;}catch(const std::exception&error){countAllocations=false;std::cerr<<"FAIL after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}
+int main(int argc,char**argv){try{synthetic();entranceEnd();arrangeMotion();arrangeSession();levelSession();wheelDuringNavigationDrag();check(argc<=3,"Pass original packet and optional compact runtime input");if(argc==3&&std::string_view(argv[1])=="--rim")rimSession(argv[2]);else if(argc>=2)actual(argv[1],argc==3?std::filesystem::path(argv[2]):std::filesystem::path{});std::cout<<"PASS "<<checks<<" source Watch session checks\n";return 0;}catch(const std::exception&error){countAllocations=false;std::cerr<<"FAIL after "<<checks<<" checks: "<<error.what()<<'\n';return 1;}}

@@ -72,7 +72,7 @@ Package production(const fs::path& root) {
     p.directory("orbipom", "orbipom/OrbiPom", {{"orbipom.js", "game"}});
     return p;
 }
-bool has(const std::vector<M>& list, M module) { return std::find(list.begin(), list.end(), module) != list.end(); }
+bool has(std::span<const M> list, M module) { return std::find(list.begin(), list.end(), module) != list.end(); }
 
 void complete(const fs::path& root) {
     auto package = production(root);
@@ -101,8 +101,8 @@ void complete(const fs::path& root) {
 void isolation(const fs::path& base) {
     struct Case { const char* id; const char* damage; std::vector<M> disabled; bool modules{true}, shell{true}, tray{true}; };
     const std::vector<Case> cases{
-        {"common.watchAppearance", "common/watch-appearance/manifest.json", {M::minigame, M::system, M::display, M::hotkeys, M::about}},
-        {"common.applicationIcons", "common/application-icons/endfield-app.png", {M::minigame, M::system, M::display, M::hotkeys, M::about}, true, true, false},
+        {"common.watchAppearance", "common/watch-appearance/manifest.json", {M::minigame, M::system, M::display, M::about}},
+        {"common.applicationIcons", "common/application-icons/endfield-app.png", {M::minigame, M::system, M::display, M::about}, true, true, false},
         {"common.mapPlayer", "common/map-player/player.png", {M::map}},
         {"map.geography", "map/Terrain.bin", {M::map}},
         {"orbipom", "orbipom/OrbiPom/orbipom.js", {M::minigame}},
@@ -152,7 +152,7 @@ void policy(const fs::path& base) {
         package.directory("common.watchAppearance", "common/watch-appearance", {{"other.json", "{}"}});
         auto locator = package.open();
         const auto r = app::resolvePackagedResources(locator);
-        check(r.unavailable == std::vector<std::string>{"common.watchAppearance"} && r.disabled == std::vector<M>{M::minigame, M::system, M::display, M::hotkeys, M::about},
+        check(r.unavailable == std::vector<std::string>{"common.watchAppearance"} && r.disabled == std::vector<M>{M::minigame, M::system, M::display, M::about},
               "Settings without its appearance manifest is disabled");
     }
     // Optional external inputs absent from the package (no Map/Minigame build inputs).
@@ -169,8 +169,8 @@ void policy(const fs::path& base) {
           app::packagedResourceRequired("shell.runtimeInput"), "Only external Map/Minigame inputs are optional");
     const auto ids = app::packagedResourceIDs();
     check(std::adjacent_find(ids.begin(), ids.end()) == ids.end() && ids.size() == 11, "Every packaged resource id is listed once");
-    check(app::packagedModules().size() == 19 && !std::count(app::packagedModules().begin(), app::packagedModules().end(), M::nowPlaying),
-          "Provided modules exclude areas that are not wired yet");
+    check(app::packagedModules().size() == 18 && has(app::packagedModules(), M::volume) && !has(app::packagedModules(), M::hotkeys) && !has(app::packagedModules(), M::nowPlaying),
+          "Audio is provided once, Hotkeys is part of System and Now Playing is unavailable");
 }
 } // namespace
 

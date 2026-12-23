@@ -48,8 +48,8 @@ private final class FixtureClock {
 // MARK: - Calendar fixture scheduler (no notification centre)
 
 private final class FixtureScheduler: HUDCalendarNotificationScheduling {
-    var permission: HUDCalendarPermission = .authorized
-    func authorization(request: Bool, completion: @escaping (HUDCalendarPermission) -> Void) { completion(permission) }
+    var permission: HUDNotificationPermission = .authorized
+    func authorization(request: Bool, completion: @escaping (HUDNotificationPermission) -> Void) { completion(permission) }
     func reconcile(_ reminders: [HUDCalendarReminder], zone: TimeZone, completion: @escaping (Result<Void, Error>) -> Void) { completion(.success(())) }
     func cancelObsolete(keepingIDs: Set<String>, completion: @escaping () -> Void) { completion() }
 }
@@ -233,7 +233,7 @@ private final class FixtureScheduler: HUDCalendarNotificationScheduling {
             event(4, day: HUDCalendarDay(year: 2026, month: 10, day: 15), title: "Dentist", details: "09:30"),
             event(5, day: HUDCalendarDay(year: 2026, month: 11, day: 2), title: "Trip", details: ""),
             event(6, day: HUDCalendarDay(year: 2026, month: 9, day: 30), title: "Report", details: "Quarterly")]
-        func calendar(events: [HUDCalendarEvent], permission: HUDCalendarPermission = .authorized,
+        func calendar(events: [HUDCalendarEvent], permission: HUDNotificationPermission = .authorized,
                       _ body: (HUDCalendarCanvas, HUDCalendarController, HUDDesignContext) throws -> Void) throws {
             let directory = temp.appendingPathComponent(UUID().uuidString, isDirectory: true)
             let now = today.date(in: utc, hour: 10)!

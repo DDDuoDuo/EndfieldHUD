@@ -14,7 +14,6 @@ namespace endfield::core {
 // echoing user-supplied text.
 struct ApplicationArguments {
     SystemOverlayStartup startup;
-    bool notificationActivation{}; // --notification-activation (COM LocalServer32 launch)
     // Windows-only test controls of the section 9 performance gate
     // (packaging/perf_runner.hpp): --data-root <folder> runs over that explicit
     // isolated root (absolute; its own single instance, no startup entry or

@@ -2,7 +2,7 @@
 // (tests/fixtures/settings-source.json, produced by tools/settings_reference.sh
 // from the unchanged Mac Sources at the pinned source commit): every scripted
 // Mac state of the four canvases (System, Display with Battery alert, App
-// icon, Modules and HUD elements, Hotkeys, About with Credits; menus open;
+// icon, Modules and HUD elements, About with Credits; menus open;
 // dark / Light; English / Simplified Chinese; a changed module layout; alerts
 // off; recording; the update strip; each scoped Restore asked, the System and
 // Display ones confirmed) is replayed through the Windows canvases with the
@@ -35,9 +35,9 @@ unsigned checks{};
 std::string lastCheck;
 void check(bool v, const std::string& what) { ++checks; lastCheck = what; if (!v) throw std::runtime_error(what); }
 
-constexpr std::array<core::Module, 4> modules{core::Module::system, core::Module::display, core::Module::hotkeys, core::Module::about};
+constexpr std::array modules{core::Module::system, core::Module::display, core::Module::about};
 std::string_view moduleName(core::Module m) {
-    return m == core::Module::system ? "system" : m == core::Module::display ? "display" : m == core::Module::hotkeys ? "hotkeys" : "about";
+    return m == core::Module::system ? "system" : m == core::Module::display ? "display" : "about";
 }
 
 // The Settings world of one replay: the context, the controller and the four canvases.
@@ -216,7 +216,7 @@ void replay(const Json& data, const Json& manifest) {
         std::vector<std::string> local;
         comparePage(w, module, expected, local, compared);
         if (local.empty()) pendingMatched.insert(key);
-        // The OEM module makes the Mac's Modules count 18 / 18; nothing else on these pages may differ.
+        // OEM adds one module on the Mac; nothing else on these pages may differ.
         if (oemCountOnly.contains(key))
             for (const auto& f : local) if (f.find("modules") == std::string::npos && f.find("Modules") == std::string::npos) failures.push_back(f);
         pendingFailures.insert(pendingFailures.end(), local.begin(), local.end());
@@ -316,12 +316,13 @@ void replay(const Json& data, const Json& manifest) {
     w.language = L::simplifiedChinese; w.appearance(); w.controller->setLanguage(w.language);
     w.show(M::display); row(M::display, "main"); w.hide(M::display);
     w.language = L::english; w.appearance(); w.controller->setLanguage(w.language);
-    // Hotkeys
-    w.show(M::hotkeys);
-    row(M::hotkeys, "main");
-    w.activate(M::hotkeys, "capture"); row(M::hotkeys, "capture");
-    w[M::hotkeys].cancelCapture();
-    w.hide(M::hotkeys);
+    // System scrolled to the shortcut recorder.
+    w.show(M::system);
+    (void)w[M::system].scroll({300, 300}, {0, 120}, w.now);
+    row(M::system, "main.bottom");
+    w.activate(M::system, "capture"); row(M::system, "capture");
+    w[M::system].cancelCapture();
+    w.hide(M::system);
     // About
     w.show(M::about);
     row(M::about, "main");
@@ -351,6 +352,41 @@ namespace {
 // The Windows-side behaviour the oracle cannot script (Windows chords, menu
 // picks that save Windows keys, the modules list's gestures, the prompt's
 // countdown and Keep, the toast rules, the update strip's steps).
+void mixedShortcuts() {
+    using M = core::Module;
+    RecordedMeasurer measurer;
+    World w(measurer, {}, {});
+    const std::string app = "app.01234567-0123-4567-89AB-0123456789AB";
+    auto& canvas = w[M::display];
+    canvas.setModuleShortcuts({{app, "Editor"}});
+    w.show(M::display);
+    w.activate(M::display, "modules");
+    check(w.control(M::display, "up:" + app).enabled() && !w.control(M::display, "down:" + app).enabled(),
+          "A new shortcut starts after the modules");
+    const auto before = w.controller->revision();
+    const auto box = w.control(M::display, "grip:notes").rect(canvas.root());
+    const d::Point grip{box.x + box.width / 2, box.y + box.height / 2};
+    d::PointerInput down; down.point = grip;
+    check(canvas.pointerDown(grip, down, w.now), "The first module can be lifted");
+    canvas.pointerDragged({grip.x, grip.y + 5}, w.now);
+    canvas.pointerUp(grip, w.now);
+    check(w.controller->revision() == before && w.controller->committed().moduleLayout().isDefault(),
+          "Dropping back into the same slot does not pin newly added shortcuts");
+    w.activate(M::display, "up:" + app);
+    auto layout = w.controller->committed().moduleLayout();
+    check(layout.order.back() == "power" && layout.order[layout.order.size()-2] == app,
+          "Move up crosses the last built-in module");
+    w.activate(M::display, "up:power");
+    check(w.controller->committed().moduleLayout().order.back() == app, "A module can move before a shortcut");
+    check(!w.control(M::display, "modulesReset").enabled(), "The default app order needs no reset");
+    w.activate(M::display, "up:" + app);
+    check(w.control(M::display, "modulesReset").enabled(), "An app out of its default slot enables reset");
+    canvas.setModuleShortcuts({{app, "Renamed"}});
+    check(w.control(M::display, "up:" + app).enabled(), "A renamed shortcut retains its slot");
+    canvas.setModuleShortcuts({});
+    check(!w.control(M::display, "down:power").enabled() && !w.control(M::display, "modulesReset").enabled(),
+          "Removing the only moved shortcut closes the gap and restores the default order");
+}
 void contracts() {
     using M = core::Module;
     RecordedMeasurer measurer; // the deterministic .55 em widths
@@ -374,46 +410,52 @@ void contracts() {
     };
 
     // --- Hotkeys: recording a Windows chord (HUDSettingsCanvas.capture) -------
-    w.show(M::hotkeys);
-    check(w.control(M::hotkeys, "hotkeyEnabled").label == "Open with hotkey", "Open with hotkey is the Mac row (the Windows-only Summon HUD with hotkey row is gone)");
+    w.show(M::system);
+    check(w.control(M::system, "hotkeyEnabled").label == "Open with hotkey", "Open with hotkey is the Mac row (the Windows-only Summon HUD with hotkey row is gone)");
     {
         std::vector<std::string> rows;
-        for (auto* c : w[M::hotkeys].page().controls()) if (c->id().starts_with("row:")) rows.push_back(c->id());
-        check(rows == std::vector<std::string>{"row:capture", "row:hotkeyEnabled", "row:keyReset"}, "Open with hotkey is the second row");
+        for (auto* c : w[M::system].page().controls()) if (c->id().starts_with("row:")) rows.push_back(c->id());
+        check(rows == std::vector<std::string>{"row:language", "row:login", "row:openAtLaunch", "row:focus", "row:screen",
+            "row:capture", "row:hotkeyEnabled", "row:keyReset", "row:restore"}, "System includes the hotkey controls before Restore");
     }
     check(m::SettingsCanvas::keycaps({}) == std::vector<std::string>{"CTRL", "`"} && m::SettingsCanvas::keycaps({0x4B, 1 | 4 | 8}) == std::vector<std::string>{"ALT", "SHIFT", "WIN", "K"},
         "Keycaps name the Windows modifiers in order, then the key");
-    w.activate(M::hotkeys, "capture");
-    check(w.controller->capturingShortcut() && w[M::hotkeys].capturesKeys() && w[M::hotkeys].inputLocked() && w.capture == std::vector<bool>{true},
+    (void)w[M::system].scroll({300, 300}, {0, 120}, w.now);
+    check(w[M::system].page().scrollAreas().size() == 1, "System uses one list");
+    const auto shortcutOffset = w[M::system].page().scrollAreas()[0]->offset();
+    w.activate(M::system, "capture");
+    check(shortcutOffset > 0 && w[M::system].page().scrollAreas()[0]->offset() == shortcutOffset,
+        "System scrolls to the Restore controls and keeps the recorder in place");
+    check(w.controller->capturingShortcut() && w[M::system].capturesKeys() && w[M::system].inputLocked() && w.capture == std::vector<bool>{true},
         "The keycap starts recording: keys belong to Settings, input is locked, the host pauses the hotkey");
     d::KeyInput key; key.virtualKey = d::key::control; key.control = true;
-    check(w[M::hotkeys].keyDown(key, w.now) && w.controller->capturingShortcut() && !overlay.toastState().current(), "A modifier alone waits for the key");
+    check(w[M::system].keyDown(key, w.now) && w.controller->capturingShortcut() && !overlay.toastState().current(), "A modifier alone waits for the key");
     key = {}; key.virtualKey = 'K';
-    check(w[M::hotkeys].keyDown(key, w.now) && w.controller->capturingShortcut() && toastTitle() == "Hotkey unavailable" && !toastCaption().empty(),
+    check(w[M::system].keyDown(key, w.now) && w.controller->capturingShortcut() && toastTitle() == "Hotkey unavailable" && !toastCaption().empty(),
         "A key without a modifier is refused with its reason");
     overlay.clearToast();
     key.repeat = true; key.control = true;
-    check(w[M::hotkeys].keyDown(key, w.now) && w.controller->capturingShortcut() && !overlay.toastState().current(), "A repeat is ignored");
+    check(w[M::system].keyDown(key, w.now) && w.controller->capturingShortcut() && !overlay.toastState().current(), "A repeat is ignored");
     w.registerError = "Synthetic conflict";
     key.repeat = false; key.alt = true;
-    check(w[M::hotkeys].keyDown(key, w.now) && w.controller->capturingShortcut() && toastTitle() == "Hotkey unavailable" && toastCaption() == "Synthetic conflict",
+    check(w[M::system].keyDown(key, w.now) && w.controller->capturingShortcut() && toastTitle() == "Hotkey unavailable" && toastCaption() == "Synthetic conflict",
         "A chord the system refuses toasts its error and keeps recording");
     w.registerError.reset();
-    check(w[M::hotkeys].keyDown(key, w.now) && !w.controller->capturingShortcut() && m::settingsShortcut(committed()) == m::SettingsShortcut{'K', 3}
+    check(w[M::system].keyDown(key, w.now) && !w.controller->capturingShortcut() && m::settingsShortcut(committed()) == m::SettingsShortcut{'K', 3}
         && toastTitle() == "Hotkey saved" && toastCaption() == "CTRL + ALT + K" && w.capture == std::vector<bool>{true, false}, "A modifier plus a key saves and toasts the keys");
-    w.activate(M::hotkeys, "capture");
+    w.activate(M::system, "capture");
     key = {}; key.virtualKey = d::key::escape;
     overlay.clearToast();
-    check(w[M::hotkeys].keyDown(key, w.now) && !w.controller->capturingShortcut() && !overlay.toastState().current(), "Esc ends recording without a toast");
-    w.activate(M::hotkeys, "keyReset");
+    check(w[M::system].keyDown(key, w.now) && !w.controller->capturingShortcut() && !overlay.toastState().current(), "Esc ends recording without a toast");
+    w.activate(M::system, "keyReset");
     check(m::settingsShortcut(committed()) == m::SettingsShortcut{} && toastTitle() == "Hotkey restored", "Restore default hotkey");
-    w.activate(M::hotkeys, "hotkeyEnabled");
+    w.activate(M::system, "hotkeyEnabled");
     check(!committed().summonHotkeyEnabled() && committed().fields["summonHotkeyEnabled"] == Json(false), "Open with hotkey off saves summonHotkeyEnabled");
-    w.activate(M::hotkeys, "hotkeyEnabled");
+    w.activate(M::system, "hotkeyEnabled");
     check(committed().summonHotkeyEnabled(), "and on again");
-    w.activate(M::hotkeys, "capture");
-    w.hide(M::hotkeys);
-    check(!w.controller->capturingShortcut(), "Leaving Hotkeys ends a recording");
+    w.activate(M::system, "capture");
+    w.hide(M::system);
+    check(!w.controller->capturingShortcut(), "Leaving System ends a recording");
     w.clear();
 
     // --- System: display menu, restore -----------------------------------------
@@ -446,7 +488,8 @@ void contracts() {
     w.hide(M::system);
     // --- Display > Modules (HUDSettingsCanvas.buildModules, under Display) -----
     w.show(M::display);
-    check(w.control(M::display, "modules").label == "Modules, 17 / 17", "Display's Modules row speaks the shown / total count");
+    const auto moduleCount = std::to_string(committed().moduleLayout().order.size());
+    check(w.control(M::display, "modules").label == "Modules, " + moduleCount + " / " + moduleCount, "Display's Modules row speaks the shown / total count");
     w.activate(M::display, "modules");
     check(w[M::display].section() == "modules", "Modules opens");
     auto& notes = w.control(M::display, "up:notes");
@@ -950,6 +993,17 @@ void contracts() {
         const auto persp = std::find(ids.begin(), ids.end(), "row:perspective");
         check(persp != ids.end() && persp + 1 != ids.end() && persp[1] == "row:levelHUD" && w.control(M::display, "levelHUD").label == "Level HUD",
             "Level HUD is the row right after Perspective intensity");
+        check(ids.end() - persp >= 4 && persp[2] == "row:volumeOnRim" && persp[3] == "row:brightnessOnRim",
+              "The two rim meters follow Level HUD");
+        check(committed().volumeOnRim() && committed().brightnessOnRim(), "Both meters default on");
+        w.activate(M::display, "volumeOnRim");
+        check(!committed().volumeOnRim() && committed().brightnessOnRim(), "Volume can be hidden independently");
+        w.activate(M::display, "brightnessOnRim");
+        check(!committed().brightnessOnRim() && w.control(M::display, "displayRestore").enabled(), "Brightness can be hidden");
+        w.activate(M::display, "displayRestore");
+        check(overlay.decide(d::ConfirmState::Decision::confirm), "Display Restore accepts the two rim settings");
+        (void)w.context.advance(w.now + 1);
+        check(committed().volumeOnRim() && committed().brightnessOnRim(), "Display Restore enables both meters");
         auto& parallax = dynamic_cast<d::Slider&>(w.control(M::display, "parallax"));
         auto& perspective = dynamic_cast<d::Slider&>(w.control(M::display, "perspective"));
         w.update([](Settings& s) { s.set("parallaxIntensity", 1.3); s.set("perspectiveIntensity", .7); });
@@ -1283,7 +1337,7 @@ void broadcastBuilds() {
     m::SettingsUpdateStatus update;
     World w(measurer, hooks, update);
     const auto leave = [&](M module) { w.hide(module); w[module].prepareToLeave(w.now); };
-    for (const auto module : {M::system, M::hotkeys, M::about}) { w.show(module); leave(module); }
+    for (const auto module : {M::system, M::about}) { w.show(module); leave(module); }
     w.show(M::display);
     auto pages = w.context.pagesBuilt();
     w.update([](Settings& s) { s.set("accentHex", "3399FF"); });
@@ -1387,6 +1441,7 @@ int main(int argc, char** argv) {
         std::ifstream in(argv[2], std::ios::binary); std::ostringstream text; text << in.rdbuf();
         const auto manifest = Json::parse(text.str(), 8u * 1024 * 1024);
         replay(*data, manifest);
+        mixedShortcuts();
         contracts();
         deferredWork();
         broadcastBuilds();

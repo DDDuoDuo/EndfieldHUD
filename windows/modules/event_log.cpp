@@ -144,7 +144,7 @@ std::string eventDetail(const SystemEvent&event,const EventNameCompactor&compact
     if(event.kind==EventKind::calendarAction)append("action",{{"created","Event created"},{"edited","Event edited"},{"deleted","Event deleted"}});
     if(event.kind!=EventKind::projectionAction)append("action",{{"createdText","Text added"},{"createdTODO","Checklist added"},{"createdMedia","Media added"},{"createdDrawing","Drawing added"},{"editedText","Text edited"},{"formattedText","Text formatted"},{"editedTODO","Checklist edited"},{"drawingEdited","Drawing edited"},{"deletedNote","Note deleted"},{"mediaPlayback","Media playback"},{"playPause","Play / pause"},{"previous","Previous track"},{"next","Next track"},{"seek","Seek"}});
     append("source",{{"music","Music"},{"spotify","Spotify"},{"netease","NetEase Music"},{"qqMusic","QQ Music"},{"kugou","Kugou"},{"system","Now Playing"}});
-    std::string out;for(const auto&field:fields){if(!out.empty())out+=" · ";out+=field;}return out;
+    std::string out;for(const auto&field:fields){if(!out.empty())out+=" / ";out+=field;}return out;
 }
 EventLog::EventLog(std::size_t capacity,EventNameCompactor compactor):capacity_(std::clamp(capacity,std::size_t(1),maximumCapacity)),compactor_(std::move(compactor)){events_.reserve(capacity_+1);}
 void EventLog::record(std::string id,EventKind kind,double time,const EventMetadata&raw){need(std::isfinite(time),"Nonfinite event timestamp");SystemEvent next{canonicalID(id),kind,time,sanitizedEventMetadata(kind,raw,compactor_)};need(std::none_of(events_.begin(),events_.end(),[&](const auto&e){return e.id==next.id;}),"Duplicate caller event identity");events_.insert(events_.begin(),std::move(next));if(events_.size()>capacity_)events_.resize(capacity_);++revision_;}

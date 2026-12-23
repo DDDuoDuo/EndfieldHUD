@@ -355,7 +355,7 @@ void settingsVersion130() {
     {
         const SettingsStore store(root.path);
         const auto layout = store.value().moduleLayout();
-        check(layout.order.size() == 17 && layout.order[0] == "map" && layout.order[1] == "notes" && layout.order[2] == "fileShelf" &&
+        check(layout.order.size() == ModuleLayout::configurable.size() && layout.order[0] == "map" && layout.order[1] == "notes" && layout.order[2] == "fileShelf" &&
               layout.hidden == std::vector<std::string>{"notes"} && layout.visible().front() == "map" && layout.restorable("notes") == "map" &&
               layout.restorable("clock") == "clock", "Unknown/repeated names drop, missing modules append, Add App is not configurable");
         check(store.value().fields["hudModuleOrder"].array().size() == 4, "The stored arrays round-trip verbatim until the layout changes");
@@ -370,10 +370,10 @@ void settingsVersion130() {
         for (const auto name : ModuleLayout::configurable) check(layout.setHidden(name, true) == (name != ModuleLayout::configurable.back()), "Hiding stops at the last visible module");
         check(layout.visible() == std::vector<std::string>{"power"} && !layout.canSetHidden("power", true), "One module always stays visible");
         auto all = ModuleLayout::normalized({}, std::vector<std::string>(ModuleLayout::configurable.begin(), ModuleLayout::configurable.end()));
-        check(all.hidden.size() == 16 && !all.isHidden("notes"), "All hidden: the first of the order is shown again");
+        check(all.hidden.size() + 1 == ModuleLayout::configurable.size() && !all.isHidden("notes"), "All hidden: the first of the order is shown again");
         layout = {};check(layout.move("power", -4) && layout.order.front() == "power" && !layout.move("power", 0) && layout.move("notes", 99) && layout.order.back() == "notes", "Moves clamp and report no-ops");
         value.setModuleLayout(layout);
-        check(value.fields["hudModuleOrder"].array().size() == 17 && !value.fields.contains("hudHiddenModules"), "A changed order is stored in full; no hidden key");
+        check(value.fields["hudModuleOrder"].array().size() == ModuleLayout::configurable.size() && !value.fields.contains("hudHiddenModules"), "A changed order is stored in full; no hidden key");
         layout.setHidden("reader", true);layout.setHidden("archive", true);value.setModuleLayout(layout);
         check(value.fields["hudHiddenModules"] == Json(Json::Array{"archive", "reader"}), "Hidden modules are stored in list order");
         value.setModuleLayout(ModuleLayout{});
@@ -381,27 +381,46 @@ void settingsVersion130() {
     }
     // Display > Modules > Arrange on HUD (HUDModuleLayout.arranging(_:over:)).
     {
-        check(ModuleLayout::listsTarget("") && ModuleLayout::listsTarget("addApp") && ModuleLayout::listsTarget("map") &&
+        check(!ModuleLayout::listsTarget("") && ModuleLayout::listsTarget("addApp") && ModuleLayout::listsTarget("map") &&
               !ModuleLayout::listsTarget("system") && !ModuleLayout::listsTarget("storage") && !ModuleLayout::listsTarget("clock"),
               "The right-hand list's tiles: modules, saved apps and Add App");
         ModuleLayout layout;
         const auto overModule = layout.arranging("map", std::string_view("fileShelf"));
-        check(overModule && overModule->order[1] == "map" && overModule->order[2] == "fileShelf" && overModule->order.size() == 17,
+        check(overModule && overModule->order[1] == "map" && overModule->order[2] == "fileShelf" && overModule->order.size() == ModuleLayout::configurable.size(),
               "Over another module the dragged module takes its place");
         const auto down = layout.arranging("notes", std::string_view("archive"));
         check(down && down->order[2] == "archive" && down->order[3] == "notes", "Dragged down it lands where the target was");
-        const auto overApp = layout.arranging("notes", std::string_view(""));
-        check(overApp && overApp->order.back() == "notes" && overApp->hidden.empty(), "Over a saved app it goes after the last visible module");
+        const std::string first = "app.12345678-1234-1234-1234-ABCDEF012345";
+        const std::string second = "app.12345678-1234-1234-1234-ABCDEF012346";
+        const ModuleLayout::Shortcuts apps{{first,"Editor"},{second,"Music"}};
+        const auto withApps = layout.resolved(apps);
+        const auto overModuleApp = withApps.arranging(second, std::string_view("fileShelf"));
+        check(overModuleApp && overModuleApp->order[1] == second && overModuleApp->order.back() == first,
+              "An app can sit between built-in modules");
+        const auto overApp = overModuleApp->arranging("map", second);
+        check(overApp && overApp->order[1] == "map" && overApp->order[2] == second, "A module can take an app slot");
+        auto saved = Settings::defaults();
+        saved.setModuleLayout(*overApp);
+        const auto reloaded = saved.moduleLayout();
+        check(reloaded == *overApp && reloaded.resolved({{second,"Renamed"},{first,"Editor"}}) == reloaded,
+              "Saved positions use identities, independent of names and store order");
+        const auto removed = reloaded.resolved({{second,"Renamed"}});
+        check(removed.order.back() == "power" && removed.order[2] == second && removed.resolved(apps).order.back() == first,
+              "A removed shortcut disappears, a newly added one goes at the end");
+        auto legacy = ModuleLayout::normalized({"volume","notes","hotkeys",first,first,"app.bad"}, {"volume",first,"notes"});
+        check(legacy.order[0] == "notes" && legacy.order[1] == first && legacy.hidden == std::vector<std::string>{"notes"}
+              && legacy.restorable("notes") == "fileShelf" && legacy.restorable("hotkeys") == "system",
+              "Only a built-in module can be restored, including after migration");
         const auto overAdd = layout.arranging("map", std::string_view("addApp"));
         check(overAdd && overAdd->order.back() == "map", "Over Add App it goes after the last visible module");
         check(!layout.arranging("power", std::string_view("addApp")) && !layout.arranging("power", std::string_view("")),
-              "The last visible module over an app or Add App changes nothing");
+              "Dropping the last tile on Add App or an empty slot changes nothing");
         check(!layout.arranging("map", std::nullopt) && !layout.arranging("map", std::string_view("map")) &&
               !layout.arranging("map", std::string_view("system")) && !layout.arranging("addApp", std::string_view("map")) &&
               !layout.arranging("clock", std::string_view("map")), "Nothing under the pointer, itself, a fixed module or no module: no change");
         layout.setHidden("power", true);layout.setHidden("archive", true);
         const auto pastHidden = layout.arranging("notes", std::string_view("addApp"));
-        check(pastHidden && pastHidden->order[15] == "notes" && pastHidden->order[16] == "power" && pastHidden->hidden == std::vector<std::string>{"archive", "power"},
+        check(pastHidden && pastHidden->order[14] == "notes" && pastHidden->order[15] == "power" && pastHidden->hidden == std::vector<std::string>{"archive", "power"},
               "After the last visible module, ahead of a hidden one; the hidden set is unchanged");
         check(!layout.arranging("archive", std::string_view("map")) && !layout.arranging("map", std::string_view("archive")),
               "Hidden modules never move or act as targets");
@@ -441,7 +460,7 @@ void settingsVersion130() {
         writeSettings(Json::Object{});
         SettingsStore store(root.path);auto next = store.value();
         next.set("recordingMode", true);next.set("facilityAlerts", false);next.set("dailyBootLog", false);next.consumeDailyBootLog("2026-10-22");
-        ModuleLayout layout;layout.move("map", 0);layout.setHidden("volume", true);next.setModuleLayout(layout);next.setProjection({0x8CE03C, 6, false, true});
+        ModuleLayout layout;layout.move("map", 0);layout.setHidden("reader", true);next.setModuleLayout(layout);next.setProjection({0x8CE03C, 6, false, true});
         check(store.update(next), "Save every 1.3.0 key");
         const SettingsStore reloaded(root.path);
         check(reloaded.value() == next && reloaded.value().moduleLayout() == next.moduleLayout(), "Every 1.3.0 key reloads unchanged");
@@ -527,7 +546,7 @@ void restoreScopes131() {
           system.fields["hudDisplayUUID"].isNull() && system.moduleLayout() == everything.moduleLayout() && system.string("theme") == "light" &&
           !system.opensHUDAtLaunch() && display.opensHUDAtLaunch(),
           "System resets the System page (Open the HUD at launch too) and the Windows display, and keeps Modules and Display; Display keeps Open the HUD at launch");
-    OverlayLayout openOnKept;openOnKept.openModule = "hotkeys";
+    OverlayLayout openOnKept;openOnKept.openModule = "system";
     check(elements.overlayLayout() == openOnKept && elements.facilityAlerts() && elements.moduleLayout() == everything.moduleLayout() &&
           elements.string("theme") == "light" && elements.chargeBarLength() == std::optional(.7) && !elements.showsCloseHint() && elements.levelHUD() &&
           elements.restoring(S::display) == display, "HUD elements keeps Open on, Modules and the rest of Display; it is part of Display");
@@ -584,9 +603,9 @@ void restoreScopes131() {
 // HUDOverlayLayout: Stored decoding, normalization, the default removal.
 void overlayLayout131(const std::function<void(const Json&)>& writeSettings, const fs::path& root) {
     using L = OverlayLayout;
-    check(ModuleLayout::openable.size() == 23 && ModuleLayout::openable[0] == "system" && ModuleLayout::openable[5] == "activityMonitor" &&
+    check(ModuleLayout::openable.size() == 22 && ModuleLayout::openable[0] == "system" && ModuleLayout::openable[5] == "activityMonitor" &&
           ModuleLayout::openable[6] == "notes" && ModuleLayout::openable.back() == "power" && !ModuleLayout::isOpenable("addApp") &&
-          ModuleLayout::isModule("addApp") && ModuleLayout::isOpenable("hotkeys") && !ModuleLayout::isModule("clock"),
+          ModuleLayout::isModule("addApp") && !ModuleLayout::isOpenable("hotkeys") && ModuleLayout::fixed[2] == "volume" && !ModuleLayout::isModule("clock"),
           "Openable modules: the fixed six, then the configurable list; Add App is a module but never openable");
     const L defaults;
     check(Settings::defaults().overlayLayout() == defaults && defaults.isDefault() && !Settings::defaults().fields.contains("hudOverlayLayout") &&
@@ -603,7 +622,7 @@ void overlayLayout131(const std::function<void(const Json&)>& writeSettings, con
     // Decoding mirrors JSONDecoder: missing and null read as defaults.
     Settings value = Settings::defaults();
     const auto read = [&](const Json& stored) { value.set("hudOverlayLayout", stored); return value.overlayLayout(scalarPrefix); };
-    auto expected = defaults;expected.title = {12, -8, 1};expected.sanity = {0, 0, 1.5};expected.showsSanity = false;expected.titleText = "Talos II";expected.openModule = "hotkeys";
+    auto expected = defaults;expected.title = {12, -8, 1};expected.sanity = {0, 0, 1.5};expected.showsSanity = false;expected.titleText = "Talos II";expected.openModule = "system";
     check(read(Json::Object{{"title", Json::Object{{"x", 12}, {"y", -8}}}, {"sanity", Json::Object{{"size", 1.5}, {"x", nullptr}}}, {"alerts", nullptr},
                              {"showsSanity", false}, {"showsTitle", nullptr}, {"titleText", " Talos II "}, {"openModule", "hotkeys"}, {"future", 7}}) == expected,
           "Missing and null fields read as defaults; unknown members are ignored; text is cleaned");
@@ -747,6 +766,15 @@ void settingsVersion131() {
         value.fields.erase("nowPlayingFillsCover");
         check(!value.nowPlayingFillsCover(), "A missing Fill cover reads as off");
     }
+    {
+        const auto defaults = Settings::defaults();
+        check(defaults.volumeOnRim() && defaults.brightnessOnRim(), "Rim controls default on");
+        auto legacy = defaults;
+        legacy.fields.erase("volumeOnRim"); legacy.fields.erase("brightnessOnRim");
+        check(legacy.volumeOnRim() && legacy.brightnessOnRim(), "Old settings keep both rim controls");
+        legacy.set("volumeOnRim", "false"); legacy.set("brightnessOnRim", 0);
+        check(legacy.volumeOnRim() && legacy.brightnessOnRim(), "Non-Boolean rim preferences use the default");
+    }
     writeSettings(Json::Object{{"levelHUD", "yes"}, {"theme", "light"}});
     {
         SettingsStore store(root.path);
@@ -846,11 +874,11 @@ void settingsVersion131() {
         rejects([&] { store.saveLastOpenedModule("teleporter"); }, "A name that is not a module is refused");
         check(store.markSanityMigrated() && !store.markSanityMigrated() && store.sanityMigrated() && store.value() == record, "The migration flag is set once");
         const auto file = settingsFile(root.path);
-        check(file["hudLastOpenedModule"] == Json("hotkeys") && file["hudOverlaySanityMigrated"] == Json(true) && !file["settings"].contains("hudLastOpenedModule") &&
+        check(file["hudLastOpenedModule"] == Json("system") && file["hudOverlaySanityMigrated"] == Json(true) && !file["settings"].contains("hudLastOpenedModule") &&
               !file["settings"].contains("hudOverlaySanityMigrated") && file["settings"]["theme"] == Json("light"), "Both keys sit in the envelope, outside the record");
         auto next = store.value();next.set("theme", "dark");check(store.update(next), "A settings save");
         const SettingsStore reloaded(root.path);
-        check(reloaded.lastOpenedModule() == "hotkeys" && reloaded.sanityMigrated() && reloaded.value().string("theme") == "dark", "A settings save keeps both keys");
+        check(reloaded.lastOpenedModule() == "system" && reloaded.sanityMigrated() && reloaded.value().string("theme") == "dark", "A settings save keeps both keys");
     }
     // Saving one of them sets only that key (the Mac sets one defaults key):
     // the stored record is written back as stored, never through the save

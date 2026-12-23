@@ -395,12 +395,12 @@ void DesignOwnerCore::release(gpu::Renderer& r) {
     if (i.fields) need(i.fields->releaseResources(r), "Design field artwork still published at teardown");
     for (auto& s : i.slots) need(s->scene->releaseResources(r) && s->geometry.releaseResources(r), "Design artwork still published at teardown");
 }
-bool DesignOwnerCore::covers(core::Point p) const {
+bool DesignOwnerCore::covers(core::Point p, bool controlsOnly) const {
     const auto& i = *impl_;
     const auto* s = i.input();
     if (!s) return false;
     const auto q = i.local(*s, p);
-    return q && (inside(s->canvas->hitBounds(), *q) || s->canvas->containsControl(*q));
+    return q && ((!controlsOnly && inside(s->canvas->hitBounds(), *q)) || s->canvas->containsControl(*q));
 }
 bool DesignOwnerCore::pointerLocked() const {
     const auto& i = *impl_;
@@ -697,6 +697,7 @@ std::span<const gpu::LayerCompositionEntry> DesignModuleOwner::entries(core::Mod
 void DesignModuleOwner::collected(gpu::Renderer& r) { core_->collected(r); }
 void DesignModuleOwner::release(gpu::Renderer& r) { core_->release(r); }
 bool DesignModuleOwner::covers(core::Point p) const { return core_->covers(p); }
+bool DesignModuleOwner::controlCovers(core::Point p) const { return core_->covers(p, true); }
 bool DesignModuleOwner::pointerLocked() const { return core_->pointerLocked(); }
 bool DesignModuleOwner::capturesPointer() const { return core_->capturesPointer(); }
 bool DesignModuleOwner::capturesWheel() const { return core_->capturesWheel(); }

@@ -1,6 +1,7 @@
 #include "native/charge_indicator_panel.hpp"
 #ifdef _WIN32
 #include "native/charge_alert_automation.hpp"
+#include "native/display_service.hpp"
 #include "native/font_resources.hpp"
 #include "native/hud_design_scene.hpp"
 #include "native/hud_design_text_metrics.hpp"
@@ -86,10 +87,7 @@ ChargeScreenScan scanChargeScreens() {
                 target.header.id = info[n].targetInfo.id;
                 Path path{source.viewGdiDeviceName, {}, false};
                 if (DisplayConfigGetDeviceInfo(&target.header) == ERROR_SUCCESS) path.device = target.monitorDevicePath;
-                const auto technology = info[n].targetInfo.outputTechnology;
-                path.internal = technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL ||
-                                technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED ||
-                                technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED;
+                path.internal = isInternalPanel(info[n].targetInfo.outputTechnology);
                 paths.push_back(std::move(path));
             }
         }

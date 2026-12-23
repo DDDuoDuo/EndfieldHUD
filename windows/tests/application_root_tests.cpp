@@ -249,12 +249,16 @@ void arguments() {
     const std::array<std::string_view, 7> values{"--login", "--settings", "--power", "--preview", "--no-onboarding", "--notification-activation", "unknown"};
     const auto parsed = core::parseApplicationArguments(values);
     check(parsed.startup.login && parsed.startup.settings && parsed.startup.power && parsed.startup.preview && parsed.startup.noOnboarding &&
-          parsed.notificationActivation && parsed.ignored == 1, "Mac launch arguments keep their names");
+          parsed.startup.notificationActivation && parsed.ignored == 1, "Mac launch arguments keep their names");
     check(core::forwardedActivation(core::parseApplicationArguments({})) == core::ForwardedActivation::reopen, "Plain relaunch reopens");
     const std::array<std::string_view, 1> settings{"--settings"};
     check(core::forwardedActivation(core::parseApplicationArguments(settings)) == core::ForwardedActivation::settings, "Relaunch --settings opens System");
     const std::array<std::string_view, 1> toast{"--notification-activation"};
-    check(core::forwardedActivation(core::parseApplicationArguments(toast)) == core::ForwardedActivation::none, "Notification server launch waits for COM");
+    const auto server = core::parseApplicationArguments(toast);
+    check(core::forwardedActivation(server) == core::ForwardedActivation::none, "Notification server launch waits for COM");
+    for (bool first : {false, true})
+        check(core::SystemOverlayLaunch::decide(server.startup, first, {true}, false) == core::SystemOverlayLaunch{},
+              "A notification can start the server without opening the HUD or marking onboarding complete");
     // Section 9 gate controls: --data-root consumes its folder (not ignored)
     // and --toggle forwards the summon toggle before --settings or a reopen.
     const std::array<std::string_view, 4> gate{"--data-root", "C:\\Temp\\EndfieldHUD-perf-1\\EndfieldHUD", "--login", "--toggle"};

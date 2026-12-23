@@ -75,6 +75,17 @@ void windowsVersion130Settings() {
     }
     check(*ehud::data::detail::readFile(root / "settings.json", 1024 * 1024) == bytes && fs::last_write_time(root / "settings.json") == written,
           "Loading a 1.3.0 record writes nothing");
+    auto legacy = Json(Json::Object{{"version", 1}, {"settings", record}, {"hudLastOpenedModule", "hotkeys"}});
+    { std::ofstream file(root / "settings.json", std::ios::binary); file << legacy.encode(); }
+    ehud::data::SettingsStore migrated(root);
+    check(migrated.lastOpenedModule() == "system" && migrated.saveLastOpenedModule("hotkeys") &&
+          !migrated.saveLastOpenedModule("system"), "Saved Hotkeys destinations follow the controls into System");
+    ehud::data::OverlayLayout layout;
+    layout.openModule = "hotkeys";
+    check(layout.normalized().openModule == "system", "Explicit Hotkeys opening preferences follow the same migration");
+    layout.openModule = "volume";
+    check(layout.normalized().openModule == "volume" && !migrated.value().moduleLayout().isHidden("volume"),
+          "A previous hidden Volume entry cannot hide the fixed Audio slot");
 }
 }
 

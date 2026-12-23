@@ -78,6 +78,11 @@ void moduleGeometry() {
     for (unsigned n = 0; n <= static_cast<unsigned>(Module::profile); ++n)
         check(moduleNamed(moduleIdentifier(static_cast<Module>(n))) == static_cast<Module>(n), "Every raw value names its module");
     check(!moduleNamed("teleporter") && !moduleNamed("") && !moduleNamed("Map"), "A name that is no raw value names no module");
+    check(moduleGroup(Module::volume) == ModuleGroup::left &&
+          moduleDirection(Module::display, Module::volume) == MotionPoint{0, 1} &&
+          moduleDirection(Module::about, Module::volume) == MotionPoint{0, -1} &&
+          moduleDirection(Module::notes, Module::volume) == MotionPoint{-1, 0},
+          "Audio opens from the left between Display and About");
     auto direction = moduleDirection(Module::notes, Module::map);
     check(direction.x == 0 && direction.y == 1, "Same-group forward selection moves down in Mac declaration order");
     direction = moduleDirection(Module::map, Module::notes);

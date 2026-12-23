@@ -16,6 +16,7 @@
 // the Mac's (inventory-LIB.md has the full numbers; the implementation cites
 // the Swift line it ports). Hover and press motion runs through motion::*
 // from hoverChanged()/pressChanged(), exactly like the Swift overrides.
+#include "core/slider_range.hpp"
 #include "modules/hud_design_control.hpp"
 #include "modules/hud_design_format.hpp"
 #include "modules/hud_design_icons.hpp"
@@ -281,13 +282,7 @@ private:
 class SliderBubble;
 class Slider final : public Control {
 public:
-    struct Range {
-        double minimum{}, maximum{1}, step{};
-        std::optional<double> zero;
-        double clamp(double) const noexcept;    // snaps to minimum + k x step
-        double fraction(double) const noexcept;
-        bool operator==(const Range&) const = default;
-    };
+    using Range = core::SliderRange;
     static constexpr double readoutWidth = 58, height = 30;
     Slider(Builder&, std::string id, std::string label, double value, Range, ValueFormat, double width,
         bool dark = false, bool showsReadout = true, bool showsTicks = true);

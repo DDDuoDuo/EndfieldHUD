@@ -69,6 +69,7 @@ private:
 // Launch arguments understood by AppDelegate.applicationDidFinishLaunching.
 struct SystemOverlayStartup {
     bool login{}, noOnboarding{}, settings{}, power{}, preview{};
+    bool notificationActivation{}; // COM server start, not a request to open the HUD
     bool operator==(const SystemOverlayStartup&) const = default;
 };
 // What a start knows besides its arguments: System > Open the HUD at launch

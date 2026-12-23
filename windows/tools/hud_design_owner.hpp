@@ -109,7 +109,7 @@ public:
     std::span<const native::LayerCompositionEntry> entries(core::Module);
     void collected(native::Renderer&);
     void release(native::Renderer&);
-    bool covers(core::Point) const;
+    bool covers(core::Point, bool controlsOnly = false) const;
     bool pointerLocked() const;
     bool capturesPointer() const;
     bool capturesWheel() const;
@@ -191,6 +191,7 @@ public:
     void collected(native::Renderer&) override;
     void release(native::Renderer&) override;
     bool covers(core::Point) const override;
+    bool controlCovers(core::Point) const override;
     bool pointerLocked() const override;
     bool capturesPointer() const override;
     bool capturesWheel() const override;

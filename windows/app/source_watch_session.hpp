@@ -29,15 +29,31 @@ struct WatchSessionNavigation {
     // Main/supplemental desktop buttons whose empty slots must be hidden.
     // Profile, quit and close regions remain separate fixed actions.
     std::set<std::string,std::less<>> managedButtons;
+    // The legacy packet exports Hotkeys on the left and Volume on the
+    // right. In the live HUD the volume action owns the left slot.
+    void bindAudio(std::optional<std::uint64_t> hotkeys,std::optional<std::uint64_t> volume);
     bool operator==(const WatchSessionNavigation&)const=default;
 };
 struct WatchActivation {std::string_view buttonID;std::uint64_t action{};};
+// The ticks stay on their authored rail while the camera moves. A frame
+// supplies one plane-to-client transform, and one changing thumb per meter.
+struct RimCueFrame {
+    struct Tick { double fraction{};core::Matrix4 local; };
+    struct Meter {
+        core::Matrix4 plane,thumb;
+        std::span<const Tick> ticks;
+        double fraction{},spacingCount{};
+        float opacity{},tickFade{};
+    };
+    std::array<Meter,2> meters{};
+};
 struct WatchSessionFrame {
     const source::SourceWatchFrame* sourceFrame{};
     source::CameraFrame camera;
     source::GPUCamera gpuCamera;
     float shaderTime{};
     core::VisibilitySample visibility;
+    RimCueFrame rimCues{};
 };
 struct WatchSessionStats {
     std::uint64_t samples{},concealedSamples{},fullPoses{},retainedPoses{},ambientPatches{},hitQueries{},hoverRebuilds{},bindingChanges{};
@@ -61,6 +77,14 @@ public:
     void setEnvironment(WatchSessionEnvironment,double time);
     void setInputEnabled(bool,double time);
     void setDesktopSettings(source::SourceDesktopFrameSettings);
+    void setRimReadings(source::RimReadings,double time);
+    void setRimEmphasis(std::optional<source::RimKind> hovered,std::optional<source::RimKind> held,double time);
+    // Logical client points. An initial hit yields to visible controls. During
+    // capture, the angular fraction continues even outside the radial band.
+    std::optional<source::RimKind> rimMeter(core::Point)const;
+    std::optional<double> rimFraction(source::RimKind,core::Point)const;
+    std::optional<core::Rect> rimBounds(source::RimKind)const;
+    std::optional<core::Point> rimPoint(source::RimKind,double percent)const;
     // `animated` (Arrange on HUD, HUDSourceWatchView.setDesktopNavigation):
     // while the right-hand count is unchanged, the HUD is visible and Reduce
     // Motion is off, tiles whose place changes slide there from where they
@@ -168,7 +192,7 @@ public:
     // scroll viewport, whose gaps between cards belong to it; its scroll
     // indicators while rows are hidden; the given industry logo node. Any
     // other press is the native host's (SystemHUDView.mouseDown).
-    bool sourceControlAt(core::Point,std::string_view logoNodeID={})const;
+    bool sourceControlAt(core::Point,std::string_view logoNodeID={},bool includeViewport=true)const;
     // HUDSourceWatchView industry logo (EndfieldText / EndfieldTextGlow under
     // MiddleDecoNode): refreshIndustryLogo styles both nodes on every frame,
     // the glow at .78 of the logo's opacity. A click flickers the logo for

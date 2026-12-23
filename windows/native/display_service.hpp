@@ -21,6 +21,7 @@ struct DisplayDescriptor {
     std::uintptr_t handle{}; // transient HMONITOR; never persist
     DisplayBounds bounds,workArea;
     bool primary{};
+    bool internal{}; // CCD reports a built-in panel. Unknown and cloned displays stay false.
     bool operator==(const DisplayDescriptor&)const=default;
 };
 struct DisplayPreference {
@@ -32,6 +33,11 @@ struct DisplayPreference {
 // keeps the selected name to label a disconnected choice in Display settings.
 std::optional<std::size_t> resolveDisplay(const DisplayPreference&,
     std::span<const DisplayDescriptor>,DisplayPoint)noexcept;
+
+#ifdef _WIN32
+// Shared by the HUD and charge panel's native display scans.
+bool isInternalPanel(std::uint32_t outputTechnology)noexcept;
+#endif
 
 // Read only on initial opening, explicit settings inspection or a display
 // topology notification. No worker, watcher, timer or DPI-policy mutation.

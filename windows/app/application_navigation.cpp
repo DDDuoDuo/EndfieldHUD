@@ -84,10 +84,8 @@ void Application::Impl::navigationPeers(std::vector<HudButtonPeer>& out) {
             item.peer.id = "navigation:" + id;
             item.peer.name = title;
             item.peer.help = module ? title : core::localized("Open ", "打开 ", language) + title;
-            // Arrange on HUD (HUDModuleLayout.arrangeHelp): the module tiles are
-            // dragged; saved apps and Add App do nothing until arranging ends.
             if (arrangingModules && session->rowAction(id)) {
-                const bool draggable = module && std::find(ehud::data::ModuleLayout::configurable.begin(), ehud::data::ModuleLayout::configurable.end(), target) != ehud::data::ModuleLayout::configurable.end();
+                const bool draggable = ehud::data::ModuleLayout::draggable(target);
                 item.peer.help = draggable ? core::localized("Drag to reorder", "拖动以调整顺序", language) : core::localized("Unavailable while arranging", "排列时不可用", language);
             }
             item.peer.hasValue = true;
@@ -125,7 +123,7 @@ void Application::Impl::navigationPeers(std::vector<HudButtonPeer>& out) {
 // right-hand list is `layout.visible` (hidden modules get no entry: no row,
 // pointer, accessibility element or recycled source button), then the
 // actions that are not configurable modules (Add App) in their source order;
-// saved apps join before Add App afterwards (AppShortcutNavigation::plan).
+// AppShortcutNavigation::plan supplies live apps before the final mixed ordering.
 // Content event (applied configuration).
 std::vector<std::uint64_t> Application::Impl::layoutRightActions(std::span<const std::uint64_t> right) const {
     std::span<const gpu::WatchContentEntry> catalog;
@@ -195,7 +193,7 @@ const gpu::WatchAppearanceEntry* Application::Impl::navigationEntry(std::uint64_
     return nullptr;
 }
 std::optional<std::uint64_t> Application::Impl::moduleAction(std::string_view module) const noexcept {
-    for (const auto& e : navigationEntries) if (e.module && e.target == module) return e.action;
+    for (const auto& e : navigationEntries) if (e.target == module) return e.action;
     return std::nullopt;
 }
 std::optional<std::string_view> Application::Impl::rightRowTarget(core::Point p) {
@@ -215,12 +213,12 @@ std::optional<std::string_view> Application::Impl::rightRowTarget(core::Point p)
     const auto action = session->rowActionAt(p, arrangeDrag && arrangeDrag->lifted);
     const auto* entry = action ? navigationEntry(*action) : nullptr;
     if (!entry) return std::nullopt;
-    const std::string_view target = entry->module ? std::string_view(entry->target) : std::string_view();
+    const std::string_view target = entry->target;
     return ehud::data::ModuleLayout::listsTarget(target) ? std::optional(target) : std::nullopt;
 }
 std::optional<std::string_view> Application::Impl::arrangeableModule(core::Point p) {
     const auto target = rightRowTarget(p);
-    if (!target || target->empty() || *target == "addApp") return std::nullopt;
+    if (!target || *target == "addApp") return std::nullopt;
     return target;
 }
 void Application::Impl::setModuleArrangement(bool on, double time) {
@@ -257,7 +255,7 @@ bool Application::Impl::arrangePointer(const PointerEvent& e, core::Point p, dou
     }
     if ((e.kind == PointerKind::down || e.kind == PointerKind::doubleClick) && e.button == PointerButton::left && rightRowTarget(p)) {
         if (const auto module = arrangeableModule(p)) {
-            arrangeDrag = ArrangeDrag{std::string(*module), p, false, moduleLayout};
+            arrangeDrag = ArrangeDrag{std::string(*module), p, false, moduleLayout.resolved(moduleShortcuts)};
             host.capturePointer(true); host.refreshCursor();
         }
         refresh(time); return true;
@@ -323,7 +321,7 @@ void Application::Impl::endModuleArrangeDrag(bool save, bool animated, double ti
     // The settle comes from the drop itself: saving the order already shown
     // changes nothing more in the list.
     session->setArrangeDrag(std::nullopt, std::nullopt, animate, time);
-    const auto saved = configuration.moduleLayout();
+    const auto saved = moduleLayout.resolved(moduleShortcuts);
     if (save && drag.preview.order != saved.order && settingsUI) {
         // The saved layout comes back through the applied record, which rebinds the list.
         isolate(settingsModuleOwner, "arrange", [&] {

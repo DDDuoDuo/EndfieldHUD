@@ -25,12 +25,13 @@ constexpr std::int32_t deviceChanged=static_cast<std::int32_t>(0x8007048Fu); // 
 constexpr std::int32_t unsupported=static_cast<std::int32_t>(0x80070032u);   // ERROR_NOT_SUPPORTED
 constexpr std::int32_t overflow=static_cast<std::int32_t>(0x8007006Fu);      // ERROR_BUFFER_OVERFLOW
 constexpr unsigned commandBit=1,topologyBit=2,volumeBit=4,sessionsBit=8,stopBit=16;
-constexpr unsigned tierTopology=1,tierEndpoints=2,tierApplications=4;
+constexpr unsigned tierTopology=1,tierEndpoints=2,tierApplications=4,tierDefaults=8;
 constexpr std::size_t maximumQueue=512;
 unsigned demandFor(unsigned votes)noexcept{
     unsigned d{};
     if(votes)d|=tierTopology;
-    if(votes&static_cast<unsigned>(AudioVoter::volume))d|=tierEndpoints;
+    if(votes&static_cast<unsigned>(AudioVoter::volume))d|=tierEndpoints|tierDefaults;
+    if(votes&static_cast<unsigned>(AudioVoter::rim))d|=tierEndpoints;
     if(votes&(static_cast<unsigned>(AudioVoter::volume)|static_cast<unsigned>(AudioVoter::nowPlaying)))d|=tierApplications;
     return d;
 }
@@ -341,7 +342,7 @@ public:
         }
         void syncVolume(bool want){
             const std::wstring target=want&&endpointsOpen?state.defaultOutputID:std::wstring{};
-            if(want&&endpointsOpen){state.paused=false;ensureDefaults();}
+            if(want&&endpointsOpen){state.paused=false;if(demand&tierDefaults)ensureDefaults();}
             if(target==bound&&volumeBound==!target.empty()){if(!want){state.paused=true;clearControls();}return;}
             if(endpointsOpen){
                 const auto hr=call([&]{return endpoints->bind(target,wake(volumeBit));});
@@ -558,7 +559,8 @@ AudioService::AudioService(AudioServiceOptions options,Notice notice):impl_(std:
 AudioService::~AudioService(){stop();}
 std::int32_t AudioService::vote(AudioVoter voter,bool active){
     auto&i=*impl_;if(!i.onOwner())return static_cast<std::int32_t>(0x8001010Eu); // RPC_E_WRONG_THREAD
-    const auto bit=static_cast<unsigned>(voter);if(bit!=1&&bit!=2&&bit!=4)return invalidValue;
+    if(voter!=AudioVoter::volume&&voter!=AudioVoter::nowPlaying&&voter!=AudioVoter::eventLog&&voter!=AudioVoter::rim)return invalidValue;
+    const auto bit=static_cast<unsigned>(voter);
     const auto next=active?(i.votes|bit):(i.votes&~bit);if(next==i.votes)return 1; // S_FALSE
     const auto previous=demandFor(i.votes);i.votes=next;const auto wanted=demandFor(next);
     if(wanted==previous)return 0;

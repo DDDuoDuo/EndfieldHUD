@@ -16,7 +16,7 @@ namespace d = modules::design;
 namespace gpu = native;
 using Json = ehud::data::Json;
 void need(bool v, const char* s) { if (!v) throw std::invalid_argument(s); }
-constexpr std::array<core::Module, 4> presented{core::Module::system, core::Module::display, core::Module::hotkeys, core::Module::about};
+constexpr std::array presented{core::Module::system, core::Module::display, core::Module::about};
 // The memory image side limit (LayerImageSource::maximumDimension).
 constexpr unsigned logoSide = gpu::LayerImageSource::maximumDimension;
 // The right-hand list's glyph trees reference their rasters relative to the
@@ -56,7 +56,7 @@ struct SettingsPreview::Impl {
     std::unique_ptr<m::SettingsController> controller;
     std::unique_ptr<DesignOwnerCore> owned;
     DesignOwnerCore* core{};
-    std::array<m::SettingsCanvas*, 4> canvases{};
+    std::array<m::SettingsCanvas*, presented.size()> canvases{};
     std::map<std::string, Logo, std::less<>> logos;
     std::map<std::string, Pointer, std::less<>> pointers;
     std::map<std::string, Raster, std::less<>> rasters;
@@ -221,7 +221,7 @@ DesignOwnerCore& SettingsPreview::core() noexcept { return *impl_->core; }
 m::SettingsController& SettingsPreview::controller() noexcept { return *impl_->controller; }
 m::SettingsCanvas& SettingsPreview::canvas(core::Module module) const {
     auto* c = impl_->canvas(module);
-    need(c != nullptr, "Settings presents System, Display, Hotkeys and About");
+    need(c != nullptr, "Settings presents System, Display and About");
     return *c;
 }
 void SettingsPreview::setCustomColor(std::array<double, 3> color, double time) {

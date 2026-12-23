@@ -47,9 +47,11 @@ struct WorkModeCanvasOptions {
     // The controller's clock (the owner's continuous host time); the canvas
     // reads snapshots and starts actions at this time.
     std::function<double()> clock;
-    // context.host?.window?.isVisible: the HUD window is on screen (the
-    // completion toast needs it, not the Work Mode page).
+    // Completion uses the in-HUD toast while opening or open, on any page.
     std::function<bool()> hudVisible;
+    // The full countdown length when the HUD is hidden or closing. Leaving
+    // completed withdraws a notice still waiting for system authorization.
+    std::function<void(std::optional<std::string>)> countdownCompletion;
 };
 
 class WorkModeCanvas final : public design::Canvas {

@@ -79,6 +79,7 @@ AudioRuntimeChanges AudioRuntime::drain(){
     return changes;
 }
 VolumeProviderBinding&AudioRuntime::volume()noexcept{return state_->binding;}
+VolumeProviderAccess AudioRuntime::rimAccess(){return volumeProviderAccess(state_->service,AudioVoter::rim);}
 const AudioEndpointSnapshot&AudioRuntime::snapshot()const noexcept{return state_->service.snapshot();}
 std::uint64_t AudioRuntime::revision()const noexcept{return state_->service.revision();}
 bool AudioRuntime::setLanguage(core::Language language){

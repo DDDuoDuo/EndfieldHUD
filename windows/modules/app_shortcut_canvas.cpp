@@ -67,7 +67,7 @@ private:
 }
 
 AppShortcutCanvas::AppShortcutCanvas(d::Context& context, const AppShortcutArtwork& artwork, AppShortcutCanvasServices services)
-    : Canvas(core::Module::addApp, context), artwork_(&artwork), services_(std::move(services)) { timers_ = timerGroup(); }
+    : Canvas(core::Module::addApp, context), artwork_(&artwork), services_(std::move(services)) {}
 AppShortcutCanvas::~AppShortcutCanvas() = default;
 
 // MARK: Store (:27-46)
@@ -80,7 +80,7 @@ void AppShortcutCanvas::didActivate() {
     if (store_) reload(*store_);
     if (storeError_) showError(*storeError_);
 }
-void AppShortcutCanvas::didDeactivate() { cancelReorder(); closeChooser(); dropTarget_ = false; }
+void AppShortcutCanvas::didDeactivate() { closeChooser(); dropTarget_ = false; }
 // reload (:40-46): rebuilds from the store when its records changed.
 void AppShortcutCanvas::reload(const ShortcutFile& file) {
     if (store_) store_ = file;
@@ -140,14 +140,9 @@ void AppShortcutCanvas::requestFinished(const AppShortcutRequest& request, std::
     if (found == pending_.end()) return;
     pending_.erase(found);
     using K = AppShortcutRequest::Kind;
-    const bool dropped = landing_ && *landing_ == request;
-    if (dropped) landing_.reset();
     if (error || !committed) {
         showError(error.value_or(std::string{}));
-        // save: a failed rename shows the saved name again (:224-226); move:
-        // a refused write (the file changed on disk) puts the rows back in
-        // the saved order (:229-230, :256-258).
-        if (request.kind == K::save || request.kind == K::move) rerender();
+        if (request.kind == K::save) rerender(); // restore the saved name
         return;
     }
     // AppShortcutStore.save / remove committed.
@@ -181,42 +176,13 @@ void AppShortcutCanvas::requestFinished(const AppShortcutRequest& request, std::
         else toast(d::Icon::trash, "Shortcut removed", "应用未被卸载");
         break;
     }
-    case K::move: {
-        const auto before = itemIDs();
-        if (dropped) {
-            // dragRow's drop (:256-265): the rows already show the new order;
-            // the page order (accessibility) follows once the row has landed.
-            if (store_) store_ = *committed;
-            items_ = committed->items;
-            if (onReordered) onReordered();
-            after(d::ListReorder::landingDelay(env().reduceMotion), timers_, [this] { if (isActive() && !reorder_) rerender(); });
-            break;
-        }
-        // moveRow (:220-230): the list and the right-hand order follow, the moved row in view.
-        reload(*committed);
-        if (itemIDs() == before) break;
-        if (onReordered) onReordered();
-        const auto slot = std::find_if(items_.begin(), items_.end(), [&](const auto& v) { return v.id == request.id; });
-        if (list_ && slot != items_.end()) list_->reveal({0, double(slot - items_.begin()) * pitch, list_->contentWidth(), rowHeight});
-        break;
     }
-    }
-}
-// A move (a grip drop or Move up / Move down) the owner has not answered:
-// items_ is the order before it, so no other reorder starts from it.
-bool AppShortcutCanvas::moving() const {
-    return std::any_of(pending_.begin(), pending_.end(), [](const auto& r) { return r.kind == AppShortcutRequest::Kind::move; });
-}
-std::vector<std::string> AppShortcutCanvas::itemIDs() const {
-    std::vector<std::string> ids;
-    for (const auto& v : items_) ids.push_back(v.id);
-    return ids;
 }
 
 // MARK: Page (:99-145)
 void AppShortcutCanvas::buildPage(d::Page& page) {
     built_ = true;
-    binders_.clear(); rows_.clear(); tiles_.clear(); grips_.clear(); list_ = nullptr; reorder_.reset();
+    binders_.clear(); tiles_.clear();
     auto& add = page.make<d::Button>("apps:add", text("Add App", "添加应用"), d::Icon::plus, d::Button::Kind::primary, d::Button::Height::compact);
     add.place({0, 0});
     add.setEnabled(store_.has_value());
@@ -236,7 +202,6 @@ void AppShortcutCanvas::buildPage(d::Page& page) {
         const double content = double(items_.size()) * pitch - d::metric::rowGap;
         auto& scroll = page.scrollArea("apps", {0, top, d::metric::boxWidth, height});
         scroll.setContentHeight(content);
-        list_ = &scroll;
         const double width = scroll.contentWidth();
         for (std::size_t index = 0; index < items_.size(); ++index) {
             auto& row = makeRow(items_[index], width, page);
@@ -259,21 +224,10 @@ void AppShortcutCanvas::buildPage(d::Page& page) {
     }
 }
 
-// makeRow (:148-196): row plate 56, padding 8 10 6 16: grip (in the left
-// padding), tile, name field, Open, Remove.
 d::RowPlate& AppShortcutCanvas::makeRow(const ShortcutRecord& record, double width, d::Page& page) {
     auto& row = page.make<d::RowPlate>("apps:" + record.id, "", std::nullopt, d::RowPlate::Variant::standard, "›", width, rowHeight);
     const double centre = 8 + (rowHeight - 14) / 2;
     const std::string id = record.id;
-    // The row's left edge: drag to reorder; a press opens the item menu (Change icon, move,
-    // Remove), which is also how the keyboard and screen readers reach those actions.
-    auto& grip = page.make<d::DragGrip>("apps:" + record.id + ":grip", text("App options", "应用选项") + ", " + record.name,
-        d::Size{14, rowHeight}, d::Point{5, centre - 5});
-    auto* gripPointer = &grip;
-    grip.onActivate = [this, id, gripPointer] { openItemMenu(id, gripPointer); };
-    grip.onDrag = [this, id, gripPointer](d::DragGrip::Phase phase, d::Point point) {
-        if (const auto rootPoint = d::convert(point, gripPointer->layer(), root())) dragRow(id, phase, *rootPoint);
-    };
     auto& tile = page.make<AppShortcutTile>("apps:" + record.id + ":icon", text("Change icon", "更换图标") + ", " + record.name,
         artwork(record.iconPreset, record));
     binders_.push_back([this, &tile, id] { if (const auto* current = item(id)) tile.setArtwork(artwork(current->iconPreset, *current)); });
@@ -292,125 +246,20 @@ d::RowPlate& AppShortcutCanvas::makeRow(const ShortcutRecord& record, double wid
         d::Size{openX - 8 - fieldX, 30}, options);
     field.onCommit = [this, id, &field](const std::string& value) { rename(id, value, field); };
     registerField(field);
-    grip.layer().setOrigin({0, 0});
     tile.layer().setOrigin({16, centre - 20});
     field.layer().setOrigin({fieldX, centre - 15});
     openButton.layer().setOrigin({openX, centre - 15});
     removeButton.layer().setOrigin({removeX, centre - 15});
-    for (d::Layer* part : {&grip.layer(), &tile.layer(), &field.layer(), &openButton.layer(), &removeButton.layer()}) row.layer().add(*part);
+    for (d::Layer* part : {&tile.layer(), &field.layer(), &openButton.layer(), &removeButton.layer()}) row.layer().add(*part);
     page.add(row);
-    page.add(std::vector<d::Control*>{&grip, &tile, &field, &openButton, &removeButton});
-    rows_.emplace_back(id, &row); tiles_.emplace_back(id, &tile); grips_.push_back(&grip);
+    page.add(std::vector<d::Control*>{&tile, &field, &openButton, &removeButton});
+    tiles_.emplace_back(id, &tile);
     return row;
 }
 
-// openItemMenu (:198-217): the grip's press: Change icon, Move up, Move down, Remove.
-void AppShortcutCanvas::openItemMenu(const std::string& id, const d::Control* anchor) {
-    const auto found = std::find_if(items_.begin(), items_.end(), [&](const auto& v) { return v.id == id; });
-    const auto row = std::find_if(rows_.begin(), rows_.end(), [&](const auto& r) { return r.first == id; });
-    if (found == items_.end() || row == rows_.end()) return;
-    if (menuOpen()) { closeMenu(); return; }
-    const auto index = found - items_.begin();
-    const auto count = std::ptrdiff_t(items_.size());
-    // While a move is unanswered items_ still holds the old order (the Mac's
-    // write is synchronous): Move up and Move down wait for the answer.
-    const bool settled = !moving();
-    std::vector<d::Menu::Item> entries(4);
-    entries[0].id = "icon"; entries[0].title = text("Change icon", "更换图标");
-    entries[1].id = "up"; entries[1].title = text("Move up", "上移"); entries[1].separatorBefore = true; entries[1].enabled = settled && index > 0;
-    entries[2].id = "down"; entries[2].title = text("Move down", "下移"); entries[2].enabled = settled && index + 1 < count;
-    entries[3].id = "remove"; entries[3].title = text("Remove", "移除"); entries[3].danger = true; entries[3].separatorBefore = true;
-    const d::Rect anchorRect = anchor ? anchor->rect(root()) : row->second->rect(root());
-    openMenu("apps:item", std::move(entries), anchorRect, anchor, 168, [this, id, index](const d::Menu::Item& picked) {
-        const auto* current = item(id);
-        if (!current) return;
-        if (picked.id == "icon") { if (auto* anchorTile = iconTile(id)) openIconMenu(*current, *anchorTile); }
-        else if (picked.id == "up") moveRow(id, index - 1);
-        else if (picked.id == "down") moveRow(id, index + 1);
-        else confirmRemove(*current);
-    });
-}
-// moveRow (:219-230): Move up / Move down: one store write, then the list and
-// the right-hand order follow (requestFinished).
-void AppShortcutCanvas::moveRow(const std::string& id, std::ptrdiff_t index) {
-    if (!store_ || moving()) return;
-    AppShortcutRequest request; request.kind = AppShortcutRequest::Kind::move; request.id = id; request.index = index;
-    (void)submit(std::move(request));
-}
-
-// MARK: Reordering by the grip (:232-280)
-d::ListReorder::Rows AppShortcutCanvas::reorderRows() const {
-    return [this](const std::string& id) -> d::Layer* {
-        const auto row = std::find_if(rows_.begin(), rows_.end(), [&](const auto& r) { return r.first == id; });
-        return row == rows_.end() ? nullptr : &row->second->layer();
-    };
-}
-// Lift, drag and drop as the Notes TODO cards (ListReorder); the drop is one
-// store write. Nothing lifts with one row, the chooser, a drop or an
-// unanswered move.
-void AppShortcutCanvas::dragRow(const std::string& id, d::DragGrip::Phase phase, d::Point point) {
-    if (!list_) return;
-    auto& list = *list_;
-    const auto local = d::convert(point, root(), list.content());
-    if (!local) return;
-    switch (phase) {
-    case d::DragGrip::Phase::began: {
-        d::Layer* row = reorderRows()(id);
-        if (items_.size() < 2 || chooser_ || dropTarget_ || moving() || !row) return;
-        closePopups(); endEditing(true);
-        reorder_ = d::ListReorder::lift(id, itemIDs(), *row, local->y, 0, pitch, clock());
-        if (reorder_ && context().onLockParallax) context().onLockParallax();
-        break;
-    }
-    case d::DragGrip::Phase::moved:
-        if (!reorder_ || reorder_->id() != id) return;
-        reorder_->move(point, list, root(), reorderRows(), clock());
-        break;
-    case d::DragGrip::Phase::ended: {
-        if (!reorder_ || reorder_->id() != id) return;
-        // Closing the HUD or leaving the module mid-drag puts the row back (Mac 2ca2482).
-        if (cancellingGestures()) { cancelReorder(); return; }
-        const d::ListReorder state = std::move(*reorder_);
-        reorder_.reset();
-        state.drop(reorderRows()(id), clock());
-        if (state.order() == itemIDs() || !store_) return;
-        AppShortcutRequest request; request.kind = AppShortcutRequest::Kind::move; request.id = id; request.index = state.index();
-        landing_ = request;
-        // An owner that refuses the request at once: the rows return to the saved order.
-        if (!submit(std::move(request))) { landing_.reset(); rerender(); }
-        break;
-    }
-    }
-}
-// A lifted row returns to its slot (the module was left mid-drag).
-void AppShortcutCanvas::cancelReorder() {
-    if (!reorder_) return;
-    const d::ListReorder state = std::move(*reorder_);
-    reorder_.reset();
-    state.cancel(itemIDs(), reorderRows());
-}
-std::optional<d::Cursor> AppShortcutCanvas::cursor(std::optional<d::Point> point) const {
-    if (!reorder_ && !(isActive() && items_.size() > 1 && !chooser_)) return std::nullopt;
-    return d::DragGrip::cursor(reorder_.has_value(), grips_, point, root());
-}
-d::DragGrip* AppShortcutCanvas::rowGrip(std::string_view id) const {
-    const std::string wanted = "apps:" + std::string(id) + ":grip";
-    for (auto* g : grips_) if (g->id() == wanted) return g;
-    return nullptr;
-}
 d::Control* AppShortcutCanvas::iconTile(std::string_view id) const {
     const auto found = std::find_if(tiles_.begin(), tiles_.end(), [&](const auto& t) { return t.first == id; });
     return found == tiles_.end() ? nullptr : found->second;
-}
-// dragRowForTesting (:375-382).
-void AppShortcutCanvas::dragRow(const std::string& id, int slot) {
-    auto* g = rowGrip(id);
-    if (!g) return;
-    const auto start = d::convert(d::Point{7, 28}, g->layer(), root());
-    if (!start) return;
-    const auto found = std::find_if(items_.begin(), items_.end(), [&](const auto& v) { return v.id == id; });
-    d::ListReorder::simulate(*start, slot - (found == items_.end() ? 0 : int(found - items_.begin())), pitch,
-        [this, &id](d::DragGrip::Phase phase, d::Point point) { dragRow(id, phase, point); });
 }
 
 // openIconMenu (:192-200): every preset as the tile it would make, in an icon

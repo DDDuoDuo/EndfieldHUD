@@ -35,7 +35,7 @@ bool ShortcutNavigation::replace(const ShortcutFile&file){
         if(old!=actions_.end())action=old->second;
         else{need(nextAction<std::numeric_limits<std::uint64_t>::max(),"Application action identities exhausted");action=++nextAction;}
         actions.emplace(item.id,action);right.push_back(action);
-        next.push_back({action,"app."+item.id,item.name,"shortcut:"+item.iconPreset,false});
+        next.push_back({action,"app."+*ehud::data::canonicalUUID(item.id),item.name,"shortcut:"+item.iconPreset,false});
     }
     right.push_back(moduleRight_.back());
     // Match the source module/custom/AddApp entry order as well as row order.

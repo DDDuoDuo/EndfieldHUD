@@ -120,7 +120,7 @@ endfield::native::AppNotificationIdentity testIdentity() {
     identity.activatorCLSID = "{5C487D23-3A24-491A-832E-8CF00D94D22B}";
     return identity;
 }
-std::wstring wide(const std::string& s) { return std::wstring(s.begin(), s.end()); } // ASCII fixtures only
+std::wstring wide(std::string_view s) { return std::wstring(s.begin(), s.end()); } // ASCII fixtures only
 
 void factoryModes() {
     for (const auto mode : {a::ApplicationAreaMode::developmentPreview}) {
@@ -182,6 +182,9 @@ void productionRoute() {
     };
     deliver(L"{\"type\":\"update\"}", 1.7);
     check(service->ignoredActivations() == 2 && refreshed.size() == 1, "A notice with only foreign launches refreshes nothing");
+    deliver(wide(gpu::countdownNotificationTag).c_str(), 1.75);
+    check(service->ignoredActivations() == 3 && refreshed.size() == 1 && !f.host.hostActions() && !f.host.frames,
+          "Clicking a Work Mode completion opens nothing and does not refresh Calendar");
     f.host.withdraw(areas::calendarReminderActivationKey);
     deliver(reminder.c_str(), 1.8);
     check(service->calendarActivations() == 3 && refreshed.size() == 1 && service->calendarRefreshes() == 1,

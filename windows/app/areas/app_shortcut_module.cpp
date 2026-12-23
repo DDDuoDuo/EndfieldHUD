@@ -2,6 +2,7 @@
 #include "app/application_host.hpp"
 #include "app/areas/app_shortcut_navigation.hpp"
 #include "app/utility_executor.hpp"
+#include "core/data/data_store.hpp"
 #include "core/data/file_io.hpp"
 #include "core/localization.hpp"
 #include "core/migration/relink_ledger.hpp"
@@ -569,10 +570,8 @@ private:
         } else {
             const auto* current = record(w.request.id);
             if (!current) {finishWork(std::nullopt, errorText(language_, m::ShortcutErrorCode::missing, false, {}));return true;}
-            // save: store.inspect(url: store.resolvedURL(for: id)); remove: store.remove(id:);
-            // move: store.move(id:to:), one write in the right-hand order.
-            t.kind = w.request.kind == K::save ? m::ShortcutTaskKind::edit : w.request.kind == K::move ? m::ShortcutTaskKind::move : m::ShortcutTaskKind::remove;
-            t.record = *current;t.index = w.request.index;t.folderTitle = folderTitle();
+            t.kind = w.request.kind == K::save ? m::ShortcutTaskKind::edit : m::ShortcutTaskKind::remove;
+            t.record = *current;t.folderTitle = folderTitle();
         }
         (void)submit(std::move(t), Purpose::request);
         return false;
@@ -967,12 +966,6 @@ struct AppShortcutArea::Driver {
     AppShortcutArea& a;
     app::ModuleCoverage& step;
     double t;
-    // The source catalog's runtime order without saved apps
-    // (HUDDesktopWatchNavigation.entries(shortcuts: [])), used to drive the
-    // same planner while the host has not attached its navigation observer.
-    static constexpr std::array<std::string_view, 24> sourceNavigation{
-        "system", "display", "hotkeys", "about", "storage", "activityMonitor", "notes", "fileShelf", "clipboard", "archive", "mediaAssembly", "minigame",
-        "nowPlaying", "volume", "projection", "reader", "workMode", "calendar", "map", "eventLog", "profile", "account", "power", "addApp"};
 
     m::AppShortcutCanvas& canvas() const { return *a.canvas_; }
     const m::ShortcutFile& file() const { return a.file_; }
@@ -1061,33 +1054,44 @@ struct AppShortcutArea::Driver {
     void plan() {
         if (a.observer_) {frame();return;}
         std::vector<g::WatchAppearanceEntry> modules;std::vector<std::uint64_t> right;
-        for (std::size_t n = 0; n < sourceNavigation.size(); ++n) {
-            const std::string target(sourceNavigation[n]);
-            modules.push_back({n + 1, target, target, "module:" + target, true, {}, 0});
-            if (n >= 4 && target != "storage" && target != "activityMonitor") right.push_back(n + 1);
-        }
+        const auto append = [&](std::string_view name) {
+            const std::string target(name);
+            const auto id = static_cast<std::uint64_t>(modules.size() + 1);
+            modules.push_back({id, target, target, "module:" + target, true, {}, 0});
+            if (ehud::data::ModuleLayout::listsTarget(target)) right.push_back(id);
+        };
+        for (const auto name : ehud::data::ModuleLayout::openable) append(name);
+        append("addApp");
         (void)a.planNavigation(modules, right);
     }
     std::uint64_t action(std::string_view target) const {
         const auto entries = a.planner_.entries();
-        const auto found = std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.target == target; });
+        const auto found = std::find_if(entries.begin(), entries.end(), [&](const auto& e) {
+            return target.starts_with("app.") ? a.planner_.shortcutID(e.action) == target.substr(4) : e.target == target;
+        });
         return found == entries.end() ? 0 : found->action;
     }
     void checkNavigation() {
         plan();
         const auto right = a.planner_.right();const auto entries = a.planner_.entries();
-        const auto power = action("power"), add = action("addApp");
-        const auto at = std::find(right.begin(), right.end(), power);
-        bool ordered = power && add && !right.empty() && right.back() == add && !entries.empty() && entries.back().target == "addApp" && at != right.end();
+        // The planner assigns actions before the host applies the user's
+        // mixed module / shortcut order. Volume is a fixed button.
+        const auto volume = action("volume"), add = action("addApp");
+        const auto* layout = a.observer_ ? a.host_.moduleLayout() : nullptr;
+        const auto modules = layout ? layout->resolved({}).visible() : ehud::data::ModuleLayout{}.visible();
         const auto& items = file().items;
+        bool ordered = volume && !action("hotkeys") && std::find(right.begin(), right.end(), volume) == right.end() &&
+            add && right.size() == modules.size() + items.size() + 1 && right.back() == add && !entries.empty() && entries.back().target == "addApp";
+        for (std::size_t n = 0; ordered && n < modules.size(); ++n) ordered = right[n] == action(modules[n]);
         for (std::size_t n = 0; ordered && n < items.size(); ++n) {
             const auto& item = items[n];
             const auto app = action("app." + item.id);
             const auto entry = std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.action == app; });
-            ordered = app && at + 1 + std::ptrdiff_t(n) < right.end() && *(at + 1 + std::ptrdiff_t(n)) == app && entry != entries.end() && !entry->module &&
-                entry->title == item.name && entry->iconKey == "shortcut:" + item.iconPreset && a.planner_.shortcutID(app) == std::optional<std::string_view>(item.id);
+            const auto id = ehud::data::canonicalUUID(item.id);
+            ordered = app && right[modules.size() + n] == app && entry != entries.end() && !entry->module &&
+                id && entry->target == "app." + *id && entry->title == item.name && entry->iconKey == "shortcut:" + item.iconPreset;
         }
-        step.check(ordered && std::size_t(right.end() - at) == items.size() + 2, "Saved apps follow Power in their stored order and + Add App stays last");
+        step.check(ordered, "Volume stays fixed and the base plan lists visible modules, saved apps in store order and + Add App last");
         // HUDAppShortcutPresentation.icon trimmed (HUDSourceDesktopIconLayout.image):
         // the published side-list image for the "original" preset only.
         bool icons = true;
@@ -1204,7 +1208,7 @@ void AppShortcutArea::coverage(app::ModuleCoverage& step) {
     Driver d{*this, step, step.time};
     if (!step.module) {
         // Per-cycle area step: nothing pending, the disk equals the shown
-        // list and the navigation keeps saved apps between Power and Add App.
+        // list and the base plan keeps saved apps before Add App.
         step.check(!tasks_->busy() && !launch_ && !chooser_ && !loadFailed_ && work_.empty() && canvas_->pendingRequests().empty() && !relinkFailures_,
                    "App shortcuts are idle between cycles");
         step.check(d.disk() == file_ && canvas_->items() == file_.items, "The data root still holds the shown list");

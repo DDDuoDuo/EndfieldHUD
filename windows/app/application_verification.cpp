@@ -680,13 +680,13 @@ int Application::Impl::runIdleTrace(){
     // opens Windows Settings or registers a chord).
     const auto closedWithoutFrame=[&](std::uint64_t frames){const auto s=host.stats();
         return closed()&&concealedBroadcast&&!lifecycleClosing&&!transitionDeadline&&!s.visible&&!s.topmost&&!s.framePending&&s.frames==frames;};
-    // A shortcut recording on the Hotkeys page (its record button; the
+    // A shortcut recording in System (its record button; the
     // recording holds the chord, so the hotkey cannot close the HUD), then a
     // press outside the displayed circle: the close ends the recording
     // (SettingsCanvas::didDeactivate) and hides the HUD without a frame.
-    if(settingsUI){openHUD();selectModule(core::Module::hotkeys,clock());auto&hotkeys=settingsUI->canvas(core::Module::hotkeys);
-     pump(3,[&]{return hotkeys.isActive()&&!hotkeys.transitioning();});
-     need(hotkeys.performAccessibilityAction("capture",clock())&&settingsUI->controller().capturingShortcut(),"The Hotkeys page's record button starts a shortcut recording");
+    if(settingsUI){openHUD();selectModule(core::Module::system,clock());auto&systemPage=settingsUI->canvas(core::Module::system);
+     pump(3,[&]{return systemPage.isActive()&&!systemPage.transitioning();});
+     need(systemPage.performAccessibilityAction("capture",clock())&&settingsUI->controller().capturingShortcut(),"The System page's record button starts a shortcut recording");
      const core::Point side{2,metrics.height*.5};const auto framesBefore=host.stats().frames;
      need(backgroundPressCloses(side),"A press on the side of the screen during a recording is a background press");
      (void)onPointer({PointerKind::down,PointerButton::left,side.x,side.y});(void)onPointer({PointerKind::up,PointerButton::left,side.x,side.y});
@@ -1380,6 +1380,22 @@ int Application::Impl::runHiddenVerification(){
             const auto textProperty=[&](IUnknown*element,PROPERTYID id)->std::string{
                 ComPtr<IRawElementProviderSimple>simple;std::string out;if(!element||FAILED(element->QueryInterface(IID_PPV_ARGS(&simple))))return out;
                 VARIANT v;VariantInit(&v);if(SUCCEEDED(simple->GetPropertyValue(id,&v))&&v.vt==VT_BSTR&&v.bstrVal)out=narrow(v.bstrVal);VariantClear(&v);return out;};
+            const auto controlPeer=[&](ModuleOwner& owner,std::string_view id)->ComPtr<IRawElementProviderFragment>{
+                for(std::size_t n=0;n<owner.automationCount();++n){
+                    ComPtr<IRawElementProviderFragment> peer;
+                    if(SUCCEEDED(owner.automationChild(n,&peer))&&peer&&textProperty(peer.Get(),UIA_AutomationIdPropertyId)==id)return peer;
+                }
+                return nullptr;
+            };
+            const auto rangePeer=[&](ModuleOwner& owner,std::string_view id){
+                auto peer=controlPeer(owner,id);
+                ComPtr<IRawElementProviderSimple> simple;
+                ComPtr<IUnknown> pattern;
+                ComPtr<IRangeValueProvider> range;
+                if(peer&&SUCCEEDED(peer.As(&simple))&&SUCCEEDED(simple->GetPatternProvider(UIA_RangeValuePatternId,&pattern))&&pattern)
+                    (void)pattern.As(&range);
+                return range;
+            };
             // Reader, Map, Calendar and the minigame: their peers press like a click.
             const auto peerProbe=[&](core::Module module,ModuleOwner*owner,std::initializer_list<std::pair<std::string_view,std::function<bool()>>>presses){
                 if(!owner||!registry.enabled(*owner))return;
@@ -1387,10 +1403,7 @@ int Application::Impl::runHiddenVerification(){
                 HudAutomation probe(host.hwnd(),automationSource());(void)probe.refresh();
                 hostCheck(owner->automationCount()>0,"A local module lists its projected UI Automation peers under the HUD root");
                 for(const auto&[id,after]:presses){
-                    ComPtr<IRawElementProviderFragment>peer;
-                    for(std::size_t n=0;n<owner->automationCount()&&!peer;++n){
-                        ComPtr<IRawElementProviderFragment>f;
-                        if(SUCCEEDED(owner->automationChild(n,&f))&&f&&textProperty(f.Get(),UIA_AutomationIdPropertyId)==id)peer=f;}
+                    auto peer=controlPeer(*owner,id);
                     ComPtr<IInvokeProvider>invoke;
                     hostCheck(peer&&SUCCEEDED(peer.As(&invoke))&&invoke->Invoke()==S_OK&&after(),"A local module's peer "+std::string(id)+" presses like its click");
                     // A press that swaps the page (Calendar's month) re-lists the peers
@@ -1399,7 +1412,7 @@ int Application::Impl::runHiddenVerification(){
                         if(designOverlay)if(const auto wake=designOverlay->nextWakeTime(t);wake&&*wake<=t)(void)designOverlay->deadline(t);present(t,true);}
                     time+=.5;(void)probe.refresh();}
                 probe.disconnectOwners();hostCheck(owner->automationCount()==0,"Concealing disconnects the local module's peers");probe.shutdown();};
-            std::vector modules{core::Module::notes,core::Module::fileShelf,core::Module::clipboard,core::Module::volume,core::Module::eventLog,core::Module::workMode,core::Module::power};if(archive)modules.push_back(core::Module::archive);if(storage)modules.push_back(core::Module::storage);if(activity)modules.push_back(core::Module::activityMonitor);if(reader)modules.push_back(core::Module::reader);if(calendar)modules.push_back(core::Module::calendar);if(map)modules.push_back(core::Module::map);if(!args.orbipomAssets.empty())modules.push_back(core::Module::minigame);if(settingsUI)modules.insert(modules.end(),{core::Module::system,core::Module::display,core::Module::hotkeys,core::Module::about});
+            std::vector modules{core::Module::notes,core::Module::fileShelf,core::Module::clipboard,core::Module::volume,core::Module::eventLog,core::Module::workMode,core::Module::power};if(archive)modules.push_back(core::Module::archive);if(storage)modules.push_back(core::Module::storage);if(activity)modules.push_back(core::Module::activityMonitor);if(reader)modules.push_back(core::Module::reader);if(calendar)modules.push_back(core::Module::calendar);if(map)modules.push_back(core::Module::map);if(!args.orbipomAssets.empty())modules.push_back(core::Module::minigame);if(settingsUI)modules.insert(modules.end(),{core::Module::system,core::Module::display,core::Module::about});
             // Every HUD module an area presents joins the same combined cycles.
             std::vector<core::Module> areaModules;
             for(unsigned n=0;n<=static_cast<unsigned>(core::Module::profile);++n){const auto module=static_cast<core::Module>(n);
@@ -2652,12 +2665,10 @@ int Application::Impl::runHiddenVerification(){
                 // Automation changes its preference exactly like its click and
                 // reports the new state.
                 if(settingsUI&&settingsModuleOwner&&registry.enabled(*settingsModuleOwner)){
-                    for(const auto page:{core::Module::system,core::Module::display,core::Module::hotkeys,core::Module::about})groupProbe(page,settingsModuleOwner.get(),std::nullopt);
+                    for(const auto page:{core::Module::system,core::Module::display,core::Module::about})groupProbe(page,settingsModuleOwner.get(),std::nullopt);
                     selectModule(core::Module::system,time);for(unsigned frame=0;frame<40;++frame)present(time+double(frame)/60,true);time+=1;
                     HudAutomation uia(host.hwnd(),automationSource());(void)uia.refresh();
-                    ComPtr<IRawElementProviderFragment>focusLost;
-                    for(std::size_t n=0;n<settingsModuleOwner->automationCount()&&!focusLost;++n){ComPtr<IRawElementProviderFragment>f;
-                        if(SUCCEEDED(settingsModuleOwner->automationChild(n,&f))&&f&&textProperty(f.Get(),UIA_AutomationIdPropertyId)=="focus")focusLost=f;}
+                    auto focusLost=controlPeer(*settingsModuleOwner,"focus");
                     const bool original=settingsUI->controller().configuration().boolean("closeOnFocusLost");
                     ComPtr<IRawElementProviderSimple>simple;ComPtr<IUnknown>provider;ComPtr<IToggleProvider>toggle;ToggleState state{};
                     hostCheck(focusLost&&SUCCEEDED(focusLost.As(&simple))&&SUCCEEDED(simple->GetPatternProvider(UIA_TogglePatternId,&provider))&&provider&&SUCCEEDED(provider.As(&toggle))&&
@@ -2667,6 +2678,20 @@ int Application::Impl::runHiddenVerification(){
                     present(time,true);time+=.5;
                     hostCheck(toggle&&toggle->Toggle()==S_OK&&settingsUI->controller().configuration().boolean("closeOnFocusLost")==original,"Toggling the Settings switch again restores the preference");
                     present(time,true);time+=.5;
+                    auto& systemPage=settingsUI->canvas(core::Module::system);
+                    const auto& areas=systemPage.page().scrollAreas();
+                    hostCheck(areas.size()==1,"System and its hotkey settings share one scrolling list");
+                    const auto offset=areas.front()->offset();
+                    areas.front()->setOffset(areas.front()->maximumOffset());
+                    present(time,true);time+=.1;(void)uia.refresh();
+                    auto record=controlPeer(*settingsModuleOwner,"capture");
+                    ComPtr<IInvokeProvider> invoke;
+                    hostCheck(record&&controlPeer(*settingsModuleOwner,"hotkeyEnabled")&&controlPeer(*settingsModuleOwner,"keyReset")&&
+                        SUCCEEDED(record.As(&invoke))&&invoke->Invoke()==S_OK&&systemPage.capturingShortcut(),
+                        "System lists all three hotkey controls and starts recording from the accessible keycaps");
+                    systemPage.cancelCapture();
+                    systemPage.page().scrollAreas().front()->setOffset(offset);
+                    present(time,true);time+=.1;
                     uia.disconnectOwners();hostCheck(settingsModuleOwner->automationCount()==0,"Concealing disconnects the Settings controls");uia.shutdown();
                 }
                 // The host re-lists the peers when a module switch settles, and when
@@ -2675,9 +2700,6 @@ int Application::Impl::runHiddenVerification(){
                 // listed with no further input, though at the click it accepted none.
                 if(settingsUI&&settingsModuleOwner&&registry.enabled(*settingsModuleOwner)&&volumeModuleOwner&&registry.enabled(*volumeModuleOwner)){
                     const auto settle=[&](unsigned frames){for(unsigned frame=0;frame<frames;++frame)present(time+double(frame)/60,true);time+=double(frames)/60+.1;};
-                    const auto child=[&](ModuleOwner&owner,std::string_view id){ComPtr<IRawElementProviderFragment>found;
-                        for(std::size_t n=0;n<owner.automationCount()&&!found;++n){ComPtr<IRawElementProviderFragment>f;if(SUCCEEDED(owner.automationChild(n,&f))&&f&&textProperty(f.Get(),UIA_AutomationIdPropertyId)==id)found=f;}
-                        return found;};
                     selectModule(core::Module::volume,time);settle(40);
                     // A UIA client asks the HUD window for its root (automationObject).
                     automation=std::make_unique<HudAutomation>(host.hwnd(),automationSource());automationChanged();refreshAutomation();
@@ -2686,7 +2708,7 @@ int Application::Impl::runHiddenVerification(){
                     selectModule(core::Module::system,time);refreshAutomation();
                     hostCheck(settingsModuleOwner->automationCount()==0,"At the click the incoming System page accepts no input yet and lists nothing");
                     settle(40);
-                    hostCheck(findGroup(*automation,moduleCaption("system",watchAppearance.language,"system"))&&child(*settingsModuleOwner,"focus")&&volumeModuleOwner->automationCount()==0,
+                    hostCheck(findGroup(*automation,moduleCaption("system",watchAppearance.language,"system"))&&controlPeer(*settingsModuleOwner,"focus")&&volumeModuleOwner->automationCount()==0,
                         "Once the switch settles the host lists the System page's controls with no further input; Volume's are gone");
                     const auto refreshes=automation->stats().refreshes;settle(10);
                     hostCheck(automation->stats().refreshes==refreshes,"Settled frames only compare: nothing is listed again");
@@ -2694,9 +2716,8 @@ int Application::Impl::runHiddenVerification(){
                     // this UI scale?" on the shared confirm bar, whose pills the overlay
                     // lists; Revert restores the scale and the page stays listed.
                     selectModule(core::Module::display,time);refreshAutomation();settle(40);
-                    const auto scale=child(*settingsModuleOwner,"uiScale");
-                    ComPtr<IRawElementProviderSimple>simple;ComPtr<IUnknown>pattern;ComPtr<IRangeValueProvider>range;
-                    hostCheck(scale&&SUCCEEDED(scale.As(&simple))&&SUCCEEDED(simple->GetPatternProvider(UIA_RangeValuePatternId,&pattern))&&pattern&&SUCCEEDED(pattern.As(&range))&&
+                    auto range=rangePeer(*settingsModuleOwner,"uiScale");
+                    hostCheck(range&&
                         range->SetValue(1.5)==S_OK&&settingsUI->controller().scalePending(),"The settled Display page is listed and its UI scale slider previews a new scale");
                     settle(12);
                     auto&overlay=designOverlay->context().overlay();
@@ -2704,7 +2725,7 @@ int Application::Impl::runHiddenVerification(){
                         "The layout prompt shows on the shared confirm bar with its countdown, and its pills are listed");
                     hostCheck(overlay.decide(modules::design::ConfirmState::Decision::cancel),"Revert on the bar restores the UI scale");
                     settle(40);
-                    hostCheck(!overlay.isConfirming()&&!settingsUI->controller().scalePending()&&child(*settingsModuleOwner,"uiScale"),"Once the bar is gone the Display page is listed, with no further input");
+                    hostCheck(!overlay.isConfirming()&&!settingsUI->controller().scalePending()&&controlPeer(*settingsModuleOwner,"uiScale"),"Once the bar is gone the Display page is listed, with no further input");
                     selectModule(core::Module::volume,time);refreshAutomation();settle(40);
                     hostCheck(volumeModuleOwner->automationCount()>0&&settingsModuleOwner->automationCount()==0,"Switching back lists the Volume controls with no further input");
                     automation->disconnectOwners();automation->shutdown();automation.reset();
@@ -2873,6 +2894,68 @@ int Application::Impl::runHiddenVerification(){
                         auto restore=settingsUI->controller().committed();restore.set("clockStyle",original);settingsUI->controller().update(std::move(restore),time);present(time,true);time+=.1;
                     }
                 }
+                // Project the fixture's meters through the same camera and route
+                // their presses through the host. No system device is connected.
+                if(chrome&&settingsUI&&!production()){
+                    hostCheck(rimDevices&&rimAutomation&&rimDisplay&&rimDisplay->persistentID==u"fixture.internal",
+                        "Hidden module coverage uses the synthetic rim devices");
+                    selectModule(core::Module::display,time);
+                    for(unsigned frame=0;frame<40;++frame)present(time+double(frame)/60,true);
+                    time+=1;
+                    HudAutomation uia(host.hwnd(),automationSource());(void)uia.refresh();
+                    hostCheck(rimAcceptsInput()&&rimAutomation->automationCount()==source::rimKinds.size(),
+                        "Both visible rim controls expose accessible sliders");
+                    auto& display=settingsUI->canvas(core::Module::display);
+                    for(const auto kind:source::rimKinds){
+                        const bool volume=kind==source::RimKind::volume;
+                        const auto id=volume?"rim.volume":"rim.brightness";
+                        const auto setting=volume?"volumeOnRim":"brightnessOnRim";
+                        auto& control=rimControl(kind);
+                        auto& other=rimControl(volume?source::RimKind::brightness:source::RimKind::volume);
+                        const auto original=control.reading(),untouched=other.reading();
+                        auto range=rangePeer(*rimAutomation,id);
+                        double level{};
+                        hostCheck(original&&untouched&&range&&range->SetValue(37)==S_OK&&range->get_Value(&level)==S_OK&&level==37&&
+                            control.reading()==source::RimReading{37,false}&&other.reading()==untouched,
+                            std::string(id)+" changes just its own reading through UI Automation");
+                        // Portions of the band can lie behind buttons or pinned notes.
+                        std::optional<core::Point> start;
+                        for(unsigned n=1;n<100&&!start;++n){
+                            const auto p=session->rimPoint(kind,n);
+                            if(p&&rimAt(*p)==kind)start=p;
+                        }
+                        hostCheck(start&&onPointer({PointerKind::down,PointerButton::left,start->x,start->y})&&
+                            rimHeld==kind&&environment.pointerLocked&&control.isDragging()&&range->SetValue(19)==UIA_E_INVALIDOPERATION,
+                            std::string(id)+" captures an uncovered press and blocks competing adjustments");
+                        const auto end=session->rimPoint(kind,83);
+                        hostCheck(end&&onPointer({PointerKind::move,PointerButton::none,end->x,end->y,MK_LBUTTON})&&
+                            control.reading()==source::RimReading{83,false}&&other.reading()==untouched,
+                            std::string(id)+" follows the projected drag without moving the other meter");
+                        if(volume){
+                            session->setInputEnabled(false,time);
+                            hostCheck(onPointer({PointerKind::move,PointerButton::none,start->x,start->y,MK_LBUTTON})&&
+                                !control.isDragging()&&rimHeld==kind&&control.reading()==source::RimReading{83,false},
+                                "A suspended HUD stops rim writes and retains the release");
+                            session->setInputEnabled(true,time);
+                        }
+                        hostCheck(onPointer({volume?PointerKind::up:PointerKind::captureLost,volume?PointerButton::left:PointerButton::none,end->x,end->y})&&
+                            !rimHeld&&!control.isDragging()&&environment.pointerLocked==pointerLocked(),
+                            std::string(id)+" releases its gesture on mouse-up or capture loss");
+                        (void)uia.refresh();
+                        hostCheck(range->get_Value(&level)==S_OK&&level==83&&range->SetValue(original->percent)==S_OK&&control.reading()==original,
+                            std::string(id)+" reports the drag through UI Automation and accepts adjustments again");
+                        hostCheck(display.performAccessibilityAction(setting,time),"The rim switch is available on Display");
+                        present(time,true);time+=.1;(void)uia.refresh();
+                        hostCheck(!control.reading()&&!session->rimBounds(kind)&&!controlPeer(*rimAutomation,id)&&
+                            rimAutomation->automationCount()==1&&other.reading()==untouched,
+                            std::string(id)+" disappears independently from the HUD and UI Automation");
+                        hostCheck(display.performAccessibilityAction(setting,time),"The rim switch can be restored");
+                        present(time,true);time+=.1;(void)uia.refresh();
+                        hostCheck(control.reading()==original&&rangePeer(*rimAutomation,id),
+                            std::string(id)+" restores its own reading when shown again");
+                    }
+                    uia.disconnectOwners();hostCheck(!rimAutomation->automationCount(),"Concealing disconnects the rim sliders");uia.shutdown();
+                }
                 // Display > HUD elements > Edit position and size (SystemHUDView
                 // overlay placement, Mac a93b2c5 ... fe3f046): the strip and its marks
                 // on the top layer, the inputs beside placement off (the clock's
@@ -2892,11 +2975,9 @@ int Application::Impl::runHiddenVerification(){
                     if(world)if(const auto p=core::Projection::viewport(viewProjection**world,metrics.pixelWidth,metrics.pixelHeight).project({170,50}))clockBody=core::Point{p->x/metrics.scale,p->y/metrics.scale};
                     // A strip slider through its UI Automation peer (RangeValue).
                     const auto setStripSlider=[&](std::string_view id,double value){
-                        HudAutomation uia(host.hwnd(),automationSource());(void)uia.refresh();bool applied{};
-                        for(std::size_t n=0;n<hudElements->automationCount()&&!applied;++n){
-                            ComPtr<IRawElementProviderFragment>f;ComPtr<IRawElementProviderSimple>simple;ComPtr<IUnknown>pattern;ComPtr<IRangeValueProvider>range;
-                            if(SUCCEEDED(hudElements->automationChild(n,&f))&&f&&textProperty(f.Get(),UIA_AutomationIdPropertyId)==id&&SUCCEEDED(f.As(&simple))&&
-                                SUCCEEDED(simple->GetPatternProvider(UIA_RangeValuePatternId,&pattern))&&pattern&&SUCCEEDED(pattern.As(&range)))applied=range->SetValue(value)==S_OK;}
+                        HudAutomation uia(host.hwnd(),automationSource());(void)uia.refresh();
+                        auto range=rangePeer(*hudElements,id);
+                        const bool applied=range&&range->SetValue(value)==S_OK;
                         uia.disconnectOwners();uia.shutdown();return applied;};
                     const auto drag=[&](core::Point from,core::Point by){
                         (void)hudElements->pointer({PointerKind::down,PointerButton::left,from.x,from.y},time);
@@ -2904,8 +2985,8 @@ int Application::Impl::runHiddenVerification(){
                         (void)hudElements->pointer({PointerKind::up,PointerButton::left,from.x+by.x,from.y+by.y},time+.1);present(time+.15,true);time+=.2;};
                     hostCheck(clockBody&&clockAcceptsInput(),"Before placing the clock takes input");
                     beginOverlayPlacement(time);for(unsigned frame=0;frame<30;++frame)present(time+double(frame)/60,true);time+=.6;
-                    hostCheck(placingOverlay()&&hudElements->strip()&&!allowsInputBesidePlacement()&&!clockAcceptsInput()&&moduleInputAllowed(),
-                        "Edit position and size starts placing; the clock and the navigation wait, the HUD keeps its module input");
+                    hostCheck(placingOverlay()&&hudElements->strip()&&!allowsInputBesidePlacement()&&!clockAcceptsInput()&&!rimAcceptsInput()&&moduleInputAllowed(),
+                        "Edit position and size starts placing; the clock, rim and navigation wait, the HUD keeps its module input");
                     hostCheck(registry.first(ModuleRegistry::Chain::pointerCapture,[](ModuleOwner&o,const ModuleRouting&){return o.capturesPointer();},"verify")==hudElements.get(),
                         "The placement captures the pointer ahead of every module");
                     // The top layer (b58f2e0): after the pinned notes, before the areas' modal cards.
@@ -3042,7 +3123,7 @@ int Application::Impl::runHiddenVerification(){
                         for(const auto&[id,action]:session->actions()){if(!session->rowAction(id))continue;const auto*entry=navigationEntry(action);if(!entry)continue;
                             const std::array<std::string,1> ids{id};const auto frame=session->buttonFrame(ids);if(!frame)continue;const core::Point centre{frame->x+frame->width/2,frame->y+frame->height/2};
                             if(entry->module&&entry->target=="addApp")addApp=centre;
-                            else if(entry->module&&ehud::data::ModuleLayout::listsTarget(entry->target))tiles.push_back({entry->target,id,action,centre});}
+                            else if(ehud::data::ModuleLayout::draggable(entry->target))tiles.push_back({entry->target,id,action,centre});}
                         std::sort(tiles.begin(),tiles.end(),[](const Tile&a,const Tile&b){return a.centre.y<b.centre.y||(a.centre.y==b.centre.y&&a.centre.x<b.centre.x);});
                         return std::pair{tiles,addApp};};
                     const auto [tiles,unusedAddApp]=tilesNow();(void)unusedAddApp;
@@ -3051,6 +3132,7 @@ int Application::Impl::runHiddenVerification(){
                         // The host reads its own clock; `at` names the moment for the reader.
                         const auto pointer=[&](PointerKind kind,core::Point p,double at){(void)at;return onPointer({kind,kind==PointerKind::move?PointerButton::none:PointerButton::left,p.x,p.y,kind==PointerKind::move?std::uint32_t(MK_LBUTTON):0u});};
                         const auto&a=tiles[0];const auto&b=tiles[2];const auto saved=configuration.moduleLayout();
+                        const auto initial=saved.resolved(moduleShortcuts);
                         hostCheck(arrangeableModule(a.centre)==std::optional<std::string_view>(a.module)&&cursorAt(a.centre)==ModuleCursor::openHand,"The open hand shows over a module tile");
                         {std::vector<HudButtonPeer> peers;navigationPeers(peers);const auto drag=core::localized("Drag to reorder","拖动以调整顺序",watchAppearance.language==core::Language::system?core::Language::english:watchAppearance.language);
                             hostCheck(std::any_of(peers.begin(),peers.end(),[&](const HudButtonPeer&peer){return peer.help==drag;})&&
@@ -3072,7 +3154,7 @@ int Application::Impl::runHiddenVerification(){
                         (void)pointer(PointerKind::down,a.centre,time);
                         for(unsigned n=1;n<=10;++n){const double f=n/10.;(void)pointer(PointerKind::move,{a.centre.x+(b.centre.x-a.centre.x)*f,a.centre.y+(b.centre.y-a.centre.y)*f},time+n*.02);present(time+n*.02,true);}
                         const auto preview=arrangeDrag?std::optional(arrangeDrag->preview):std::nullopt;
-                        hostCheck(preview&&preview->order!=saved.order&&std::find(preview->order.begin(),preview->order.end(),a.module)-preview->order.begin()==std::find(saved.order.begin(),saved.order.end(),b.module)-saved.order.begin(),
+                        hostCheck(preview&&preview->order!=initial.order&&std::find(preview->order.begin(),preview->order.end(),a.module)-preview->order.begin()==std::find(initial.order.begin(),initial.order.end(),b.module)-initial.order.begin(),
                             "Over another module the dragged module takes its place in the preview");
                         // Once a sits in b's resting slot, followArrangeScroll moves a into each new slot under b.centre,
                         // so rowActionAt(b.centre, true) reads a.action both before and after the wheel; check its moved slot index.
@@ -3093,8 +3175,32 @@ int Application::Impl::runHiddenVerification(){
                         // Add App does nothing; closing mid-drag slides the tiles back.
                         // Add App ends the list: scrolled into the bound rows first.
                         const auto scrollList=[&](int direction){for(unsigned n=0;n<40&&session->scrollDirection(direction,false,time,1000);++n)present(time,true);present(time,true);};
-                        scrollList(1);const auto [unusedTiles,lastAddApp]=tilesNow();(void)unusedTiles;
+                        scrollList(1);const auto [lastTiles,lastAddApp]=tilesNow();
                         hostCheck(lastAddApp&&pointer(PointerKind::down,*lastAddApp,time)&&!arrangeDrag&&pointer(PointerKind::up,*lastAddApp,time)&&notes&&notes->selected()==core::Module::display,"A press on Add App opens nothing while arranging");
+                        // The hidden Add App store supplies one imported shortcut.
+                        // Move it into the modules and check the actual rebound slot,
+                        // not just the order in preferences.
+                        if(auto* apps=areaOwner("appShortcuts");apps&&registry.enabled(*apps)){
+                            const auto app=std::find_if(lastTiles.begin(),lastTiles.end(),[](const Tile& t){return t.module.starts_with("app.");});
+                            const auto slot=std::find_if(lastTiles.rbegin(),lastTiles.rend(),[&](const Tile& t){
+                                return !t.module.starts_with("app.")&&arrangeableModule(t.centre)==t.module;
+                            });
+                            hostCheck(moduleShortcuts.size()==1&&app!=lastTiles.end()&&app->module==moduleShortcuts.front().first&&
+                                slot!=lastTiles.rend()&&arrangeableModule(app->centre)==app->module&&cursorAt(app->centre)==ModuleCursor::openHand,
+                                "The saved app has a draggable tile beside the last modules");
+                            const auto mixed=moduleLayout.resolved(moduleShortcuts).arranging(app->module,slot->module);
+                            const auto before=settingsUI->controller().revision();
+                            hostCheck(mixed&&pointer(PointerKind::down,app->centre,time)&&pointer(PointerKind::move,slot->centre,time)&&
+                                arrangeDrag&&arrangeDrag->lifted&&arrangeDrag->preview==*mixed&&settingsUI->controller().revision()==before,
+                                "Dragging the shortcut over a module previews a mixed order without a write");
+                            present(time,true);time+=.05;
+                            hostCheck(pointer(PointerKind::up,slot->centre,time)&&!arrangeDrag&&configuration.moduleLayout()==*mixed&&
+                                settingsUI->controller().revision()==before+1&&notes->selected()==core::Module::display,
+                                "Dropping the shortcut saves once without launching or selecting Add App");
+                            settle(.5);
+                            hostCheck(session->rowActionAt(slot->centre,true)==app->action&&rightRowTarget(*lastAddApp)=="addApp",
+                                "The rebound list places the app in the chosen slot and keeps Add App last");
+                        }
                         scrollList(-1);const auto [again,unused]=tilesNow();(void)unused;
                         hostCheck(!again.empty(),"The module tiles are still listed after the save");
                         if(!again.empty()){const auto&c=again.front();const auto before=settingsUI->controller().revision();
@@ -3157,7 +3263,7 @@ int Application::Impl::runHiddenVerification(){
                             (void)settingsModuleOwner->pointer({PointerKind::up,PointerButton::left,q1->x,q1->y},time+.06);present(time+.06,true);
                             parallaxRelease=!settingsUI->draggingSlider()&&!configurationPartialApplied&&configurationFullApplies==full0+1;
                         }
-                        if(scroll)scroll->setOffset(120);
+                        if(scroll)scroll->reveal(blur->rect(scroll->content()));
                         const auto full1=configurationFullApplies,drag1=configurationDragApplies;
                         const auto p0=clientPoint(*blur,.10),p1=clientPoint(*blur,.25);
                         bool blurMid=false,blurRelease=false;
@@ -3366,6 +3472,8 @@ int Application::Impl::runHiddenVerification(){
                 }
             }
             close(time);present(time+.7,true);concealed(time+.7);
+            if(rimDevices)hostCheck(!rimHeld&&!rimDevices->volume().reading()&&!rimDevices->brightness().reading(),
+                "The concealed HUD releases both rim controls");
             // tearDownSystemPresentation: the hand-offs the cycles requested open
             // once the HUD is hidden. Storage Settings reaches only the hidden
             // fixture, exactly once however often the cycles pressed it.

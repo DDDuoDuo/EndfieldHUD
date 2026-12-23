@@ -1,8 +1,8 @@
 #pragma once
 // Settings on the redesign: the port of Sources/HUDSettingsCanvas.swift
 // (HUDSettingsCanvas, HUDIconTile) over the shared design library
-// (modules/hud_design_page.hpp). Four canvases (System, Display with its
-// Modules, HUD elements, Battery alert and App icon pages, Hotkeys, About
+// (modules/hud_design_page.hpp). Three canvases (System with Hotkeys, Display with its
+// Modules, HUD elements, Battery alert and App icon pages, About
 // with its Credits page) share one SettingsController (modules/settings.hpp), which
 // keeps the preference transactions; this canvas presents and edits them.
 //
@@ -117,6 +117,7 @@ public:
     bool arrangingModules()const noexcept{return arranging_;}
     // previewModuleOrder: the rows follow a drag on the HUD (`order`) and
     // return to the saved order with nullopt, when it drops or is cancelled.
+    void setModuleShortcuts(const ehud::data::ModuleLayout::Shortcuts&);
     void previewModuleOrder(std::optional<std::vector<std::string>> order);
     // Keycap labels: CTRL, ALT, SHIFT, WIN, then the key (HUDSettingsCanvas.keycaps).
     static std::vector<std::string> keycaps(SettingsShortcut);
@@ -186,10 +187,13 @@ private:
     RestoreCopy restoreCopy(ehud::data::SettingsScope)const;
     design::RowPlate& restoreRow(ehud::data::SettingsScope,design::Page&);
     void confirmRestore(ehud::data::SettingsScope);
+    ehud::data::ModuleLayout::Shortcuts moduleShortcuts_;
+    ehud::data::ModuleLayout currentLayout() const;
     std::string modulesCount()const;
     design::RowPlate& modulesRow(design::Page&);
     void setArrangingModules(bool);
-    void buildModules(design::Page&);void renderModuleStates();void layoutModuleRows(const std::vector<std::string>&order,bool animated);
+    void buildModules(design::Page&);void renderModuleStates(const ehud::data::ModuleLayout&);void layoutModuleRows(const std::vector<std::string>&order,bool animated);
+    void commitMove(const std::string&, std::ptrdiff_t slot);
     void moveModule(const std::string&,int offset);void dragModule(const std::string&,design::DragGrip::Phase,design::Point);void confirmModulesReset();
     design::RowPlate& openModuleRow(design::Page&);std::string openModuleTitle(const std::optional<std::string>&)const;void openModuleMenu(const design::Control&);
     void buildDisplay(design::Page&);
@@ -201,7 +205,8 @@ private:
     design::RowPlate& logoRow(design::Page&);void openLogoMenu(const design::Dropdown&);void refreshLogoMenu();
     design::RowPlate& pointerRow(design::Page&);void openPointerMenu(const design::Dropdown&);void refreshPointerMenu();
     std::string pointerTitle(std::string_view style)const;
-    void buildIcons(design::Page&);void buildHotkeys(design::Page&);
+    void buildIcons(design::Page&);
+    void appendHotkeys(std::vector<design::RowPlate*>&, design::Page&);
     void buildAbout(design::Page&);void buildCredits(design::Page&);design::Layer& aboutHero(design::Page&);
     void checkForUpdates();void scheduleCheckStep();void renderUpdateStrip(bool animated);
     double stack(const std::vector<design::RowPlate*>&,design::Layer& parent,design::Page&,double top,double width=design::metric::boxWidth);
