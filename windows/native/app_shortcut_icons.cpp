@@ -2,9 +2,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cwchar>
 #include <iterator>
 #include <new>
 #include <string>
+#include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -30,6 +32,8 @@ std::optional<AppShortcutSelection> appShortcutIconSelection(const J& locator) n
         if (!locator.isObject() || locator["referencePlatform"] != J("windows")) return {};
         const auto& target = locator["windowsTarget"];
         if (!target.isObject()) return {};
+        if (target["kind"] == J("folder") && target["path"].isString() && ehud::data::validWindowsFilePath(target["path"].string()))
+            return AppShortcutSelection{AppShortcutSelectionKind::folder, target["path"].string()};
         if (target["kind"] == J("packagedApp")) {
             if (!target["appUserModelID"].isString() || target["appUserModelID"].string().empty()) return {};
             return AppShortcutSelection{AppShortcutSelectionKind::packagedApp, target["appUserModelID"].string()};
@@ -89,6 +93,43 @@ bool linkIcon(const std::wstring& path, unsigned size, Icon& icon) {
     if (FAILED(link->GetPath(buffer.data(), static_cast<int>(buffer.size()), nullptr, SLGP_RAWPATH)) || buffer.back() != 0) return false;
     const auto target = expand(buffer.data());
     return executable(target) && extract(target, 0, size, icon);
+}
+// A folder's own icon as File Explorer shows it (NSWorkspace icon(forFile:)):
+// the IconResource (or IconFile and IconIndex) its desktop.ini names, which
+// Explorer reads only for a read-only or system folder (Documents, Downloads,
+// a customised folder), else the system's folder icon. Both are read as icon
+// resources with SHDefExtractIconW: no Shell icon handler is loaded.
+bool folderIcon(const std::wstring& folder, unsigned size, Icon& icon) {
+    const auto attributes = GetFileAttributesW(folder.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    if (attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM)) {
+        std::wstring ini = folder;
+        if (!ini.empty() && ini.back() != L'\\') ini += L'\\';
+        ini += L"desktop.ini";
+        std::vector<wchar_t> value(32768, L'\0');
+        const auto read = [&](const wchar_t* key) {
+            std::fill(value.begin(), value.end(), L'\0');
+            const auto count = GetPrivateProfileStringW(L".ShellClassInfo", key, L"", value.data(), static_cast<DWORD>(value.size()), ini.c_str());
+            return std::wstring(value.data(), count);
+        };
+        std::wstring location = read(L"IconResource");
+        int index{};
+        if (const auto comma = location.rfind(L','); comma != std::wstring::npos) {
+            index = static_cast<int>(std::wcstol(location.c_str() + comma + 1, nullptr, 10));
+            location.resize(comma);
+        } else if (location.empty()) {
+            location = read(L"IconFile");
+            index = static_cast<int>(std::wcstol(read(L"IconIndex").c_str(), nullptr, 10));
+        }
+        if (!location.empty()) {
+            auto path = expand(location.c_str());
+            // A relative icon path is the folder's own file.
+            if (!path.empty() && path.find(L':') == std::wstring::npos && !path.starts_with(L"\\\\")) path = folder + (folder.back() == L'\\' ? L"" : L"\\") + path;
+            if (extract(path, index, size, icon)) return true;
+        }
+    }
+    SHSTOCKICONINFO stock{};stock.cbSize = sizeof(stock);
+    return SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICONLOCATION, &stock)) && extract(stock.szPath, stock.iIcon, size, icon);
 }
 // Fits `source` (width x height) into a centred size x size square of tight
 // straight RGBA (Fant: area averaging, no overshoot). An icon resource scales
@@ -213,7 +254,8 @@ AppShortcutIconExtractor windowsAppShortcutIconExtractor(AppShortcutPackagedLogo
             }
             const auto path = wide(selection.value);
             Icon icon;
-            const bool found = executable(path) ? extract(path, 0, size, icon) : linkIcon(path, size, icon);
+            const bool found = selection.kind == AppShortcutSelectionKind::folder ? folderIcon(path, size, icon)
+                : executable(path) ? extract(path, 0, size, icon) : linkIcon(path, size, icon);
             if (!found) return {};
             return pixels(icon.value, size);
         } catch (const std::bad_alloc&) {

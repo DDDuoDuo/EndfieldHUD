@@ -47,6 +47,7 @@ struct ApplicationFileRequest {
     bool singleFile{};
     std::string filterName, filterSpec;
     bool applications{}; // one application: an existing .exe/.lnk, a packaged AppsFolder app, or a desktop Start menu entry resolved to its .lnk/.exe
+    bool folder{};       // one file-system folder, starting in the user's profile folder (no filter)
 };
 struct ApplicationFileResult {
     bool cancelled{};               // the user, a module switch or the HUD closing cancelled it

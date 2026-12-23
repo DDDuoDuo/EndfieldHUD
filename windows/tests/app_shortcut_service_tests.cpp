@@ -30,7 +30,7 @@ struct OS {
     OS(){value.selection={n::AppShortcutSelectionKind::file,"C:\\Apps\\中文应用.exe"};value.name="中文应用 이름";value.applicationKey="path:c:\\apps\\中文应用.exe";value.selectedFileKey="file:10:20";value.executablePath=value.selection.value;}
     n::AppShortcutOS operations(){return {[this](const auto&s){++inspections;if(failInspect)throw m::ShortcutError(m::ShortcutErrorCode::unavailable);auto result=value;check(s.kind==value.selection.kind&&s.value==value.selection.value,"Inspection receives exactly the selected path or AUMID");result.lease=std::make_shared<Lease>(live);return result;},[this](const auto&r,std::uintptr_t owner){++launches;check(live==1,"Short-lived inspected state survives synchronous handoff");lastLaunch=r;lastLaunch.lease.reset();lastOwner=owner;if(failLaunch)throw m::ShortcutError(m::ShortcutErrorCode::unavailable);return n::AppShortcutLaunchReceipt{4242};}};}
 };
-m::ShortcutRecord record(const m::ShortcutCandidate&c){m::ShortcutRecord r;r.id=uuid;r.name="Saved 中文";r.originalName=c.name;r.locator=c.locator;return r;}
+m::ShortcutRecord record(const m::ShortcutCandidate&c){m::ShortcutRecord r;r.id=uuid;r.name="Saved 中文";r.originalName=c.name;r.locator=c.locator;r.folder=c.folder;return r;}
 void service(){OS os;n::NativeAppShortcutService service(os.operations());const auto chosen=service.inspect(os.value.selection);
     check(chosen.name==os.value.name&&!chosen.bundleIdentifier&&os.inspections==1&&os.launches==0&&os.live==0,"Selecting Unicode application metadata never launches or retains access handles");
     check(chosen.locator["windowsTarget"]["kind"]==J("executable")&&!chosen.locator.contains("bookmark"),"Windows locator never fabricates a Mac bookmark");
@@ -52,6 +52,26 @@ void service(){OS os;n::NativeAppShortcutService service(os.operations());const 
     const auto rules=n::nativeShortcutTextRules();m::ShortcutFile model;const auto id=m::saveShortcutDraft(model,chosen,updated,"  名称 이름  ","original",{},uuid,1,rules,n::NativeAppShortcutService::sameTarget);
     check(id==uuid&&model.items.front().name=="名称 이름"&&model.items.front().originalName==os.value.name,"Verified model accepts an updated binary and Unicode name through fresh inspection");
     rejects([&]{m::saveShortcutDraft(model,updated,updated,"Duplicate","original",{},"12345678-1234-4234-8234-123456789ABD",2,rules,n::NativeAppShortcutService::sameTarget);},"Existing same-path shortcut still deduplicates after update");
+
+    os.value={};
+    os.value.selection={n::AppShortcutSelectionKind::folder,R"(C:\Photos)"};
+    os.value.name="Photos";
+    os.value.applicationKey=R"(path:c:\photos)";
+    os.value.selectedFileKey="file:10:21";
+    os.value.launchKind=n::AppShortcutLaunchKind::folder;
+    const auto folder=record(service.inspect(os.value.selection));
+    const auto& target=folder.locator["windowsTarget"];
+    check(folder.folder&&target["kind"]==J("folder")&&!target.contains("launch"),"Folder records store the chosen directory without a launch command");
+    check(service.reinspect(folder.locator).folder,"Reinspection keeps the folder kind");
+    service.launch(folder,99);
+    check(os.lastLaunch.launchKind==n::AppShortcutLaunchKind::folder&&os.lastLaunch.executablePath.empty()&&os.lastOwner==99&&os.live==0,"Opening a folder hands the directory to the shell and releases its handle");
+    const auto opened=os.launches;
+    os.value.launchKind=n::AppShortcutLaunchKind::executable;
+    rejects([&]{service.launch(folder);},"An executable cannot replace the selected folder");
+    check(os.launches==opened&&os.live==0,"A changed folder never reaches the shell");
+    check(n::shortcutFolderName(" \t相\u200b册\n ")=="相册","Folder labels strip controls and trim surrounding whitespace");
+    const auto longName=std::string(127,'a')+"e\u0301";
+    check(n::shortcutFolderName(longName+"x")==longName,"Folder labels stop after 128 whole characters");
 }
 void linksAndPackages(){OS os;os.value.selection.value="C:\\Start Menu\\工具.lnk";os.value.applicationKey="path:c:\\start menu\\工具.lnk";os.value.resolvedApplicationKey="path:c:\\apps\\中文应用.exe";os.value.launchKind=n::AppShortcutLaunchKind::shellLink;os.value.executablePath.clear();os.value.arguments="--profile \"中文\"";os.value.workingDirectory="C:\\Apps";os.value.runAsUser=true;
     n::NativeAppShortcutService service(os.operations());const auto selected=service.inspect(os.value.selection);check(selected.locator["windowsTarget"]["kind"]==J("shellLink")&&selected.locator["windowsTarget"]["argumentsKey"]==J("--profile \"中文\""),"Selected shell link remains its own Windows reference with its arguments key");
@@ -149,6 +169,15 @@ StoredLink stored(const std::filesystem::path&path){Microsoft::WRL::ComPtr<IShel
     std::fill(buffer.begin(),buffer.end(),0);hr(link->GetWorkingDirectory(buffer.data(),static_cast<int>(buffer.size())));out.workingDirectory=buffer.data();return out;}
 void nativeFixtures(){hr(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));struct End{~End(){CoUninitialize();}}end;Temp temp;const auto exe=temp.path/L"中文程序.exe",link=temp.path/L"应用链接.lnk",replacement=temp.path/L"updated.exe";stub(exe);shellLink(link,exe,L"--profile 中文");
     auto operations=n::windowsAppShortcutOS();unsigned launches{};n::AppShortcutResolved last;operations.launch=[&](const auto&r,std::uintptr_t){++launches;last=r;last.lease.reset();return n::AppShortcutLaunchReceipt{123};};n::NativeAppShortcutService service(std::move(operations));
+    const auto directory=temp.path/L"相册.2026";
+    std::filesystem::create_directory(directory);
+    const auto folder=service.inspect({n::AppShortcutSelectionKind::folder,utf8Path(directory)});
+    check(folder.folder&&folder.name=="相册.2026"&&n::plainAppShortcutFolder(utf8Path(directory)),"A real directory with a dot keeps its Unicode name");
+    std::filesystem::remove(directory);
+    rejects([&]{service.launch(record(folder));},"Missing folder fails reinspection");
+    {std::ofstream replacementFile(directory);replacementFile<<"ordinary file";}
+    rejects([&]{service.launch(record(folder));},"A file at the saved folder path never opens");
+    check(launches==0&&!n::plainAppShortcutFolder(utf8Path(directory)),"A replaced directory fails the drop and launch checks");
     // An executable's FileDescription names it; one that is not valid UTF-16
     // (an unpaired surrogate) threw out of inspection, so the app could not
     // be added. It now falls back to the file name, as a missing one does.

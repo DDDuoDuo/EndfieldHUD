@@ -13,6 +13,7 @@ struct ShortcutTask {
     std::optional<std::string> editingID;
     std::string name,icon,newID;double createdAt{};
     std::ptrdiff_t index{}; // move: the record's new (clamped) slot
+    std::string folderTitle; // inspect, edit, save: the name of a folder that has none left (the Folder preset title)
     std::uintptr_t launchOwner{};
 };
 struct ShortcutTaskResult {

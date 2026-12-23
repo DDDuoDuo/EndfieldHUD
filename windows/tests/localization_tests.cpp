@@ -27,9 +27,9 @@ int main(){try{
     check(renderTranslation("{x} {} {-1}",{})=="{x} {} {-1}","Non-numeric braces remain literal");
     // Mac 1.3.2 (5bca47c) + Level HUD (229da501) + desktop bar hint (a5e8ddf0) + Boot log / Low Power choices (413338c3)
     // + Clipboard history size (de76d32c) + Pointer (59413264) + TODO note text size (0e14a7f9)
-    // + Open the HUD at launch (28b619af): 819 core + 502 redesign rows (LocalizationCatalog.swift + LocalizationCatalogRedesign.swift); no
-    // Windows-kept v1.2.0 pair is left (tools/localization_windows_kept.json). Adding a kept row changes this count.
-    const auto catalog=translationCatalog();check(catalog.size()==1323,"Full pinned five-language catalog");
+    // + Open the HUD at launch (28b619af) + Fill cover (af4924dc) + Folder shortcuts (6a45e87a).
+    // File Explorer icon is Windows-only and stays out of the shared catalog.
+    const auto catalog=translationCatalog();check(catalog.size()==1333,"Full pinned five-language catalog");
     using Row=std::array<std::string_view,5>;
     const auto five=[&](const Row&r,const char*why){const auto*e=translationEntry(r[0],r[1]);check(e&&e->traditionalChinese==r[2]&&e->japanese==r[3]&&e->korean==r[4],why);};
     for(const auto&r:std::array<Row,6>{{
@@ -39,6 +39,8 @@ int main(){try{
         {"Remove {0}?","删除{0}？","刪除{0}？","{0}を削除しますか？","{0}을(를) 삭제할까요?"},
         {"Remove {0}?","移除 {0}？","移除 {0}？","{0}を削除しますか？","{0}을(를) 제거할까요?"},
         {"Delete this document?","删除此文档？","刪除此文件？","この文書を削除しますか？","이 문서를 삭제할까요?"}}})five(r,"Redesign pair in all five languages");
+    five({"Add Folder","添加文件夹","新增資料夾","フォルダを追加","폴더 추가"},"Add Folder in all five languages");
+    five({"Choose one app or folder","请选择一个应用或文件夹","請選擇一個應用程式或資料夾","アプリまたはフォルダを1つ選択してください","앱 또는 폴더를 하나 선택하세요"},"Single shortcut selection in all five languages");
     five({"Level HUD","界面回正","介面回正","HUDの傾きを補正","HUD 기울기 보정"},"Level HUD in all five languages");
     five({"Choose another reading to show the bar","请选择其他显示数据以显示电池条","請選擇其他顯示資料以顯示電池條","バーを表示するには別の表示データを選んでください","막대를 표시하려면 다른 표시 데이터를 선택하세요"},"No-battery bar hint in all five languages");
     five({"Boot log","启动日志","啟動日誌","起動ログ","부팅 로그"},"Boot log in all five languages");
@@ -147,7 +149,7 @@ int main(){try{
         translated(chooseInFileExplorer,Language::japanese)=="エクスプローラーで選択"&&translated(chooseInFileExplorer,Language::korean)=="파일 탐색기에서 선택"&&
         translated(chooseInFileExplorer,Language::english)=="Choose in File Explorer","File Explorer label uses the Windows shell product name per language");
     // Windows-only shared rows (file dialog notices and filter): five non-empty languages, English for System.
-    for(const auto*row:{&filePickerBusy,&selectedFilesUnopened,&imageFilesFilter}){
+    for(const auto*row:{&filePickerBusy,&selectedFilesUnopened,&imageFilesFilter,&fileExplorerIcon}){
         for(unsigned n=0;n<6;++n)check(!translated(*row,static_cast<Language>(n)).empty(),"Windows-only row in every language");
         check(translated(*row,Language::system)==row->english&&!translationEntry(row->english,row->simplifiedChinese),"Windows-only rows stay out of the Mac catalog");}
     check(translated(filePickerBusy,Language::korean)=="파일 선택기가 사용 중입니다"&&translated(imageFilesFilter,Language::japanese)=="画像"&&

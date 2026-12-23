@@ -1072,6 +1072,7 @@ bool Application::Impl::AreaHost::chooseFiles(const ApplicationFileRequest&reque
     // singleFile: one existing file through the caller's filter (Mac
     // NSOpenPanel with content types and no multiple selection).
     if(request.applications)impl_.mediaPicker->setLabels({request.title,request.acceptLabel,request.selectionLabel,gpu::ShelfPickerMode::applications,request.filterName,request.filterSpec});
+    else if(request.folder)impl_.mediaPicker->setLabels({request.title,request.acceptLabel,request.selectionLabel,gpu::ShelfPickerMode::folder});
     else if(request.singleFile)impl_.mediaPicker->setLabels({request.title,request.acceptLabel,request.selectionLabel,gpu::ShelfPickerMode::singleFile,request.filterName,request.filterSpec});
     else impl_.mediaPicker->setLabels({request.title,request.acceptLabel,request.selectionLabel,gpu::ShelfPickerMode::mixedReferences});
     if(!impl_.mediaPicker->request())return false;

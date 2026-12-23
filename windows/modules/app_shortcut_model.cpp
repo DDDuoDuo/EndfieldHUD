@@ -30,13 +30,16 @@ bool opaqueBookmark(std::string_view s) {
 }
 constexpr std::array locatorKeys{"bookmark", "securityScoped", "lastKnownPath",
     "referencePlatform", "windowsTarget"};
-void locator(const J& j) {
+// A folder's target is a Windows folder (kind "folder") or a Mac path that
+// does not end in .app; an application's is an .exe, .lnk or packaged app,
+// or a Mac .app path (AppShortcutStore.decode).
+void locator(const J& j, bool folder) {
     need(j.isObject());
     if (j.contains("referencePlatform") || j.contains("windowsTarget")) {
         need(j["referencePlatform"] == J("windows") && j["windowsTarget"].isObject());
         for (const auto* k : {"bookmark", "securityScoped", "lastKnownPath"}) need(!j.contains(k));
         const auto& target = j["windowsTarget"];
-        need(target["kind"] == J("executable") || target["kind"] == J("shellLink") ||
+        need(folder ? target["kind"] == J("folder") : target["kind"] == J("executable") || target["kind"] == J("shellLink") ||
              target["kind"] == J("packagedApp"));
         text(target["applicationKey"].string(), 32768);
         need(!target["applicationKey"].string().empty());
@@ -48,7 +51,7 @@ void locator(const J& j) {
             need(!target.contains("appUserModelID"));
         }
         if (target.contains("argumentsKey")) {
-            need(target["argumentsKey"].isString());
+            need(!folder && target["argumentsKey"].isString());
             text(target["argumentsKey"].string(), 32768);
         }
     } else {
@@ -59,13 +62,15 @@ void locator(const J& j) {
         need(!path.empty() && path.front() == '/');
         auto suffix = path.substr(path.size() >= 4 ? path.size() - 4 : 0);
         for (auto& c : suffix) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-        need(suffix == ".app");
+        need(folder ? suffix != ".app" : suffix == ".app");
     }
 }
 J record(const ShortcutRecord& value, const ShortcutTextRules& rules) {
     validateShortcut(value, rules);
     auto out = value.originalFields;
     for (const auto* key : locatorKeys) out.erase(key);
+    out.erase("kind");
+    if (value.folder) out["kind"] = "folder";
     for (const auto& [key, v] : value.locator.object()) out[key] = v;
     out["id"] = uuid(value.id); out["name"] = value.name;
     out["originalName"] = value.originalName; out["iconPreset"] = value.iconPreset;
@@ -85,6 +90,10 @@ ShortcutError::ShortcutError(ShortcutErrorCode c)
         : c == ShortcutErrorCode::changedOnDisk ? "App shortcuts changed outside this window. Restart before editing"
         : c == ShortcutErrorCode::unavailable ? "The application is unavailable"
         : c == ShortcutErrorCode::capacity ? "App shortcut metadata exceeds its storage limit"
+        : c == ShortcutErrorCode::duplicateFolder ? "This folder is already saved. Edit its existing shortcut instead"
+        : c == ShortcutErrorCode::folderChanged ? "This location is no longer a folder. Choose the folder again"
+        : c == ShortcutErrorCode::unreadableFolder ? "This folder cannot be read. Choose another folder"
+        : c == ShortcutErrorCode::folderUnavailable ? "The folder is unavailable"
         : "The saved app shortcuts could not be read. The original data has been preserved"), code_(c) {}
 bool validShortcutIcon(std::string_view s) noexcept {
     constexpr std::array<std::string_view, 14> icons{"original", "bolt", "star", "terminal", "globe",
@@ -93,15 +102,16 @@ bool validShortcutIcon(std::string_view s) noexcept {
 }
 bool ShortcutRecord::native() const noexcept { return locator["referencePlatform"] == J("windows"); }
 bool ShortcutRecord::operator==(const ShortcutRecord& v) const {
-    return std::tie(id, name, originalName, iconPreset, bundleIdentifier, createdAt, locator, originalFields) ==
-        std::tie(v.id, v.name, v.originalName, v.iconPreset, v.bundleIdentifier, v.createdAt, v.locator, v.originalFields);
+    return std::tie(id, name, originalName, iconPreset, bundleIdentifier, createdAt, locator, originalFields, folder) ==
+        std::tie(v.id, v.name, v.originalName, v.iconPreset, v.bundleIdentifier, v.createdAt, v.locator, v.originalFields, v.folder);
 }
 void validateShortcut(const ShortcutRecord& v, const ShortcutTextRules& r) {
     need(r.validName && r.trimmed && ehud::data::validUUID(v.id) && std::isfinite(v.createdAt));
     text(v.name); need(r.validName(v.name)); text(v.originalName); need(!v.originalName.empty());
     need(validShortcutIcon(v.iconPreset) && v.originalFields.isObject());
     if (v.bundleIdentifier) text(*v.bundleIdentifier);
-    locator(v.locator);
+    need(!v.folder || !v.bundleIdentifier);
+    locator(v.locator, v.folder);
 }
 ShortcutFile decodeShortcuts(const J& j, const ShortcutTextRules& rules) {
     try {
@@ -115,12 +125,17 @@ ShortcutFile decodeShortcuts(const J& j, const ShortcutTextRules& rules) {
             v.id = uuid(item["id"].string()); v.name = item["name"].string(); v.originalName = item["originalName"].string();
             v.iconPreset = item["iconPreset"].string(); v.createdAt = item["createdAt"].number(); v.originalDate = item["createdAt"];
             if (!item["bundleIdentifier"].isNull()) v.bundleIdentifier = item["bundleIdentifier"].string();
+            // AppShortcutKind? decodes "application", "folder" or nothing (null).
+            if (const auto& kind = item["kind"]; !kind.isNull()) {
+                need(kind == J("application") || kind == J("folder"));
+                v.folder = kind == J("folder");
+            }
             v.originalFields = item;
             for (const auto* key : locatorKeys) {
                 if (item.contains(key)) v.locator[key] = item[key];
                 v.originalFields.erase(key);
             }
-            for (const auto* key : {"id", "name", "originalName", "iconPreset", "createdAt", "bundleIdentifier"}) v.originalFields.erase(key);
+            for (const auto* key : {"id", "name", "originalName", "iconPreset", "createdAt", "bundleIdentifier", "kind"}) v.originalFields.erase(key);
             validateShortcut(v, rules); need(ids.insert(v.id).second); out.items.push_back(std::move(v));
         }
         return out;
@@ -143,14 +158,16 @@ std::string saveShortcutDraft(ShortcutFile& file, const ShortcutCandidate& selec
     auto next = file;
     auto found = std::find_if(next.items.begin(), next.items.end(), [&](const auto& v) { return editingID && uuid(v.id) == *editingID; });
     need(!editingID || found != next.items.end(), ShortcutErrorCode::missing);
-    locator(selected.locator); locator(verified.locator);
-    need(selected.bundleIdentifier == verified.bundleIdentifier && same(selected.locator, verified.locator), ShortcutErrorCode::applicationChanged);
-    for (const auto& v : next.items) if ((!editingID || uuid(v.id) != *editingID) && same(v.locator, verified.locator)) throw ShortcutError(ShortcutErrorCode::duplicate);
+    locator(selected.locator, selected.folder); locator(verified.locator, verified.folder);
+    need(selected.folder == verified.folder && selected.bundleIdentifier == verified.bundleIdentifier && same(selected.locator, verified.locator),
+         selected.folder ? ShortcutErrorCode::folderChanged : ShortcutErrorCode::applicationChanged);
+    for (const auto& v : next.items) if ((!editingID || uuid(v.id) != *editingID) && same(v.locator, verified.locator))
+        throw ShortcutError(verified.folder ? ShortcutErrorCode::duplicateFolder : ShortcutErrorCode::duplicate);
     ShortcutRecord result = found != next.items.end() ? *found : ShortcutRecord{};
     result.id = found != next.items.end() ? found->id : uuid(std::move(newID));
     result.createdAt = found != next.items.end() ? found->createdAt : now;
     result.name = std::move(name); result.originalName = verified.name; result.bundleIdentifier = verified.bundleIdentifier;
-    result.iconPreset = std::move(icon); result.locator = verified.locator; validateShortcut(result, rules);
+    result.iconPreset = std::move(icon); result.locator = verified.locator; result.folder = verified.folder; validateShortcut(result, rules);
     const auto id = result.id;
     if (found == next.items.end()) next.items.push_back(std::move(result)); else *found = std::move(result);
     file = std::move(next); return id;

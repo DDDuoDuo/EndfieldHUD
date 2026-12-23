@@ -1,6 +1,7 @@
 // AppShortcutCanvas and AppShortcutTile (Sources/AppShortcutCanvas.swift, Mac 1.3.0),
 // statement by statement (line numbers cite it).
 #include "modules/app_shortcut_canvas.hpp"
+#include "core/localization.hpp"
 #include "modules/hud_design_badges.hpp"
 #include "modules/hud_design_format.hpp"
 #include <algorithm>
@@ -109,18 +110,18 @@ void AppShortcutCanvas::setDropTarget(bool value) {
     if (next && context().onLockParallax) context().onLockParallax();
     if (renderedLanguage()) rerender();
 }
-bool AppShortcutCanvas::acceptsApplications(std::span<const std::string> paths) const {
-    return paths.size() == 1 && services_.isApplication && services_.isApplication(paths.front());
+bool AppShortcutCanvas::acceptsShortcutItem(std::span<const std::string> paths) const {
+    return paths.size() == 1 && services_.isShortcutItem && services_.isShortcutItem(paths.front());
 }
 bool AppShortcutCanvas::importDrop(std::span<const std::string> paths) {
-    if (!isActive() || chooser_) return false;
+    if (!isActive() || chooser_ || transitioning()) return false;
     std::vector<std::string> urls;
-    for (const auto& p : paths) if (services_.isApplication && services_.isApplication(p)) urls.push_back(p);
+    for (const auto& p : paths) if (services_.isShortcutItem && services_.isShortcutItem(p)) urls.push_back(p);
     return !urls.empty() && importPaths(urls);
 }
 bool AppShortcutCanvas::importPaths(std::span<const std::string> paths) {
     if (!store_) { showError(text("Shortcut storage is unavailable", "快捷方式存储不可用")); return false; }
-    if (paths.size() != 1) { showError(text("Choose one application to customize", "请选择一个应用进行设置")); return false; }
+    if (paths.size() != 1) { showError(text("Choose one app or folder", "请选择一个应用或文件夹")); return false; }
     AppShortcutRequest request; request.kind = AppShortcutRequest::Kind::add; request.path = paths.front();
     if (relink_) request.id = *std::exchange(relink_, std::nullopt);
     return submit(std::move(request));
@@ -159,7 +160,11 @@ void AppShortcutCanvas::requestFinished(const AppShortcutRequest& request, std::
             return request.id.empty() ? std::none_of(before.begin(), before.end(), [&](const auto& b) { return b.id == v.id; }) : v.id == request.id; });
         if (saved != items_.rend() && onSaved) onSaved(*saved);
         // Windows relink of an imported shortcut: its row updates, no toast.
-        if (request.id.empty()) toast(d::Icon::plus, "App added", "已添加到右侧列表", text("Click the icon to change it", "点击图标即可更换"));
+        if (request.id.empty()) {
+            const auto hint = text("Click the icon to change it", "点击图标即可更换");
+            if (saved != items_.rend() && saved->folder) toast(d::Icon::plus, "Folder added", "已添加到右侧列表", hint);
+            else toast(d::Icon::plus, "App added", "已添加到右侧列表", hint);
+        }
         revealsEnd_ = false;
         break;
     }
@@ -167,11 +172,15 @@ void AppShortcutCanvas::requestFinished(const AppShortcutRequest& request, std::
         reload(*committed);
         if (const auto* saved = item(request.id); saved && onSaved) onSaved(*saved);
         break;
-    case K::remove:
+    case K::remove: {
+        const auto* removed = item(request.id);
+        const bool folder = removed && removed->folder;
         reload(*committed);
         if (onRemoved) onRemoved(request.name);
-        toast(d::Icon::trash, "Shortcut removed", "应用未被卸载");
+        if (folder) toast(d::Icon::trash, "Shortcut removed", "文件夹未被删除");
+        else toast(d::Icon::trash, "Shortcut removed", "应用未被卸载");
         break;
+    }
     case K::move: {
         const auto before = itemIDs();
         if (dropped) {
@@ -211,8 +220,12 @@ void AppShortcutCanvas::buildPage(d::Page& page) {
     auto& add = page.make<d::Button>("apps:add", text("Add App", "添加应用"), d::Icon::plus, d::Button::Kind::primary, d::Button::Height::compact);
     add.place({0, 0});
     add.setEnabled(store_.has_value());
-    add.onActivate = [this] { chooseApplication(); };
-    header().configure({"SHORTCUTS"}, "MOD-18", title("Shortcuts", "应用快捷方式"), d::format::pad2(std::int64_t(items_.size())), false, {&add});
+    add.onActivate = [this] { choose(false); };
+    auto& addFolder = page.make<d::Button>("apps:addFolder", text("Add Folder", "添加文件夹"), d::Icon::folder, d::Button::Kind::secondary, d::Button::Height::compact);
+    addFolder.place({0, 0});
+    addFolder.setEnabled(store_.has_value());
+    addFolder.onActivate = [this] { choose(true); };
+    header().configure({"SHORTCUTS"}, "MOD-18", title("Shortcuts", "应用快捷方式"), d::format::pad2(std::int64_t(items_.size())), false, {&add, &addFolder});
     const double top = d::metric::headerHeight;
     const double height = std::min(420., d::metric::boxHeight - top);
     if (items_.empty()) {
@@ -400,11 +413,14 @@ void AppShortcutCanvas::dragRow(const std::string& id, int slot) {
         [this, &id](d::DragGrip::Phase phase, d::Point point) { dragRow(id, phase, point); });
 }
 
-// openIconMenu (:192-200): every preset as the tile it would make, in an icon grid.
+// openIconMenu (:192-200): every preset as the tile it would make, in an icon
+// grid. A folder's own icon is File Explorer's, so its first choice says so.
 void AppShortcutCanvas::openIconMenu(const ShortcutRecord& record, const d::Control& anchor) {
     std::vector<d::Menu::Item> choices;
     for (const auto& preset : artwork_->presets()) {
-        d::Menu::Item choice; choice.id = preset.id; choice.title = artwork_->title(preset.id, env().language);
+        d::Menu::Item choice; choice.id = preset.id;
+        choice.title = preset.id == "original" && record.folder ? std::string(core::translated(core::fileExplorerIcon, env().language))
+                                                                : artwork_->title(preset.id, env().language);
         choice.selected = preset.id == record.iconPreset; choice.icon = artwork(preset.id, record);
         choices.push_back(std::move(choice));
     }
@@ -437,7 +453,8 @@ void AppShortcutCanvas::confirmRemove(const ShortcutRecord& record) {
     request.id = "apps:remove";
     const std::array<std::string_view, 1> argument{record.name};
     request.title = text("Remove {0}?", "移除 {0}？", argument);
-    request.message = text("The app itself stays installed", "应用本身不会被卸载");
+    request.message = record.folder ? text("The folder itself stays where it is", "文件夹本身不会被删除")
+                                    : text("The app itself stays installed", "应用本身不会被卸载");
     request.confirmTitle = text("Remove", "移除");
     request.danger = true; request.icon = d::Icon::trash;
     const std::string id = record.id, name = record.name;
@@ -448,20 +465,22 @@ void AppShortcutCanvas::confirmRemove(const ShortcutRecord& record) {
     });
 }
 
-// Open (:166-169): the overlay owner launches after the HUD closed. Windows:
-// an imported Mac shortcut has no Windows target yet and relinks instead.
+// Open (:166-169): the overlay owner launches (or opens the folder) after the
+// HUD closed. Windows: an imported Mac shortcut has no Windows target yet and
+// relinks instead, through the chooser of its kind.
 void AppShortcutCanvas::open(const ShortcutRecord& record) {
-    if (!record.native()) { chooseApplication(record.id); return; }
+    if (!record.native()) { choose(record.folder, record.id); return; }
     if (services_.launch) services_.launch(record.id);
     toast(d::Icon::ext, "Opening", "正在打开", record.name);
 }
 
-// MARK: Application chooser (:241-274)
-void AppShortcutCanvas::chooseApplication(std::optional<std::string> relink) {
+// MARK: Chooser (:241-274): Add App takes one application, Add Folder one
+// folder (the host starts it in the user's profile folder).
+void AppShortcutCanvas::choose(bool folder, std::optional<std::string> relink) {
     if (!store_ || chooser_ || !services_.choose) return;
     endEditing(true);
     chooser_ = true; relink_ = std::move(relink);
-    if (!services_.choose()) { chooser_ = false; relink_.reset(); return; }
+    if (!services_.choose(folder)) { chooser_ = false; relink_.reset(); return; }
     if (context().onInputStateChange) context().onInputStateChange();
 }
 void AppShortcutCanvas::chooserFinished(std::optional<std::vector<std::string>> paths) {
@@ -478,12 +497,12 @@ void AppShortcutCanvas::closeChooser() {
     if (services_.cancelChooser) services_.cancelChooser();
 }
 
-// Ctrl+V adds an application copied in Explorer (:277-284): Command alone
-// on the Mac, Ctrl alone here.
+// Ctrl+V adds an application or a folder copied in File Explorer (:277-284):
+// Command alone on the Mac, Ctrl alone here.
 bool AppShortcutCanvas::handleKey(const d::KeyInput& key) {
-    if (!key.control || key.shift || key.alt || key.win || (key.character != U'v' && key.character != U'V') || chooser_) return false;
+    if (!key.control || key.shift || key.alt || key.win || (key.character != U'v' && key.character != U'V') || chooser_ || transitioning()) return false;
     std::vector<std::string> urls;
-    if (services_.pasteboard) for (auto& p : services_.pasteboard()) if (services_.isApplication && services_.isApplication(p)) urls.push_back(std::move(p));
+    if (services_.pasteboard) for (auto& p : services_.pasteboard()) if (services_.isShortcutItem && services_.isShortcutItem(p)) urls.push_back(std::move(p));
     if (urls.empty()) return false;
     (void)importPaths(urls);
     return true;

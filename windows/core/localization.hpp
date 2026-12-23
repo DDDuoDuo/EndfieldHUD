@@ -53,6 +53,9 @@ constexpr std::string_view translated(const TranslationEntry& e,Language l) noex
 // Explorer chooser row that replaces "Choose in Finder" (Media Assembly; the
 // Reader, Archive and Notes media menus show the same five rows).
 inline constexpr TranslationEntry chooseInFileExplorer{"Choose in File Explorer","从文件资源管理器选择","從檔案總管選擇","エクスプローラーで選択","파일 탐색기에서 선택"};
+// A folder shortcut's first icon choice (App shortcuts' Change icon), the
+// Mac's "Finder icon" (Finder's icon for that folder).
+inline constexpr TranslationEntry fileExplorerIcon{"File Explorer icon","文件资源管理器图标","檔案總管圖示","エクスプローラーのアイコン","파일 탐색기 아이콘"};
 // The shared Windows file dialog's notices (Archive, Notes, Projection,
 // Reader, Settings center logo, App Shortcuts) and its image filter name
 // (center logo, profile pictures); the Mac's NSOpenPanel shows none of them.

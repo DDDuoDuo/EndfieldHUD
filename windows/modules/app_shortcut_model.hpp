@@ -15,7 +15,12 @@ struct ShortcutTextRules {
 };
 enum class ShortcutErrorCode {
     invalidRecord, newerVersion, invalidName, duplicate, missing, changedOnDisk,
-    applicationChanged, unavailable, capacity
+    applicationChanged, unavailable, capacity,
+    // Folder shortcuts (AppShortcutStoreError.duplicateFolder, folderChanged,
+    // unreadableFolder, folderUnavailable): a folderUnavailable thrown as a
+    // ShortcutError has no detail; one with the system's detail arrives as
+    // any other failure of the folder's OS work.
+    duplicateFolder, folderChanged, unreadableFolder, folderUnavailable
 };
 class ShortcutError final : public std::runtime_error {
 public:
@@ -35,6 +40,11 @@ struct ShortcutRecord {
     ShortcutJson locator{ShortcutJson::Object{}};
     ShortcutJson originalFields{ShortcutJson::Object{}};
     ShortcutJson originalDate;
+    // AppShortcut.kind: saved as "kind": "folder" for a folder only, so an
+    // application record keeps exactly the keys 1.3.2 wrote. A folder has no
+    // bundle identifier and never an .app (Mac) path; its Windows target is
+    // kind "folder".
+    bool folder{};
     bool native() const noexcept;
     bool operator==(const ShortcutRecord&) const;
 };
@@ -54,6 +64,7 @@ struct ShortcutCandidate {
     std::string name;
     std::optional<std::string> bundleIdentifier;
     ShortcutJson locator{ShortcutJson::Object{}};
+    bool folder{};
     bool operator==(const ShortcutCandidate&) const = default;
 };
 using ShortcutSameTarget = std::function<bool(const ShortcutJson&, const ShortcutJson&)>;

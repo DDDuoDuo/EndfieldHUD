@@ -46,14 +46,14 @@ struct Owner {
     std::vector<m::AppShortcutRequest> requests;
     std::vector<std::string> launches, clipboard;
     std::map<std::string, bool> icons; std::map<std::string, d::Color> colors;
-    unsigned chooses{}, cancels{}; bool refuse{}, chooserBusy{};
+    unsigned chooses{}, cancels{}; bool refuse{}, chooserBusy{}, choseFolder{};
     m::AppShortcutCanvasServices services() {
         m::AppShortcutCanvasServices s;
         s.request = [this](const m::AppShortcutRequest& r) { if (refuse) return false; requests.push_back(r); return true; };
-        s.choose = [this] { ++chooses; return !chooserBusy; };
+        s.choose = [this](bool folder) { choseFolder = folder; ++chooses; return !chooserBusy; };
         s.cancelChooser = [this] { ++cancels; };
         s.launch = [this](std::string_view id) { launches.emplace_back(id); };
-        s.isApplication = [](std::string_view p) { return p.ends_with(".exe") || p.ends_with(".lnk") || p.starts_with("shell:AppsFolder\\"); };
+        s.isShortcutItem = [](std::string_view p) { return p == R"(C:\Photos)" || p.ends_with(".exe") || p.ends_with(".lnk") || p.starts_with("shell:AppsFolder\\"); };
         s.pasteboard = [this] { return clipboard; };
         s.trimmed = [](std::string_view v) {
             const auto a = v.find_first_not_of(" \t\r\n"); if (a == v.npos) return std::string();
@@ -152,7 +152,7 @@ void canvasRules(const m::AppShortcutArtwork& art) {
     // Store unavailable (:27-37): Add App disabled, the error toasts on activation, imports refuse.
     canvas.setStoreError("Synthetic failure");
     w.show(canvas);
-    check(!control(canvas, "apps:add")->enabled() && w.toast() && w.toast()->caption == "Synthetic failure", "Without a store Add App is disabled and the error toasts");
+    check(!control(canvas, "apps:add")->enabled() && !control(canvas, "apps:addFolder")->enabled() && w.toast() && w.toast()->caption == "Synthetic failure", "Without a store Add App is disabled and the error toasts");
     const std::array one{std::string("C:\\A.exe")};
     check(!canvas.importPaths(one) && owner.requests.empty() && w.toast()->caption == "Shortcut storage is unavailable", "importURLs without a store (:73)");
     w.context.overlay().clearToast(); canvas.setActive(false, w.now);
@@ -193,14 +193,31 @@ void canvasRules(const m::AppShortcutArtwork& art) {
     owner.requests.clear();
     // Add App (:241-268): one chooser; a cancelled one changes nothing.
     control(canvas, "apps:add")->activate();
-    check(owner.chooses == 2 && canvas.chooserOpen(), "Add App opens the chooser");
+    check(owner.chooses == 2 && !owner.choseFolder && canvas.chooserOpen(), "Add App opens the chooser");
     canvas.chooserFinished(std::nullopt);
     check(!canvas.chooserOpen() && owner.requests.empty(), "A cancelled chooser adds nothing");
     owner.chooserBusy = true; control(canvas, "apps:add")->activate(); owner.chooserBusy = false;
     check(!canvas.chooserOpen(), "A chooser that cannot open leaves the screen interactive");
-    // importURLs (:71-95): exactly one application; the answer toasts.
+    // Folder selections use the same transaction path but a distinct picker.
+    const std::vector<std::string> folder{R"(C:\Photos)"};
+    control(canvas, "apps:addFolder")->activate();
+    check(owner.choseFolder && canvas.chooserOpen() && !canvas.importDrop(folder), "Add Folder opens a folder picker and blocks drops");
+    canvas.chooserFinished(folder);
+    check(owner.requests.size() == 1 && owner.requests.front().path == folder.front(), "The chosen folder is submitted once");
+    canvas.requestFinished(owner.requests.front(), std::nullopt, std::string("Unavailable"));
+    w.context.overlay().clearToast(); owner.requests.clear();
+    owner.clipboard = folder;
+    check(canvas.acceptsShortcutItem(folder) && canvas.keyDown(ctrl(U'v'), w.now)
+          && owner.requests.size() == 1 && owner.requests.front().path == folder.front(), "Both paste and drag recognise a folder");
+    canvas.requestFinished(owner.requests.front(), std::nullopt, std::string("Unavailable"));
+    w.context.overlay().clearToast(); owner.requests.clear();
+    owner.clipboard = {folder.front(), R"(C:\Delta.lnk)"};
+    check(canvas.keyDown(ctrl(U'v'), w.now) && owner.requests.empty() && w.toast()
+          && w.toast()->caption == "Choose one app or folder", "Mixed selections leave the list alone");
+    w.context.overlay().clearToast();
+    // importURLs (:71-95): exactly one item; the answer toasts.
     const std::array two{std::string("C:\\A.exe"), std::string("C:\\B.exe")};
-    check(!canvas.importPaths(two) && w.toast()->caption == "Choose one application to customize", "Two applications ask for one (:74-76)");
+    check(!canvas.importPaths(two) && w.toast()->caption == "Choose one app or folder", "Two applications ask for one (:74-76)");
     w.context.overlay().clearToast();
     const std::array gamma{std::string("C:\\Gamma.exe")};
     check(canvas.importPaths(gamma) && owner.requests.back().kind == m::AppShortcutRequest::Kind::add && owner.requests.back().id.empty(), "One application is added");
@@ -224,7 +241,7 @@ void canvasRules(const m::AppShortcutArtwork& art) {
     check(!canvas.keyDown(shifted, w.now), "Ctrl+Shift+V is not the paste");
     canvas.requestFinished(owner.requests[0], std::nullopt, std::string("x")); w.context.overlay().clearToast(); owner.requests.clear();
     // Drop (:52-68).
-    check(canvas.acceptsApplications(gamma) && !canvas.acceptsApplications(two) && !canvas.acceptsApplications(std::array{std::string("a.txt")}), "acceptsApplications: one application");
+    check(canvas.acceptsShortcutItem(gamma) && !canvas.acceptsShortcutItem(two) && !canvas.acceptsShortcutItem(std::array{std::string("a.txt")}), "acceptsShortcutItem: one application");
     canvas.setDropTarget(true);
     check(canvas.dropTarget() && canvas.inputLocked(), "The drop target locks the plane");
     check(canvas.importDrop(gamma) && owner.requests.size() == 1, "A dropped application is added");

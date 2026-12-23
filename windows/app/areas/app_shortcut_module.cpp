@@ -25,6 +25,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <system_error>
 #include <string>
 #include <typeinfo>
 #include <utility>
@@ -51,11 +52,13 @@ void need(bool value, const char* why) { if (!value) throw std::runtime_error(st
 // Windows-only texts (the Mac catalog names macOS and EndfieldCharge), in
 // the five source languages; every other text comes from the shared catalog.
 struct WindowsText { std::string_view english, simplified, traditional, japanese, korean; };
-constexpr std::array<WindowsText, 7> windowsTexts{{
+constexpr std::array<WindowsText, 8> windowsTexts{{
     {"Choose a Windows application (.exe) or its shortcut (.lnk)", "请选择 Windows 应用程序（.exe）或其快捷方式（.lnk）", "請選擇 Windows 應用程式（.exe）或其捷徑（.lnk）",
      "Windowsアプリ（.exe）またはそのショートカット（.lnk）を選択してください", "Windows 앱(.exe) 또는 해당 바로가기(.lnk)를 선택하세요"},
     {"Open this shortcut to choose its Windows application", "请打开此快捷方式，选择对应的 Windows 应用", "請開啟此捷徑，選擇對應的 Windows 應用程式",
      "このショートカットを開いて、対応するWindowsアプリを選択してください", "이 바로가기를 열어 해당 Windows 앱을 선택하세요"},
+    {"Open this shortcut to choose its folder", "请打开此快捷方式，选择对应的文件夹", "請開啟此捷徑，選擇對應的資料夾",
+     "このショートカットを開いて、対応するフォルダを選択してください", "이 바로가기를 열어 해당 폴더를 선택하세요"},
     {"These app shortcuts were saved by a newer version of EndfieldHUD", "这些快捷方式由较新版本的 EndfieldHUD 保存", "這些捷徑由較新版本的 EndfieldHUD 儲存",
      "これらのショートカットは新しいバージョンのEndfieldHUDで保存されています", "이 앱 바로가기는 더 최신 버전의 EndfieldHUD에서 저장되었습니다"},
     {"App shortcuts changed outside this window. Restart EndfieldHUD before editing", "应用快捷方式已在外部更改，请重启 EndfieldHUD 后再编辑", "應用程式捷徑已在外部更改，請重啟 EndfieldHUD 後再編輯",
@@ -91,12 +94,29 @@ std::optional<g::AppShortcutSelection> chosenApplication(std::string_view path) 
     if (applicationFile(path)) return g::AppShortcutSelection{g::AppShortcutSelectionKind::file, std::string(path)};
     return std::nullopt;
 }
+// AppShortcutStore.inspect: an application path is an application; any
+// other path must be a plain folder.
+g::AppShortcutSelection shortcutSelection(std::string_view path) {
+    if (auto application = chosenApplication(path)) return *application;
+    return {g::AppShortcutSelectionKind::folder, std::string(path)};
+}
+// "The folder is unavailable: " with the system's detail; without one the
+// line ends at the colon's place.
+std::string withDetail(std::string prefix, std::string_view detail) {
+    if (!detail.empty()) return prefix + std::string(detail);
+    for (const std::string_view colon : {": ", "\xef\xbc\x9a"}) if (prefix.ends_with(colon)) prefix.resize(prefix.size() - colon.size());
+    return prefix;
+}
 
 // Mac AppShortcutStoreError.errorDescription (Windows product name). Failures
 // without a store code are "unavailable" for OS work and "persistence" for
-// repository work, each with its short detail (never a path).
-std::string errorText(core::Language l, std::optional<m::ShortcutErrorCode> code, bool osWork, std::string_view detail) {
+// repository work, each with its short detail (never a path). A folder's OS
+// failure is folderUnavailable with the system's detail (`detail` only comes
+// with a failure that has no store code).
+std::string errorText(core::Language l, std::optional<m::ShortcutErrorCode> code, bool osWork, std::string_view detail, bool folder = false) {
     using C = m::ShortcutErrorCode;
+    const auto folderUnavailable = [&] { return withDetail(text(l, "The folder is unavailable: ", "文件夹不可用："), code ? std::string_view{} : detail); };
+    if (code && folder && *code == C::unavailable) return folderUnavailable();
     if (code) switch (*code) {
     case C::invalidName: return text(l, "Enter a name of 1–128 characters without line breaks", "请输入 1–128 个字符的名称，不含换行");
     case C::duplicate: return text(l, "This application is already saved. Edit its existing shortcut instead", "此应用已添加，请编辑现有快捷方式");
@@ -107,7 +127,12 @@ std::string errorText(core::Language l, std::optional<m::ShortcutErrorCode> code
     case C::changedOnDisk: return text(l, "App shortcuts changed outside this window. Restart EndfieldHUD before editing", "应用快捷方式已在外部更改，请重启 EndfieldHUD 后再编辑");
     case C::unavailable: return text(l, "The application is unavailable", "应用不可用");
     case C::capacity: return text(l, "App shortcuts could not be saved or opened: ", "无法保存或打开应用快捷方式：") + std::string(detail);
+    case C::duplicateFolder: return text(l, "This folder is already saved. Edit its existing shortcut instead", "此文件夹已添加，请编辑现有快捷方式");
+    case C::folderChanged: return text(l, "This location is no longer a folder. Choose the folder again", "此位置已不是文件夹，请重新选择文件夹");
+    case C::unreadableFolder: return text(l, "This folder cannot be read. Choose another folder", "无法读取此文件夹，请选择其他文件夹");
+    case C::folderUnavailable: return folderUnavailable();
     }
+    if (osWork && folder) return folderUnavailable();
     return osWork ? text(l, "The application is unavailable: ", "应用不可用：") + std::string(detail)
                   : text(l, "App shortcuts could not be saved or opened: ", "无法保存或打开应用快捷方式：") + std::string(detail);
 }
@@ -180,7 +205,7 @@ private:
 // installed application. Paths are owned synthetic names under the area's
 // coverage root; a stem starting with "Missing" is an unavailable target.
 struct SyntheticApplications {
-    std::atomic<unsigned> inspected{}, launched{}, icons{}, logos{};
+    std::atomic<unsigned> inspected{}, launched{}, folders{}, icons{}, logos{};
     std::atomic<bool> failLaunch{};
 };
 // The worker keeps its own reference: accepted work may outlive the owner.
@@ -194,8 +219,18 @@ g::AppShortcutOS syntheticOS(std::shared_ptr<SyntheticApplications> self) {
                         r.launchKind = g::AppShortcutLaunchKind::packagedApp;r.appUserModelID = s.value;
                         return r;
                     }
-                    const auto stem = fs::path(std::u8string(s.value.begin(), s.value.end())).stem().u8string();
+                    const fs::path chosen(std::u8string(s.value.begin(), s.value.end()));
+                    const auto stem = chosen.stem().u8string();
                     const std::string name(stem.begin(), stem.end());
+                    if (s.kind == g::AppShortcutSelectionKind::folder) {
+                        // A synthetic folder is a name without an extension; a missing
+                        // one fails as the file system's lookup does.
+                        if (chosen.has_extension()) throw m::ShortcutError(m::ShortcutErrorCode::folderChanged);
+                        if (name.starts_with("Missing")) throw std::system_error(ERROR_PATH_NOT_FOUND, std::system_category(), "Windows folder lookup failed");
+                        g::AppShortcutResolved r;r.selection = s;r.name = name + " Synthetic";r.launchKind = g::AppShortcutLaunchKind::folder;
+                        r.applicationKey = "path:" + lower(s.value);r.selectedFileKey = "file:synthetic:" + lower(s.value);
+                        return r;
+                    }
                     if (name.starts_with("Missing")) throw m::ShortcutError(m::ShortcutErrorCode::unavailable);
                     g::AppShortcutResolved r;r.selection = s;r.name = name + " Synthetic";
                     r.applicationKey = "path:" + lower(s.value);r.selectedFileKey = "file:synthetic:" + lower(s.value);
@@ -203,9 +238,12 @@ g::AppShortcutOS syntheticOS(std::shared_ptr<SyntheticApplications> self) {
                     else {r.launchKind = g::AppShortcutLaunchKind::executable;r.executablePath = s.value;}
                     return r;
                 },
-                [self](const g::AppShortcutResolved&, std::uintptr_t) {
+                [self](const g::AppShortcutResolved& r, std::uintptr_t) {
+                    // The folder opener's stand-in: nothing opens in File Explorer.
+                    const bool folder = r.launchKind == g::AppShortcutLaunchKind::folder;
+                    if (self->failLaunch && folder) throw std::system_error(ERROR_PATH_NOT_FOUND, std::system_category(), "Windows folder open failed");
                     if (self->failLaunch) throw m::ShortcutError(m::ShortcutErrorCode::unavailable);
-                    ++self->launched;return g::AppShortcutLaunchReceipt{4242};
+                    ++(folder ? self->folders : self->launched);return g::AppShortcutLaunchReceipt{folder ? 0u : 4242u};
                 }};
 }
 
@@ -363,7 +401,9 @@ public:
     // AppShortcutCanvas.importPasteboard.
     bool drop(std::span<const std::string> paths, core::Point point, double t) override {
         canvas_->setDropTarget(false); // endFileDrop
-        if (!acceptsDrop(paths, point)) return false;
+        const bool accepted = acceptsDrop(paths, point);
+        folderCheck_.reset();
+        if (!accepted) return false;
         const bool used = canvas_->importDrop(paths);
         pump();host_.requestFrame();(void)t;
         return used;
@@ -372,6 +412,7 @@ public:
     // plane holds still); a leave, cancel or drop (point none) ends it.
     bool dropHover(std::span<const std::string> paths, std::optional<core::Point> point, double) override {
         const bool accepts = point && acceptsDrop(paths, *point);
+        if (!point) folderCheck_.reset(); // the drag left: a later one checks its folder again
         if (accepts != canvas_->dropTarget()) {canvas_->setDropTarget(accepts);host_.requestFrame();}
         return accepts;
     }
@@ -449,14 +490,14 @@ private:
     m::AppShortcutCanvasServices services() {
         m::AppShortcutCanvasServices s;
         s.request = [this](const m::AppShortcutRequest& r) { work_.push_back({r, false, {}});pump();return true; };
-        s.choose = [this] { return choose(); };
+        s.choose = [this](bool folder) { return choose(folder); };
         s.cancelChooser = [this] { cancelChooser(); };
         s.launch = [this](std::string_view id) {
             const auto found = std::find_if(file_.items.begin(), file_.items.end(), [&](const auto& v) { return v.id == id; });
             if (found != file_.items.end()) beginLaunch(*found, now());
         };
-        s.isApplication = [](std::string_view path) { return chosenApplication(path).has_value(); };
-        s.pasteboard = [this] { return clipboard_ ? clipboard_->readFiles() : std::vector<std::string>{}; };
+        s.isShortcutItem = [this](std::string_view path) { return shortcutItem(path); };
+        s.pasteboard = [this] { folderCheck_.reset();return clipboard_ ? clipboard_->readFiles() : std::vector<std::string>{}; };
         s.trimmed = [rules = g::nativeShortcutTextRules()](std::string_view value) { return rules.trimmed(value); };
         s.icon = [this](std::string_view id) -> std::optional<d::ImageSource> {
             const auto found = icons_.find(id);
@@ -498,7 +539,7 @@ private:
         if (launch_ && launch_->phase == LaunchPhase::verify) {
             // Mac store.resolvedURL before closing: a missing target reports
             // its error in the open HUD instead of closing it.
-            m::ShortcutTask verify;verify.kind = m::ShortcutTaskKind::edit;verify.record = launch_->record;
+            m::ShortcutTask verify;verify.kind = m::ShortcutTaskKind::edit;verify.record = launch_->record;verify.folderTitle = folderTitle();
             (void)submit(std::move(verify), Purpose::verify);return false;
         }
         if (launch_ && launch_->phase == LaunchPhase::dispatch) {
@@ -512,7 +553,7 @@ private:
         m::ShortcutTask t;
         if (w.saving) {
             // AppShortcutStore.save(candidate:name:iconPreset:editingID:).
-            t.kind = m::ShortcutTaskKind::save;t.candidate = w.candidate;
+            t.kind = m::ShortcutTaskKind::save;t.candidate = w.candidate;t.folderTitle = folderTitle();
             if (w.request.kind == K::add && w.request.id.empty()) {t.name = w.candidate->name;t.icon = "original";} // importURLs: its own name, the App icon
             else {
                 const auto* current = record(w.request.id);
@@ -524,16 +565,14 @@ private:
             }
             t.newID = ehud::data::makeUUID();t.createdAt = ehud::data::foundationNow();
         } else if (w.request.kind == K::add) {
-            const auto selection = chosenApplication(w.request.path);
-            if (!selection) {finishWork(std::nullopt, invalidApplicationText(language_));return true;}
-            t.kind = m::ShortcutTaskKind::inspect;t.selection = selection;
+            t.kind = m::ShortcutTaskKind::inspect;t.selection = shortcutSelection(w.request.path);t.folderTitle = folderTitle();
         } else {
             const auto* current = record(w.request.id);
             if (!current) {finishWork(std::nullopt, errorText(language_, m::ShortcutErrorCode::missing, false, {}));return true;}
             // save: store.inspect(url: store.resolvedURL(for: id)); remove: store.remove(id:);
             // move: store.move(id:to:), one write in the right-hand order.
             t.kind = w.request.kind == K::save ? m::ShortcutTaskKind::edit : w.request.kind == K::move ? m::ShortcutTaskKind::move : m::ShortcutTaskKind::remove;
-            t.record = *current;t.index = w.request.index;
+            t.record = *current;t.index = w.request.index;t.folderTitle = folderTitle();
         }
         (void)submit(std::move(t), Purpose::request);
         return false;
@@ -555,18 +594,26 @@ private:
     // the application filter, or a packaged application returned as
     // "shell:AppsFolder\<AUMID>". Links are not dereferenced, so a chosen .lnk
     // is saved as the shell link itself. Hidden coverage answers it itself.
-    static app::ApplicationFileRequest chooserRequest(core::Language l) {
+    // Add Folder: the dialog's folder mode, one folder starting in the user's
+    // profile folder (NSOpenPanel canChooseDirectories, the home folder).
+    static app::ApplicationFileRequest chooserRequest(core::Language l, bool folder = false) {
+        if (folder) {
+            app::ApplicationFileRequest request{text(l, "Choose a folder", "选择文件夹"), text(l, "Choose", "选择"), text(l, "Choose", "选择")};
+            request.folder = true;
+            return request;
+        }
         app::ApplicationFileRequest request{text(l, "Choose an application", "选择应用"), text(l, "Choose", "选择"), text(l, "Choose", "选择")};
         request.singleFile = true;request.applications = true;
         request.filterName = text(l, "Applications", "应用程序");request.filterSpec = "*.exe;*.lnk";
         return request;
     }
-    bool choose() {
+    bool choose(bool folder) {
         if (chooser_) return false;
+        chooserFolder_ = folder;
         if (coverageMode()) {++coverageChooserRequests_;chooser_ = ++chooserGeneration_;return true;}
         const auto generation = ++chooserGeneration_;
         std::weak_ptr<bool> alive = alive_;
-        if (!host_.chooseFiles(chooserRequest(language_), [this, alive, generation](app::ApplicationFileResult result) {
+        if (!host_.chooseFiles(chooserRequest(language_, folder), [this, alive, generation](app::ApplicationFileResult result) {
                 if (const auto token = alive.lock(); token && *token) chosen(generation, std::move(result));
             })) {
             canvas_->showError(std::string(core::translated(core::filePickerBusy, language_)));
@@ -583,26 +630,48 @@ private:
         chooser_.reset();
         if (result.cancelled) canvas_->chooserFinished(std::nullopt);
         else if (result.failed) {canvas_->chooserFinished(std::nullopt);canvas_->showError(text(language_, "File picker is unavailable", "文件选择器不可用"));}
-        // An invalid or empty choice is an item the dialog could not resolve to
-        // a Windows application (for example a non-application AppsFolder entry).
-        else if (result.invalidSelection || result.paths.empty()) {canvas_->chooserFinished(std::nullopt);canvas_->showError(invalidApplicationText(language_));}
-        else canvas_->chooserFinished(std::move(result.paths));
+        else {
+            // A rejected application must not fall through to folder inspection.
+            const bool expectsApp = !chooserFolder_;
+            const bool wrongKind = result.paths.size() == 1 && chosenApplication(result.paths.front()).has_value() != expectsApp;
+            if (result.invalidSelection || result.paths.empty() || wrongKind) {
+                canvas_->chooserFinished(std::nullopt);
+                canvas_->showError(chooserFolder_ ? errorText(language_, m::ShortcutErrorCode::folderChanged, true, {})
+                                                 : invalidApplicationText(language_));
+            } else canvas_->chooserFinished(std::move(result.paths));
+        }
         pump();host_.requestFrame();
     }
-    // SystemHUDView.acceptsAppShortcutDrop: the active canvas, the centre, one application.
+    // SystemHUDView.acceptsAppShortcutDrop: the active canvas, the centre, one application or folder.
     bool acceptsDrop(std::span<const std::string> paths, core::Point point) const {
-        return overlayVisible_ && core_->inputModule() == std::optional(core::Module::addApp) && core_->covers(point) && canvas_->acceptsApplications(paths);
+        return overlayVisible_ && core_->inputModule() == std::optional(core::Module::addApp) && core_->covers(point) && canvas_->acceptsShortcutItem(paths);
     }
+    // AppShortcutCanvas.isShortcutItem: an application by its name, or a plain
+    // readable folder. The last folder check is kept while one drag hovers,
+    // so its moves read the disk once (hidden coverage: a synthetic name
+    // without an extension).
+    bool shortcutItem(std::string_view path) {
+        if (chosenApplication(path)) return true;
+        if (coverageMode()) return !fs::path(std::u8string(path.begin(), path.end())).has_extension();
+        if (folderCheck_ && folderCheck_->first == path) return folderCheck_->second;
+        const bool folder = g::plainAppShortcutFolder(path);
+        folderCheck_ = std::pair{std::string(path), folder};
+        return folder;
+    }
+    // AppShortcutIcon.folder.title: the name of a folder with none left to show.
+    std::string folderTitle() const { return assets_.artwork().title("folder", language_); }
 
     // OverlayController.requestAppShortcutLaunch.
     void beginLaunch(const m::ShortcutRecord& item, double t) {
         if (launch_ || !overlayVisible_) return;
         if (!item.native()) {
             // An imported Mac record keeps its opaque bookmark; it launches
-            // only after it is relinked to a Windows application: its Open
-            // in + Add App (where the error shows) asks for one.
-            showLaunchError(text(language_, "The application is unavailable: ", "应用不可用：") +
-                text(language_, "Open this shortcut to choose its Windows application", "请打开此快捷方式，选择对应的 Windows 应用"), t);
+            // only after it is relinked to a Windows application (or folder):
+            // its Open in + Add App (where the error shows) asks for one.
+            showLaunchError(item.folder ? text(language_, "The folder is unavailable: ", "文件夹不可用：") +
+                    text(language_, "Open this shortcut to choose its folder", "请打开此快捷方式，选择对应的文件夹")
+                : text(language_, "The application is unavailable: ", "应用不可用：") +
+                    text(language_, "Open this shortcut to choose its Windows application", "请打开此快捷方式，选择对应的 Windows 应用"), t);
             host_.requestFrame();return;
         }
         launch_ = Launch{item, LaunchPhase::verify};
@@ -790,7 +859,15 @@ private:
         if (!inflight_ || inflight_->token != r.token) {pump();return;}
         contentChanged_ = true;
         const auto f = *std::exchange(inflight_, std::nullopt);const auto t = now();
-        const auto failure = [&](bool osWork) { return errorText(language_, r.code, osWork, r.error.value_or(std::string{})); };
+        // Whether the failed work was a folder's: an added path that names no
+        // application, or a saved folder shortcut.
+        bool folder = false;
+        if (f.purpose == Purpose::request && !work_.empty()) {
+            const auto& request = work_.front().request;
+            if (request.kind == m::AppShortcutRequest::Kind::add) folder = !chosenApplication(request.path);
+            else if (const auto* current = record(request.id)) folder = current->folder;
+        } else if ((f.purpose == Purpose::verify || f.purpose == Purpose::launch) && launch_) folder = launch_->record.folder;
+        const auto failure = [&](bool osWork) { return errorText(language_, r.code, osWork, r.error.value_or(std::string{}), folder); };
         switch (f.purpose) {
         case Purpose::load:
             if (r.file) {loadFailed_ = false;file_ = *r.file;canvas_->setStore(*r.file);notify();}
@@ -870,6 +947,8 @@ private:
     std::optional<Launch> launch_;
     std::optional<std::uint64_t> chooser_;
     std::uint64_t chooserGeneration_{};
+    std::optional<std::pair<std::string, bool>> folderCheck_; // the hovering drag's last folder check
+    bool chooserFolder_{};
     std::optional<std::string> launchError_; // OverlayController.appLaunchError
     std::uint64_t token_{}, listRevision_{};
     bool loadPending_{}, loadFailed_{}, overlayVisible_{}, pumping_{}, contentChanged_{};
@@ -947,7 +1026,7 @@ struct AppShortcutArea::Driver {
     void add(std::string path) {
         const auto before = a.coverageChooserRequests_;
         click("apps:add");
-        step.check(a.coverageChooserRequests_ == before + 1, "Add App requests the one chooser");
+        step.check(a.coverageChooserRequests_ == before + 1 && !a.chooserFolder_, "Add App requests the application picker");
         answer({std::move(path)});
     }
     std::optional<d::ToastRequest> toast() const { return context().overlay().toastState().current(); }
@@ -1249,6 +1328,15 @@ void AppShortcutArea::coverage(app::ModuleCoverage& step) {
         d.click("apps:add");d.answer({}, false, true, false);
         step.check(d.toast() && d.toast()->caption == text(language_, "File picker is unavailable", "文件选择器不可用"), "A picker failure reports that the file picker is unavailable");
         d.clearToast();
+        d.click("apps:addFolder");
+        const auto folderRequest = chooserRequest(core::Language::english, chooserFolder_);
+        step.check(chooser_ && folderRequest.folder && !folderRequest.applications && folderRequest.title == "Choose a folder",
+                   "Add Folder requests the folder picker without the application filter");
+        d.answer({Driver::utf8(applications / "Alpha.exe")});
+        step.check(file_.items.size() == 3 && d.toast() &&
+                   d.toast()->caption == errorText(language_, m::ShortcutErrorCode::folderChanged, true, {}),
+                   "The folder picker never adds an executable as an application");
+        d.clearToast();
         const auto request = chooserRequest(core::Language::english);
         step.check(request.applications && request.singleFile && request.filterSpec == "*.exe;*.lnk" && request.filterName == "Applications" && request.title == "Choose an application",
                    "The chooser asks the shared dialog for one application (AppsFolder) through the application filter");
@@ -1300,7 +1388,7 @@ void AppShortcutArea::coverage(app::ModuleCoverage& step) {
         syntheticClipboard_->files = {Driver::utf8(applications / "Readme.txt")};
         step.check(!canvas_->keyDown(paste, d.t) && syntheticClipboard_->fileReads == reads + 1 && file_.items.size() == 5 && !d.toast(), "Ctrl+V without an application is left unhandled");
         syntheticClipboard_->files = {Driver::utf8(applications / "Gamma.exe"), Driver::utf8(applications / "Delta.lnk")};
-        step.check(canvas_->keyDown(paste, d.t) && d.toast() && d.toast()->caption == text(language_, "Choose one application to customize", "请选择一个应用进行设置"),
+        step.check(canvas_->keyDown(paste, d.t) && d.toast() && d.toast()->caption == text(language_, "Choose one app or folder", "请选择一个应用或文件夹"),
                    "Pasting two applications asks for one");
         d.clearToast();
         syntheticClipboard_->files = {Driver::utf8(applications / "Delta.lnk")};

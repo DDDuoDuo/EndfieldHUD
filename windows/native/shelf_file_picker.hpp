@@ -29,7 +29,10 @@ namespace endfield::native {
 // NSOpenPanel of Archive, Projection and Notes media); an empty title or
 // accept label keeps the dialog's own ("Open"), as a panel the Mac leaves
 // untitled (Archive, Projection); addSelection is unused.
-enum class ShelfPickerMode {mixedReferences,singleReaderFile,singleFile,applications,media};
+// folder: exactly one file-system folder, starting in the user's profile
+// folder (App shortcuts' Add Folder: the Mac NSOpenPanel with
+// canChooseDirectories only, starting in the home folder, aliases resolved).
+enum class ShelfPickerMode {mixedReferences,singleReaderFile,singleFile,applications,media,folder};
 struct ShelfPickerLabels {
     std::string title{"Add to Temporary File Shelf"};
     std::string addReferences{"Add references"};

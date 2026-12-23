@@ -12,8 +12,9 @@
 // logo comes from its package through AppInfo (DisplayInfo.GetLogo), bounded
 // in time and size, decoded only by the built-in PNG/JPEG WIC decoders (the
 // formats a package manifest's logos use; no third-party codec is loaded).
-// Imported Mac records return nothing: the canvas keeps the source grid
-// fallback.
+// A folder shortcut's icon is the folder's own (its desktop.ini icon resource)
+// or the system folder icon, read the same way. Imported Mac records return
+// nothing: the canvas keeps the source grid fallback.
 #include "native/app_shortcut_service.hpp"
 #include <cstddef>
 #include <cstdint>

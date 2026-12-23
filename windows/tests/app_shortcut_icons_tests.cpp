@@ -41,6 +41,9 @@ void selections() {
     const J exe = J::Object{{"referencePlatform", "windows"}, {"windowsTarget", J::Object{{"kind", "executable"}, {"applicationKey", "path:c:\\apps\\a.exe"}, {"path", "C:\\Apps\\A.exe"}}}};
     const J link = J::Object{{"referencePlatform", "windows"}, {"windowsTarget", J::Object{{"kind", "shellLink"}, {"applicationKey", "path:c:\\l\\b.lnk"}, {"path", "C:\\L\\B.lnk"}}}};
     const J packaged = J::Object{{"referencePlatform", "windows"}, {"windowsTarget", J::Object{{"kind", "packagedApp"}, {"applicationKey", "package:P!App"}, {"appUserModelID", "P!App"}}}};
+    const J folder = J::Object{{"referencePlatform", "windows"}, {"windowsTarget", J::Object{{"kind", "folder"}, {"path", R"(D:\Photos)"}}}};
+    const auto directory = n::appShortcutIconSelection(folder);
+    check(directory && directory->kind == n::AppShortcutSelectionKind::folder && directory->value == R"(D:\Photos)", "A folder icon uses its saved directory");
     const J mac = J::Object{{"bookmark", "AQIDBA=="}, {"securityScoped", true}, {"lastKnownPath", "/Applications/A.app"}};
     const J relative = J::Object{{"referencePlatform", "windows"}, {"windowsTarget", J::Object{{"kind", "executable"}, {"applicationKey", "k"}, {"path", "A.exe"}}}};
     const auto a = n::appShortcutIconSelection(exe), b = n::appShortcutIconSelection(link), c = n::appShortcutIconSelection(packaged);
@@ -100,6 +103,15 @@ void extraction(const fs::path& endfieldHUD) {
         std::cerr << "center " << int(px[center]) << ',' << int(px[center + 1]) << ',' << int(px[center + 2]) << ',' << int(px[center + 3]) << '\n';
     check(px[center] == 10 && px[center + 1] == 200 && px[center + 2] == 30 && px[center + 3] == 255 && std::equal(px.begin(), px.begin() + 4, px.begin() + std::ptrdiff_t(center)),
           "An icon at the requested size keeps its exact straight sRGB RGBA colour");
+    const n::AppShortcutSelection folder{n::AppShortcutSelectionKind::folder, utf8(temp)};
+    const auto stock = extract(folder, size);
+    check(stock && stock->width == size && opaqueSomewhere(*stock), "A plain folder shows the system folder icon");
+    std::ofstream(temp / "desktop.ini") << "[.ShellClassInfo]\nIconResource=Synthetic.ico,0\n";
+    const auto attributes = GetFileAttributesW(temp.c_str());
+    check(SetFileAttributesW(temp.c_str(), attributes | FILE_ATTRIBUTE_READONLY) != FALSE, "Mark the test directory as customized");
+    const auto custom = extract(folder, size);
+    check(SetFileAttributesW(temp.c_str(), attributes) != FALSE, "Restore the test directory's attributes");
+    check(custom && custom->straightRGBA == px, "A relative desktop.ini resource supplies the folder icon");
     // Without an icon location, the recorded .exe target supplies it.
     const auto plain = temp / "Plain.lnk";writeLink(plain, endfieldHUD.wstring(), {});
     const auto fromTarget = extract({n::AppShortcutSelectionKind::file, utf8(plain)}, size);

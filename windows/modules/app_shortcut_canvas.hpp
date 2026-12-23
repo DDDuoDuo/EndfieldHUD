@@ -5,12 +5,12 @@
 // app_shortcut_presentation, app_shortcut_motion, app_shortcut_trace,
 // native/app_shortcut_scene, native/app_shortcut_automation,
 // native/app_shortcut_field_text, tools/app_shortcut_preview): no edit page any
-// more. The screen lists the saved shortcuts (56 px rows: the grip that
+// more (Mac 6a45e87a adds folder shortcuts). The screen lists the saved shortcuts (56 px rows: the grip that
 // reorders them by a drag and opens the item menu on a press, the icon tile
 // with its chooser caret that opens the preset grid, the inline name field,
-// Open and Remove; the list order is the right-hand order); Add App,
-// a dropped application or Ctrl+V adds one at once with its own name and the
-// App icon preset; Remove asks through the shared confirm bar.
+// Open and Remove; the list order is the right-hand order); Add App, Add
+// Folder, a dropped application or folder or Ctrl+V adds one at once with its
+// own name and the App icon preset; Remove asks through the shared confirm bar.
 //
 // The Mac calls AppShortcutStore synchronously. Here the store lives on the
 // owner's one transaction worker (modules/app_shortcut_tasks), so the canvas
@@ -25,8 +25,10 @@
 //  - Applications are Windows targets (.exe / .lnk, or a packaged application
 //    "shell:AppsFolder\<AUMID>" from the chooser); the owner says which paths
 //    are applications (Services::isApplication) and inspects them.
+//  - A folder shortcut's first icon choice reads File Explorer icon (the
+//    Mac's Finder icon names Finder).
 //  - An imported Mac shortcut (no Windows target yet) relinks instead of
-//    opening: Open asks for its Windows application through the same chooser
+//    opening: Open asks for its Windows application (or folder) through the same chooser
 //    and the chosen one replaces only its target (id, name, preset and order
 //    stay). The Mac has no imported records.
 //  - The tile colour of an application's own icon is computed by the owner
@@ -53,13 +55,16 @@ struct AppShortcutCanvasServices {
     // Store work; false refuses it at once (the owner shows nothing). The
     // owner answers each accepted request with requestFinished, in order.
     std::function<bool(const AppShortcutRequest&)> request;
-    // NSOpenPanel: opens the host's application chooser (false: it cannot
-    // open now). The owner answers with chooserFinished; cancelChooser
-    // closes it (the module left), after which no answer is expected.
-    std::function<bool()> choose;
+    // NSOpenPanel: opens the host's application chooser, or with `folder` its
+    // folder chooser (false: it cannot open now). The owner answers with
+    // chooserFinished; cancelChooser closes it (the module left), after which
+    // no answer is expected.
+    std::function<bool(bool folder)> choose;
     std::function<void()> cancelChooser;
     std::function<void(std::string_view id)> launch;      // OverlayController.requestAppShortcutLaunch (close-first)
-    std::function<bool(std::string_view path)> isApplication; // applicationURLs' ".app" filter
+    // isShortcutItem: an application by its name (the Mac's ".app" filter) or
+    // a plain readable folder the store takes (never a file).
+    std::function<bool(std::string_view path)> isShortcutItem;
     std::function<std::vector<std::string>()> pasteboard; // Ctrl+V: the clipboard's file paths
     std::function<std::string(std::string_view)> trimmed; // .whitespacesAndNewlines (ShortcutTextRules::trimmed)
     // AppShortcutStore.icon(for:) as published by the owner (nullopt: none,
@@ -96,14 +101,15 @@ public:
     void requestFinished(const AppShortcutRequest&, std::optional<ShortcutFile> committed, std::optional<std::string> error);
     // The chooser closed: nullopt cancelled; otherwise the chosen paths.
     void chooserFinished(std::optional<std::vector<std::string>> paths);
-    // An application dragged over the screen (the plane holds still while it is).
+    // An application or a folder dragged over the screen (the plane holds still while it is).
     void setDropTarget(bool);
     bool dropTarget() const noexcept { return dropTarget_; }
-    // acceptsApplications: exactly one application path.
-    bool acceptsApplications(std::span<const std::string> paths) const;
-    // importPasteboard (a drop): only while active and without the chooser.
+    // acceptsShortcutItem: exactly one application or plain folder.
+    bool acceptsShortcutItem(std::span<const std::string> paths) const;
+    // importPasteboard (a drop): only while active, without the chooser and
+    // while the page is not changing.
     bool importDrop(std::span<const std::string> paths);
-    // importURLs: adds the one application in `paths` (chooser, drop, paste).
+    // importURLs: adds the one application or folder in `paths` (chooser, drop, paste).
     bool importPaths(std::span<const std::string> paths);
     bool chooserOpen() const noexcept { return chooser_; }
     const std::vector<AppShortcutRequest>& pendingRequests() const noexcept { return pending_; }
@@ -164,7 +170,7 @@ private:
     void save(const std::string& id, std::string name, std::string preset);
     void confirmRemove(const ShortcutRecord&);
     void open(const ShortcutRecord&);
-    void chooseApplication(std::optional<std::string> relink = {});
+    void choose(bool folder, std::optional<std::string> relink = {});
     void closeChooser();
     bool submit(AppShortcutRequest);
     const ShortcutRecord* item(std::string_view id) const;

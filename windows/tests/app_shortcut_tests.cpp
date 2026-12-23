@@ -93,6 +93,23 @@ void edits(const J& oracle, const m::ShortcutTextRules& rules) {
     check(decodedLinks.items.size() == 2 && decodedLinks.items[0].locator["windowsTarget"]["argumentsKey"] == J("--game=endfield") &&
           !decodedLinks.items[1].locator["windowsTarget"].contains("argumentsKey"),
           "A shell link's arguments key round-trips and a record without one still loads");
+    auto withFolder = links;
+    m::ShortcutCandidate folder{"Photos", {}, target("folder-key", R"(C:\Photos)"), true};
+    folder.locator["windowsTarget"]["kind"] = "folder";
+    m::saveShortcutDraft(withFolder, folder, folder, folder.name, "original", {}, id(13), 903, rules, same);
+    const auto archive = m::encodeShortcuts(withFolder, rules);
+    const auto& entries = archive["items"].array();
+    check(entries.size() == 3 && !entries[0].contains("kind") && entries[2]["kind"] == J("folder")
+          && m::decodeShortcuts(archive, rules).items.back().folder, "Folders round-trip without changing the app record format");
+    rejects(m::ShortcutErrorCode::duplicateFolder, [&] {
+        m::saveShortcutDraft(withFolder, folder, folder, "Other name", "original", {}, id(14), 904, rules, same);
+    }, "The same folder under a different label is a duplicate");
+    auto changedFolder = archive;
+    auto edited = entries;
+    edited[2]["windowsTarget"]["kind"] = "executable";
+    changedFolder["items"] = std::move(edited);
+    rejects(m::ShortcutErrorCode::invalidRecord, [&] { (void)m::decodeShortcuts(changedFolder, rules); },
+            "The saved folder flag cannot route a folder to the app launcher");
     auto badArgs = m::encodeShortcuts(links, rules);
     auto badItems = badArgs["items"].array();
     badItems[0]["windowsTarget"]["argumentsKey"] = 42;

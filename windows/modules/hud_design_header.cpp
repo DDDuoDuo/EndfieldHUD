@@ -11,6 +11,10 @@
 namespace endfield::modules::design {
 namespace {
 constexpr double width = metric::boxWidth;
+// The room between two actions, and between the title and the first action.
+constexpr double actionGap = 8;
+// The title, the gap before its subtitle, the subtitle and its end room.
+constexpr double titleGroupWidth(double title, double subtitle) { return title + 12 + subtitle + 4; }
 }
 
 ModuleHeader::ModuleHeader(Environment& env, std::string_view idPrefix)
@@ -109,12 +113,17 @@ void ModuleHeader::configure(std::vector<std::string> crumbs, std::string code, 
     editText(*title_, [&](TextBlock& block) { block.setText(lines.title); block.language = lines.titleLanguage; });
     editText(*subtitle_, [&](TextBlock& block) { block.setText(lines.subtitle); block.language = std::nullopt; });
     const double titleX = showsBack ? 40 : 0;
+    // The English subtitle steps aside when the actions need its room (Shortcuts in Japanese).
+    double actionsLeft = width;
+    for (const Control* action : actions) actionsLeft -= action->layer().bounds().width + actionGap;
+    if (titleX + titleGroupWidth(preferredWidth(textOf(*title_), env.text), preferredWidth(textOf(*subtitle_), env.text)) > actionsLeft)
+        editText(*subtitle_, [](TextBlock& block) { block.setText(""); });
     const double titleWidth = preferredWidth(textOf(*title_), env.text), subtitleWidth = preferredWidth(textOf(*subtitle_), env.text);
     // Baselines align: both line boxes share the title row's baseline.
     const auto titleMetrics = env.text.metrics(type::moduleTitle(p), lines.titleLanguage);
     const auto subMetrics = env.text.metrics(type::titleSubtitle(p), std::nullopt);
     const double baseline = 35 - titleMetrics.height / 2 + titleMetrics.baseline();
-    titleGroup_->setFrame({titleX, 20, titleWidth + 12 + subtitleWidth + 4, 30});
+    titleGroup_->setFrame({titleX, 20, titleGroupWidth(titleWidth, subtitleWidth), 30});
     setLine(*title_, {0, 15 - titleMetrics.height / 2, titleWidth + 1, titleMetrics.height});
     setLine(*subtitle_, {titleWidth + 12, baseline - 20 - subMetrics.baseline(), subtitleWidth + 1, subMetrics.height});
     for (Layer* child : std::vector<Layer*>(actions_->children())) child->removeFromParent();
@@ -126,7 +135,7 @@ void ModuleHeader::configure(std::vector<std::string> crumbs, std::string code, 
         right -= size.width;
         control.setFrame({right, 35 - size.height / 2, size.width, size.height});
         actions_->add(control);
-        right -= 8;
+        right -= actionGap;
     }
     actions_->setFrame(localBounds(*layer_));
     setCounter(std::move(counter));

@@ -9,6 +9,9 @@ namespace {
 bool durable(ShortcutTaskKind k) {
     return k==ShortcutTaskKind::save||k==ShortcutTaskKind::remove||k==ShortcutTaskKind::launch||k==ShortcutTaskKind::move;
 }
+// A folder with no name left to show reads as the Folder title
+// (AppShortcutStore.folderMetadata), in the owner's language.
+void named(ShortcutCandidate&c,const std::string&title){if(c.folder&&c.name.empty())c.name=title;}
 struct Apartment {
 #ifdef _WIN32
     HRESULT result{CoInitializeEx(nullptr,COINIT_MULTITHREADED)};
@@ -36,16 +39,17 @@ struct AppShortcutTasks::Impl:std::enable_shared_from_this<Impl> {
             if(!loaded){file=repository.load();loaded=true;}
             switch(t.kind){
             case ShortcutTaskKind::load:r.file=file;relinks(r);break;
-            case ShortcutTaskKind::inspect:r.candidate=service.inspect(*t.selection);break;
+            case ShortcutTaskKind::inspect:r.candidate=service.inspect(*t.selection);named(*r.candidate,t.folderTitle);break;
             case ShortcutTaskKind::edit:
                 // Imported Mac records remain editable on Windows. Saving their
                 // name/icon keeps the opaque original locator, without launching.
                 r.candidate=t.record->native()?service.reinspect(t.record->locator):
-                    ShortcutCandidate{t.record->originalName,t.record->bundleIdentifier,t.record->locator};break;
+                    ShortcutCandidate{t.record->originalName,t.record->bundleIdentifier,t.record->locator,t.record->folder};
+                named(*r.candidate,t.folderTitle);break;
             case ShortcutTaskKind::save:{
                 auto next=file;const auto&selected=*t.candidate;
                 const bool native=selected.locator["referencePlatform"]==ShortcutJson("windows");
-                const auto current=native?service.reinspect(selected.locator):selected;
+                auto current=native?service.reinspect(selected.locator):selected;named(current,t.folderTitle);
                 saveShortcutDraft(next,selected,current,t.name,t.icon,t.editingID,t.newID,t.createdAt,rules,
                     [](const auto&a,const auto&b){return a["referencePlatform"]==ShortcutJson("windows")?
                         native::NativeAppShortcutService::sameTarget(a,b):a==b;});

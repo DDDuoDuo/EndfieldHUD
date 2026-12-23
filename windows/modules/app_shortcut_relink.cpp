@@ -29,7 +29,7 @@ std::string shortcutRelinkTarget(const ShortcutRecord& r) {
     const auto& target = r.locator["windowsTarget"];
     if (!target.isObject()) return {};
     if (target["kind"] == J("packagedApp")) return target["appUserModelID"].isString() ? "shell:AppsFolder\\" + target["appUserModelID"].string() : std::string{};
-    if ((target["kind"] == J("executable") || target["kind"] == J("shellLink")) && target["path"].isString()) return target["path"].string();
+    if ((target["kind"] == J("executable") || target["kind"] == J("shellLink") || target["kind"] == J("folder")) && target["path"].isString()) return target["path"].string();
     return {};
 }
 
@@ -37,7 +37,7 @@ ShortcutRelinkSync syncShortcutRelinks(const std::filesystem::path& appRoot, con
     // The relink ledger's owner API (core/migration/relink_ledger:
     // reconcileMacRelinks): one serialized, atomic write at most. Rows
     // whose record now names its Windows application (an .exe/.lnk file, or
-    // a packaged application's AppsFolder target) resolve with it; rows whose record the user removed are dismissed; a
+    // a packaged application's AppsFolder target) or folder resolve with it; rows whose record the user removed are dismissed; a
     // record that still holds its Mac locator stays listed.
     const auto change = mig::reconcileMacRelinks(appRoot, mig::relinkAppShortcut, [&](const mig::MacRelinkItem& item) -> mig::RelinkRecordCheck {
         const auto* current = record(committed, item.recordID);

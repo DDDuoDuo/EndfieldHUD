@@ -18,7 +18,9 @@ public:
     // light hatch tail 34 x 7 at (556, 3.5); back button (IconButton back
     // 30 x 30 at (0, 20), "Back"/返回) moving the title to x 40; title
     // (moduleTitle) centred on y 15 of the 30 px row at y 20 and the subtitle
-    // 12 px right on the title's baseline (ModuleTitle::lines); side actions
+    // 12 px right on the title's baseline (ModuleTitle::lines), dropped when
+    // the title, 12, the subtitle and 4 would pass the actions' room (590
+    // less each action and 8); side actions
     // right-aligned from 590, 8 apart, centred on y 35; the rule at y 60
     // (line foreground(.22) at y 4; lead 56 x 3 in palette yellow - the fill,
     // not the ink; tick ladder 90 x 9 pitch 9 at x 454 foreground(.35); the

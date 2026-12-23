@@ -108,6 +108,12 @@ void readerMode(){
     dialog->onShow={};picker.request();dispatch(picker,window.next());dispatch(picker,window.next());result=picker.drain(51);
     check(result&&SUCCEEDED(result->result)&&dialog->labels.mode==n::ShelfPickerMode::mixedReferences,"The next Shelf request restores its original directory/reference behavior");
     check(!IsWindowVisible(window.value),"Reader picker tests never show a real dialog or read a user book");
+    picker.setLabels({"Choose a folder","Choose","Choose",n::ShelfPickerMode::folder});
+    picker.request();dispatch(picker,window.next());dispatch(picker,window.next());result=picker.drain(51);
+    check(result&&SUCCEEDED(result->result)&&result->paths==dialog->paths&&dialog->labels.mode==n::ShelfPickerMode::folder,"The folder picker returns one intact path");
+    dialog->paths.push_back(R"(D:\owned\other)");
+    picker.request();dispatch(picker,window.next());dispatch(picker,window.next());result=picker.drain(51);
+    check(result&&FAILED(result->result)&&result->paths.empty(),"The folder picker never takes the first item of a multiple selection");
     // The media panels (Archive, Projection untitled; Notes titled): empty labels keep the dialog's own.
     picker.setLabels({{},{},{},n::ShelfPickerMode::media});dialog->paths={"C:\\owned\\a.png","C:\\owned\\b.mp4"};picker.request();dispatch(picker,window.next());dispatch(picker,window.next());result=picker.drain(51);
     check(result&&SUCCEEDED(result->result)&&result->paths==dialog->paths&&dialog->labels.mode==n::ShelfPickerMode::media&&dialog->labels.title.empty()&&dialog->labels.addReferences.empty(),"An untitled media request keeps the dialog's own title and button");
@@ -117,6 +123,7 @@ void readerMode(){
 }
 void nativeDialogConfigure(){
     // Exercises the real IFileOpenDialog configuration without calling show().
+    check(SUCCEEDED(n::nativeShelfPickerDialog()->configure({"Choose a folder","Choose","Choose",n::ShelfPickerMode::folder})),"Real native dialog configures one folder with no file filters");
     check(SUCCEEDED(n::nativeShelfPickerDialog()->configure({{},{},{},n::ShelfPickerMode::media})),"Real native dialog configures media mode with empty labels");
     check(SUCCEEDED(n::nativeShelfPickerDialog()->configure({"Add image/video notes","Add media",{},n::ShelfPickerMode::media})),"Real native dialog configures Notes media labels without a selection label");
     check(SUCCEEDED(n::nativeShelfPickerDialog()->configure({"Choose an application","Choose","Choose",n::ShelfPickerMode::applications,"Applications","*.exe;*.lnk"})),"Real native dialog configures applications mode");

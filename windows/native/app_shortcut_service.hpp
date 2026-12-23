@@ -5,16 +5,22 @@
 #include <optional>
 
 namespace endfield::native {
-enum class AppShortcutSelectionKind {file,packagedApp};
+enum class AppShortcutSelectionKind {file,packagedApp,folder};
 struct AppShortcutSelection {
     AppShortcutSelectionKind kind{AppShortcutSelectionKind::file};
-    std::string value; // absolute Windows .exe/.lnk path, or exact AUMID
+    std::string value; // absolute Windows .exe/.lnk path, exact AUMID, or absolute folder path
     bool operator==(const AppShortcutSelection&)const=default;
 };
-enum class AppShortcutLaunchKind {executable,shellLink,packagedApp};
+// folder: a folder shortcut opens in File Explorer (AppShortcutLauncher.openFolder).
+enum class AppShortcutLaunchKind {executable,shellLink,packagedApp,folder};
 // One bounded OS inspection. Native read handles are short-lived and permit
 // normal application/link updates; file IDs are diagnostic, not launch grants.
 // No COM object or lease is stored in JSON.
+// A folder (AppShortcutStore.folderMetadata) is a plain readable directory,
+// its path the final one (links and junctions followed, as the Mac resolves
+// symlinks) and its name the Shell's display name without control or format
+// characters, at most 128 characters; empty when nothing is left (the owner
+// names it Folder).
 struct AppShortcutResolved {
     AppShortcutSelection selection;
     std::string name,applicationKey,selectedFileKey,resolvedApplicationKey;
@@ -70,5 +76,10 @@ private:struct Impl;std::shared_ptr<Impl>impl_;
 // Caller already owns COM/WinRT initialization; no apartment is created here.
 AppShortcutOS windowsAppShortcutOS();
 NativeAppShortcutPicker::Factory windowsAppShortcutPickerFactory();
+// AppShortcutCanvas.isShortcutItem's folder half, for the drop and paste
+// filter on the UI thread: a plain readable folder not named as an
+// application, read with two bounded file system calls and no Shell. An
+// unreadable folder is left out silently, as the Mac's drop and paste do.
+bool plainAppShortcutFolder(std::string_view path)noexcept;
 #endif
 }

@@ -27,12 +27,22 @@ void need(bool value,Code code=Code::unavailable){if(!value)throw Error(code);}
 bool text(std::string_view value,std::size_t maximum=32768){return value.size()<=maximum&&J::validUtf8(value)&&value.find('\0')==value.npos;}
 std::string suffix(std::string_view value){const auto dot=value.rfind('.');if(dot==value.npos)return {};std::string result(value.substr(dot));for(auto&c:result)if(c>='A'&&c<='Z')c=char(c-'A'+'a');return result;}
 bool aumid(std::string_view value){return !value.empty()&&text(value)&&value.find_first_of("\\/:\r\n\t") == value.npos;}
+// The Add App filter's application names (Mac: the .app extension); any other
+// path a shortcut takes is a folder (AppShortcutStore.inspect).
+bool applicationName(std::string_view value){const auto kind=suffix(value);return kind==".exe"||kind==".lnk";}
 void selection(const AppShortcutSelection&s){
-    if(s.kind==AppShortcutSelectionKind::file)need(text(s.value)&&ehud::data::validWindowsFilePath(s.value)&&(suffix(s.value)==".exe"||suffix(s.value)==".lnk"));
+    if(s.kind==AppShortcutSelectionKind::folder)need(text(s.value)&&ehud::data::validWindowsFilePath(s.value),Code::folderChanged);
+    else if(s.kind==AppShortcutSelectionKind::file)need(text(s.value)&&ehud::data::validWindowsFilePath(s.value)&&(suffix(s.value)==".exe"||suffix(s.value)==".lnk"));
     else need(s.kind==AppShortcutSelectionKind::packagedApp&&aumid(s.value));
 }
 void resolved(const AppShortcutResolved&r){
-    selection(r.selection);need(!r.name.empty()&&text(r.name)&&!r.applicationKey.empty()&&text(r.applicationKey));
+    selection(r.selection);
+    if(r.selection.kind==AppShortcutSelectionKind::folder){
+        need(r.launchKind==AppShortcutLaunchKind::folder&&text(r.name)&&!r.applicationKey.empty()&&text(r.applicationKey)&&!r.selectedFileKey.empty()&&text(r.selectedFileKey));
+        need(r.executablePath.empty()&&r.arguments.empty()&&r.workingDirectory.empty()&&r.appUserModelID.empty()&&r.resolvedApplicationKey.empty()&&!r.runAsUser);
+        return;
+    }
+    need(r.launchKind!=AppShortcutLaunchKind::folder&&!r.name.empty()&&text(r.name)&&!r.applicationKey.empty()&&text(r.applicationKey));
     need(text(r.arguments)&&text(r.workingDirectory)&&text(r.selectedFileKey)&&text(r.resolvedApplicationKey));
     if(r.selection.kind==AppShortcutSelectionKind::file)need(!r.selectedFileKey.empty());else need(r.selectedFileKey.empty());
     if(r.launchKind==AppShortcutLaunchKind::executable){
@@ -61,6 +71,10 @@ std::string targetArguments(const J&target){
     return {};
 }
 J locator(const AppShortcutResolved&r){resolved(r);J::Object target{{"schemaVersion",1},{"applicationKey",r.applicationKey}};
+    if(r.selection.kind==AppShortcutSelectionKind::folder){
+        target["kind"]="folder";target["path"]=r.selection.value;target["selectedFileKey"]=r.selectedFileKey;
+        return J::Object{{"referencePlatform","windows"},{"windowsTarget",std::move(target)}};
+    }
     if(r.selection.kind==AppShortcutSelectionKind::packagedApp){target["kind"]="packagedApp";target["appUserModelID"]=r.selection.value;}
     else{const bool link=suffix(r.selection.value)==".lnk";target["kind"]=link?"shellLink":"executable";target["path"]=r.selection.value;target["selectedFileKey"]=r.selectedFileKey;if(link)target["argumentsKey"]=argumentsKey(r.arguments);}
     if(!r.resolvedApplicationKey.empty())target["resolvedApplicationKey"]=r.resolvedApplicationKey;
@@ -75,10 +89,11 @@ AppShortcutSelection selected(const J&value){
     const auto&t=value["windowsTarget"];need(!t.contains("schemaVersion")||t["schemaVersion"]==J(1));
     AppShortcutSelection s;
     if(t["kind"]==J("packagedApp")){s.kind=AppShortcutSelectionKind::packagedApp;need(t["appUserModelID"].isString());s.value=t["appUserModelID"].string();}
+    else if(t["kind"]==J("folder")){s.kind=AppShortcutSelectionKind::folder;need(t["path"].isString());s.value=t["path"].string();}
     else{need(t["kind"]==J("executable")||t["kind"]==J("shellLink"));need(t["path"].isString());s.value=t["path"].string();need(suffix(s.value)==(t["kind"]==J("shellLink")?".lnk":".exe"));}
     selection(s);return s;
 }
-modules::ShortcutCandidate candidate(const AppShortcutResolved&r){return {r.name,{},locator(r)};}
+modules::ShortcutCandidate candidate(const AppShortcutResolved&r){return {r.name,{},locator(r),r.selection.kind==AppShortcutSelectionKind::folder};}
 AppShortcutResolved verify(const AppShortcutOS&os,const J&old){auto current=os.inspect(selected(old));resolved(current);
     // Saved identity is the user-selected path/AUMID. Physical replacement by
     // an application update is allowed; launch uses fresh OS metadata and the
@@ -158,7 +173,47 @@ AppShortcutResolved packaged(const AppShortcutSelection&s){need(aumid(s.value));
 }
 struct TaskString{PWSTR value{};~TaskString(){CoTaskMemFree(value);}};
 std::string modelID(IShellItem2*item){TaskString value;hr(item->GetString(PKEY_AppUserModel_ID,&value.value));need(value.value!=nullptr);return utf8(value.value);}
+// AppShortcutStore.folderMetadata: a plain folder, never an application (an
+// .exe or .lnk name, as the Add App filter reads it), a file or a shortcut,
+// and readable; the error says which. The path is the folder's final one and
+// its name the Shell's display name (localizedName), or the last part of the
+// path, cleaned by shortcutFolderName. Nothing is mounted or reconnected
+// here and no UI is shown: a lookup that fails reports the system's detail.
+[[noreturn]] void folderFailure(DWORD error){
+    if(error==ERROR_ACCESS_DENIED)throw Error(Code::unreadableFolder);
+    if(error==ERROR_DIRECTORY)throw Error(Code::folderChanged);
+    throw std::system_error(static_cast<int>(error),std::system_category(),"Windows folder lookup failed");
+}
+std::string folderDisplayName(const std::string&path){
+    ComPtr<IShellItem>item;TaskString name;
+    if(SUCCEEDED(SHCreateItemFromParsingName(wide(path).c_str(),nullptr,IID_PPV_ARGS(&item)))&&SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY,&name.value))&&name.value)
+        if(const auto shown=utf8Optional(name.value);shown)if(auto clean=shortcutFolderName(*shown);!clean.empty())return clean;
+    const auto last=std::filesystem::path(wide(path)).filename().wstring();
+    return shortcutFolderName(utf8Optional(last.empty()?wide(path):last).value_or(std::string{}));
+}
+AppShortcutResolved inspectFolder(const AppShortcutSelection&s){
+    if(applicationName(s.value))throw Error(Code::folderChanged);
+    const auto path=extended(wide(s.value));
+    const auto attributes=GetFileAttributesW(path.c_str());
+    if(attributes==INVALID_FILE_ATTRIBUTES)folderFailure(GetLastError());
+    if(!(attributes&FILE_ATTRIBUTE_DIRECTORY))throw Error(Code::folderChanged);
+    const HANDLE handle=CreateFileW(path.c_str(),FILE_LIST_DIRECTORY,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    if(handle==INVALID_HANDLE_VALUE)folderFailure(GetLastError());
+    struct Close{HANDLE value;~Close(){CloseHandle(value);}}close{handle};
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(!GetFileInformationByHandle(handle,&info))folderFailure(GetLastError());
+    if(GetFileType(handle)!=FILE_TYPE_DISK||!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))throw Error(Code::folderChanged);
+    const auto count=GetFinalPathNameByHandleW(handle,nullptr,0,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);if(!count||count>=32767)folderFailure(GetLastError());
+    std::wstring finalPath(count,L'\0');const auto written=GetFinalPathNameByHandleW(handle,finalPath.data(),count,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+    if(!written||written>=count)folderFailure(GetLastError());finalPath.resize(written);
+    AppShortcutResolved r;r.selection={AppShortcutSelectionKind::folder,utf8(regular(finalPath))};
+    if(applicationName(r.selection.value))throw Error(Code::folderChanged);
+    r.selectedFileKey="file:"+std::to_string(info.dwVolumeSerialNumber)+":"+std::to_string((std::uint64_t(info.nFileIndexHigh)<<32)|info.nFileIndexLow);
+    r.applicationKey=pathKey(r.selection.value);r.launchKind=AppShortcutLaunchKind::folder;r.name=folderDisplayName(r.selection.value);
+    return r;
+}
 AppShortcutResolved inspectWindows(const AppShortcutSelection&s){selection(s);if(s.kind==AppShortcutSelectionKind::packagedApp)return packaged(s);
+    if(s.kind==AppShortcutSelectionKind::folder)return inspectFolder(s);
     auto hold=std::make_shared<Handles>();auto selectedFile=file(s.value,hold);AppShortcutResolved r;r.selection={AppShortcutSelectionKind::file,selectedFile.path};r.selectedFileKey=selectedFile.key;r.applicationKey=pathKey(selectedFile.path);r.lease=hold;
     if(suffix(selectedFile.path)==".exe"){DWORD type{};need(GetBinaryTypeW(extended(wide(selectedFile.path)).c_str(),&type)&&(type==SCS_32BIT_BINARY||type==SCS_64BIT_BINARY));r.executablePath=selectedFile.path;r.name=description(r.executablePath);return r;}
     need(suffix(selectedFile.path)==".lnk");ComPtr<IShellLinkW>link;hr(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link)));ComPtr<IPersistFile>persist;hr(link.As(&persist));hr(persist->Load(extended(wide(selectedFile.path)).c_str(),STGM_READ));
@@ -203,7 +258,18 @@ std::optional<AppShortcutLaunchReceipt>activateRunning(const AppShortcutResolved
     if(IsIconic(match.window))ShowWindow(match.window,SW_RESTORE);
     (void)SetForegroundWindow(match.window);return AppShortcutLaunchReceipt{match.process};
 }
+// AppShortcutLauncher.openFolder: the service checked the folder again just
+// before this (verify). The Shell opens the path through the Folder class, so
+// File Explorer shows it as a folder and nothing that took its place is run.
+AppShortcutLaunchReceipt openFolder(const AppShortcutResolved&r,std::uintptr_t owner){
+    const auto path=wide(r.selection.value);
+    SHELLEXECUTEINFOW execute{};execute.cbSize=sizeof(execute);execute.fMask=SEE_MASK_CLASSNAME|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI|SEE_MASK_UNICODE;
+    execute.hwnd=reinterpret_cast<HWND>(owner);execute.lpVerb=L"open";execute.lpFile=path.c_str();execute.lpClass=L"Folder";execute.nShow=SW_SHOWNORMAL;
+    if(!ShellExecuteExW(&execute))throw std::system_error(static_cast<int>(GetLastError()),std::system_category(),"Windows folder open failed");
+    return {};
+}
 AppShortcutLaunchReceipt launchWindows(const AppShortcutResolved&r,std::uintptr_t owner){resolved(r);
+    if(r.launchKind==AppShortcutLaunchKind::folder)return openFolder(r,owner);
     if(const auto running=activateRunning(r))return *running;
     if(r.launchKind==AppShortcutLaunchKind::packagedApp){ComPtr<IApplicationActivationManager>manager;hr(CoCreateInstance(CLSID_ApplicationActivationManager,nullptr,CLSCTX_LOCAL_SERVER,IID_PPV_ARGS(&manager)));DWORD pid{};hr(manager->ActivateApplication(wide(r.appUserModelID).c_str(),wide(r.arguments).c_str(),AO_NOERRORUI,&pid));return {pid};}
     const bool link=r.launchKind==AppShortcutLaunchKind::shellLink;const auto path=wide(link?r.selection.value:r.executablePath),arguments=wide(link?std::string_view{}:std::string_view(r.arguments)),directory=wide(link?std::string_view{}:std::string_view(r.workingDirectory));
@@ -226,6 +292,16 @@ public:
     }
     void cancel()noexcept override{canceled_=true;if(dialog_)dialog_->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));}
 };
+}
+bool plainAppShortcutFolder(std::string_view path)noexcept{
+    try{
+        if(!ehud::data::validWindowsFilePath(path)||applicationName(path))return false;
+        const auto value=extended(wide(path));const auto attributes=GetFileAttributesW(value.c_str());
+        if(attributes==INVALID_FILE_ATTRIBUTES||!(attributes&FILE_ATTRIBUTE_DIRECTORY))return false;
+        const HANDLE handle=CreateFileW(value.c_str(),FILE_LIST_DIRECTORY,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+        if(handle==INVALID_HANDLE_VALUE)return false;
+        CloseHandle(handle);return true;
+    }catch(...){return false;}
 }
 AppShortcutOS windowsAppShortcutOS(){return {[](const AppShortcutSelection&s){
     try{return inspectWindows(s);}catch(const winrt::hresult_error&e){throw std::system_error(static_cast<int>(e.code()),std::system_category(),"Windows application metadata failed");}
