@@ -91,7 +91,7 @@ struct ApplicationOptions {
     // Module asset roots (empty: module not installed).
     std::filesystem::path notesFormatAssets,
         residentIcons, settingsAssets,
-        mapGeography, mapPlayerAssets, orbipomAssets;
+        mapGeography, oemAssets, orbipomAssets;
     // Data: every store's explicit appRoot. Shelf may use a separate root.
     std::filesystem::path dataRoot, shelfDataRoot;
     // Optional modules and providers.

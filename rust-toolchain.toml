@@ -1,0 +1,4 @@
+# Uses the installed stable toolchain (1.100.1 on the build host) without
+# triggering a rustup toolchain download.
+[toolchain]
+channel = "stable"

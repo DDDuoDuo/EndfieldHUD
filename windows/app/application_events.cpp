@@ -557,9 +557,7 @@ void Application::Impl::utilityCompleted(){
     if(archiveService)isolate(archiveModuleOwner,"utility completion",[&]{archiveService->queueCapacityAvailable();});
     if(readerOwner)isolate(readerModuleOwner,"utility completion",[&]{readerOwner->queueCapacityAvailable();});
     if(calendarState)isolate(calendarModuleOwner,"utility completion",[&]{calendarState->queueCapacityAvailable();calendarNotifications->queueCapacityAvailable();});
-    if(map)isolate(mapModuleOwner,"utility completion",[&]{if(notes&&notes->selected()==core::Module::map)requestMapGeography();map->utilityCompleted(visibleMode()?now():mapTime);});
     if(auto*centre=dynamic_cast<tools::NotesCentreOwner*>(notesCentreModuleOwner.get()))isolate(notesCentreModuleOwner,"utility completion",[&]{centre->queueCapacityAvailable();});
-    if(mapSaves)isolate(mapModuleOwner,"utility completion",[&]{mapSaves->queueCapacityAvailable();});
     if(settingsSaves){settingsSaves->queueCapacityAvailable();if(settingsSaves->status().error&&settingsUI)isolate(settingsModuleOwner,"utility completion",[&]{settingsUI->controller().setStatus(*settingsSaves->status().error);});}
     if(volumeIcons)isolate(volumeModuleOwner,"utility completion",[&]{volumeIcons->queueCapacityAvailable();});
     if(eventSaves)eventSaves->retry();broadcast(HostEvent::Kind::utilityCompleted,now());
@@ -759,7 +757,6 @@ std::optional<std::intptr_t> Application::Impl::onAppMessage(const NativeMessage
             refresh(time);return 0;
         }
         if(m.message==calendarChangedMessage){calendarRefreshQueued=false;updateCalendarWake();if(calendar)isolate(calendarModuleOwner,"calendar change",[&]{calendar->controllerChanged();});refresh(now());return 0;}
-        if(m.message==mapChangedMessage){mapRefreshQueued=false;refresh(now());return 0;}
         if(m.message==readerChangedMessage){readerRefreshQueued=false;refresh(now());return 0;}
         if(m.message==clipboardChangedMessage){clipboardRefreshQueued=false;if(clipboardCanvas)isolate(clipboardModuleOwner,"clipboard",[&]{clipboardCanvas->storeChanged();});
             if(session->phase()!=core::VisibilityPhase::concealed)refresh(now());return 0;}

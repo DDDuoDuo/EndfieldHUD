@@ -9,15 +9,15 @@ using M = core::Module;
 constexpr std::array<std::string_view, 11> ids{
     "shell.runtimeInput", "shell.catalog", "shell.shader", "shell.watchBlur", "shell.cursor",
     "common.notesFormat", "common.applicationIcons",
-    "common.watchAppearance", "common.mapPlayer",
+    "common.watchAppearance", "map.oem",
     "map.geography", "orbipom"};
-constexpr std::array<M, 18> provided{
-    M::notes, M::fileShelf, M::clipboard, M::volume, M::workMode, M::eventLog, M::map, M::projection, M::reader,
+constexpr std::array<M, 19> provided{
+    M::notes, M::fileShelf, M::clipboard, M::volume, M::workMode, M::eventLog, M::map, M::oem, M::projection, M::reader,
     M::archive, M::calendar, M::minigame, M::system, M::display, M::about, M::storage, M::activityMonitor, M::power};
 }
 
 std::span<const std::string_view> packagedResourceIDs() noexcept { return ids; }
-bool packagedResourceRequired(std::string_view id) noexcept { return id != "map.geography" && id != "orbipom"; }
+bool packagedResourceRequired(std::string_view id) noexcept { return id != "map.geography" && id != "map.oem" && id != "orbipom"; }
 std::span<const core::Module> packagedModules() noexcept { return provided; }
 
 PackagedResources resolvePackagedResources(core::ResourceLocator& locator) {
@@ -41,8 +41,9 @@ PackagedResources resolvePackagedResources(core::ResourceLocator& locator) {
     const auto notesFormat = use("common.notesFormat");
     const auto icons = use("common.applicationIcons", {"manifest.json"});
     const auto appearance = use("common.watchAppearance", {"manifest.json"});
-    const auto mapPlayer = use("common.mapPlayer");
-    const auto geography = use("map.geography");
+    const auto oem = use("map.oem", {"channel.json", "Atlos/satellite.json", "OEMTypeNames.json"});
+    const auto geography = use("map.geography", {"Terra.bin", "TerraFog.bin", "TerraEmblems.bin",
+                                                  "OperationCodes.bin", "TerraRelief.jpg"});
     const auto game = use("orbipom");
 
     r.shell = !r.packet.empty() && !r.cache.empty() && !r.shader.empty() && !r.watchBlur.empty();
@@ -60,8 +61,10 @@ PackagedResources resolvePackagedResources(core::ResourceLocator& locator) {
         const bool settings = !icons.empty() && !appearance.empty();
         if (settings) r.settingsAssets = icons.parent_path();
         else disabled.insert({M::system, M::display, M::about});
-        if (!geography.empty() && !mapPlayer.empty()) { r.mapGeography = geography; r.mapPlayerAssets = mapPlayer; }
-        else disabled.insert(M::map);
+        r.mapGeography = geography;
+        r.oemAssets = oem;
+        if (geography.empty()) disabled.insert(M::map);
+        if (oem.empty()) disabled.insert(M::oem);
         // The Minigame runtime root contains OrbiPom/ (staged as orbipom/OrbiPom)
         // and keeps its best score in the Settings record.
         if (!game.empty() && settings) r.orbipomAssets = game.parent_path();

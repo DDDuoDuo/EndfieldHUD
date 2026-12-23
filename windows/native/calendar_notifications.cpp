@@ -87,7 +87,7 @@ m::CalendarScheduling NativeCalendarNotifications::scheduling(){const std::weak_
  [weak](std::vector<m::CalendarReminder>v,m::CalendarTimeZone zone,auto complete){need(!zone.identity.empty(),"Calendar reminders require an explicit civil zone");if(auto i=weak.lock();i&&i->alive){auto j=std::make_shared<Impl::Job>();j->kind=Impl::Job::Kind::reconcile;j->reminders=std::move(v);j->completion=std::move(complete);i->enqueue(std::move(j));}else complete(std::make_exception_ptr(m::CalendarError(m::CalendarErrorCode::notifications)));},
  [weak](std::vector<std::string>v,auto complete){if(auto i=weak.lock();i&&i->alive){auto j=std::make_shared<Impl::Job>();j->kind=Impl::Job::Kind::cancel;j->keeping=std::move(v);j->cancelled=std::move(complete);i->enqueue(std::move(j));}else complete();}};}
 void NativeCalendarNotifications::setLanguage(core::Language l){auto i=impl_;i->check();auto o=i->options;o.language=l;optionsValid(o);i->options=std::move(o);}
-void NativeCalendarNotifications::setCountdownCompletion(std::optional<std::string> duration){
+void NativeCalendarNotifications::setCountdownCompletion(std::optional<std::string> duration, bool operation){
  auto& i=*impl_;i.check();
  i.countdown.reset();
  std::erase_if(i.queue,[](const auto& job){return job->kind==Impl::Job::Kind::countdown;});
@@ -96,7 +96,8 @@ void NativeCalendarNotifications::setCountdownCompletion(std::optional<std::stri
  const std::array<std::string_view,1> args{*duration};
  i.countdown=std::make_shared<Impl::Notice>(Impl::Notice{
      core::localized("Session complete","专注结束",i.options.language),
-     core::localized("{0} countdown finished","{0} 倒计时已结束",i.options.language,args)});
+     operation?core::localized("Operation {0} focus finished","作战 {0} 专注已结束",i.options.language,args):
+               core::localized("{0} countdown finished","{0} 倒计时已结束",i.options.language,args)});
  auto job=std::make_shared<Impl::Job>();job->kind=Impl::Job::Kind::countdown;job->notice=i.countdown;
  i.enqueue(std::move(job));
 }

@@ -70,12 +70,12 @@
 #include "modules/work_mode_canvas.hpp"
 #include "native/calendar_civil.hpp"
 #include "native/calendar_notifications.hpp"
-#include "tools/map_owner.hpp"
+#include "modules/operation_canvas.hpp"
+#include "modules/oem_canvas.hpp"
+#include "native/layer_image_source.hpp"
+#include "core/map_source_cutout.hpp"
 #include "modules/orbipom_canvas.hpp"
 #include "modules/orbipom_runtime.hpp"
-#include "native/map_assets.hpp"
-#include "modules/map_geography.hpp"
-#include "core/data/map_store.hpp"
 #include "tools/projection_workspace.hpp"
 #include "native/reader_owner.hpp"
 #include "native/activity_provider.hpp"
@@ -786,7 +786,8 @@ struct Application::Impl {
     void constructNotes();
     void constructNotesCentre();
     void constructShelf();
-    void constructMap();
+    void constructOperation();
+    void constructOEM();
     void constructReader();
     void constructProjection();
     // ProjectionCanvas.onOpen (Open projection / Insert media): the HUD / workspace handoff.
@@ -845,7 +846,6 @@ struct Application::Impl {
     void createSettings(const ehud::data::Settings& loaded);
     void ensureGame(double time);
     void constructGame(double time);
-    void requestMapGeography();
     void constructTray();
     bool loadTrayIcon();
     void applyTrayIcon();
@@ -963,12 +963,10 @@ struct Application::Impl {
     modules::OrbiPomCanvas* game{};             // owned by gameModuleOwner's design core
     std::int64_t gameBest{};
     bool gameEnabled{};
-    std::unique_ptr<ehud::data::MapStore> mapStore;
-    std::unique_ptr<LatestFileSave> mapSaves; // map.json on the utility worker (constructMap)
-    tools::MapOwner* map{}; // owned by mapModuleOwner
-    UtilityExecutor::Route mapLoadRoute{};
-    bool mapLoadRequested{}, mapRefreshQueued{};
-    double mapTime{};
+    std::unique_ptr<gpu::LayerImageSource> operationImages;
+    modules::OperationCanvas* operation{};
+    std::unique_ptr<modules::OEMData> oemData;
+    modules::OEMCanvas* oem{};
     std::unique_ptr<gpu::CalendarCivilContext> calendarCivil;
     std::shared_ptr<modules::CalendarJSONRepository> calendarRepository;
     std::shared_ptr<CalendarFixtureNotifications> calendarFixture;
@@ -1077,7 +1075,7 @@ struct Application::Impl {
     // composed above the shared overlay. Address only; cleared with the areas.
     ModuleOwner* facilityOwner{};
     // Module adapters (registration order = construction order).
-    std::unique_ptr<ModuleOwner> notesModuleOwner, notesCentreModuleOwner, shelfModuleOwner, mapModuleOwner, readerModuleOwner, calendarModuleOwner,
+    std::unique_ptr<ModuleOwner> notesModuleOwner, notesCentreModuleOwner, shelfModuleOwner, mapModuleOwner, oemModuleOwner, readerModuleOwner, calendarModuleOwner,
         clipboardModuleOwner, archiveModuleOwner, storageModuleOwner, activityModuleOwner, eventLogModuleOwner,
         batteryModuleOwner, workModeModuleOwner, volumeModuleOwner, settingsModuleOwner, gameModuleOwner, projectionModuleOwner;
     // Factory-added module areas (registration order) and the factories that
@@ -1315,7 +1313,7 @@ struct Application::Impl {
     static constexpr UINT idCardMessage=WM_APP+234,prewarmMessage=WM_APP+240,themeColorMessage=WM_APP+239,hudDropMessage=WM_APP+236,eventChangedMessage=WM_APP+194,utilityMessage=WM_APP+195,mediaPickerMessage=WM_APP+196,
         sharedMediaMessage=WM_APP+223,archiveChangedMessage=WM_APP+224,archiveMediaMessage=WM_APP+221,systemServiceMessage=WM_APP+225,clipboardChangedMessage=WM_APP+226,
         readerChangedMessage=WM_APP+227,readerActionMessage=WM_APP+228,projectionActionMessage=WM_APP+229,projectionDropMessage=WM_APP+230,
-        mapChangedMessage=WM_APP+231,calendarChangedMessage=WM_APP+232,audioMessage=WM_APP+233,afterCloseMessage=WM_APP+241,trayMessage=WM_APP+210,summonHookMessage=WM_APP+0x2C0;
+        calendarChangedMessage=WM_APP+232,audioMessage=WM_APP+233,afterCloseMessage=WM_APP+241,trayMessage=WM_APP+210,summonHookMessage=WM_APP+0x2C0;
     // ApplicationHost::registerMessage range for module areas.
     static constexpr UINT areaMessageFirst=WM_APP+0x1000,areaMessageLimit=0x3000;
     static constexpr UINT_PTR serviceGeneration=1;

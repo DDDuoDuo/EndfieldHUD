@@ -34,7 +34,7 @@ namespace core=endfield::core;
 namespace {
 void need(bool value,const char*message){if(!value)throw std::runtime_error(message);}
 std::string utf8(const fs::path&value){const auto bytes=value.u8string();return {reinterpret_cast<const char*>(bytes.data()),bytes.size()};}
-struct Options {bool startupTraceCold{};double idleTraceSeconds{30},idleTraceRefresh{165};std::optional<double>idleTraceGrace,idleTraceClosed;fs::path idleTrace,animationTrace,memoryTrace,package,startupTrace,contentionTrace,packet,cache,shader,chrome,cursor,report,snapshots,watchBlur,notesData,notesFormatAssets,shelfData,liveDiagnostics,residentIcons,settingsAssets,mapGeography,mapPlayerAssets,orbipomAssets;std::string pin;unsigned animationTraceDpi{},animationTraceLaunchOpen{},idleTraceQuit{};bool animationTraceModules{},visible{},warp{},runtimeInput{},coverage{},moduleCoverage{},sessionEndCoverage{},hardwareGpuOnly{},nativeClipboard{},clipboardFixture{},nativeActivity{},activityFixture{},nativeStorage{},storageFixture{},readerScrollTrace{},readerModule{},archiveModule{},calendarModule{},projectionModule{},volumeFixture{},eventLogFixture{},workModeFixture{},batteryFixture{};std::uint32_t benchmarkWidth{1280},benchmarkHeight{800};double benchmarkEpoch{};};
+struct Options {bool startupTraceCold{};double idleTraceSeconds{30},idleTraceRefresh{165};std::optional<double>idleTraceGrace,idleTraceClosed;fs::path idleTrace,animationTrace,memoryTrace,package,startupTrace,contentionTrace,packet,cache,shader,chrome,cursor,report,snapshots,watchBlur,notesData,notesFormatAssets,shelfData,liveDiagnostics,residentIcons,settingsAssets,mapGeography,oemAssets,orbipomAssets;std::string pin;unsigned animationTraceDpi{},animationTraceLaunchOpen{},idleTraceQuit{};bool animationTraceModules{},visible{},warp{},runtimeInput{},coverage{},moduleCoverage{},sessionEndCoverage{},hardwareGpuOnly{},nativeClipboard{},clipboardFixture{},nativeActivity{},activityFixture{},nativeStorage{},storageFixture{},readerScrollTrace{},readerModule{},archiveModule{},calendarModule{},projectionModule{},volumeFixture{},eventLogFixture{},workModeFixture{},batteryFixture{};std::uint32_t benchmarkWidth{1280},benchmarkHeight{800};double benchmarkEpoch{};};
 Options options(int argc,wchar_t**argv){
     need(argc>=5,"Usage: watch_session_preview packet-root compiled-scene hud.hlsl --benchmark new-report.json | --visible --watch-blur original-watch-blur.json [--chrome chrome.json] [--cursor-png original.png] [--compiled-sha sha256] [--snapshots new-directory] [--warp] [--runtime-input] [--benchmark-size width height] [--benchmark-epoch seconds] [--coverage] [--hardware-gpu-only] [--storage-fixture | --native-storage (visible)] [--activity-fixture | --native-activity (visible)]");
     Options o;o.packet=fs::absolute(argv[1]);o.cache=fs::absolute(argv[2]);o.shader=fs::absolute(argv[3]);
@@ -53,7 +53,7 @@ Options options(int argc,wchar_t**argv){
         else if(arg==L"--reader-scroll-trace"){need(!o.readerScrollTrace,"Duplicate Reader trace");o.readerScrollTrace=true;}
         else if(arg==L"--orbipom-assets"&&i+1<argc){need(o.orbipomAssets.empty(),"Duplicate Minigame artwork");o.orbipomAssets=fs::absolute(argv[++i]);}
         else if(arg==L"--map-geography"&&i+1<argc){need(o.mapGeography.empty(),"Duplicate Map geography");o.mapGeography=fs::absolute(argv[++i]);}
-        else if(arg==L"--map-player-assets"&&i+1<argc){need(o.mapPlayerAssets.empty(),"Duplicate Map player assets");o.mapPlayerAssets=fs::absolute(argv[++i]);}
+        else if(arg==L"--oem-assets"&&i+1<argc){need(o.oemAssets.empty(),"Duplicate OEM assets");o.oemAssets=fs::absolute(argv[++i]);}
         else if(arg==L"--reader"){need(!o.readerModule,"Duplicate Reader mode");o.readerModule=true;}
         else if(arg==L"--calendar"){need(!o.calendarModule,"Duplicate Calendar mode");o.calendarModule=true;}
         else if(arg==L"--native-activity"){need(!o.nativeActivity,"Duplicate native Activity mode");o.nativeActivity=true;}
@@ -137,8 +137,7 @@ Options options(int argc,wchar_t**argv){
     need(!o.activityFixture||!o.notesFormatAssets.empty(),"Activity fixture requires the shared module owner");
     need(!o.projectionModule||(o.visible&&!o.notesFormatAssets.empty()),"Projection needs the visible shared HUD and source controls");
     need(o.orbipomAssets.empty()||(!o.notesFormatAssets.empty()&&!o.settingsAssets.empty()),"Minigame needs the shared module owner and an isolated Settings store");
-    need(o.mapGeography.empty()==o.mapPlayerAssets.empty(),"Map needs geography and player assets together");
-    need(o.mapGeography.empty()||!o.notesFormatAssets.empty(),"Map needs the shared module owner and a new temporary data root");
+    need((o.mapGeography.empty()&&o.oemAssets.empty())||!o.notesFormatAssets.empty(),"Operation and OEM need the shared module owner and a new temporary data root");
     need(!o.readerModule||!o.notesFormatAssets.empty(),"Reader needs the shared module owner and a new temporary data root");
     need(!o.calendarModule||!o.notesFormatAssets.empty(),"Calendar needs the shared module owner and a new temporary data root");
     need(!o.readerScrollTrace||(o.visible&&o.readerModule&&!o.notesData.empty()),"Reader trace requires explicit visible isolated Reader data");
@@ -264,7 +263,7 @@ app::ApplicationOptions applicationOptions(const Options&o){
     a.runtimeInput=o.runtimeInput;a.warp=o.warp;
     a.notesFormatAssets=o.notesFormatAssets;a.fileShelf=!o.shelfData.empty();
     a.residentIcons=o.residentIcons;a.settingsAssets=o.settingsAssets;a.archive=o.archiveModule;
-    a.mapGeography=o.mapGeography;a.mapPlayerAssets=o.mapPlayerAssets;a.orbipomAssets=o.orbipomAssets;
+    a.mapGeography=o.mapGeography;a.oemAssets=o.oemAssets;a.orbipomAssets=o.orbipomAssets;
     a.dataRoot=o.notesData;a.shelfDataRoot=o.shelfData;
     a.reader=o.readerModule;a.calendar=o.calendarModule;a.projection=o.projectionModule;
     a.nativeClipboard=o.nativeClipboard;a.clipboardFixture=o.clipboardFixture;a.nativeActivity=o.nativeActivity;a.activityFixture=o.activityFixture;a.nativeStorage=o.nativeStorage;a.storageFixture=o.storageFixture;

@@ -24,7 +24,7 @@ endif()
 set(resources "${SOURCE}/resources")
 execute_process(COMMAND "${PREVIEW}" "${INPUTS}/runtime-compiled-animation" "${INPUTS}/profile-outline-catalog.ehscene" "${SOURCE}/native/hud.hlsl"
   --runtime-input --module-coverage --reader --calendar
-  --map-geography "${MAP}" --map-player-assets "${resources}/map-player" --orbipom-assets "${ORBIPOM}"
+  --map-geography "${MAP}" --oem-assets "${SOURCE}/../Resources/OEM" --orbipom-assets "${ORBIPOM}"
   --benchmark "${WORK}/module-coverage.json" --compiled-sha ${ehud_catalog_sha}
   --notes-data "${WORK}/notes-data" --notes-format-assets "${resources}/notes-format"
   --shelf-data "${WORK}/shelf-data"
@@ -103,7 +103,7 @@ string(JSON lifecycle GET "${report}" productionLifecycleChecks)
 # Require each built-in screen exactly once per cycle. The hotkey controls
 # are exercised on System, and the Audio screen retains its volume ID.
 set(expected_screens notes fileShelf clipboard volume eventLog workMode power archive storage
-    activityMonitor reader calendar map minigame system display about)
+    activityMonitor reader calendar map oem minigame system display about)
 list(SORT expected_screens)
 list(LENGTH expected_screens screen_count)
 math(EXPR expected_results "${screen_count} * 3")

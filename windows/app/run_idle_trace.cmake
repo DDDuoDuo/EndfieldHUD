@@ -62,7 +62,7 @@ if(NO_SHARED_MEDIA)
 endif()
 execute_process(COMMAND "${PREVIEW}" "${INPUTS}/runtime-compiled-animation" "${INPUTS}/profile-outline-catalog.ehscene" "${SOURCE}/native/hud.hlsl"
   --runtime-input --module-coverage --reader --calendar
-  --map-geography "${MAP}" --map-player-assets "${resources}/map-player" --orbipom-assets "${ORBIPOM}"
+  --map-geography "${MAP}" --oem-assets "${SOURCE}/../Resources/OEM" --orbipom-assets "${ORBIPOM}"
   --idle-trace "${WORK}/idle-trace.json" --idle-trace-seconds ${SECONDS} --idle-trace-grace ${GRACE} ${closed_arguments} --compiled-sha ${ehud_catalog_sha}
   --notes-data "${WORK}/notes-data" --notes-format-assets "${resources}/notes-format"
   --shelf-data "${WORK}/shelf-data"

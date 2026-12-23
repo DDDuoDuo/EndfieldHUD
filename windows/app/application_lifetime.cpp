@@ -40,12 +40,14 @@ void Application::Impl::cleanup(){if(cleaned)return;cleaned=true;ready=false;sto
     // executor joins before the shared one (its completions post the same notice).
     if(longWork){longWork->waitIdle();longWork->drain();longWork.reset();}
     archive=nullptr;drop(archiveModuleOwner);
+    drop(mapModuleOwner);operation=nullptr;operationImages.reset();
+    drop(oemModuleOwner);oem=nullptr;oemData.reset();
     calendar=nullptr;drop(calendarModuleOwner);calendarState.reset();calendarNotifications.reset();if(utility&&calendarRoute)utility->invalidate(calendarRoute,false);calendarRepository.reset();calendarCivil.reset();calendarFixture.reset();
     // Projection's page borrows Notes' TSF manager and the shared Context too.
     drop(projectionModuleOwner);drop(settingsModuleOwner);settingsUI.reset();dropBatteryOwner();workModeCanvas=nullptr;drop(workModeModuleOwner);workMode.reset();drop(notesCentreModuleOwner);drop(notesModuleOwner);notes.reset();
     activityTelemetry.reset();activityPlan.stop();activityProbe.reset();
     drop(shelfModuleOwner);shelf.reset();dropClipboardOwner();dropVolumeOwner();dropEventLogOwner();dropStorageOwner();storage.reset();dropActivityOwner();activity.reset();
-    reader=nullptr;drop(readerModuleOwner);readerOwner.reset();game=nullptr;drop(gameModuleOwner);gameSession.reset();map=nullptr;drop(mapModuleOwner);mapSaves.reset();mapStore.reset();if(utility&&mapLoadRoute)utility->invalidate(mapLoadRoute);
+    reader=nullptr;drop(readerModuleOwner);readerOwner.reset();game=nullptr;drop(gameModuleOwner);gameSession.reset();
     // The shared design Context outlives every design owner (they borrow it).
     // A canvas still registered is an owner missing above: the Context then
     // stays to member destruction (every owner is declared after it).

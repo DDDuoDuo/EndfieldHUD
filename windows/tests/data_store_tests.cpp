@@ -420,7 +420,7 @@ void settingsVersion130() {
               !layout.arranging("clock", std::string_view("map")), "Nothing under the pointer, itself, a fixed module or no module: no change");
         layout.setHidden("power", true);layout.setHidden("archive", true);
         const auto pastHidden = layout.arranging("notes", std::string_view("addApp"));
-        check(pastHidden && pastHidden->order[14] == "notes" && pastHidden->order[15] == "power" && pastHidden->hidden == std::vector<std::string>{"archive", "power"},
+        check(pastHidden && pastHidden->order[ModuleLayout::configurable.size()-2] == "notes" && pastHidden->order.back() == "power" && pastHidden->hidden == std::vector<std::string>{"archive", "power"},
               "After the last visible module, ahead of a hidden one; the hidden set is unchanged");
         check(!layout.arranging("archive", std::string_view("map")) && !layout.arranging("map", std::string_view("archive")),
               "Hidden modules never move or act as targets");
@@ -567,7 +567,7 @@ void restoreScopes131() {
     const auto bytes = std::string(R"({"version":1,"settings":{"hudScale":1.0,"backgroundDarkness":0.630,"blurAmount":7.5e-1,"displayDuration":3.00,)"
                                    R"("customPositionX":5E-1,"scale":1.0,"accentHex":"fad41f","applicationIcon":"endfield","language":"system",)"
                                    R"("hudModuleOrder":["notes","fileShelf","clipboard","archive","mediaAssembly","minigame","nowPlaying","volume",)"
-                                   R"("projection","reader","workMode","calendar","map","eventLog","profile","account","power"],"hudHiddenModules":[],)"
+                                   R"("projection","reader","workMode","calendar","map","oem","eventLog","profile","account","power"],"hudHiddenModules":[],)"
                                    R"("hudOverlayLayout":{"title":{"x":0.0,"y":-0,"size":1.00},"titleText":"  ","openModule":"addApp"}}})");
     std::ofstream(root.path / "settings.json", std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     {
@@ -603,7 +603,7 @@ void restoreScopes131() {
 // HUDOverlayLayout: Stored decoding, normalization, the default removal.
 void overlayLayout131(const std::function<void(const Json&)>& writeSettings, const fs::path& root) {
     using L = OverlayLayout;
-    check(ModuleLayout::openable.size() == 22 && ModuleLayout::openable[0] == "system" && ModuleLayout::openable[5] == "activityMonitor" &&
+    check(ModuleLayout::openable.size() == 23 && ModuleLayout::isOpenable("oem") && ModuleLayout::openable[0] == "system" && ModuleLayout::openable[5] == "activityMonitor" &&
           ModuleLayout::openable[6] == "notes" && ModuleLayout::openable.back() == "power" && !ModuleLayout::isOpenable("addApp") &&
           ModuleLayout::isModule("addApp") && !ModuleLayout::isOpenable("hotkeys") && ModuleLayout::fixed[2] == "volume" && !ModuleLayout::isModule("clock"),
           "Openable modules: the fixed six, then the configurable list; Add App is a module but never openable");

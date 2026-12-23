@@ -19,7 +19,8 @@
 //   common.watchAppearance                 (Settings) and the Minigame
 //   common.applicationIcons                tray icon (independent of Notes, so
 //                                          Quit stays reachable)
-//   map.geography + common.mapPlayer       Map
+//   map.geography                         Operation
+//   map.oem                               OEM
 //   orbipom (+ Settings)                   Minigame
 //
 // Each listed file is hashed once, at startup, never on a frame. Module areas
@@ -38,7 +39,7 @@ struct PackagedResources {
     std::filesystem::path packet, cache, shader, watchBlur, cursor;
     std::string cachePin;
     std::filesystem::path notesFormatAssets, residentIcons,
-        settingsAssets, mapGeography, mapPlayerAssets, orbipomAssets;
+        settingsAssets, mapGeography, oemAssets, orbipomAssets;
     bool shell{};   // the source shell can start
     bool modules{}; // Notes (and with it the module set) is available
     std::vector<std::string> unavailable; // packaged resource ids that are missing or damaged (sorted)
@@ -47,7 +48,7 @@ struct PackagedResources {
 // Resolves (and so verifies) every id in packagedResourceIDs().
 PackagedResources resolvePackagedResources(core::ResourceLocator&);
 // Every resource EndfieldHUD.exe reads. Required ids must be in every package;
-// the optional ones come from external build inputs (Map, Minigame).
+// the optional ones come from external build inputs (Operation, OEM, Minigame).
 std::span<const std::string_view> packagedResourceIDs() noexcept;
 bool packagedResourceRequired(std::string_view id) noexcept;
 // HUD modules EndfieldHUD.exe provides today (the factory-added modules of

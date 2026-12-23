@@ -92,7 +92,7 @@ public:
     void setLanguage(core::Language); // caller then asks CalendarState to reconcile
     // WorkModeCompletionNotifier: the completed timer's full mm:ss length.
     // Reset/restart invalidates a notice still waiting on the worker.
-    void setCountdownCompletion(std::optional<std::string> duration);
+    void setCountdownCompletion(std::optional<std::string> duration, bool operation = false);
     void queueCapacityAvailable();
     const CalendarNotificationStatus&status()const;
     bool flush();

@@ -1,0 +1,180 @@
+{
+  "source": "Terra_world_map_redrawn_ver.2 (hex cells) and Terra_world_map_redrawn_v.3 (relief), traced for the Map & Operation demo",
+  "license": "pending owner decision",
+  "revision": 1,
+  "world_size": [
+    1212.0,
+    1600.0
+  ],
+  "cell_radius": 8.623,
+  "inputs": {
+    "terra-cells.json": "ce9220d30a735e8ea4a873e9665cb742af7d5b358a06b56fb4c35236c363a202",
+    "terra-base.jpg": "7a2969e958ffc21059442c6e239cc6f190bd9bf2765d0306448f9a25781e0a74",
+    "fog-noise.png": "60c8f1794edce4839c8d17b0337831165f21e8655d49dfcdc7fa591b78f1033b",
+    "fog-warp.png": "1b0eb4d26af594e0d22f5eee0038f675fec5fff9ae35efecf74568dd078e8a06"
+  },
+  "outputs": {
+    "Terra.bin": {
+      "bytes": 55032,
+      "sha256": "10e82bc40b095cde36669838a15d9808927085bc3278514158d42d9d09ccde10"
+    },
+    "TerraRelief.jpg": {
+      "bytes": 852803,
+      "sha256": "7a2969e958ffc21059442c6e239cc6f190bd9bf2765d0306448f9a25781e0a74",
+      "pixels": [
+        2424,
+        3200
+      ]
+    },
+    "TerraRelief-small.jpg": {
+      "bytes": 88490,
+      "sha256": "df68d9627dd8a6a7a975b1b43efee2b35bc3cd637342d2e4630508a1fba259b1",
+      "pixels": [
+        606,
+        800
+      ]
+    },
+    "TerraFog.bin": {
+      "bytes": 1629456,
+      "sha256": "8f148eeaa9500b12707bf148e7016c2ff1f387343e33de505785a4d3f48271ff",
+      "fog_revision": 1,
+      "grid": [
+        661,
+        816
+      ]
+    }
+  },
+  "counts": {
+    "cells": 4063,
+    "nation_cells": 667,
+    "aegir_lattice": 83,
+    "sectors": 19,
+    "wild_rules": 71,
+    "highest_cell_id": 4146
+  },
+  "costs": {
+    "victoria": 5,
+    "laterano": 3,
+    "kazdel": 3,
+    "siracusa": 3,
+    "leithanien": 4,
+    "kazimierz": 4,
+    "ursus": 6,
+    "yan": 5,
+    "higashi": 3,
+    "sami": 3,
+    "columbia": 5,
+    "bolivar": 4,
+    "kjerag": 3,
+    "minos": 3,
+    "siesta": 3,
+    "sargon": 6,
+    "iberia": 4,
+    "rim": 4,
+    "aegir": 5
+  },
+  "neighbours": {
+    "victoria": [
+      "laterano",
+      "leithanien",
+      "kazimierz",
+      "ursus",
+      "kjerag",
+      "siesta",
+      "iberia"
+    ],
+    "laterano": [
+      "victoria",
+      "siracusa",
+      "iberia"
+    ],
+    "kazdel": [
+      "siracusa",
+      "yan"
+    ],
+    "siracusa": [
+      "laterano",
+      "kazdel",
+      "leithanien",
+      "rim"
+    ],
+    "leithanien": [
+      "victoria",
+      "siracusa",
+      "kazimierz",
+      "ursus"
+    ],
+    "kazimierz": [
+      "victoria",
+      "leithanien",
+      "ursus",
+      "sami",
+      "columbia",
+      "kjerag"
+    ],
+    "ursus": [
+      "victoria",
+      "leithanien",
+      "kazimierz",
+      "yan",
+      "higashi",
+      "sami",
+      "columbia"
+    ],
+    "yan": [
+      "kazdel",
+      "ursus",
+      "higashi"
+    ],
+    "higashi": [
+      "ursus",
+      "yan"
+    ],
+    "sami": [
+      "kazimierz",
+      "ursus"
+    ],
+    "columbia": [
+      "kazimierz",
+      "ursus",
+      "bolivar",
+      "kjerag",
+      "minos"
+    ],
+    "bolivar": [
+      "columbia"
+    ],
+    "kjerag": [
+      "victoria",
+      "kazimierz",
+      "columbia"
+    ],
+    "minos": [
+      "columbia",
+      "sargon"
+    ],
+    "siesta": [
+      "victoria",
+      "sargon"
+    ],
+    "sargon": [
+      "minos",
+      "siesta",
+      "iberia"
+    ],
+    "iberia": [
+      "victoria",
+      "laterano",
+      "sargon",
+      "aegir"
+    ],
+    "rim": [
+      "siracusa",
+      "aegir"
+    ],
+    "aegir": [
+      "iberia",
+      "rim"
+    ]
+  }
+}

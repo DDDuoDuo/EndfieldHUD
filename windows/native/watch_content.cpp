@@ -78,6 +78,15 @@ WatchContentCatalog::WatchContentCatalog(const SceneDefinition&scene,const Mount
     for(const auto&entry:entries_){bool caption=false,icon=false;for(const auto&surface:surfaces_)if(surface.variants.contains(entry.action)){if(surface.kind==NativeLabelKind::caption)caption=true;else icon=true;}
         if(!caption||!icon)throw std::invalid_argument("Original-source navigation content does not cover action "+entry.target);}
 }
+void WatchContentCatalog::includeOEM(){
+    if(actionForTarget("oem"))return;
+    const auto action=entries_.size()+1;
+    entries_.push_back({action,"oem","OEM"});
+    auto& right=navigation_.rightActions;
+    const auto after=actionForTarget("map");
+    auto at=after?std::find(right.begin(),right.end(),*after):right.end();
+    right.insert(at==right.end()?at:at+1,action);
+}
 std::optional<std::uint64_t> WatchContentCatalog::actionForTarget(std::string_view target)const noexcept{
     for(const auto&entry:entries_)if(entry.target==target)return entry.action;return {};
 }

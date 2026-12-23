@@ -52,8 +52,8 @@ constexpr std::array<std::string_view, A + B> joinedModules(const std::array<std
     return out;
 }
 struct ModuleLayout {
-    static constexpr std::array<std::string_view, 16> configurable{"notes", "fileShelf", "clipboard", "archive", "mediaAssembly",
-        "minigame", "nowPlaying", "projection", "reader", "workMode", "calendar", "map", "eventLog", "profile", "account", "power"};
+    static constexpr std::array<std::string_view, 17> configurable{"notes", "fileShelf", "clipboard", "archive", "mediaAssembly",
+        "minigame", "nowPlaying", "projection", "reader", "workMode", "calendar", "map", "oem", "eventLog", "profile", "account", "power"};
     // HUDDesktopWatchNavigation.fixedModules (Sources/HUDNavigationTarget.swift:59):
     // the modules outside Display > Modules, always in the navigation.
     static constexpr std::array<std::string_view, 6> fixed{"system", "display", "volume", "about", "storage", "activityMonitor"};

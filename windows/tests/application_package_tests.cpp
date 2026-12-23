@@ -67,8 +67,9 @@ Package production(const fs::path& root) {
     p.directory("common.notesFormat", "common/notes-format", {{"raster/wheel.png", "wheel"}});
     p.directory("common.applicationIcons", "common/application-icons", {{"manifest.json", "{}"}, {"endfield-app.png", "icon"}});
     p.directory("common.watchAppearance", "common/watch-appearance", {{"manifest.json", "{}"}});
-    p.directory("common.mapPlayer", "common/map-player", {{"player.png", "player"}});
-    p.directory("map.geography", "map", {{"Terrain.bin", std::string(128, '\x7f')}, {"Countries.bin", "countries"}});
+    p.directory("map.oem", "oem", {{"channel.json", "{}"}, {"Atlos/satellite.json", "{}"}, {"OEMTypeNames.json", "{}"}});
+    p.directory("map.geography", "map", {{"Terra.bin", "cells"}, {"TerraFog.bin", "fog"}, {"TerraEmblems.bin", "emblems"},
+                                        {"OperationCodes.bin", "codes"}, {"TerraRelief.jpg", "relief"}});
     p.directory("orbipom", "orbipom/OrbiPom", {{"orbipom.js", "game"}});
     return p;
 }
@@ -87,7 +88,7 @@ void complete(const fs::path& root) {
     check(!has(r.disabled, M::fileShelf) && !has(r.disabled, M::archive), "The File Shelf and Archive need only the module set (no packaged resource)");
     check(r.settingsAssets == root / "common", "Settings reads its folders below the shared common root");
     check(r.residentIcons == root / "common" / "application-icons", "Per-module folders");
-    check(r.mapGeography == root / "map" && r.mapPlayerAssets == root / "common" / "map-player" && r.orbipomAssets == root / "orbipom", "Map and Minigame roots");
+    check(r.mapGeography == root / "map" && r.oemAssets == root / "oem" && r.orbipomAssets == root / "orbipom", "Map and Minigame roots");
     const auto verified = locator.verifications();
     (void)app::resolvePackagedResources(locator);
     check(locator.verifications() == verified && verified == app::packagedResourceIDs().size(), "Each resource is hashed exactly once");
@@ -103,8 +104,8 @@ void isolation(const fs::path& base) {
     const std::vector<Case> cases{
         {"common.watchAppearance", "common/watch-appearance/manifest.json", {M::minigame, M::system, M::display, M::about}},
         {"common.applicationIcons", "common/application-icons/endfield-app.png", {M::minigame, M::system, M::display, M::about}, true, true, false},
-        {"common.mapPlayer", "common/map-player/player.png", {M::map}},
-        {"map.geography", "map/Terrain.bin", {M::map}},
+        {"map.oem", "oem/Atlos/satellite.json", {M::oem}},
+        {"map.geography", "map/Terra.bin", {M::map}},
         {"orbipom", "orbipom/OrbiPom/orbipom.js", {M::minigame}},
         {"shell.cursor", "shell/cursor.png", {}},
         {"common.notesFormat", "common/notes-format/raster/wheel.png", {}, false},
@@ -125,7 +126,7 @@ void isolation(const fs::path& base) {
         check(r.residentIcons.empty() != c.tray, "Tray icon follows only its own resource" + what);
         if (!c.modules) {
             check(r.disabled.size() == app::packagedModules().size() && r.notesFormatAssets.empty() && r.settingsAssets.empty() &&
-                  r.mapGeography.empty() && r.orbipomAssets.empty(), "Without Notes no module starts" + what);
+                  r.mapGeography.empty() && r.oemAssets.empty() && r.orbipomAssets.empty(), "Without Notes no module starts" + what);
             check(!c.shell || !r.residentIcons.empty(), "Without Notes the tray still carries Quit" + what);
             continue;
         }
@@ -138,7 +139,7 @@ void isolation(const fs::path& base) {
         // File Shelf, Archive, Storage and Activity Monitor are design canvases with
         // no packaged resource: no damage outside Notes and the shell turns them off.
         check(!has(r.disabled, M::fileShelf) && !has(r.disabled, M::archive) && !has(r.disabled, M::storage) && !has(r.disabled, M::activityMonitor), "File Shelf, Archive, Storage and Activity need only the module set" + what);
-        check(r.mapGeography.empty() == has(c.disabled, M::map) && r.mapPlayerAssets.empty() == has(c.disabled, M::map), "Map needs geography and player art together" + what);
+        check(r.mapGeography.empty() == has(c.disabled, M::map) && r.oemAssets.empty() == has(c.disabled, M::oem), "Terra and OEM fail independently" + what);
         check(r.orbipomAssets.empty() == has(c.disabled, M::minigame), "Minigame" + what);
         check(r.cursor.empty() == (std::string_view(c.id) == "shell.cursor"), "Cursor is optional" + what);
     }
@@ -165,11 +166,11 @@ void policy(const fs::path& base) {
         const auto r = app::resolvePackagedResources(locator);
         check(r.modules && r.disabled == std::vector<M>{M::map, M::minigame}, "Absent optional inputs disable only Map and Minigame");
     }
-    check(!app::packagedResourceRequired("map.geography") && !app::packagedResourceRequired("orbipom") && app::packagedResourceRequired("common.mapPlayer") &&
+    check(!app::packagedResourceRequired("map.geography") && !app::packagedResourceRequired("orbipom") && !app::packagedResourceRequired("map.oem") &&
           app::packagedResourceRequired("shell.runtimeInput"), "Only external Map/Minigame inputs are optional");
     const auto ids = app::packagedResourceIDs();
     check(std::adjacent_find(ids.begin(), ids.end()) == ids.end() && ids.size() == 11, "Every packaged resource id is listed once");
-    check(app::packagedModules().size() == 18 && has(app::packagedModules(), M::volume) && !has(app::packagedModules(), M::hotkeys) && !has(app::packagedModules(), M::nowPlaying),
+    check(app::packagedModules().size() == 19 && has(app::packagedModules(), M::oem) && has(app::packagedModules(), M::volume) && !has(app::packagedModules(), M::hotkeys) && !has(app::packagedModules(), M::nowPlaying),
           "Audio is provided once, Hotkeys is part of System and Now Playing is unavailable");
 }
 } // namespace

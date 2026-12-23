@@ -134,7 +134,7 @@ app::ApplicationOptions productionOptions(const app::PackagedResources& package,
     a.shader = package.shader; a.watchBlur = package.watchBlur; a.cursor = package.cursor;
     a.notesFormatAssets = package.notesFormatAssets;
     a.residentIcons = package.residentIcons; a.settingsAssets = package.settingsAssets;
-    a.mapGeography = package.mapGeography; a.mapPlayerAssets = package.mapPlayerAssets; a.orbipomAssets = package.orbipomAssets;
+    a.mapGeography = package.mapGeography; a.oemAssets = package.oemAssets; a.orbipomAssets = package.orbipomAssets;
     a.dataRoot = a.shelfDataRoot = data;
     // Notes hosts module selection and the shared text services; without it
     // only the source shell (and the tray with Quit) can run.

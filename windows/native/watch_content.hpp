@@ -32,6 +32,8 @@ public:
         const core::source::MountedLayoutDocument&,
         std::span<const core::source::NativeLabelBinding> targetBindings,
         std::span<const WatchContentSnapshot>);
+    // Live appearance only. The captured source frames predate OEM.
+    void includeOEM();
     std::span<const WatchContentEntry> entries()const noexcept{return entries_;}
     const WatchContentNavigation& navigation()const noexcept{return navigation_;}
     const Actions& initialActions()const noexcept{return initial_;}

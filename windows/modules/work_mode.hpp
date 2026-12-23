@@ -57,6 +57,11 @@ public:
     void refresh(double now);void wake(double now);void shutdown(double now);
     bool visible()const noexcept{return visible_;}bool suspended()const noexcept{return suspended_;}
     std::uint64_t revision()const noexcept{return revision_;}
+    // The revision that started this session survives pause, resume and
+    // sleep. Keep it through completion so callbacks can identify the owner.
+    std::uint64_t sessionRevision()const noexcept{
+        return phase_==WorkModePhase::idle||phase_==WorkModePhase::stopped ? 0 : sessionRevision_;
+    }
     std::uint64_t notificationRevision()const noexcept{return notificationRevision_;}
     std::optional<double>nextDeadline()const noexcept;
     std::optional<double>displayDeadline()const noexcept{return display_;}
@@ -65,7 +70,7 @@ private:
     WorkModeHooks hooks_;WorkModeKind kind_{WorkModeKind::countdown};WorkModePhase phase_{WorkModePhase::idle};
     double duration_{1800},accumulated_{},trackedTotal_{},trackedSessionElapsed_{};
     std::optional<double>started_,display_,completion_;std::optional<std::int64_t>publishedSecond_;
-    bool visible_{},suspended_{},restored_{};std::uint64_t revision_{},notificationRevision_{};double restoredValue_{};
+    bool visible_{},suspended_{},restored_{};std::uint64_t revision_{},notificationRevision_{},sessionRevision_{};double restoredValue_{};
     mutable std::vector<std::pair<std::uint64_t,CheckpointListener>>listeners_;mutable std::uint64_t nextListener_{};
     void changed(double);void publish(double,bool);void reconcile(double);void checkpoint(double);
 };

@@ -176,34 +176,16 @@ void replay(const Json& data, const Json& manifest) {
     update.automaticallyInstalls = true; update.canCheck = true; update.canSetAutomatic = true;
     World w(measurer, hooks, update);
 
-    std::vector<std::string> failures, pendingFailures;
+    std::vector<std::string> failures;
     std::size_t compared{}, page{}, asked{};
     const auto& pages = data["pages"].array();
     const auto& requests = data["requests"].array();
-    // The Mac 1.3.1 Settings pages not ported yet: their recorded differences
-    // are listed but do not fail until the item named here lands, and each
-    // must still differ, so a page that comes to match is taken off the list.
-    // The oracle comes from the Mac OEM branch at cbdc64c0. Modules, the Open
-    // on menu and the Modules row's count on every Display page wait for the
-    // OEM module, which Windows gets after the owner tests the Mac build: on
-    // the Display pages in oemCountOnly any other difference fails.
-    const std::set<std::string> pendingPages{
-        "display/main", "display/main.bottom", "display/menu.theme", "display/menu.clockStyle",
-        "display/menu.centerLogo", "display/menu.openModule", "display/main.back", "display/main.restored",
-        "display/modules", "display/modules.changed"
-    };
-    const std::set<std::string> oemCountOnly{
-        "display/main", "display/main.bottom", "display/menu.theme", "display/menu.clockStyle",
-        "display/menu.centerLogo", "display/main.back", "display/main.restored"
-    };
-    const std::set<std::string> pendingIconTitles;
-    std::set<std::string> pendingMatched;
     const auto row = [&](core::Module module, std::string_view state) {
         check(page < pages.size(), "The oracle has a page for " + std::string(state));
         const auto& expected = pages[page++];
         check(expected["module"].string() == moduleName(module) && expected["state"].string() == state, "Replay order: " + std::string(state) + " vs " + expected["state"].string());
         const auto key = std::string(moduleName(module)) + "/" + std::string(state);
-        // Each scoped Restore's enabled state, also on a page still pending.
+        // Each scoped Restore's enabled state.
         for (const auto& control : expected["controls"].array()) {
             const auto& id = control["id"].string();
             if (id != "restore" && id != "displayRestore" && id != "overlayRestore") continue;
@@ -212,14 +194,7 @@ void replay(const Json& data, const Json& manifest) {
             ++checks;
             if (found == controls.end() || (*found)->enabled() != control["enabled"].boolean()) failures.push_back(key + ": " + id + " enabled state");
         }
-        if (!pendingPages.contains(key)) { comparePage(w, module, expected, failures, compared); return; }
-        std::vector<std::string> local;
-        comparePage(w, module, expected, local, compared);
-        if (local.empty()) pendingMatched.insert(key);
-        // OEM adds one module on the Mac; nothing else on these pages may differ.
-        if (oemCountOnly.contains(key))
-            for (const auto& f : local) if (f.find("modules") == std::string::npos && f.find("Modules") == std::string::npos) failures.push_back(f);
-        pendingFailures.insert(pendingFailures.end(), local.begin(), local.end());
+        comparePage(w, module, expected, failures, compared);
     };
     const auto ask = [&](std::string_view name) {
         check(asked < requests.size() && requests[asked]["name"].string() == name, "Request order: " + std::string(name));
@@ -278,9 +253,7 @@ void replay(const Json& data, const Json& manifest) {
     w.activate(M::display, "appIcon");
     for (const auto& icon : data["icons"].array()) {
         const bool same = w.control(M::display, "appIcon:" + icon["id"].string()).label == icon["titleZh"].string();
-        if (!pendingIconTitles.contains(icon["id"].string())) { if (!same) failures.push_back("icon title " + icon["id"].string()); }
-        else if (same) pendingMatched.insert("icon title " + icon["id"].string());
-        else pendingFailures.push_back("icon title " + icon["id"].string());
+        if (!same) failures.push_back("icon title " + icon["id"].string());
     }
     { const auto back = w[M::display].page().back; back(); }
     w.language = L::english; w.appearance();
@@ -339,8 +312,6 @@ void replay(const Json& data, const Json& manifest) {
     w.activate(M::about, "credits"); row(M::about, "credits");
     w.hide(M::about);
     check(page == pages.size() && asked == requests.size(), "Every recorded Mac state replayed");
-    std::cerr << "  Not ported yet: " << pendingFailures.size() << " differences on " << pendingPages.size() << " pages\n";
-    for (const auto& key : pendingMatched) failures.push_back(key + " now matches the Mac: take it off the pending list");
     for (const auto& f : failures) std::cerr << "  " << f << '\n';
     if (!measurer.misses.empty()) { std::cerr << "  unrecorded widths: " << measurer.misses.size() << '\n'; for (std::size_t i = 0; i < std::min<std::size_t>(measurer.misses.size(), 12); ++i) std::cerr << "    " << measurer.misses[i] << '\n'; }
     check(failures.empty(), std::to_string(failures.size()) + " differences from the Mac in " + std::to_string(compared) + " pages");

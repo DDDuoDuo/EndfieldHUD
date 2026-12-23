@@ -197,7 +197,7 @@ private:
     std::optional<Leave> leave_;              // On current_: a reversed switch's leave the close keeps, or leaveForClose.
     std::optional<std::pair<Screen,Leave>> departing_;
     Module notified_;                         // The destination of the last reported change.
-    std::array<bool,24> design_{};
+    std::array<bool,moduleCount> design_{};
     std::uint64_t nextIdentity_{1};
     bool dark_{true},concealed_{};
     void advance(double time);

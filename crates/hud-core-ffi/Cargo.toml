@@ -1,0 +1,11 @@
+[package]
+name = "hud-core-ffi"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+hud-core = { path = "../hud-core" }

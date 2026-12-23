@@ -151,7 +151,7 @@ void run(const fs::path&executable){
            L"--notes-data",fresh.wstring(),L"--archive"},
            "Module coverage requires hidden mode and fresh isolated Notes data");
     reject(executable,temp,++index,{L"--benchmark",report.wstring(),L"--map-geography",assets},
-           "Map needs geography and player assets together");
+           "Operation and OEM need the shared module owner and a new temporary data root");
     // --startup-trace times the openings of the hidden module owner instead of its coverage report.
     const auto trace=temp.root/L"new startup trace.json";
     reject(executable,temp,++index,{L"--startup-trace",trace.wstring()},"A startup trace replaces the module coverage report with a new output");
@@ -174,10 +174,12 @@ void run(const fs::path&executable){
     reject(executable,temp,++index,{L"--memory-trace",existingReport.wstring(),L"--module-coverage",L"--notes-format-assets",assets,
            L"--notes-data",fresh.wstring()},"A memory trace replaces the module coverage report with a new output");
     reject(executable,temp,++index,{L"--memory-trace"},"Unknown or incomplete preview argument");
-    reject(executable,temp,++index,{L"--benchmark",report.wstring(),L"--map-player-assets",assets},
-           "Map needs geography and player assets together");
-    reject(executable,temp,++index,{L"--benchmark",report.wstring(),L"--map-geography",assets,L"--map-player-assets",assets},
-           "Map needs the shared module owner and a new temporary data root");
+    reject(executable,temp,++index,{L"--benchmark",report.wstring(),L"--oem-assets",assets},
+           "Operation and OEM need the shared module owner and a new temporary data root");
+    reject(executable,temp,++index,{L"--benchmark",report.wstring(),L"--map-geography",assets,L"--oem-assets",assets},
+           "Operation and OEM need the shared module owner and a new temporary data root");
+    reject(executable,temp,++index,{L"--benchmark",report.wstring(),L"--oem-assets",assets,L"--oem-assets",assets},
+           "Duplicate OEM assets");
     reject(executable,temp,++index,{L"--benchmark",report.wstring(),L"--map-geography",assets,L"--map-geography",assets},
            "Duplicate Map geography");
     reject(executable,temp,++index,{L"--benchmark",report.wstring(),L"--orbipom-assets",assets},

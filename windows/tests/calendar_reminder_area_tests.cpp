@@ -146,7 +146,7 @@ void productionRoute() {
     const auto routing = owner->routing();
     check(routing.message == 40 && routing.pointer == a::ModuleRouting::noRoute && routing.key == a::ModuleRouting::noRoute &&
           routing.flush == a::ModuleRouting::noRoute, "Only the message chain reaches the area");
-    for (unsigned n = 0; n <= static_cast<unsigned>(c::Module::profile); ++n) check(!owner->presents(static_cast<c::Module>(n)), "The area presents no HUD module");
+    for (unsigned n = 0; n < c::moduleCount; ++n) check(!owner->presents(static_cast<c::Module>(n)), "The area presents no HUD module");
     check(!gpu::processAppUserModelID(), "The test process identity is never established");
     // The built-in Calendar owner's refresh (the host publishes it): the Mac
     // Calendar refreshes when a reminder click activates the app.

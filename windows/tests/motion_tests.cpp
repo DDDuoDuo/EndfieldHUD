@@ -75,7 +75,7 @@ void moduleGeometry() {
           "Content frame is offset into the shared440x440 module viewport");
     check(moduleIdentifier(Module::fileShelf) == "fileShelf" && moduleIdentifier(Module::activityMonitor) == "activityMonitor",
           "Stable identifiers retain current Mac raw values");
-    for (unsigned n = 0; n <= static_cast<unsigned>(Module::profile); ++n)
+    for (unsigned n = 0; n < moduleCount; ++n)
         check(moduleNamed(moduleIdentifier(static_cast<Module>(n))) == static_cast<Module>(n), "Every raw value names its module");
     check(!moduleNamed("teleporter") && !moduleNamed("") && !moduleNamed("Map"), "A name that is no raw value names no module");
     check(moduleGroup(Module::volume) == ModuleGroup::left &&

@@ -32,8 +32,7 @@ std::unique_ptr<ModuleOwner> notesModule(tools::NotesPreview&, std::function<dou
 // (Work Mode, Calendar and the minigame are tools::DesignModuleOwner:
 // app/application.cpp constructWorkMode / constructCalendar / constructGame.)
 // (The E-Reader is tools::ReaderCanvasOwner: app/application.cpp constructReader.)
-// (The Map is tools::MapOwner, a design owner core with its surface:
-// app/application.cpp constructMap.)
+// Operation and OEM use DesignModuleOwner (app/application_maps.cpp).
 // (Archive is tools::ArchiveOwner, a design owner core with its body editor
 // and media: app/application.cpp constructArchive.)
 } // namespace endfield::app

@@ -108,6 +108,7 @@ if(WIN32)
   target_compile_definitions(hud_map_native PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE NOMINMAX)
   target_link_libraries(hud_map_native PRIVATE d2d1 windowscodecs ole32)
 endif()
+set(EHUD_OEM_RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Resources/OEM" CACHE PATH "Bundled Open Endfield Map release")
 set(EHUD_MAP_RESOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Resources/WorldMap" CACHE PATH "Original immutable bundled world map archives")
 add_library(hud_calendar modules/calendar_model.cpp modules/calendar_repository.cpp modules/calendar_state.cpp)
 target_include_directories(hud_calendar PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -1246,7 +1247,6 @@ endif()
 endif()
 
 if(WIN32)
-  target_link_libraries(watch_session_preview PRIVATE hud_map_owner hud_map_store hud_map_assets)
 endif()
 
 

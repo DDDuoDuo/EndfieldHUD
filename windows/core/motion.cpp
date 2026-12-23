@@ -45,7 +45,7 @@ bool validScroll(double delta, double hiddenLength, double time) {
 ModuleGroup moduleGroup(Module module) {
     switch (module) {
     case Module::notes: case Module::fileShelf: case Module::clipboard:
-    case Module::workMode: case Module::eventLog: case Module::map: case Module::addApp:
+    case Module::workMode: case Module::eventLog: case Module::map: case Module::oem: case Module::addApp:
     case Module::nowPlaying: case Module::account: case Module::projection: case Module::reader:
     case Module::archive: case Module::mediaAssembly: case Module::calendar: case Module::minigame:
         return ModuleGroup::right;
@@ -59,14 +59,14 @@ ModuleGroup moduleGroup(Module module) {
     throw std::invalid_argument("Unknown module");
 }
 std::string_view moduleIdentifier(Module module) {
-    constexpr std::array<std::string_view, 24> identifiers{
+    constexpr std::array<std::string_view, moduleCount> identifiers{
         "notes", "fileShelf", "clipboard", "volume", "workMode", "eventLog", "map", "addApp",
         "nowPlaying", "account", "projection", "reader", "archive", "mediaAssembly", "calendar", "minigame",
-        "system", "display", "hotkeys", "about", "storage", "activityMonitor", "power", "profile"};
+        "system", "display", "hotkeys", "about", "storage", "activityMonitor", "power", "profile", "oem"};
     return identifiers.at(static_cast<std::size_t>(module));
 }
 std::optional<Module> moduleNamed(std::string_view identifier) noexcept {
-    for (unsigned n = 0; n <= static_cast<unsigned>(Module::profile); ++n)
+    for (unsigned n = 0; n < moduleCount; ++n)
         if (moduleIdentifier(static_cast<Module>(n)) == identifier) return static_cast<Module>(n);
     return std::nullopt;
 }
@@ -75,7 +75,7 @@ MotionRect moduleContentFrame(Module module) {
     case Module::reader: case Module::archive: case Module::calendar:
         return {300, 100, 400, 440};
     case Module::nowPlaying: case Module::mediaAssembly: case Module::minigame:
-    case Module::workMode: case Module::map:
+    case Module::workMode: case Module::map: case Module::oem:
         return {280, 100, 440, 440};
     default: return {300, 152, 400, 334};
     }
@@ -267,6 +267,10 @@ MotionPoint ShellPosition::position(Module module) {
     case Module::workMode: return {1330, 945};
     case Module::calendar: return {1440, 945};
     case Module::map: return {1290, 1050};
+    case Module::oem: {
+        const auto operation = position(Module::map), log = position(Module::eventLog);
+        return {(operation.x + log.x) / 2, operation.y};
+    }
     case Module::eventLog: return {1400, 1050};
     case Module::profile: return {540, 900};
     case Module::account: return {1360, 1150};

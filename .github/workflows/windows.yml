@@ -6,9 +6,9 @@ name: Windows port checks
 on:
   push:
     branches: [main]
-    paths: ['windows/**', 'Sources/**', 'Resources/**', 'updates/**', '.github/workflows/windows.yml']
+    paths: ['windows/**', 'crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml', 'Sources/**', 'Resources/**', 'updates/**', '.github/workflows/windows.yml']
   pull_request:
-    paths: ['windows/**', 'Sources/**', 'Resources/**', 'updates/**', '.github/workflows/windows.yml']
+    paths: ['windows/**', 'crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml', 'Sources/**', 'Resources/**', 'updates/**', '.github/workflows/windows.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,6 +36,8 @@ jobs:
         run: git diff --exit-code origin/main -- updates/appcast.xml
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libicu-dev libsqlite3-dev
+      - name: Test the shared core
+        run: cargo test --workspace --locked
       - name: Configure
         run: cmake -S windows -B build/portable -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
       - name: Build

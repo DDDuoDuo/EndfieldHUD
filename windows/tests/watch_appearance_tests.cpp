@@ -13,7 +13,14 @@
 using namespace endfield;using namespace native;using namespace core::source;using ehud::data::Json;
 namespace {unsigned checks{};bool counting{};std::atomic<std::size_t>allocations{};void check(bool v,const char*s){++checks;if(!v)throw std::runtime_error(s);}template<class F>void rejects(F f){bool v{};try{f();}catch(const std::exception&){v=true;}check(v,"Unsupported runtime source content rejects explicitly");}
 Json read(const std::filesystem::path&p){std::ifstream input(p,std::ios::binary);check(bool(input),"Open explicit original appearance asset");const std::string bytes((std::istreambuf_iterator<char>(input)),{});return Json::parse(bytes,1024*1024);}
-void run(const std::filesystem::path&root){const auto asset=read(root/"manifest.json");WatchAppearanceTemplates templates(asset);check(templates.iconCount()==38,"Source asset contains module/shortcut primitives rather than state combinations");
+void run(const std::filesystem::path&root){const auto asset=read(root/"manifest.json");WatchAppearanceTemplates templates(asset);check(templates.iconCount()==39,"Source asset contains module/shortcut primitives rather than state combinations");
+ const auto& operation=templates.icon("module:map",false);
+ const auto& oem=templates.icon("module:oem",false);
+ const auto& world=oem["children"].array().at(1);
+ check(operation==asset["icons"]["module:map"]["tree"] && world["contents"]!=operation["children"].array().at(1)["contents"],
+       "Keep the original Region glyph and use a distinct World Map glyph for OEM");
+ check(std::filesystem::is_regular_file(root/world["contents"]["asset"].string()) && world["contentsSourceInTint"].isObject(),
+       "The original World Map image is bundled and tinted for the desktop column");
  const auto icon=templates.localIcon("module:notes",false,"notes-slot");check(icon["id"].string()=="notes-slot"&&icon["children"].array().size()==2,"Original icon tree binds to a stable destination ID");check(templates.icon("module:activityMonitor",true).isObject(),"Authored Report glyph is retained");rejects([&]{templates.icon("module:activityMonitor",false);});rejects([&]{templates.icon("not-a-source-icon",false);});
  DesktopCaptionRequest request{"fileShelf","임시 파일 선반",{100,50},core::Language::korean,true,true,true,true};const auto plan=sourceDesktopCaption(request,[](auto,double s,bool,double,bool){return DesktopTextSize{s*3,s};});const auto caption=compileDesktopCaption(templates.captionTemplate(),plan,{124,56},"caption");check(caption["text"]["string"].string()==request.title&&caption["text"]["font"]["familyName"].string()=="HarmonyOS Sans"&&caption["text"]["fontWeight"].integer()==700&&caption["bounds"].array()[2].number()==124,"Arbitrary runtime localized text preserves source style and expansion");check(caption["contentsAreFlipped"]==templates.captionTemplate()["contentsAreFlipped"]&&caption["text"]["alignment"]==templates.captionTemplate()["text"]["alignment"],"Original local caption rendering conventions remain intact");
 #ifdef _WIN32

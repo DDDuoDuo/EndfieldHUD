@@ -1,0 +1,65 @@
+#pragma once
+#include "core/localization.hpp"
+#include "modules/hud_design_nodes.hpp"
+#include "hud_oem.h"
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace endfield::native { class LayerImageSource; }
+
+namespace endfield::modules {
+struct OEMPoint {
+    std::string id, kind, area, floor;
+    hud_point_t position{}, plane{};
+};
+struct OEMLabel {
+    std::string id;
+    hud_point_t plane{};
+    bool sub{};
+    std::map<std::string,std::string,std::less<>> names;
+    std::string text(core::Language) const;
+};
+struct OEMArea { std::string id; hud_rect_t bounds{}; };
+struct OEMView { hud_point_t center{}; double zoom{}; };
+struct OEMTile { hud_rect_t rect{}; design::ImageSource image; };
+
+// The UI thread only submits the visible work and drains completed results.
+// Source, area and point references live until the next successful poll or idle().
+class OEMData final {
+public:
+    OEMData(std::filesystem::path resources, std::filesystem::path cache, bool online);
+    ~OEMData();
+    OEMData(const OEMData&) = delete;
+    OEMData& operator=(const OEMData&) = delete;
+
+    void start();
+    void idle();
+    bool busy() const;
+    bool poll();
+    bool error() const;
+    const hud_oem_source_t* source() const;
+    native::LayerImageSource& images();
+    void select(std::size_t region);
+    const std::vector<OEMPoint>& points(std::size_t region) const;
+    const std::vector<OEMArea>& areas(std::size_t region) const;
+    const std::vector<OEMLabel>& labels(std::size_t region) const;
+    const std::vector<std::vector<hud_point_t>>& borders(std::size_t region) const;
+    OEMView initial(std::size_t region) const;
+    std::string regionName(std::size_t region, core::Language) const;
+    std::string areaName(std::size_t region, std::string_view area, core::Language) const;
+    std::string kindName(std::string_view kind, core::Language) const;
+    bool bare(std::string_view kind) const;
+    std::optional<design::ImageSource> icon(std::string_view kind);
+    std::vector<OEMTile> tiles(std::size_t region, std::size_t floor, std::uint32_t lighting,
+                               bool dark, double zoom, hud_rect_t planeRect);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}

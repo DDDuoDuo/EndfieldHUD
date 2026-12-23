@@ -29,7 +29,7 @@ int main(){try{
     // + Clipboard history size (de76d32c) + Pointer (59413264) + TODO note text size (0e14a7f9)
     // + Open the HUD at launch (28b619af) + Fill cover (af4924dc) + Folder shortcuts (6a45e87a).
     // File Explorer icon is Windows-only and stays out of the shared catalog.
-    const auto catalog=translationCatalog();check(catalog.size()==1338,"Full pinned five-language catalog");
+    const auto catalog=translationCatalog();check(catalog.size()==1514,"Full pinned five-language catalog");
     using Row=std::array<std::string_view,5>;
     const auto five=[&](const Row&r,const char*why){const auto*e=translationEntry(r[0],r[1]);check(e&&e->traditionalChinese==r[2]&&e->japanese==r[3]&&e->korean==r[4],why);};
     for(const auto&r:std::array<Row,6>{{
@@ -57,6 +57,8 @@ int main(){try{
     const std::array<std::string_view,1>item{"A"};
     check(localized("Shelf cleared, {0} items","暂存架已清空，共 {0} 项",Language::japanese,item)=="シェルフを消去（A件）"&&
         localized("Clock style {0}","时钟样式 {0}",Language::korean,item)=="시계 스타일 A","Redesign placeholders render once");
+    check(localized("Operation","作战",Language::traditionalChinese)=="作戰" &&
+          localized("Follow Theme","跟随主题",Language::japanese)=="テーマに連動","Localized map controls");
     // Same English as a core pair, different Simplified Chinese (LocalizationCatalogRedesign.swift): both rows stay
     // and each resolves by its own pair, never by English alone.
     for(const auto&[english,redesign,redesignHant,core,coreHant]:std::array<Row,14>{{

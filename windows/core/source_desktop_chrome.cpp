@@ -27,8 +27,9 @@ DesktopChromeLayout DesktopChromeLayout::make(const DesktopChromeSettings&s,cons
     o.designOrigin={(s.viewport.width-1000*scale)/2+offset.x,(s.viewport.height-640*scale)/2-30*scale+offset.y};
     o.canvasPosition={s.viewport.x+s.viewport.width/2+offset.x,s.viewport.y+s.viewport.height/2-30*scale+offset.y};
     o.footerText.y=(s.viewport.height-o.designOrigin.y-16)/scale-o.footerText.height;
-    o.reportScale=s.module==Module::map?(s.sourceShell?1.14:1):large(s.module)||s.module==Module::workMode?1:.86;
-    o.reportCenterY=large(s.module)?275:s.module==Module::workMode||s.module==Module::map?(s.sourceShell?(s.module==Module::map?297:285):320):(s.sourceShell?285:294);
+    const bool map=s.module==Module::map||s.module==Module::oem;
+    o.reportScale=map?(s.sourceShell?1.14:1):large(s.module)||s.module==Module::workMode?1:.86;
+    o.reportCenterY=large(s.module)?275:s.module==Module::workMode||map?(s.sourceShell?(map?297:285):320):(s.sourceShell?285:294);
     o.designToScreen=Matrix4::translation(o.designOrigin.x,o.designOrigin.y)*Matrix4::scale(scale,scale);
     o.centerSpatial=Matrix4::translation(-500,-320)*Matrix4::scale(1/scale,1/scale)*Matrix4::translation(-o.designOrigin.x,-o.designOrigin.y)*center*Matrix4::translation(500,320);
     o.statusToScreen=status*Matrix4::translation(86.28,8);

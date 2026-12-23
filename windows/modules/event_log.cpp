@@ -80,7 +80,8 @@ std::string_view moduleTitle(std::string_view key){
     if(key=="minigame")return "Closure's Minigame";
     if(key=="workMode")return "Work Mode";
     if(key=="eventLog")return "Event Log";
-    if(key=="map")return "Map";
+    if(key=="map")return "Operation";
+    if(key=="oem")return "OEM";
     if(key=="addApp")return "+ Add App";
     if(key=="system")return "System";
     if(key=="display")return "Display";

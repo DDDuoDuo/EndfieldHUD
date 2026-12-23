@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hud-core",
+    "crates/hud-core-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+lzma-rs = "=0.3.0"
+serde_json = "=1.0.157"
+
+[profile.release]
+panic = "abort"

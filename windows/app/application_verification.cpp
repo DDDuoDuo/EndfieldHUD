@@ -243,7 +243,7 @@ int Application::Impl::runMemoryTrace(){
     recordMemory("first-opening",true);
     // Every presented module, as a user visits them: one row of deltas each.
     std::vector<core::Module> modules;
-    for(unsigned n=0;n<=static_cast<unsigned>(core::Module::profile);++n){const auto module=static_cast<core::Module>(n);
+    for(unsigned n=0;n<core::moduleCount;++n){const auto module=static_cast<core::Module>(n);
         if(auto*owner=registry.presenter(module);owner&&registry.enabled(*owner))modules.push_back(module);}
     const auto sample=[&]{struct Sample{ProcessDiagnostics process;gpu::LayerRasterStats raster;gpu::RendererStats rendered;std::uint32_t pool;};return Sample{captureProcessDiagnostics(false),rasterizer.stats(),renderer.stats(),countPoolWorkers()};};
     const auto gpuBytes=[](const ProcessDiagnostics&d){std::uint64_t sum{};for(const auto&a:d.adapters)sum+=a.localUsage+a.nonLocalUsage;return sum;};
@@ -1315,10 +1315,9 @@ int Application::Impl::runHiddenVerification(){
             prewarm();
             hostCheck(prewarmed&&session->phase()==core::VisibilityPhase::concealed&&!session->currentFrame()&&!host.stats().visible&&!IsWindowVisible(static_cast<HWND>(host.hwnd())),
                 "The launch prewarm poses the first opening offscreen and conceals the HUD again");
-            // The Map owner prewarms its canvas page and surface (MapOwner::prewarm):
-            // nothing is activated and no terrain is painted before the opening.
-            if(map&&mapModuleOwner&&registry.enabled(*mapModuleOwner)&&notes->selected()==core::Module::map)
-                hostCheck(map->sceneStats().pinBuilds>=1&&!map->state().active()&&!map->rasterStats().active,"The launch prewarm builds the Map without activating it");
+            if(operation&&mapModuleOwner&&registry.enabled(*mapModuleOwner))
+                hostCheck(!operation->isActive()&&!operation->ownsFocus(),"Prewarming cannot start an Operation");
+            if(oem&&oemData)hostCheck(!oem->isActive()&&!oemData->busy(),"Prewarming requests no OEM tiles");
             // An Archive that is not the first opening's module builds nothing at
             // the launch prewarm or in the opening's frames (no rasters attributed
             // to it): its view is built when Archive is first shown.
@@ -1412,10 +1411,10 @@ int Application::Impl::runHiddenVerification(){
                         if(designOverlay)if(const auto wake=designOverlay->nextWakeTime(t);wake&&*wake<=t)(void)designOverlay->deadline(t);present(t,true);}
                     time+=.5;(void)probe.refresh();}
                 probe.disconnectOwners();hostCheck(owner->automationCount()==0,"Concealing disconnects the local module's peers");probe.shutdown();};
-            std::vector modules{core::Module::notes,core::Module::fileShelf,core::Module::clipboard,core::Module::volume,core::Module::eventLog,core::Module::workMode,core::Module::power};if(archive)modules.push_back(core::Module::archive);if(storage)modules.push_back(core::Module::storage);if(activity)modules.push_back(core::Module::activityMonitor);if(reader)modules.push_back(core::Module::reader);if(calendar)modules.push_back(core::Module::calendar);if(map)modules.push_back(core::Module::map);if(!args.orbipomAssets.empty())modules.push_back(core::Module::minigame);if(settingsUI)modules.insert(modules.end(),{core::Module::system,core::Module::display,core::Module::about});
+            std::vector modules{core::Module::notes,core::Module::fileShelf,core::Module::clipboard,core::Module::volume,core::Module::eventLog,core::Module::workMode,core::Module::power};if(archive)modules.push_back(core::Module::archive);if(storage)modules.push_back(core::Module::storage);if(activity)modules.push_back(core::Module::activityMonitor);if(reader)modules.push_back(core::Module::reader);if(calendar)modules.push_back(core::Module::calendar);if(operation)modules.push_back(core::Module::map);if(oem)modules.push_back(core::Module::oem);if(!args.orbipomAssets.empty())modules.push_back(core::Module::minigame);if(settingsUI)modules.insert(modules.end(),{core::Module::system,core::Module::display,core::Module::about});
             // Every HUD module an area presents joins the same combined cycles.
             std::vector<core::Module> areaModules;
-            for(unsigned n=0;n<=static_cast<unsigned>(core::Module::profile);++n){const auto module=static_cast<core::Module>(n);
+            for(unsigned n=0;n<core::moduleCount;++n){const auto module=static_cast<core::Module>(n);
                 if(std::find(modules.begin(),modules.end(),module)==modules.end()&&areaFor(registry.presenter(module))){areaModules.push_back(module);areaPresentedModules.push_back(std::string(core::moduleIdentifier(module)));}}
             modules.insert(modules.end(),areaModules.begin(),areaModules.end());
             std::optional<gpu::LayerRasterStats> retainedCycle;
@@ -1453,20 +1452,33 @@ int Application::Impl::runHiddenVerification(){
                             need(verified.value().fields["windowsSummonShortcut"]==hotkey,"Settings reset leaves the hotkey alone");
                         }else need(gameSession->manuallyPaused()&&!game->hasFrameTimer(),"Returning to Minigame preserves manual pause");
                     }
-                    if(module==core::Module::map&&map){
-                        const auto drainMap=[&]{for(unsigned n=0;n<24;++n){utility->waitIdle();utility->drain();map->utilityCompleted(mapTime);if(const auto due=map->nextWakeTime(mapTime)){mapTime=std::max(mapTime,*due)+.000001;map->deadline(mapTime);}present(mapTime,true);if(!utility->stats().running&&!utility->stats().pending&&!utility->stats().completed&&!map->nextWakeTime(mapTime))break;}};
-                        mapTime=time+.7;drainMap();need(map->state().active()&&map->rasterStats().published>0,"Original bundled Map geography renders only after isolated selection");
-                        // The disc centre (box px) through the Map canvas's design plane.
-                        const auto point=[&](core::Point p){const auto r=map->core().clientRect({p.x,p.y,0,0});need(bool(r),"Map input projects through the design box plane");return core::Point{r->x,r->y};};
-                        const auto center=point(endfield::modules::MapCanvas::mapCenter);const auto initialCount=map->state().pins().size();
-                        need(map->pointer({app::PointerKind::down,app::PointerButton::right,center.x,center.y},mapTime),"Original right-click adds a projected Map marker");map->pointer({app::PointerKind::up,app::PointerButton::right,center.x,center.y},mapTime);present(mapTime+.17,true);
-                        need(map->state().pins().size()==initialCount+1&&mapStore->value().pins.size()==initialCount+1,"Marker writes only the explicitly isolated Map store");
-                        need(map->pointer({app::PointerKind::down,app::PointerButton::right,center.x,center.y},mapTime),"Original marker right-click is consumed");present(mapTime+.17,true);need(map->state().pins().size()==initialCount,"Second right-click removes that marker");
-                        need(map->wheel({center.x,center.y,1,false,0,3},mapTime),"Map wheel reaches the native continuous camera owner");mapTime+=.181;map->deadline(mapTime);drainMap();need(map->state().camera().zoom>3,"Wheel zoom preserves source sensitivity");
-                        need(map->perform("map.reset",mapTime),"The reset view action is available");drainMap();need(map->state().camera()==endfield::modules::MapSurfaceGeometry::constrained({}),"Map reset restores the default camera");
-                        const auto before=rasterizer.stats();const auto accepted=utility->stats().accepted;const auto uploads=renderer.stats().textureUploads;const auto poseStart=mapTime;
-                        for(unsigned n=0;n<12;++n)present(poseStart+.3+double(n)/60,true);
-                        need(before.rasterizations==rasterizer.stats().rasterizations&&accepted==utility->stats().accepted&&uploads==renderer.stats().textureUploads,"Settled Map poses reuse geography, text and GPU textures");
+                    if(module==core::Module::map&&operation){
+                        need(operation->isActive()&&operation->ready()&&operationImages->stats().publications,
+                             "Operation opens the bundled Terra surface");
+                        const auto zoom=operation->camera().zoom;
+                        need(operation->performAccessibilityAction("operation.zoomIn",time+.7)&&operation->camera().zoom>zoom,
+                             "The Operation zoom control moves the Rust camera");
+                        present(time+.75,true);
+                        need(operation->performAccessibilityAction("operation.reset",time+.8)&&std::abs(operation->camera().zoom-zoom)<1e-9,
+                             "Operation resets to the original camera");
+                        present(time+.9,true);
+                        const auto before=operationImages->stats().publications;
+                        for(unsigned n=0;n<12;++n)present(time+1+double(n)/60,true);
+                        need(before==operationImages->stats().publications,"Settled frames reuse the Terra surface");
+                    }
+                    if(module==core::Module::oem&&oem){
+                        const auto stop=Clock::now()+std::chrono::seconds(10);
+                        while(oemData->busy()&&!oemData->source()&&Clock::now()<stop){
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                            oemModuleOwner->deadline(time+.7);
+                        }
+                        present(time+.75,true);
+                        need(oem->isActive()&&oemData->source()&&oemData->source()->region_count,
+                             "OEM loads the packaged regions in the offline host");
+                        need(oem->performAccessibilityAction("oem.filter",time+.8),"OEM opens its filter controls");
+                        present(time+1.1,true);
+                        need(oem->performAccessibilityAction("oem.filter",time+1.15),"OEM closes its filter controls");
+                        present(time+1.45,true);
                     }
                     if(module==core::Module::reader&&reader){
                         const auto drainReader=[&]{for(unsigned n=0;n<8;++n){utility->waitIdle();utility->drain();readerOwner->queueCapacityAvailable();}present(readerTime,true);};
@@ -2136,9 +2148,7 @@ int Application::Impl::runHiddenVerification(){
                     }
                     break;
                 }
-                // Freeze group b1: the Notes centre's and the Map's saves (centre.json, map.json; rc140
-                // replaced the file durably on this thread for each edit: 8-30 ms of a Notes action,
-                // 12-24 ms of a Map one, 0-4 ms once handed over). savesQueued: edits the action handed to the
+                // Notes centre saves queued by an edit go to the
                 // utility worker; savesAtOnce: files replaced on this thread from the frame before the click to
                 // the end of its settle second (its completions among them). A saving action hands its edit
                 // over and replaces nothing here.
@@ -2174,28 +2184,13 @@ int Application::Impl::runHiddenVerification(){
                             timeSaving(M,saves,"saveFormat",[&](double){n->applyFormat(bold);return true;});noteSaves(n->document()!=before);
                         }else skip(M,"saveFormat");
                     }
-                    if(map&&mapStore&&mapSaves&&mapModuleOwner&&registry.enabled(*mapModuleOwner))if(auto*c=showModule(core::Module::map)){
-                        const auto M=core::Module::map;const auto&state=map->state();
-                        const Saves saves=[&]{const auto s=mapStore->writes();return std::pair{s.handed,s.atOnce+mapSaves->stats().atOnce};};
-                        const auto timeSave=[&](const char*name,std::function<bool(double)> act){timeSaving(M,saves,name,std::move(act));noteSaves(true);};
-                        timeSave("addPin",[&](double t){const auto pins=state.pins().size();return press(M,"map.addPin",false,t)&&state.pins().size()==pins+1&&state.selection();});
-                        // Its Event Log entry waits for the write (the Mac records it after the commit wrote map.json).
-                        const auto styles=[&]{std::set<std::string> ids;if(eventOwner)for(const auto&e:eventOwner->snapshot().events)if(e.kind==modules::EventKind::mapPinStyleChanged)ids.insert(e.id);return ids;};
-                        const auto added=[&](const std::set<std::string>&before){return std::size_t(std::ranges::count_if(styles(),[&](const auto&id){return !before.contains(id);}));};
-                        const auto stylesBefore=styles();std::size_t atClick{};
-                        timeSave("pinStyle",[&](double t){const auto*pin=state.selectedPin();if(!pin)return false;const auto id=pin->id;const auto style=pin->style;
-                            const bool done=c->performAccessibilityAction("map.pin:"+id,t)&&state.selectedPin()&&state.selectedPin()->style!=style;atClick=added(stylesBefore);return done;});
-                        if(eventOwner){const auto after=added(stylesBefore);hostCheck(atClick==0&&after==1,"The Map's pin-style Event Log entry is recorded once its write finishes ("+std::to_string(atClick)+" at the click, "+std::to_string(after)+" after)");}
-                        timeSave("removePin",[&](double t){const auto pins=state.pins().size();return c->performAccessibilityAction("map.removePin",t)&&state.pins().size()+1==pins;});
-                        // A click on the terrain away from every pin (no selection): the camera moves there.
-                        timeSave("recenter",[&](double t){const auto camera=state.camera();const dz::Point p{modules::MapCanvas::mapCenter.x+70,modules::MapCanvas::mapCenter.y+50};
-                            bindOwner(M,t);dz::PointerInput input;input.point=p;c->pointerMoved(p,false,t);const bool down=c->pointerDown(p,input,t);c->pointerUp(p,t);c->pointerMoved(p,false,t);
-                            return down&&!(state.camera()==camera);});
-                        settleFor(15);
-                        timeSave("zoomIn",[&](double t){const auto zoom=state.camera().zoom;return press(M,"map.zoomIn",false,t)&&state.camera().zoom>zoom;});
-                        settleFor(15);
-                        timeSave("resetView",[&](double t){return press(M,"map.reset",false,t)&&state.camera()==modules::MapSurfaceGeometry::constrained({});});
-                    }
+                }
+                if(operation&&showModule(core::Module::map)){
+                    const auto M=core::Module::map;
+                    const double initial=operation->camera().zoom;
+                    timeAction(M,"zoomIn",[&](double t){return press(M,"operation.zoomIn",false,t)&&operation->camera().zoom>initial;});
+                    settleFor(15);
+                    timeAction(M,"resetView",[&](double t){return press(M,"operation.reset",false,t)&&std::abs(operation->camera().zoom-initial)<1e-9;});
                 }
                 // ---- Group b2: Shelf Open, Media Assembly (freeze sweep 9, 36-39) ----
                 const auto b2Bound=[&](const std::string&key){
@@ -2788,7 +2783,12 @@ int Application::Impl::runHiddenVerification(){
                 }
                 // Map, Calendar and the minigame (the Reader's ran in cycle 0).
                 const auto month=calendar?calendar->month():endfield::modules::CalendarDay{};
-                peerProbe(core::Module::map,mapModuleOwner.get(),{{"map.reset",[&]{return map->state().camera().zoom==endfield::modules::MapViewport::defaultZoom;}}});
+                if(operation){
+                    const auto zoom=operation->camera().zoom;
+                    peerProbe(core::Module::map,mapModuleOwner.get(),{{"operation.zoomIn",[&]{return operation->camera().zoom>zoom;}},
+                        {"operation.reset",[&]{return std::abs(operation->camera().zoom-zoom)<1e-9;}}});
+                }
+                if(oem)peerProbe(core::Module::oem,oemModuleOwner.get(),{});
                 peerProbe(core::Module::calendar,calendarModuleOwner.get(),{{"calendar.nextMonth",[&]{return calendar->month()!=month;}},{"calendar.previousMonth",[&]{return calendar->month()==month;}}});
                 peerProbe(core::Module::minigame,gameModuleOwner.get(),{{"rules",[&]{return game->rulesPresented();}},{"popover.close",[&]{return !game->rulesPresented();}}});
                 // The Power navigation entry (powerCharge presents no module):
@@ -3537,7 +3537,7 @@ int Application::Impl::runHiddenVerification(){
                 // so each one the HUD opens into plays the delayed opening entrance, Home (Power)
                 // included: here every module a registered owner presents is a design screen.
                 {std::string unmarked;
-                 for(unsigned moduleIndex=0;moduleIndex<=static_cast<unsigned>(core::Module::profile);++moduleIndex){const auto presented=static_cast<core::Module>(moduleIndex);
+                 for(unsigned moduleIndex=0;moduleIndex<core::moduleCount;++moduleIndex){const auto presented=static_cast<core::Module>(moduleIndex);
                      if(registry.presenter(presented)&&!notes->isDesignScreen(presented))unmarked+=" "+std::string(core::moduleIdentifier(presented));}
                  need(registry.presenter(core::Module::power)&&notes->isDesignScreen(core::Module::power)&&unmarked.empty(),
                      ("Every presented module is a design screen with an opening entrance, Home included (not:"+unmarked+")").c_str());++hostChecks;}
@@ -4317,10 +4317,10 @@ int Application::Impl::runHiddenVerification(){
         Json report=Json::Object{{"scope","Synthetic source-shell CPU preparation and GPU submission, not GPU duration/FPS or whole-app usage"},{"visible",false},{"desktopCaptured",false},{"userDataRead",false},{"driver",args.warp?"WARP":"hardware"},{"runtimeInput",args.runtimeInput},{"benchmarkEpoch",args.benchmarkEpoch},{"pixelWidth",std::int64_t(metrics.pixelWidth)},{"pixelHeight",std::int64_t(metrics.pixelHeight)},{"logicalWidth",metrics.width},{"logicalHeight",metrics.height},{"scale",metrics.scale},{"coverageOpeningSamples",int(coverageOpening)},{"coverageHoveredPressedHitPoints",int(coverageButtons)},{"coverageResults",coverageResults},{"moduleResults",moduleResults},{"preparationMilliseconds",preparedMS},{"device",Json::Object{{"name",deviceInfo.name},{"vendorID",std::int64_t(deviceInfo.vendorID)},{"deviceID",std::int64_t(deviceInfo.deviceID)},{"dedicatedVideoCapacityBytes",std::int64_t(deviceInfo.dedicatedVideoBytes)},{"sharedSystemCapacityBytes",std::int64_t(deviceInfo.sharedSystemBytes)}}},{"processMemoryScope","This test process including typed source models, D3D driver and benchmark report data; temporary source/setup JSON and any development Package released before sampling"},{"startupStages",startup.rows()},{"samples",rows},{"ownedTargetSnapshots",images},{"snapshotDirectory",args.snapshots.empty()?std::string{}:utf8(args.snapshots)},{"scrollBefore",scrollBefore},{"scrollAfter",scrollAfter},{"scrollDirection",1},{"nativeCanvasFade","Original .20/.24 opening with (.20,.72,.22,1); the close plays it reversed on the ease-in, ending with the source exit clip (HUDMotion.closingFade); source clip completion owns concealment"},{"chromeIncluded",bool(chrome)},{"customCursorLoaded",cursor.handle()!=nullptr},{"unsupportedNativeLayers",unsupported},{"fontSubstitutions",substitutions},{"nativeContentVariants",std::int64_t(contentCatalog->variantCount())},{"nativeContentUpdates",std::int64_t(nativeContent?nativeContent->stats().updates:nativeAppearance->stats().updates)},{"nativeContentSurfaceUpdates",std::int64_t(nativeContent?nativeContent->stats().surfaceUpdates:nativeAppearance->stats().surfaceUpdates)},{"nativeTimerArmed",host.stats().timerArmed},{"nativeFrameCallbacks",std::int64_t(host.stats().frames)},
             {"systemBackdropIncluded",false},{"productionLifecycleChecks",int(lifecycleChecks)},{"hostIntegrationChecks",int(hostChecks)},{"displayAdaptation",displayAdaptation},{"scrollArrow",scrollArrow},
             {"idCardConnected",bool(idCard)},{"idCardApplies",idCard?std::int64_t(idCard->stats().applies):std::int64_t{0}},{"idCardSettingsChanges",idCard?std::int64_t(idCard->stats().settingsChanges):std::int64_t{0}},
-            {"settingsLinkRequests",std::int64_t(linkRequests)},{"archiveIncluded",bool(archive)},{"storageIncluded",bool(storage)},{"activityIncluded",bool(activity)},{"readerIncluded",bool(reader)},{"calendarIncluded",bool(calendar)},{"calendarUsesSyntheticNotifications",bool(calendarFixture)},{"mapIncluded",bool(map)},{"minigameIncluded",bool(game)},{"storageUsesSyntheticProviders",bool(storageFixture)},{"storageCapacityReads",storageFixture?int(storageFixture->capacityReads.load()):0},{"storageDetailScans",storageFixture?int(storageFixture->detailScans.load()):0},{"storageSettingsRequests",storageFixture?int(storageFixture->settingsRequests):0},{"appSharedMediaProvider",bool(mediaBroker)},{"limitations",Json::Array{args.moduleCoverage?"Module owners use synthetic data and hidden generated input; real clipboard/audio providers and desktop backdrop are excluded":"No module bodies, providers, persistence, user input or screen capture; hidden offscreen benchmark excludes the system backdrop","Visible preview uses the native system backdrop with original source fade/default opacity; exact blur/radial appearance is unverified","Fixed synthetic clock strings; original canvas fade does not extend source clip completion","Native caption/icon variants are limited to exact exported action-slot pairs; missing variants reject instead of fabricating artwork","CPU timings include submission/driver stalls; no GPU completion timestamp or frame-rate claim","Forced stable-idle draws are benchmark samples; the actual host schedules no ambient-off idle frames"}}};
+            {"settingsLinkRequests",std::int64_t(linkRequests)},{"archiveIncluded",bool(archive)},{"storageIncluded",bool(storage)},{"activityIncluded",bool(activity)},{"readerIncluded",bool(reader)},{"calendarIncluded",bool(calendar)},{"calendarUsesSyntheticNotifications",bool(calendarFixture)},{"mapIncluded",bool(operation)},{"oemIncluded",bool(oem)},{"minigameIncluded",bool(game)},{"storageUsesSyntheticProviders",bool(storageFixture)},{"storageCapacityReads",storageFixture?int(storageFixture->capacityReads.load()):0},{"storageDetailScans",storageFixture?int(storageFixture->detailScans.load()):0},{"storageSettingsRequests",storageFixture?int(storageFixture->settingsRequests):0},{"appSharedMediaProvider",bool(mediaBroker)},{"limitations",Json::Array{args.moduleCoverage?"Module owners use synthetic data and hidden generated input; real clipboard/audio providers and desktop backdrop are excluded":"No module bodies, providers, persistence, user input or screen capture; hidden offscreen benchmark excludes the system backdrop","Visible preview uses the native system backdrop with original source fade/default opacity; exact blur/radial appearance is unverified","Fixed synthetic clock strings; original canvas fade does not extend source clip completion","Native caption/icon variants are limited to exact exported action-slot pairs; missing variants reject instead of fabricating artwork","CPU timings include submission/driver stalls; no GPU completion timestamp or frame-rate claim","Forced stable-idle draws are benchmark samples; the actual host schedules no ambient-off idle frames"}}};
         Json::Array areas;
         for(const auto&area:externalModules){const auto&counts=areaCounts[area.name];Json::Array presents;
-            for(unsigned n=0;n<=static_cast<unsigned>(core::Module::profile);++n)if(area.owner->presents(static_cast<core::Module>(n)))presents.push_back(std::string(core::moduleIdentifier(static_cast<core::Module>(n))));
+            for(unsigned n=0;n<core::moduleCount;++n)if(area.owner->presents(static_cast<core::Module>(n)))presents.push_back(std::string(core::moduleIdentifier(static_cast<core::Module>(n))));
             areas.push_back(Json::Object{{"area",area.name},{"constructed",true},{"enabled",registry.enabled(*area.owner)},{"presents",std::move(presents)},{"coverageSteps",std::int64_t(counts.steps)},{"coverageChecks",std::int64_t(counts.checks)}});}
         for(const auto&name:absentModules)areas.push_back(Json::Object{{"area",name},{"constructed",false}});
         if(!contrastReport.isNull())report["moduleContrast"]=std::move(contrastReport);report["recordingToggle"]=std::move(recordingToggle);report["pageVisibility"]=std::move(pageVisibility);report["actionTiming"]=std::move(actionTiming);report["areaCoverage"]=std::move(areas);report["areaModuleResults"]=std::move(areaModuleResults);report["areaPresentedModules"]=std::move(areaPresentedModules);

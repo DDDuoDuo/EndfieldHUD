@@ -177,6 +177,9 @@ public:
     std::string_view name() const noexcept override;
     app::ModuleRouting routing() const noexcept override;
     bool presents(core::Module) const noexcept override;
+    bool drawsUnderShellPlates() const noexcept override {
+        return presents(core::Module::map)||presents(core::Module::oem);
+    }
     void resize(const app::ClientMetrics&) override;
     void setAppearance(const app::ModuleAppearance&, double) override;
     void setOverlayVisible(bool, double) override;

@@ -134,14 +134,14 @@ if(WIN32)
   target_include_directories(hud_summon_hotkey PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_definitions(hud_summon_hotkey PRIVATE ${EHUD_APP_DEFINITIONS})
   target_link_libraries(hud_summon_hotkey PUBLIC user32)
-  add_library(hud_application app/application.cpp app/application_rim.cpp app/rim_cues.cpp app/application_events.cpp app/application_lifetime.cpp app/application_modules.cpp app/application_display.cpp
+  add_library(hud_application app/application.cpp app/application_maps.cpp app/application_rim.cpp app/rim_cues.cpp app/application_events.cpp app/application_lifetime.cpp app/application_modules.cpp app/application_display.cpp
     app/application_navigation.cpp ${ehud_app_memory_sources} app/hud_automation.cpp app/hud_button_automation.cpp app/hud_elements_editor.cpp app/presentation_priority.cpp)
   target_include_directories(hud_application PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_definitions(hud_application PRIVATE ${EHUD_APP_DEFINITIONS})
   target_link_libraries(hud_application PUBLIC hud_module_registry hud_system_overlay hud_application_core hud_single_instance hud_frame_trace
     hud_battery hud_settings_save hud_archive_vault hud_archive_options hud_telemetry_owners hud_power_service hud_activity_provider
     hud_reader_canvas_owner hud_reader_import hud_projection_preview hud_shelf_owner hud_notes_preview
-    hud_map_owner hud_map_store hud_latest_save hud_map_assets hud_orbipom_runtime
+    hud_operation hud_oem hud_host_plate_cut hud_latest_save hud_orbipom_runtime
     hud_work_mode_canvas hud_calendar_canvas hud_calendar_civil hud_calendar_notifications
     hud_clock hud_watch_session hud_watch_content hud_watch_runtime hud_overlay_host hud_services hud_backdrop
     hud_shelf_icons hud_shelf_transfer hud_localization hud_display_center_logo hud_summon_hotkey hud_design_native
@@ -298,12 +298,15 @@ if(WIN32)
   ehud_app_resource(shell.shader file "${CMAKE_CURRENT_SOURCE_DIR}/native/hud.hlsl" "shell/hud.hlsl")
   ehud_app_resource(shell.watchBlur file "${ehud_watch_blur}" "shell/watch-blur.json")
   foreach(ehud_common IN ITEMS notesFormat:notes-format applicationIcons:application-icons
-          watchAppearance:watch-appearance mapPlayer:map-player centerLogos:center-logos pointers:pointers)
+          watchAppearance:watch-appearance centerLogos:center-logos pointers:pointers)
     string(REPLACE ":" ";" ehud_common "${ehud_common}")
     list(GET ehud_common 0 ehud_common_id)
     list(GET ehud_common 1 ehud_common_folder)
     ehud_app_resource(common.${ehud_common_id} directory "${CMAKE_CURRENT_SOURCE_DIR}/resources/${ehud_common_folder}" "common/${ehud_common_folder}")
   endforeach()
+  if(EHUD_OEM_RESOURCE_DIR)
+    ehud_app_resource(map.oem directory "${EHUD_OEM_RESOURCE_DIR}" "oem")
+  endif()
   if(EHUD_MAP_RESOURCE_DIR)
     ehud_app_resource(map.geography directory "${EHUD_MAP_RESOURCE_DIR}" "map")
   endif()

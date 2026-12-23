@@ -2,6 +2,7 @@
 build/
 dist/
 .build/
+target/
 *.dSYM/
 *.p12
 *.p8

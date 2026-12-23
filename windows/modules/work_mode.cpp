@@ -70,7 +70,8 @@ void WorkModeController::reconcile(double now){if(phase_!=WorkModePhase::running
 void WorkModeController::changed(double now){++revision_;display_.reset();completion_.reset();reconcile(now);publish(now,true);}
 bool WorkModeController::chooseCountdown(double seconds,double now){finite(now);if(!std::isfinite(seconds)||seconds<1||seconds>86400)return false;checkpoint(now);kind_=WorkModeKind::countdown;duration_=std::round(seconds);accumulated_=0;started_.reset();phase_=WorkModePhase::idle;trackedSessionElapsed_=0;changed(now);return true;}
 void WorkModeController::chooseStopwatch(double now){finite(now);checkpoint(now);kind_=WorkModeKind::stopwatch;accumulated_=0;started_.reset();phase_=WorkModePhase::idle;trackedSessionElapsed_=0;changed(now);}
-void WorkModeController::start(double now){finite(now);if(phase_==WorkModePhase::running)return;if(phase_==WorkModePhase::paused){resume(now);return;}checkpoint(now);accumulated_=0;started_=now;phase_=WorkModePhase::running;trackedSessionElapsed_=0;changed(now);}
+void WorkModeController::start(double now){finite(now);if(phase_==WorkModePhase::running)return;if(phase_==WorkModePhase::paused){resume(now);return;}checkpoint(now);accumulated_=0;started_=now;phase_=WorkModePhase::running;trackedSessionElapsed_=0;
+    sessionRevision_=revision_+1;changed(now);}
 void WorkModeController::pause(double now){finite(now);if(phase_!=WorkModePhase::running)return;refresh(now);if(phase_!=WorkModePhase::running)return;checkpoint(now);accumulated_=snapshot(now).elapsed;started_.reset();phase_=WorkModePhase::paused;changed(now);}
 void WorkModeController::resume(double now){finite(now);if(phase_!=WorkModePhase::paused)return;started_=now;phase_=WorkModePhase::running;changed(now);}
 void WorkModeController::stop(double now){finite(now);if(phase_!=WorkModePhase::running&&phase_!=WorkModePhase::paused)return;checkpoint(now);accumulated_=snapshot(now).elapsed;started_.reset();phase_=WorkModePhase::stopped;changed(now);}

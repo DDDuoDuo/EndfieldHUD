@@ -56,7 +56,7 @@ void geometry(LayerRasterizer&raster,const LayerRasterOptions&options){
     check(!surface.update({},config,s,.8f)&&surface.stats().unchangedUpdates==1,"Unchanged module input is a retained no-op");
     // Every global requested module must remain independent from this Power
     // surface; original own local frame never follows the pending selection.
-    for(unsigned i=0;i<24;++i){config.module=static_cast<Module>(i);surface.update({},config,s);const auto layout=DesktopChromeLayout::make(config,{},{});
+    for(unsigned i=0;i<moduleCount;++i){config.module=static_cast<Module>(i);surface.update({},config,s);const auto layout=DesktopChromeLayout::make(config,{},{});
         equalMatrix(surface.pose().contentWorld,Matrix4::translation(500,layout.reportCenterY)*Matrix4::scale(layout.reportScale,layout.reportScale)*Matrix4::translation(-200,-168),"All pending selections retain outgoing surface geometry");}
     const auto center=nativeProjectiveTextTransform({Point{40,30},Point{1060,42},Point{1015,680},Point{25,640}},{1000,640});
     surface.update(center,config,s);const auto projection=screenProjection(surface.pose().contentWorld);

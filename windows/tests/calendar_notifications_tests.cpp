@@ -61,6 +61,10 @@ void countdown(){
  executor.waitIdle();executor.drain();
  check(notices.flush()&&state->shown.size()==2&&state->permissionCalls==4&&state->pendingCalls==0&&state->added.empty()&&state->removed.empty(),
        "Reset drops the blocked notice and no completion touches Calendar reminders");
+ notices.setCountdownCompletion("B12",true);
+ check(notices.flush()&&state->shown.size()==3&&state->shown.back().tag==tag
+       &&state->shown.back().body=="作戦 B12 の集中が終了しました",
+       "Operation reuses the Work Mode tag with the localized operation code");
  executor.invalidate(other);
 }
 void lifecycle(){auto s=std::make_shared<State>();unsigned callbacks{};app::UtilityExecutor executor([]{},1);const auto other=executor.makeRoute();const auto owner=std::this_thread::get_id();n::CalendarNotificationFactory factory=[s](const auto&){++s->factoryCalls;s->callThread=std::this_thread::get_id();return std::make_unique<Provider>(s);};n::NativeCalendarNotifications notifications(executor,{},factory);check(!executor.stats().started&&s->factoryCalls==0,"Constructing native adapter starts no service, thread or IO");auto scheduling=notifications.scheduling();

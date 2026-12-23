@@ -26,7 +26,7 @@ void rectangles(Rect a,const Json&j){const auto b=rect(j);close(a.x,b.x,"Rect X"
 void matrices(const Matrix4&a,const Json&j){const auto b=matrix(j);for(unsigned i=0;i<16;++i)close(a.values[i],b.values[i],"Exact source matrix");}
 Point project(const Matrix4&m,Point p){const auto&v=m.values;const double w=v[3]*p.x+v[7]*p.y+v[15];return {(v[0]*p.x+v[4]*p.y+v[12])/w,(v[1]*p.x+v[5]*p.y+v[13])/w};}
 DesktopClockStyle style(std::string_view s){for(unsigned i=0;i<5;++i)if(s==std::array{"digital","split","dial","rail","stacked"}[i])return static_cast<DesktopClockStyle>(i);throw std::runtime_error("Unknown clock style");}
-Module module(std::string_view name){for(unsigned i=0;i<=static_cast<unsigned>(Module::profile);++i){auto m=static_cast<Module>(i);if(moduleIdentifier(m)==name)return m;}throw std::runtime_error("Unknown source module");}
+Module module(std::string_view name){for(unsigned i=0;i<moduleCount;++i){auto m=static_cast<Module>(i);if(moduleIdentifier(m)==name)return m;}throw std::runtime_error("Unknown source module");}
 // Mac oracle (windows/tools/shell_redesign_reference.sh): HUDClockStyleArtwork
 // layers as the unchanged Mac class lays them out, with the Mac's own text
 // widths, so the portable geometry compares exactly.

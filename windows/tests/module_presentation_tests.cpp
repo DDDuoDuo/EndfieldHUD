@@ -145,6 +145,8 @@ void contentDim(){
 }
 void directional(){
     ModulePresentation p(Module::system);p.setDesignScreen(Module::notes,true);p.setDesignScreen(Module::clipboard,true);
+    p.setDesignScreen(Module::oem,true);
+    check(p.isDesignScreen(Module::oem)&&!p.isDesignScreen(Module::map),"OEM and Operation have independent presentation slots");
     auto u=p.sample(0);check(u.presentation.current.hostClip&&!u.presentation.current.designScreen&&!u.presentation.directional,"An unported module keeps the v1.2.0 clip");
     const auto system=u.presentation.current.identity;
     u=p.select(Module::notes,1,true,false,7);const auto&s=u.presentation;

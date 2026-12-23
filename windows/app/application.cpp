@@ -433,7 +433,7 @@ tools::DesignOwnerOptions Application::Impl::designOwnerOptions(std::string name
 void Application::Impl::setDesignScreen(core::Module module){if(notes)notes->setDesignScreen(module,true);}
 void Application::Impl::markDesignScreens(const ModuleOwner&owner){
     if(!dynamic_cast<const tools::DesignModuleOwner*>(&owner))return;
-    for(unsigned n=0;n<=static_cast<unsigned>(core::Module::profile);++n){const auto module=static_cast<core::Module>(n);if(owner.presents(module))setDesignScreen(module);}
+    for(unsigned n=0;n<core::moduleCount;++n){const auto module=static_cast<core::Module>(n);if(owner.presents(module))setDesignScreen(module);}
 }
 // Startup trace openings: the frame stages (LiveProbe) of each traced opening
 // are recorded with it, unless live diagnostics own the probe.
@@ -498,6 +498,7 @@ void Application::Impl::construct(){
     labelPlan=std::make_unique<source::NativeLabelPlan>(*scene,source::nativeLabelBindingsFromExport(*scene,nativeButtons,top["nativeLayers"],top["nativeProfileBindings"]));
     const std::array contentSnapshots{gpu::WatchContentSnapshot{&top,1},gpu::WatchContentSnapshot{&bottom,0}};
     contentCatalog=std::make_unique<gpu::WatchContentCatalog>(*scene,*document,labelPlan->bindings(),contentSnapshots);
+    if(!args.settingsAssets.empty()&&!args.oemAssets.empty())contentCatalog->includeOEM();
     const auto&catalogNavigation=contentCatalog->navigation();
     const auto storageAction=contentCatalog->actionForTarget("storage"),activityAction=contentCatalog->actionForTarget("activityMonitor");
     for(const auto&[id,action]:catalogNavigation.fixedActions){
@@ -523,7 +524,7 @@ void Application::Impl::construct(){
     baseNavigation=sessionNavigation; // saved app shortcuts join it (bindNavigation)
     session->setNavigation(std::move(sessionNavigation),0);
     if(args.settingsAssets.empty())nativeContent=std::make_unique<gpu::NativeWatchContent>(*contentCatalog,layers,rasterOptions);
-    else{const auto file=args.settingsAssets/"watch-appearance"/"manifest.json";const auto bytes=ehud::data::detail::readFile(file,1024*1024);need(bytes&&packet::sha256(std::span(reinterpret_cast<const std::uint8_t*>(bytes->data()),bytes->size()))=="db35e28742e581ab2ae2b59e1d0f6036e84be56b7d37464849c36b9024ccda5a","Original desktop appearance pin differs");appearanceTemplates=std::make_unique<gpu::WatchAppearanceTemplates>(Json::parse(*bytes));auto ro=rasterOptions;ro.assetRoot=file.parent_path();nativeAppearance=std::make_unique<gpu::NativeWatchAppearance>(*appearanceTemplates,*scene,labelPlan->bindings(),layers,rasterizer,ro);
+    else{const auto file=args.settingsAssets/"watch-appearance"/"manifest.json";const auto bytes=ehud::data::detail::readFile(file,1024*1024);need(bytes&&packet::sha256(std::span(reinterpret_cast<const std::uint8_t*>(bytes->data()),bytes->size()))=="d8baae13aa5c08085f34581abfccfa8b9f315423826720bcdca1025fdac35a54","Original desktop appearance pin differs");appearanceTemplates=std::make_unique<gpu::WatchAppearanceTemplates>(Json::parse(*bytes));auto ro=rasterOptions;ro.assetRoot=file.parent_path();nativeAppearance=std::make_unique<gpu::NativeWatchAppearance>(*appearanceTemplates,*scene,labelPlan->bindings(),layers,rasterizer,ro);
         // Mac 1.3.0: the left icons sit over their captions by their visible glyph (B2b).
         nativeAppearance->setIconGlyphObserver([this](std::string_view id,core::Rect glyph){(void)labelPlan->setIconGlyph(id,glyph);});}startup.mark("native-bindings-content-catalog");
     labels=std::make_unique<gpu::WatchLabelPresentation>(*labelPlan,layers);for(const auto&id:labelPlan->buttonIDs())available.push_back({id,false,false});
@@ -535,7 +536,7 @@ void Application::Impl::construct(){
     try{idCardLeaves=gpu::idCardCaptionLeaves(top["nativeLayers"]);}catch(const std::exception&){}
     metadata=Json{};legacyTop=Json{};legacyBottom=Json{};chromeJSON=Json{};package.reset();if(runtime)runtime->releaseSetupJSON();startup.mark("release-full-reference-json");
     if(!args.cursor.empty())cursor=gpu::SourceCursor::fromOriginalPNG(args.cursor);startup.mark("native-cursor");
-    configurationPending=!args.settingsAssets.empty()||args.storageFixture||args.nativeStorage||args.activityFixture||args.nativeActivity||args.reader||args.calendar||!args.mapGeography.empty();
+    configurationPending=!args.settingsAssets.empty()||args.storageFixture||args.nativeStorage||args.activityFixture||args.nativeActivity||args.reader||args.calendar||!args.mapGeography.empty()||!args.oemAssets.empty();
     configurationFullRequired=configurationPending;
     configuration.set("launchAtLogin",false);session->setSettings(settings,0);session->setEnvironment(environment,0);
     OverlayOptions windowOptions{!args.windowTitle.empty()?args.windowTitle:!args.dataRoot.empty()?L"EndfieldHUD Notes preview — temporary sample data":L"EndfieldHUD source shell feasibility — synthetic data",0,0,1280,800,{}};
@@ -596,7 +597,7 @@ void Application::Impl::construct(){
     if(args.fileShelf&&!args.shelfDataRoot.empty()&&designOverlay)optional("file shelf",[&]{constructShelf();});
     materials->upload(renderer.sourceGraphics());publishNative();host.setCursor(cursor.handle());ready=true;updatePointer();startup.mark("initial-gpu-upload");
     environment.viewport={metrics.width,metrics.height};const auto start=visibleMode()?now():hostTime(args.benchmarkEpoch);session->setEnvironment(environment,start);
-    if(args.nativeClipboard||args.nativeActivity||args.activityFixture||args.reader||args.calendar||!args.mapGeography.empty()||args.eventLogFixture||args.nativeEventLog||!args.settingsAssets.empty()||args.archive||args.storageFixture||args.nativeStorage||!args.modules.empty()){
+    if(args.nativeClipboard||args.nativeActivity||args.activityFixture||args.reader||args.calendar||!args.mapGeography.empty()||!args.oemAssets.empty()||args.eventLogFixture||args.nativeEventLog||!args.settingsAssets.empty()||args.archive||args.storageFixture||args.nativeStorage||!args.modules.empty()){
         const auto window=static_cast<HWND>(host.hwnd());utility=std::make_unique<UtilityExecutor>([window]{need(PostMessageW(window,utilityMessage,serviceGeneration,0)!=FALSE,"Post utility completion");},32,utilityIdleExit,"EndfieldHUD utility");
         attributeCompletions(*utility);
         // The Shelf reads item properties and writes Migration/relink.json on the
@@ -608,7 +609,6 @@ void Application::Impl::construct(){
         // Notes/centre.json is written on the shared executor (tools/notes_centre_owner.hpp).
         if(auto*centre=dynamic_cast<tools::NotesCentreOwner*>(notesCentreModuleOwner.get()))isolate(notesCentreModuleOwner,"utility",[&]{centre->setUtility(utility.get());});
     }
-    if(!args.mapGeography.empty())optional("map",[&]{constructMap();});
     if(args.reader)optional("reader",[&]{constructReader();});
     if(args.calendar&&notes)optional("calendar",[&]{constructCalendar();});
     optional("system services",[&]{constructServices();});
@@ -619,6 +619,8 @@ void Application::Impl::construct(){
     if(args.eventLogFixture||args.nativeEventLog)optional("event log",[&]{constructEventLog();});
     if(args.batteryFixture||args.nativeBattery)optional("power",[&]{constructBattery();});
     if((args.workModeFixture||production())&&notes)optional("work mode",[&]{constructWorkMode();});
+    if(!args.mapGeography.empty()&&designOverlay)optional("operation",[&]{constructOperation();});
+    if(!args.oemAssets.empty()&&designOverlay)optional("OEM",[&]{constructOEM();});
     if(args.nativeVolume)optional("audio",[&]{constructAudio();});
     if(args.volumeFixture||args.nativeVolume)optional("volume",[&]{constructVolume();});
     if(!args.settingsAssets.empty())optional("settings",[&]{constructSettings();});
@@ -1187,82 +1189,6 @@ void Application::Impl::constructShelf(){
     shelfModuleOwner=shelf->makeOwner(rasterizer,designOverlay->context(),designOwnerOptions("fileShelf",tools::ShelfService::routing()));registerModule(shelfModuleOwner);
     startup.mark("isolated-shelf-owner");
 }
-// WorldMapCanvas on the shared design Context (tools/map_owner): a store that
-// cannot be opened leaves the Map without persistence and says why once
-// (SystemHUDView.swift:375-376, WorldMapCanvas.message).
-void Application::Impl::constructMap(){
-    need(bool(utility),"Map requires the shared utility executor");
-    if(!designOverlay)return;
-    std::optional<std::string>storeError;
-    try{mapStore=std::make_unique<ehud::data::MapStore>(args.dataRoot);}catch(const std::exception&e){storeError=e.what();mapStore.reset();}
-    mapLoadRoute=utility->makeRoute();
-    const auto window=static_cast<HWND>(host.hwnd());
-    const auto changed=[this,window]{if(ready&&!stopping&&!mapRefreshQueued){need(PostMessageW(window,mapChangedMessage,serviceGeneration,0)!=FALSE,"Post Map revision");mapRefreshQueued=true;}};
-    auto painter=std::make_shared<gpu::NativeMapPainter>();
-    tools::MapOwnerOptions options;options.storeError=std::move(storeError);
-    if(mapStore){
-        options.initial=mapStore->value();
-        options.persistence.commit=[this](const auto&snapshot){mapStore->replace(snapshot);};
-        // map.json on the shared executor (app/latest_file_save.hpp; the durable replace took
-        // milliseconds of each pin, recenter and camera commit here). The pins and camera
-        // publish at once; a failed save returns them to the archive on disk and toasts the
-        // reason MapState's commit-before-publish shows (WorldMapSurface.onError).
-        mapSaves=std::make_unique<LatestFileSave>(*utility,mapStore->path(),ehud::data::MapStore::maximumArchiveBytes,mapStore->persisted(),[this](std::exception_ptr error){
-            std::string reason="The map could not be saved or opened";try{std::rethrow_exception(error);}catch(const std::exception&e){reason=e.what();}catch(...){}
-            mapSaves->discardWaiting();mapStore->restore(mapSaves->onDisk());
-            if(map){auto&canvas=map->canvas();(void)canvas.state().restore(mapStore->value());canvas.stateChanged();canvas.reportError(reason);}
-        });
-        mapStore->setWriter([this](std::string bytes){mapSaves->save(std::move(bytes));});
-        options.persistence.newID=[]{return ehud::data::makeUUID();};
-        options.persistence.foundationNow=[]{return foundationSeconds();};
-    }
-    options.clock=[this]{return visibleMode()?now():mapTime;};options.changed=changed;options.requestGeography=[this]{requestMapGeography();};
-    // Source Event Log records only explicit marker-style/reset actions;
-    // coordinates, pointer movement and navigation never become history.
-    // The Mac records them after its commit wrote map.json: here once the write carrying the
-    // change is on disk (stamped at the click); a failed write records nothing.
-    const auto recordWhenSaved=[this](modules::EventKind kind,modules::EventMetadata metadata){
-        auto record=[this,kind,metadata=std::move(metadata),at=foundationSeconds()]{if(eventOwner)eventOwner->record({ehud::data::makeUUID(),kind,at,metadata});};
-        if(mapSaves)mapSaves->whenWritten(std::move(record));else record();};
-    options.pinStyleChanged=[recordWhenSaved](modules::MapPinStyle style){const char*name=style==modules::MapPinStyle::yellow?"yellow":style==modules::MapPinStyle::green?"green":"player";recordWhenSaved(modules::EventKind::mapPinStyleChanged,{{"style",name}});};
-    options.recentered=[recordWhenSaved]{recordWhenSaved(modules::EventKind::mapRecentered,{});};
-    options.paint=[painter](const auto&request,const auto&cancel){return painter->paint(request,cancel);};options.releaseWorkerCaches=[painter]{painter->clear();};
-    options.player=gpu::loadMapPlayerImages(args.mapPlayerAssets,{"72a2f41cbf39d04c3852a09e9505227630be6a4f1caa7e74fd1714ccb3b8b11b","0290f8eb3f1bf2f0329fd776e0556803c813ec37"});
-    // HUDSourceWatchView desktop plate occlusion (core/map_source_cutout.hpp,
-    // Mac 94716dfe): the Map reads the source frame poseShell presented so
-    // MapOwner::covers yields plate clicks, while the host owns the single
-    // shared HostPlateCut (shellPlateCut) for Map, Personal ID background art,
-    // module contrast and switches, and filters Storage/Activity Monitor hits
-    // in constructNotes.
-    options.sourceFrame=[this]{return sourceCutoutView();};
-    // The host owns the single shared HostPlateCut for both Map and Personal ID (Mac 94716dfe).
-    options.publishHostCut=false;
-    ModuleRouting routing;routing.pointerCapture=5;routing.pointer=6;routing.wheel=11;routing.key=12;
-    routing.pointerPolicy={true,true,true};routing.wheelRefreshesPointerLock=routing.deadlineRefreshesPointerLock=true;
-    options.owner=designOwnerOptions("map",routing);
-    auto owner=std::make_unique<tools::MapOwner>(rasterizer,*utility,designOverlay->context(),std::move(options));map=owner.get();map->resize(metrics);
-    mapModuleOwner=std::move(owner);registerModule(mapModuleOwner);setDesignScreen(core::Module::map);
-    startup.mark("lazy-map-owner");
-}
-// Decode the immutable bundled geography when the Map is shown without it
-// (first selection, and again after a close dropped it: WorldMapSurface.
-// releaseSharedData). A full queue retries on its next completion, never
-// from an idle timer.
-// Terrain.bin and Countries.bin load separately (native/map_assets.hpp
-// loadMapGeography, pinned by native::MapGeographyPins): a missing, differing
-// or undecodable dataset is flagged instead of thrown, and
-// MapOwner::setGeography keeps the Map with its pins and the Mac notice.
-void Application::Impl::requestMapGeography(){
-    if(mapLoadRequested||stopping||!map||!map->needsGeography())return;
-    const auto root=args.mapGeography;
-    auto result=std::make_shared<modules::MapGeography>();
-    const auto window=static_cast<HWND>(host.hwnd());
-    mapLoadRequested=utility->submit(mapLoadRoute,[root,result]{*result=gpu::loadMapGeography(root);},
-    [this,result,window](std::exception_ptr error){if(stopping||!map)return;
-        bool delivered{};isolate(mapModuleOwner,"geography",[&]{if(error)std::rethrow_exception(error);map->setGeography(result,visibleMode()?now():mapTime);delivered=true;});if(!delivered)return;
-        mapLoadRequested=false; // a closed HUD drops it again (MapOwner::needsGeography)
-        if(ready&&!stopping&&!mapRefreshQueued){need(PostMessageW(window,mapChangedMessage,serviceGeneration,0)!=FALSE,"Post Map revision");mapRefreshQueued=true;}});
-}
 void Application::Impl::constructReader(){
     need(bool(utility),"Reader requires the shared utility executor");
     const auto window=static_cast<HWND>(host.hwnd());
@@ -1646,7 +1572,7 @@ void Application::Impl::constructWorkMode(){
     canvasOptions.hudVisible=[this]{return session&&hudShowing();};
     if(production()&&!diagnosticRun()&&!args.isolatedDataRoot&&calendarNotifications)
         canvasOptions.countdownCompletion=[this](std::optional<std::string> duration){
-            if(!stopping&&calendarNotifications)calendarNotifications->setCountdownCompletion(std::move(duration));
+            if(!stopping&&calendarNotifications&&(!operation||!operation->ownsFocus()))calendarNotifications->setCountdownCompletion(std::move(duration));
         };
     auto canvas=std::make_unique<modules::WorkModeCanvas>(designOverlay->context(),*workMode,std::move(canvasOptions));workModeCanvas=canvas.get();core->add(std::move(canvas));
     workModeModuleOwner=std::make_unique<tools::DesignModuleOwner>(std::move(core));registerModule(workModeModuleOwner);
@@ -2256,7 +2182,6 @@ bool Application::Impl::flushDocuments(double time,bool reopenOnFailure){
     // shows its toast as on the edit and does not hold the quit (as before).
     // They do not depend on a module that declined: a session end goes on.
     if(auto*centre=dynamic_cast<tools::NotesCentreOwner*>(notesCentreModuleOwner.get()))isolate(notesCentreModuleOwner,"flush",[&]{centre->flushSaves();});
-    if(mapSaves)isolate(mapModuleOwner,"flush",[&]{mapSaves->flush();});
     if(utility){utility->waitIdle();utility->drain();}
     if(failed){
         if(!production())std::cerr<<"Document flush declined by "<<failed->name()<<'\n';
@@ -2677,7 +2602,6 @@ void Application::Impl::prewarm(){
        lifecycle.phase()!=core::SystemOverlayPhase::closed||projectionHandoff.active())return;
     prewarmed=true;const auto begin=Clock::now();const auto time=now();
     const auto work=[&]{
-        if(map&&notes&&notes->selected()==core::Module::map)requestMapGeography();
         if(idCard)if(auto next=idCard->apply())session->setDesktopSettings(std::move(*next));
         (void)session->open(time,0x5eed,true);
         try{
@@ -2852,9 +2776,8 @@ bool Application::Impl::present(double time,bool submit){
         projectionPainting=true;try{mediaBroker->sample(time);(void)projectionCall("frame",[&]{projection->mediaChanged(hostTime(time));projection->render(hostTime(time),submit);});projectionPainting=false;}catch(...){projectionPainting=false;throw;}
         frameTraceGuard.module="projection";frameTraceGuard.active=true;return true;
     }
-    readerTime=time;mapTime=time;calendarTime=time;if(!visibleMode())hiddenClock=std::max(hiddenClock,time);
+    readerTime=time;calendarTime=time;if(!visibleMode())hiddenClock=std::max(hiddenClock,time);
     if(!game&&gameEnabled&&notes&&notes->selected()==core::Module::minigame)ensureGame(time);
-    if(map&&notes&&notes->selected()==core::Module::map)requestMapGeography();
     if(storageFixture)storageFixture->time.store(time,std::memory_order_relaxed);
     auto frameProbe=probe.measure(LiveProbe::frame);
     {auto stage=probe.measure(LiveProbe::prepare);applyConfiguration(time);
@@ -2959,7 +2882,7 @@ void Application::Impl::activate(const WatchActivation&event){
     need(entry!=entries.end(),"Source activation exceeds exported actions");
     // Mac 1.3.0: selecting Projection shows its centre page (ProjectionCanvas);
     // the workspace opens from the page (openProjection, DOCS-600).
-    if(notes){for(unsigned n=0;n<=static_cast<unsigned>(core::Module::profile);++n){const auto module=static_cast<core::Module>(n);if(core::moduleIdentifier(module)==entry->target){
+    if(notes){for(unsigned n=0;n<core::moduleCount;++n){const auto module=static_cast<core::Module>(n);if(core::moduleIdentifier(module)==entry->target){
         const auto effects=lifecycle.selectModule(module);if(effects.empty())selectModule(module,now());else perform(effects,now());break;}}}
     if(!production())std::cout<<"Source action: "<<entry->target<<'\n';
 }
@@ -3200,7 +3123,7 @@ HudAutomationSource Application::Impl::automationSource(){
     source.name=[this](const ModuleOwner&o){
         // An owner that presents no module may name its group (powerCharge: Power).
         if(const auto m=o.automationModule()){const auto id=core::moduleIdentifier(*m);return moduleCaption(id,watchAppearance.language,id);}
-        for(unsigned n=0;n<=static_cast<unsigned>(core::Module::profile);++n){const auto module=static_cast<core::Module>(n);
+        for(unsigned n=0;n<core::moduleCount;++n){const auto module=static_cast<core::Module>(n);
             if(o.presents(module)){const auto id=core::moduleIdentifier(module);return moduleCaption(id,watchAppearance.language,id);}}
         return std::string("EndfieldHUD");};
     return source;

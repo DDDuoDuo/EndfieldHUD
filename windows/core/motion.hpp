@@ -13,8 +13,9 @@ namespace endfield::core {
 enum class Module {
     notes, fileShelf, clipboard, volume, workMode, eventLog, map, addApp,
     nowPlaying, account, projection, reader, archive, mediaAssembly, calendar, minigame,
-    system, display, hotkeys, about, storage, activityMonitor, power, profile
+    system, display, hotkeys, about, storage, activityMonitor, power, profile, oem
 };
+inline constexpr auto moduleCount = static_cast<unsigned>(Module::oem) + 1;
 enum class ModuleGroup { left, right, bottom, power };
 struct MotionPoint { double x{}, y{}; bool operator==(const MotionPoint &) const = default; };
 struct MotionRect { double x{}, y{}, width{}, height{}; };
