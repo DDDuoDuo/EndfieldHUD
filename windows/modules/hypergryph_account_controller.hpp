@@ -148,6 +148,20 @@ public:
     HypergryphAccountController(const HypergryphAccountController&)=delete;
     HypergryphAccountController& operator=(const HypergryphAccountController&)=delete;
 
+    static constexpr std::string_view serviceKey = "account.endfield";
+    static constexpr double positionInterval=2, offlineInterval=5, followWindow=300;
+    std::optional<Role> oemRole() const;
+    void setMapRecording(bool);
+    void setMapSharing(std::string approvedID, bool showing, bool following);
+    void agreeMapPolicy(const Role&);
+    bool mapPolicyPending() const;
+    bool takePolicyFailure();
+    void mapSettingChanged();
+    std::optional<Role> takeMapConsent();
+    std::uint64_t mapRevision() const;
+    std::optional<MapPosition> mapPosition() const;
+    bool livePositionStopped() const;
+
     void setLanguage(core::Language);
     void setVisible(bool visible,bool accountModule);
     void tick();

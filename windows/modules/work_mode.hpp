@@ -14,6 +14,8 @@ std::string_view workModeKindKey(WorkModeKind);std::string_view workModePhaseKey
 struct WorkModeSnapshot {
     WorkModeKind kind{WorkModeKind::countdown};WorkModePhase phase{WorkModePhase::idle};
     double duration{1800},elapsed{};
+    // Only generated codes and map IDs travel to the event log.
+    std::string operation{},sector{};
     double remaining()const;double progress()const;bool active()const noexcept;
     std::int64_t displayedSeconds()const;std::string timeText()const;
     bool operator==(const WorkModeSnapshot&)const=default;
@@ -52,7 +54,9 @@ public:
     void unlistenCheckpoints(std::uint64_t token)const noexcept;
     std::size_t checkpointListeners()const noexcept{return listeners_.size();}
     bool chooseCountdown(double seconds,double now);void chooseStopwatch(double now);
-    void start(double now);void pause(double now);void resume(double now);void stop(double now);void reset(double now);
+    void start(double now,std::string operation={},std::string sector={});
+    void relabelOperation(std::string operation,std::string sector);
+    void pause(double now);void resume(double now);void stop(double now);void reset(double now);
     void setVisible(bool,double now);void setSuspended(bool,double now);
     void refresh(double now);void wake(double now);void shutdown(double now);
     bool visible()const noexcept{return visible_;}bool suspended()const noexcept{return suspended_;}
@@ -68,6 +72,7 @@ public:
     std::optional<double>completionDeadline()const noexcept{return completion_;}
 private:
     WorkModeHooks hooks_;WorkModeKind kind_{WorkModeKind::countdown};WorkModePhase phase_{WorkModePhase::idle};
+    std::string operation_,sector_;
     double duration_{1800},accumulated_{},trackedTotal_{},trackedSessionElapsed_{};
     std::optional<double>started_,display_,completion_;std::optional<std::int64_t>publishedSecond_;
     bool visible_{},suspended_{},restored_{};std::uint64_t revision_{},notificationRevision_{},sessionRevision_{};double restoredValue_{};

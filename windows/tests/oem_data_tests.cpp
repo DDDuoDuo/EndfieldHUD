@@ -36,6 +36,9 @@ void drain(modules::OEMData& data) {
 void website() {
     const std::string index=std::string(site::entryPrefix)+"1a_-7.js";
     check(o::entryScript("<script src=\""+index+"\"></script>")==index,"Read the site's hashed entry script");
+    const auto css=std::string(site::entryPrefix)+"CH5hzSo-SkrV.css";
+    check(o::entryScript(index+" "+css)==index && o::entryScript(css+" "+index)==index,
+          "The stylesheet in the production deployment cannot hide its unique entry script");
     check(o::entryScript(index+" "+index).size()==index.size(), "Ignore repeated entries for the same script");
     check(o::entryScript(index+" "+std::string(site::entryPrefix)+"2.js").empty(),"Refuse an ambiguous deployment");
     check(!site::allowed("http://data.opendfieldmap.org/channels/stable.json")

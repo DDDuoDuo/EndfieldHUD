@@ -52,6 +52,7 @@ struct WinHttpAccountTransport::Impl:std::enable_shared_from_this<Impl> {
         }
     };
     struct Context {
+        std::string postBody; // WinHTTP may use these bytes until HANDLE_CLOSING
         std::shared_ptr<Shared> shared;std::uint64_t id{};std::size_t maximum{};bool authentication{},image{};
         std::mutex mutex;HINTERNET connect{},request{};bool finished{},closed{};int status{};std::string body;
         // One read buffer per request, owned by the context (which WinHTTP's
@@ -230,7 +231,7 @@ struct WinHttpAccountTransport::Impl:std::enable_shared_from_this<Impl> {
         const HINTERNET connect=WinHttpConnect(session,w.host.c_str(),options.port,0);
         if(!connect) return fail();
         {std::lock_guard lock(context->mutex);context->connect=connect;}
-        const HINTERNET request=WinHttpOpenRequest(connect,L"GET",w.target.c_str(),nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_ESCAPE_DISABLE|WINHTTP_FLAG_REFRESH);
+        const HINTERNET request=WinHttpOpenRequest(connect,context->postBody.empty()?L"GET":L"POST",w.target.c_str(),nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_ESCAPE_DISABLE|WINHTTP_FLAG_REFRESH);
         if(!request) return fail();
         {std::lock_guard lock(context->mutex);context->request=request;}
         DWORD redirect=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;WinHttpSetOption(request,WINHTTP_OPTION_REDIRECT_POLICY,&redirect,sizeof redirect);
@@ -244,14 +245,17 @@ struct WinHttpAccountTransport::Impl:std::enable_shared_from_this<Impl> {
         if(!WinHttpSetOption(request,WINHTTP_OPTION_CONTEXT_VALUE,&holder,sizeof holder)) {delete holder;return fail();}
         // From here the request handle's HANDLE_CLOSING frees the holder.
         if(!WinHttpSendRequest(request,w.headers.empty()?WINHTTP_NO_ADDITIONAL_HEADERS:w.headers.c_str(),w.headers.empty()?0:static_cast<DWORD>(-1L),
-                               WINHTTP_NO_REQUEST_DATA,0,0,reinterpret_cast<DWORD_PTR>(holder))) return fail();
+                               context->postBody.empty()?WINHTTP_NO_REQUEST_DATA:context->postBody.data(),
+                               static_cast<DWORD>(context->postBody.size()),static_cast<DWORD>(context->postBody.size()),
+                               reinterpret_cast<DWORD_PTR>(holder))) return fail();
         scrub(w.headers);
     }
     h::RequestHandle open(const std::string& host,const std::string& pathAndQuery,const std::vector<std::pair<std::string,std::string>>& headers,
-                          std::size_t maximum,bool authentication,bool image,double timeout,std::function<void(h::HttpOutcome)> completion) {
+                          std::size_t maximum,bool authentication,bool image,double timeout,std::function<void(h::HttpOutcome)> completion,std::string body={}) {
         Waiting w;w.host=wide(host);w.target=wide(pathAndQuery);w.timeout=timeout;
         for(const auto& [name,value]:headers) w.headers+=wide(name)+L": "+wide(value)+L"\r\n";
         auto context=std::make_shared<Context>();context->shared=shared;context->id=++next;context->maximum=maximum;context->authentication=authentication;context->image=image;
+        context->postBody=std::move(body);
         w.context=context;
         const auto id=context->id;pending[id]=std::move(completion);started[id]={options.now(),context};
         if(session) issue(w);
@@ -264,8 +268,10 @@ WinHttpAccountTransport::WinHttpAccountTransport(Options options):impl_(std::mak
 WinHttpAccountTransport::~WinHttpAccountTransport()=default;
 h::RequestHandle WinHttpAccountTransport::start(h::HttpRequest request,std::function<void(h::HttpOutcome)> completion) {
     if(request.host.empty()||request.path.empty()||request.path.front()!='/') throw std::invalid_argument("Account transport needs an HTTPS host and absolute path");
+    if((request.path==h::mapPolicyPath)!=!request.body.empty()||request.body.size()>1024)
+        throw std::invalid_argument("Only the map policy endpoint accepts a body");
     const auto target=request.path+(request.query.empty()?"":"?"+request.query);
-    return impl_->open(request.host,target,request.headers,h::maximumResponseBytes,true,false,impl_->options.requestTimeout,std::move(completion));
+    return impl_->open(request.host,target,request.headers,h::maximumResponseBytes,true,false,impl_->options.requestTimeout,std::move(completion),std::move(request.body));
 }
 h::RequestHandle WinHttpAccountTransport::startImage(const std::string& url,std::size_t maximum,std::function<void(h::HttpOutcome)> completion) {
     const auto normalized=h::httpsURL(url);if(!normalized) throw std::invalid_argument("Avatar requests require an HTTPS URL");

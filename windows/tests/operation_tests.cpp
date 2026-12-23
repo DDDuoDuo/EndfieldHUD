@@ -1,6 +1,9 @@
 // Exercise the actual Rust archive and camera through Windows' design canvas.
 // CTest runs in the build directory. Each test uses a fresh subdirectory.
 #include "modules/operation_canvas.hpp"
+#include "modules/operation_names.hpp"
+#include "modules/archive_repository.hpp"
+#include "native/archive_text_rules.hpp"
 #include "native/layer_image_source.hpp"
 #include "core/data/data_store.hpp"
 #include "core/data/file_io.hpp"
@@ -35,6 +38,31 @@ struct Metrics final : d::TextMeasurer {
     }
 };
 
+void branchPreview() {
+    std::array<std::uint8_t,3> parents{UINT8_MAX,UINT8_MAX,UINT8_MAX};
+    hud_operation_drag_t drag{};
+    const auto preview=[&](std::size_t from,std::size_t over,double x){
+        check(hud_operation_preview_drag(parents.data(),parents.size(),from,over,x,.5,&drag)==HUD_STATUS_OK,"Rust drag preview");
+    };
+    preview(2,2,23.);
+    check(drag.mode==HUD_DROP_BRANCH && drag.target==1 && drag.branch,"Pull right enters branch");
+    preview(2,2,18.);
+    check(drag.mode==HUD_DROP_BRANCH && drag.target==1,"Small reversal holds branch");
+    preview(2,2,13.);
+    check(drag.mode==HUD_DROP_NONE && !drag.branch,"Reverse beyond release restores main line");
+    parents[1]=0;
+    preview(1,1,-17.);
+    check(drag.mode==HUD_DROP_AFTER && !drag.branch,"Pull left leaves parent");
+    preview(1,1,-11.);
+    check(drag.mode==HUD_DROP_AFTER && !drag.branch,"Small reversal holds unbranch");
+    drag={};
+    preview(0,1,30.);
+    check(drag.mode==HUD_DROP_NONE,"Cannot join own descendant");
+    preview(0,2,30.);
+    check(drag.mode==HUD_DROP_BRANCH && drag.slots[2]==0 && drag.slots[0]==1 && drag.slots[1]==2,
+          "Preview moves a parent and its children together");
+}
+
 void exercise(m::OperationOptions options) {
     Metrics metrics;
     d::Context context(metrics,d::asciiUppercase);
@@ -63,6 +91,9 @@ void exercise(m::OperationOptions options) {
     context.overlay().decide(d::ConfirmState::Decision::confirm);
     check(canvas.heldMask()==1,"First sector committed");
     click("map.new");
+    click("map.pickDate");
+    click("map.date.next");
+    click("map.date:15");
     check(canvas.setAccessibilityText("map.title","集成测试",2),"Assignment input");
     click("map.save");
     check(canvas.camera().is_flat,"Country view");
@@ -70,8 +101,12 @@ void exercise(m::OperationOptions options) {
     click("map.addItem");
     check(canvas.setAccessibilityText("map.item","Read notes",2),"Checklist input");
     click("map.save");
+    click("map.focus.custom");
+    check(canvas.setAccessibilityText("map.duration","24:59",2),"Custom focus duration");
+    click("map.save");
     click("map.focus");
-    check(canvas.ownsFocus() && work.snapshot(2).active(),"Shared focus starts");
+    check(canvas.ownsFocus() && work.snapshot(2).active() && work.snapshot(2).duration==1499,"Shared custom focus starts");
+    check(work.snapshot(2).operation.ends_with("-1") && !work.snapshot(2).sector.empty(),"Event log carries the operation code");
     check(canvas.focusDeadline(2).has_value(),"Focus has a deadline");
     work.pause(2.1);
     check(canvas.ownsFocus() && !canvas.focusDeadline(2.1),"Paused focus keeps ownership");
@@ -85,6 +120,7 @@ void exercise(m::OperationOptions options) {
     const auto duration=work.snapshot(2.4).duration;
     work.reset(2.5);
     work.start(2.6);
+    check(work.snapshot(2.6).operation.empty() && work.snapshot(2.6).sector.empty(),"No label leaks into a standalone timer");
     check(!canvas.ownsFocus() && work.snapshot(2.6).duration==duration,"New owner, same duration");
     time=2.7;
     click("map.focus");
@@ -112,6 +148,27 @@ void exercise(m::OperationOptions options) {
     click("map.addOperation");
     check(canvas.setAccessibilityText("map.title","Next step",time),"Second operation input");
     click("map.save");
+    const auto moveUp=[&] {
+        std::vector<d::AccessibilityItem> items;
+        canvas.accessibilityItems(items);
+        for (const auto& item:items) if (item.id=="map.op:1") {
+            const d::Point start{item.rect.x-10,item.rect.y+item.rect.height/2};
+            const d::Point end{start.x,start.y-item.rect.height-d::metric::rowGap};
+            check(canvas.pointerDown(start,{},time),"Grip hit");
+            canvas.pointerDragged(end,time);
+            canvas.pointerUp(end,time);
+            return;
+        }
+        throw std::runtime_error("Second operation must be in view");
+    };
+    moveUp();
+    const auto firstTitle=[&]{
+        const auto saved=ehud::data::detail::readFile(options.dataRoot/"WorldMap"/"operations.json",m::OperationState::maximumBytes);
+        return std::string(Json::parse(*saved)["assignments"].array()[0]["operations"].array()[0]["title"].string());
+    };
+    check(firstTitle()=="Next step","Drag changed the durable operation order");
+    moveUp();
+    check(firstTitle()=="集成测试","Reverse drag restores the order");
     click("map.op:1");
     click("map.focus");
     check(canvas.ownsFocus(),"Second operation owns focus");
@@ -120,6 +177,250 @@ void exercise(m::OperationOptions options) {
     check(!canvas.ownsFocus() && !work.snapshot(time).active() && finished.size()==1,
           "Deleting the owner ends its timer without a spurious completion");
     canvas.setActive(false,1506);
+}
+
+// A second host session reopens the real saved archive. Sample the native
+// controller at deterministic times, without creating a window or a timer.
+void motionAndMarkers(m::OperationOptions options) {
+    Metrics metrics;
+    d::Context context(metrics,d::asciiUppercase);
+    endfield::native::LayerImageSource images({3,6,24*1024*1024,1024});
+    m::WorkModeController work;
+    options.images=&images;
+    options.workMode=[&]{return &work;};
+    m::OperationCanvas canvas(context,options);
+    double t=10;
+    const auto click=[&](const char* id){check(canvas.performAccessibilityAction(id,t),id);};
+    const auto advance=[&](double by){t+=by;canvas.wake(t);};
+    const auto file=options.dataRoot/"WorldMap"/"operations.json";
+    const auto saved=[&] {
+        const auto bytes=ehud::data::detail::readFile(file,m::OperationState::maximumBytes);
+        check(bool(bytes),"Operation archive exists");
+        return Json::parse(*bytes);
+    };
+    const auto marker=[&](const char* id) {
+        std::vector<d::AccessibilityItem> items;
+        canvas.accessibilityItems(items);
+        for (const auto& item:items) if (item.id==id)
+            return d::Point{item.rect.x+.5*item.rect.width,item.rect.y+.5*item.rect.height};
+        throw std::runtime_error(id);
+    };
+    const auto drag=[&](const char* id,d::Point delta) {
+        const auto p=marker(id);
+        const d::Point end{p.x+delta.x,p.y+delta.y};
+        check(canvas.handlePointerDown(p,{}) && canvas.inputLocked(),"Marker press holds input");
+        canvas.handlePointerDragged(end);
+        return end;
+    };
+    canvas.show(t); canvas.setActive(true,t);
+    check(canvas.ready() && canvas.heldMask()==1,"Motion session loaded");
+    canvas.playEntrance({},t);
+    check(canvas.introActive(),"Operation entrance starts its survey loader");
+    check(!canvas.scroll({-800,300},{0,36},t) && !canvas.magnify({-800,300},.1,t) && canvas.introActive(),
+          "A gesture over the navigation list leaves the Operation intro alone");
+    d::KeyInput escape;
+    escape.virtualKey=d::key::escape;
+    check(canvas.keyDown(escape,t) && !canvas.introActive(),"Escape skips the intro");
+    click("operation.sector:0");
+    check(canvas.nextWakeTime(t).has_value(),"Camera transition has a bounded wake");
+    advance(.4);
+    check(canvas.nextWakeTime(t).has_value(),"Country camera in flight");
+    advance(.7);
+    check(!canvas.nextWakeTime(t),"Country camera at rest");
+    click("map.list.fold");
+    advance(.4);
+    check(!canvas.nextWakeTime(t),"Fold animation settles");
+    // Rust and the Windows JSON reader may differ at the last decimal
+    // place. Compare the actual coordinates, with sub-pixel tolerance.
+    const auto point=[](const Json& fileValue,bool pin) -> const Json& {
+        const auto& entry=fileValue["assignments"].array()[0];
+        return pin && entry["pin"].isObject() ? entry["pin"] : entry["operations"].array()[0]["position"];
+    };
+    const auto distance=[&](const Json& a,const Json& b,bool pin) {
+        const auto& pa=point(a,pin);
+        const auto& pb=point(b,pin);
+        return std::hypot(pa["x"].number()-pb["x"].number(),pa["y"].number()-pb["y"].number());
+    };
+    const auto original=saved();
+    const auto cancelled=drag("operation.pin:0",{26,11});
+    check(canvas.keyDown(escape,t),"Escape cancels a pin drag");
+    canvas.handlePointerUp(cancelled);
+    check(saved()==original && !canvas.inputLocked(),"Cancelled pin never persisted");
+    const auto end=drag("operation.pin:0",{12,9});
+    check(saved()==original,"Pin preview leaves archive unchanged");
+    canvas.handlePointerUp(end);
+    const auto moved=saved();
+    check(moved["assignments"].array()[0]["pin"].isObject() && distance(moved,original,true)>1.e-8,"Pin moved");
+    check(distance(moved,original,false)<1.e-12,"Pin did not move its tag");
+
+    click("operation.pin:0");
+    advance(1);
+    (void)drag("operation.tag:0",{-12,6});
+    canvas.suspendInput();
+    check(saved()==moved && !canvas.inputLocked(),"Losing capture discards a tag preview");
+    const auto tag=drag("operation.tag:0",{21,-6});
+    canvas.handlePointerUp(tag);
+    const auto tagged=saved();
+    check(distance(tagged,moved,true)<1.e-12,"Tag did not move its pin");
+    check(distance(tagged,moved,false)>1.e-8,"Tag moved");
+    click("operation.tag:0");
+    click("map.toggle:0");
+    click("map.focus");
+    check(canvas.briefingActive() && canvas.ownsFocus(),"Deployment begins immediately with the focus session");
+    const auto first=images.stats().publications;
+    advance(1.4);
+    advance(2.5);
+    check(images.stats().publications>=first+2,"3D tile and site frames published");
+    check(canvas.keyDown(escape,t) && !canvas.briefingActive() && canvas.ownsFocus(),"Skip keeps the countdown running");
+    check(canvas.keyDown(escape,t) && canvas.ownsFocus(),"Escape leaves focus and its checklist open");
+    click("map.focus.pause");
+    check(work.snapshot(t).phase==m::WorkModePhase::paused,"Focus bar pauses Work Mode");
+    click("map.focus.pause");
+    click("map.focus.end");
+    click("map.focus");
+    advance(8.);
+    check(!canvas.briefingActive() && canvas.ownsFocus(),"Briefing lands on its own");
+    click("map.focus.step");
+    check(!canvas.ownsFocus() && !work.snapshot(t).active(),"Last step ends focus");
+    canvas.setActive(false,t);
+}
+
+void multiDraft(m::OperationOptions options) {
+    Scratch scratch;
+    const auto source=options.dataRoot/"WorldMap"/"operations.json";
+    auto seed=Json::parse(*ehud::data::detail::readFile(source,m::OperationState::maximumBytes));
+    auto resources=std::make_shared<m::TerraResources>(options.resources);
+    m::OperationState first(options,resources);
+    seed["assignments"]=Json::Array{};
+    seed["progress"]["unlocked"]=Json::Array{first.sectorID(0),first.sectorID(1)};
+    options.dataRoot=scratch.root;
+    const auto file=options.dataRoot/"WorldMap"/"operations.json";
+    ehud::data::detail::replaceFile(file,{},seed.encode(),m::OperationState::maximumBytes);
+    Metrics metrics;
+    d::Context context(metrics,d::asciiUppercase);
+    auto appearance=context.appearance(); appearance.reduceMotion=true; context.apply(appearance,1);
+    m::OperationCanvas canvas(context,options);
+    canvas.show(1); canvas.setActive(true,1);
+    const auto click=[&](const std::string& id){check(canvas.performAccessibilityAction(id,2),id.c_str());};
+    const auto type=[&](const std::string& id,const std::string& title) {
+        check(canvas.setAccessibilityText(id,title,2),id.c_str());
+    };
+    click("map.new");
+    type("map.title","Research project");
+    type("map.codename","RS");
+    click("map.form.sector");
+    click("map.form.sectors:"+first.sectorID(1));
+    for (int i=0;i<8;++i) {
+        type("map.form.operation:"+std::to_string(i),"Task "+std::to_string(i+1));
+        if (i!=7) click("map.form.addOperation");
+    }
+    check(!canvas.performAccessibilityAction("map.form.addOperation",2),"No ninth field");
+    check(ehud::data::detail::readFile(file,m::OperationState::maximumBytes)==seed.encode(),"Draft saved only on confirmation");
+    click("map.save");
+    m::OperationState saved(options,resources);
+    check(saved.assignments().size()==1,"One assignment created");
+    const auto& assignment=saved.assignments().front();
+    check(assignment["sector"].string()==first.sectorID(1),"Draft targets the chosen held sector");
+    const auto& tasks=assignment["operations"].array();
+    check(tasks.size()==8,"All operation fields committed");
+    for (std::size_t i=0;i<tasks.size();++i)
+        check(tasks[i]["title"].string()=="Task "+std::to_string(i+1) && tasks[i]["position"].isObject(),"Title order and placement");
+    click("map.rename");
+    type("map.title","Edited");
+    type("map.codename","RD");
+    click("map.save");
+    m::OperationState edited(options,resources);
+    check(edited.assignments().front()["codename"].string()=="RD" && edited.assignments().front()["code"]==assignment["code"],
+          "Rename edits codename and preserves assignment code");
+    d::KeyInput key;
+    key.character=U'q';
+    check(canvas.keyDown(key,2),"Previous held sector from an assignment");
+    m::OperationState previous(options,resources);
+    check(previous.progress()["home"].string()==first.sectorID(0),"Q cycles in unlock order");
+    key.character=U'e';
+    check(canvas.keyDown(key,2),"Next held sector");
+    click("map.assignment:0");
+    using Language=endfield::core::Language;
+    check(m::operationSectorName("yan",Language::japanese)=="炎" && m::operationSectorName("yan",Language::korean)=="염국" &&
+          m::operationSectorName("victoria",Language::traditionalChinese)=="維多利亞" &&
+          m::operationSectorName("new_sector",Language::english)=="new_sector","Localized sector names and ID fallback");
+    canvas.setActive(false,3);
+}
+
+// Seed a fully unlocked cycle in a different temporary directory, exercise
+// failure, retry and real SQLite persistence without selecting a document.
+void cycle(m::OperationOptions options) {
+    Scratch scratch;
+    const auto source=options.dataRoot/"WorldMap"/"operations.json";
+    const auto bytes=ehud::data::detail::readFile(source,m::OperationState::maximumBytes);
+    auto seed=Json::parse(*bytes);
+    auto resources=std::make_shared<m::TerraResources>(options.resources);
+    m::OperationState first(options,resources);
+    Json::Array unlocked;
+    for (std::size_t i=0;i<first.map().sectors_len;++i) unlocked.push_back(first.sectorID(i));
+    seed["progress"]["unlocked"]=std::move(unlocked);
+    options.dataRoot=scratch.root;
+    const auto file=options.dataRoot/"WorldMap"/"operations.json";
+    ehud::data::detail::replaceFile(file,{},seed.encode(),m::OperationState::maximumBytes);
+    const auto rules=endfield::native::nativeArchiveTextRules();
+    auto repository=std::make_shared<m::ArchiveSQLiteRepository>(scratch.root/"Archive",rules);
+    bool accept=false;
+    std::function<void()> pending;
+    m::ArchiveExecutor executor{[&](auto work,auto done){
+        if (!accept) return false;
+        pending=[work,done] {
+            std::exception_ptr failure;
+            try { work(); } catch (...) { failure=std::current_exception(); }
+            done(failure);
+        };
+        return true;
+    }};
+    m::ArchiveState archive(repository,executor,rules);
+    options.archive=[&]{return &archive;};
+    Metrics metrics;
+    d::Context context(metrics,d::asciiUppercase);
+    auto appearance=context.appearance(); appearance.reduceMotion=true;
+    context.apply(appearance,1);
+    m::OperationCanvas canvas(context,options);
+    canvas.show(1); canvas.setActive(true,1);
+    const auto decision=[&](d::ConfirmState::Decision value) {
+        check(canvas.performAccessibilityAction("map.points",2),"Cycle button");
+        check(context.overlay().decide(value),"Cycle must confirm");
+    };
+    decision(d::ConfirmState::Decision::cancel);
+    check(!archive.busy() && ehud::data::detail::readFile(file,m::OperationState::maximumBytes)==seed.encode(),"Cancel does not save");
+    decision(d::ConfirmState::Decision::confirm);
+    m::OperationState retry(options,resources);
+    const auto id=retry.progress()["archiveDocumentID"].string();
+    check(retry.assignments().size()==1 && retry.progress()["cycle"].integer()==1,"Queue failure kept the cycle");
+    accept=true;
+    decision(d::ConfirmState::Decision::confirm);
+    check(archive.busy() && canvas.heldMask()!=0 && bool(pending),"No reset before journal commit");
+    pending();
+    check(!archive.busy() && !canvas.heldMask(),"New cycle starts after persistence");
+    m::OperationState result(options,resources);
+    check(result.progress()["cycle"].integer()==2 && result.assignments().empty(),"Only cleared assignments left for Archive");
+    const auto entry=repository->entry(id);
+    check(entry && entry->body.find("集成测试")!=std::string::npos && entry->body.find("[x] Read notes")!=std::string::npos,
+          "Journal contains the localized title and checklist");
+    check(entry->categoryID && *entry->categoryID==result.progress()["archiveCategoryID"].string() && !repository->selection(),
+          "Archive category persisted without switching selection");
+    // Another canvas may still hold the prepared snapshot. A second commit
+    // must observe the newer file and leave the saved cycle alone.
+    check(!retry.apply({{"verb","commitCycle"},{"document",id},{"category",*entry->categoryID}}) && retry.readOnly(),
+          "Stale cycle commit refused");
+    for (const bool conflict:{false,true}) {
+        auto proposed=*entry;
+        if (conflict) proposed.body+="\nChanged outside Operation";
+        std::optional<std::string> received;
+        pending={};
+        archive.saveDocument(std::move(proposed),"Operations",[&](auto category){received=std::move(category);});
+        check(bool(pending),"Journal retry queued");
+        pending();
+        check(conflict ? !received : received==entry->categoryID,"Retry accepts identical text and preserves conflicting text");
+        check(repository->summaries().size()==1 && repository->entry(id)->body==entry->body,"No duplicates and no journal overwrite");
+    }
+    canvas.setActive(false,3);
 }
 
 void reopen(const m::OperationOptions& options) {
@@ -149,7 +450,11 @@ int main(int argc,char** argv) try {
     Scratch scratch;
     m::OperationOptions options;
     options.resources=argv[1]; options.dataRoot=scratch.root;
+    branchPreview();
     exercise(options);
+    motionAndMarkers(options);
+    multiDraft(options);
+    cycle(options);
     reopen(options);
     std::cout<<"Operation integration passed\n";
     return 0;

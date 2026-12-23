@@ -1,4 +1,4 @@
-#include "modules/oem_data_source.hpp"
+#include "modules/oem_model_internal.hpp"
 #include "core/data/file_io.hpp"
 #include "core/data/sha256.hpp"
 #include <algorithm>
@@ -89,7 +89,10 @@ void borders(Region& target, const Json& data) {
                 if (!p["x"].isNumber() || !p["z"].isNumber()) break;
                 points.push_back({p["x"].number(),-p["z"].number()});
             }
-            if (points.size()==ring.array().size()) target.borders.push_back(std::move(points));
+            if (points.size()==ring.array().size()) {
+                target.borders.push_back(std::move(points));
+                target.borderAreas.push_back(string(area["id"]));
+            }
         }
     }
 }
@@ -166,10 +169,17 @@ std::string entryScript(std::string_view input) {
     for (;;) {
         auto start = input.find(site::entryPrefix);
         if (start == input.npos) break;
+        // Atlos deploys a stylesheet with the same index- prefix. Only
+        // consider a full, valid script URL, as OEMSatellite.entry does.
         input.remove_prefix(start);
-        auto end = input.substr(0, site::entryPrefix.size()+67).find(".js", site::entryPrefix.size());
-        if (end == input.npos) return {};
-        auto address = input.substr(0, end+3);
+        const auto suffix=input.substr(site::entryPrefix.size());
+        const auto end=suffix.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+        if (end==suffix.npos) break;
+        if (!suffix.substr(end).starts_with(".js") || end==0 || end>64) {
+            input=suffix;
+            continue;
+        }
+        auto address=input.substr(0,site::entryPrefix.size()+end+3);
         if (!site::allowed(address) || (!result.empty() && result != address)) return {};
         result = address;
         input.remove_prefix(address.size());
@@ -251,14 +261,15 @@ void Store::trim() {
     // JSON has its own reserve. Downloading a large number of tiles must
     // never force the next offline open to fall back to the bundled release.
     struct Group { std::vector<Entry> files; std::uintmax_t size{}; };
-    Group images, data;
+    Group images, data, models;
     for (const auto& item : fs::directory_iterator(cache_)) {
         auto file = item.path();
         const bool catalog = file.extension()==".json";
-        if ((!catalog && file.extension()!=".bin") || file.stem().native().size() != 64
+        const bool model = file.extension()==".layer";
+        if ((!catalog && !model && file.extension()!=".bin") || file.stem().native().size() != 64
             || file.stem().string().find_first_not_of("abcdef0123456789") != std::string::npos) continue;
         io::validateDataFile(file);
-        auto& group = catalog ? data : images;
+        auto& group = catalog ? data : model ? models : images;
         group.files.push_back({file,item.last_write_time(),item.file_size()});
         group.size += group.files.back().size;
     }
@@ -278,6 +289,7 @@ void Store::trim() {
     };
     evict(images,diskLimit-reserve);
     evict(data,reserve);
+    evict(models,96u<<20);
 }
 void Store::save(const std::string& key, const std::string& body, std::size_t limit) {
     if (!online || cache_.empty() || body.empty() || body.size() > limit) return;
@@ -286,7 +298,7 @@ void Store::save(const std::string& key, const std::string& body, std::size_t li
         auto file = cache_ / key;
         io::validateRoot(cache_);
         io::replaceFile(file, io::readFile(file,limit), body, limit);
-        if (key=="channel.json" || bytesWritten_ == 0 || bytesWritten_ + body.size() >= reserve) {
+        if (key=="channel.json" || key.ends_with(".layer") || bytesWritten_ == 0 || bytesWritten_ + body.size() >= reserve) {
             trim();
             bytesWritten_ = 1;
         } else bytesWritten_ += body.size();
@@ -381,6 +393,12 @@ std::shared_ptr<Release> Store::load(std::string channel, bool fetch, std::stop_
         }
         projectPoints(*result,i,files);
     }
+    try {
+        // Only the bundled release predating the SDK catalog uses the separate index.
+        if (raw.contains("layers")) result->layers=layerCatalog(raw["layers"]);
+        else if (string(raw["releaseId"])=="atlos-fece3f7")
+            result->layers=layerCatalog(Json::parse(read(resources/"Atlos"/"layers.json",channelLimit)));
+    } catch (...) {} // A malformed catalog disables 3D without affecting the 2D release.
     result->bundledScript = entryScript(read(resources/"Atlos"/"sources.json",pageLimit));
     result->script = result->bundledScript;
     acceptTables(*result,read(resources/"Atlos"/"satellite.json",pageLimit));

@@ -109,7 +109,19 @@ EventMetadata sanitizedEventMetadata(EventKind kind,const EventMetadata&raw,cons
     case EventKind::clipboardCopied:one("kind",{"text","url","image","files"});break;
     case EventKind::shelfAdded:case EventKind::shelfRemoved:name("filename",true);break;
     case EventKind::shelfCleared:number("count",1000000);break;
-    case EventKind::workStarted:case EventKind::workPaused:case EventKind::workResumed:case EventKind::workReset:case EventKind::workCompleted:one("kind",{"countdown","stopwatch"});number("seconds",31536000);break;
+    case EventKind::workStarted:case EventKind::workPaused:case EventKind::workResumed:case EventKind::workReset:case EventKind::workCompleted:{
+        one("kind",{"countdown","stopwatch"});number("seconds",31536000);
+        if (const auto code=get(raw,"operation"); code && (code->size()==4 || code->size()==6)) {
+            const auto s=*code;
+            if (s[0]>='A' && s[0]<='Z' && s[1]>='A' && s[1]<='Z' && s[2]=='-' &&
+                s[3]>='1' && s[3]<='8' && (s.size()==4 || (s[4]=='-' && s[5]>='1' && s[5]<='7')))
+                out.emplace("operation",s);
+        }
+        if (const auto sector=get(raw,"sector"); sector && !sector->empty() && sector->size()<=16 &&
+            sector->find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_")==std::string_view::npos)
+            out.emplace("sector",*sector);
+        break;
+    }
     case EventKind::powerConnected:case EventKind::powerDisconnected:case EventKind::batteryStateChanged:one("state",{"charging","full","connected","battery","noBattery","unavailable"});number("percentage",100);break;
     case EventKind::audioDeviceConnected:case EventKind::audioDeviceDisconnected:case EventKind::displayConnected:case EventKind::displayDisconnected:name("device",false);break;
     case EventKind::displaySettingsChanged:{const auto field=get(raw,"field"),value=get(raw,"value");if(field&&value&&((*field=="clockStyle"&&in(*value,{"digital","split","dial","rail","stacked"}))||(*field=="centerLogo"&&in(*value,{"endfield","rhodesIsland","babel","rhineLab","custom","customImported"}))||(*field=="alertMetric"&&in(*value,{"battery","ram","cpu","network","disk","gpu"})))){out.emplace("field",*field);out.emplace("value",*value);}break;}
@@ -132,6 +144,7 @@ std::string eventDetail(const SystemEvent&event,const EventNameCompactor&compact
     if(auto value=get(metadata,"module")){auto title=moduleTitle(*value);if(!title.empty())fields.emplace_back(title);}for(auto key:{"app","filename","device"})if(auto value=get(metadata,key))fields.emplace_back(*value);
     append("kind",{{"text","Text"},{"url","Link"},{"image","Image"},{"files","Files"},{"countdown","Countdown"},{"stopwatch","Stopwatch"}});
     if(auto value=get(metadata,"seconds")){unsigned seconds{};std::from_chars(value->data(),value->data()+value->size(),seconds);char buffer[32];std::snprintf(buffer,sizeof(buffer),"%02u:%02u:%02u",seconds/3600,(seconds/60)%60,seconds%60);fields.emplace_back(buffer);}
+    if(auto value=get(metadata,"operation")) fields.emplace_back(*value);
     append("state",{{"charging","Charging"},{"full","Full"},{"connected","Connected"},{"battery","On battery"},{"noBattery","No battery"},{"unavailable","Unavailable"}});
     if(auto value=get(metadata,"percentage"))fields.emplace_back(std::string(*value)+"%");if(auto value=get(metadata,"count"))fields.emplace_back(std::string(*value)+" items");
     if(event.kind==EventKind::displaySettingsChanged){append("field",{{"clockStyle","Clock style"},{"centerLogo","Center logo"},{"alertMetric","Charge metric"}});append("value",{{"digital","Digital"},{"split","Split"},{"dial","Dial"},{"rail","Rail"},{"stacked","Stacked"},{"endfield","Endfield"},{"rhodesIsland","Rhodes Island"},{"babel","Babel"},{"rhineLab","Rhine Lab"},{"custom","Custom"},{"customImported","Custom artwork imported"},{"battery","Battery"},{"ram","RAM"},{"cpu","CPU"},{"network","Network"},{"disk","Disk"},{"gpu","GPU"}});}

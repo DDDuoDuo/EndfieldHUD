@@ -59,6 +59,10 @@ void ApplicationEventRecorder::receiveWork(const modules::WorkModeSnapshot& valu
     modules::EventMetadata metadata{{"kind", std::string(modules::workModeKindKey(source.kind))}};
     if (source.kind == modules::WorkModeKind::countdown && std::isfinite(source.duration))
         metadata["seconds"] = std::to_string(static_cast<std::int64_t>(std::min(86400.0, std::max(1.0, source.duration))));
+    if (!source.operation.empty()) {
+        metadata["operation"]=source.operation;
+        metadata["sector"]=source.sector;
+    }
     using P = modules::WorkModePhase;
     switch (value.phase) {
     case P::running: record_(previous->phase == P::paused ? K::workResumed : K::workStarted, metadata); break;

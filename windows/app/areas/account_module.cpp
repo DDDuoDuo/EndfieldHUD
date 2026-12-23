@@ -238,6 +238,8 @@ public:
         // (SystemHUDView sets showsHeaderGauge as it starts).
         applyOverlayLayout(clock_ ? clock_() : 0);
         if (const auto* work = host_.workMode()) workRevision_ = work->revision();
+        controller().setMapRecording(host_.settings().recordingMode());
+        host_.publish<h::HypergryphAccountController>(h::HypergryphAccountController::serviceKey,controller());
         host_.publish<AccountProfileLink>(AccountProfileLink::key, *this);
         // The quit asks only once an open recovery popover is closed (Mac 1.3.0).
         quitPreemption_ = [this](double time, bool animated) { return owner_ && owner_->dismissWalletPopover(time, animated); };
@@ -258,6 +260,7 @@ public:
     }
     ~AccountModule() override {
         if (auto* sources = host_.find<modules::boot::BootLogSources>(modules::boot::bootLogSourcesKey)) sources->sanity = {};
+        host_.withdraw(h::HypergryphAccountController::serviceKey);
         host_.withdraw(AccountProfileLink::key);
         host_.withdraw(quitPreemptionService);
         relay_.attach(nullptr);
@@ -345,6 +348,7 @@ public:
             return owner_->deadline(t) || work;
         }
         case K::settingsChanged:
+            controller().setMapRecording(host_.settings().recordingMode());
             // Display > HUD elements (Show Sanity, the gauge's place) is read
             // again on the next frame.
             overlayApplied_ = false;

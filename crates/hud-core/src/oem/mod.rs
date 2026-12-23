@@ -328,6 +328,18 @@ impl Manifest {
     /// OEMLevelTable: map identifies the region first, level selects the scene.
     /// An unknown map and level pair produces no player marker.
     pub fn locate(&self, map: &str, level: &str, game: Point) -> Option<(usize, Point)> {
+        self.locate_player(map, level, game)
+            .map(|(index, point, _)| (index, point))
+    }
+
+    /// Map coordinates and world metres for the same resolved scene. A live
+    /// reading on the ship is already aligned with its chart, unlike a mesh.
+    pub fn locate_player(
+        &self,
+        map: &str,
+        level: &str,
+        game: Point,
+    ) -> Option<(usize, Point, Point)> {
         let map = map.trim().to_ascii_lowercase();
         let level = level.trim().to_ascii_lowercase();
         fn scene(id: &str) -> Option<&'static str> {
@@ -359,7 +371,13 @@ impl Manifest {
         } else {
             None
         };
-        let p = self.regions[index].from_game(area.unwrap_or_default(), game, true);
-        p.is_finite().then_some((index, p))
+        let transform = self.regions[index].transform(area.unwrap_or_default());
+        let p = transform.map(game, true);
+        let world = if transform.rotate {
+            Point::new(-game.y, game.x)
+        } else {
+            game
+        };
+        p.is_finite().then_some((index, p, world))
     }
 }

@@ -188,7 +188,11 @@ fn encode(state: &State, today: Day) -> Value {
                 "clearedAt":op.cleared_at.map(|s| s.instant),"position":op.position.map(position),
                 "checklist":items
             }));
+            let timing =
+                briefing::timing(0.0, op.checklist.len().max(1)).expect("validated checklist size");
             rows.push(json!({
+                "briefing":{"opening":briefing::OPENING,"shot":briefing::SHOT,
+                            "overview":timing.overview,"end":timing.end},
                 "status":row.status as u8, "progress":row.progress, "stars":row.stars,
                 "predecessor":row.predecessor, "label":a.label(op.id)
             }));
@@ -220,6 +224,17 @@ fn edit(map: &TerraMap, source: State, c: &Value, codes: &[u8], now: Stamp) -> R
     let text = || -> Result<String> { Ok(c["text"].as_str().ok_or(INVALID)?.trim().to_owned()) };
     match verb {
         "load" => (),
+        "prepareCycle" => {
+            p.prepare_new_cycle(uuid(&c["document"])?).ok_or(INVALID)?;
+        }
+        "commitCycle" => {
+            let document = uuid(&c["document"])?;
+            require(p.state().archive_document == Some(document))?;
+            let snapshot = p.prepare_new_cycle(document).ok_or(INVALID)?;
+            let category = optional(&c["category"], uuid)?;
+            require(snapshot.assignments.is_empty() || category.is_some())?;
+            require(p.commit_new_cycle(&snapshot, category))?;
+        }
         "start" => require(p.start(&string(&c["sector"])?))?,
         "unlock" => require(p.unlock(&string(&c["sector"])?))?,
         "home" => {
@@ -233,10 +248,28 @@ fn edit(map: &TerraMap, source: State, c: &Value, codes: &[u8], now: Stamp) -> R
             let table = OperationCodeTable::decode(codes)?;
             let title = text()?;
             let code = assignment_code(&title, &table, &[], |_| None);
+            // One ESTABLISH press saves the whole ordered draft. Older
+            // hosts supply only the assignment title and one fallback UUID.
+            let mut operations = Vec::new();
+            if !c["operations"].is_null() {
+                for item in array(&c["operations"], MAX_OPERATIONS)? {
+                    let name = item["title"].as_str().ok_or(INVALID)?.trim();
+                    if !name.is_empty() {
+                        operations.push(Operation::new(
+                            uuid(&item["id"])?,
+                            operations.len(),
+                            name.to_owned(),
+                        ));
+                    }
+                }
+            }
+            if operations.is_empty() {
+                operations.push(Operation::new(uuid(&c["operation"])?, 0, title.clone()));
+            }
             let a = Assignment {
                 id: uuid(&c["assignment"])?,
                 code: String::from_utf8(code.to_vec()).map_err(|_| INVALID)?,
-                title: title.clone(),
+                title,
                 codename: codename(c["codename"].as_str().unwrap_or("")),
                 sector,
                 deadline: day(&c["deadline"])?,
@@ -244,7 +277,7 @@ fn edit(map: &TerraMap, source: State, c: &Value, codes: &[u8], now: Stamp) -> R
                 cleared: None,
                 points_awarded: false,
                 pin: None,
-                operations: vec![Operation::new(uuid(&c["operation"])?, 0, title)],
+                operations,
             };
             let mut state = p.into_state();
             state.assignments.push(a);
@@ -317,8 +350,38 @@ fn edit(map: &TerraMap, source: State, c: &Value, codes: &[u8], now: Stamp) -> R
                             a.cleared = None;
                         }
                         "deadline" => a.deadline = day(&c["deadline"])?,
+                        "moveMark" => {
+                            // Take the exact preview point in stored world units. A
+                            // pin is independent of the operations it represents.
+                            let destination = point(&c["point"])?;
+                            let sector = map.sector_index_by_id(&a.sector).ok_or(INVALID)?;
+                            require(crate::terra_camera::clearing_contains(
+                                map,
+                                sector,
+                                destination,
+                            ))?;
+                            let spot = Some(map.normalised(destination));
+                            if let Some(id) = op {
+                                let current = a
+                                    .operations
+                                    .iter_mut()
+                                    .find(|o| o.id == id)
+                                    .ok_or(INVALID)?;
+                                current.position = spot;
+                            } else {
+                                a.pin = spot;
+                            }
+                        }
                         "codename" => a.codename = codename(&text()?),
-                        "rename" if op.is_none() => a.title = text()?,
+                        "rename" if op.is_none() => {
+                            a.title = text()?;
+                            if let Some(name) = c["codename"].as_str() {
+                                a.codename = codename(name);
+                            }
+                            if !c["deadline"].is_null() {
+                                a.deadline = day(&c["deadline"])?;
+                            }
+                        }
                         "rename" | "focus" => {
                             let current = a
                                 .operations
@@ -393,6 +456,66 @@ mod tests {
             codes,
         )?;
         Ok(serde_json::from_slice(&out).unwrap())
+    }
+
+    #[test]
+    fn win_archive_saves_draft_in_one_edit() {
+        let sector = &TEST_MAP.sectors[0].id;
+        let start = run(&Value::Null, json!({"verb":"start","sector":sector})).unwrap();
+        let mut draft = json!({
+            "verb":"create","text":"Plan","sector":sector,
+            "assignment":"00000000-0000-0000-0000-000000000001",
+            "operation":"00000000-0000-0000-0000-000000000002",
+            "deadline":{"year":2026,"month":12,"day":30},
+            "operations":[
+                {"id":"00000000-0000-0000-0000-000000000003","title":" Start "},
+                {"title":"   "},
+                {"id":"00000000-0000-0000-0000-000000000004","title":"Finish"}
+            ]
+        });
+        let made = run(&start["archive"], draft.clone()).unwrap();
+        let ops = &made["archive"]["assignments"][0]["operations"];
+        assert_eq!(ops.as_array().unwrap().len(), 2);
+        assert_eq!(ops[0]["title"], "Start");
+        assert_eq!(ops[1]["seq"], 1);
+        draft["operations"][2]["id"] = json!("bad");
+        assert!(run(&start["archive"], draft.clone()).is_err());
+        draft["operations"] = json!([]);
+        let fallback = run(&start["archive"], draft).unwrap();
+        assert_eq!(
+            fallback["archive"]["assignments"][0]["operations"][0]["title"],
+            "Plan"
+        );
+    }
+
+    #[test]
+    fn win_archive_pin_and_tag_move_independently() {
+        let sector = &TEST_MAP.sectors[0];
+        let start = run(&Value::Null, json!({"verb":"start","sector":sector.id})).unwrap();
+        let assignment = "00000000-0000-0000-0000-000000000001";
+        let operation = "00000000-0000-0000-0000-000000000002";
+        let made = run(
+            &start["archive"],
+            json!({
+                "verb":"create","text":"Map test","sector":sector.id,"assignment":assignment,
+                "operation":operation,"deadline":{"year":2026,"month":12,"day":30}
+            }),
+        )
+        .unwrap();
+        let first = &made["archive"]["assignments"][0]["operations"][0]["position"];
+        let to = TEST_MAP.cells[sector.cells[0] as usize].position;
+        let mut moving = json!({"verb":"moveMark","assignment":assignment,"point":position(to)});
+        let pin = run(&made["archive"], moving.clone()).unwrap();
+        let after = &pin["archive"]["assignments"][0];
+        assert_eq!(&after["operations"][0]["position"], first);
+        assert!(after["pin"].is_object());
+        moving["operation"] = json!(operation);
+        let tag = run(&pin["archive"], moving.clone()).unwrap();
+        let next = &tag["archive"]["assignments"][0];
+        assert_eq!(next["pin"], after["pin"]);
+        assert_eq!(next["operations"][0]["position"], next["pin"]);
+        moving["point"] = json!({"x":-9999.0,"y":0.0});
+        assert!(run(&tag["archive"], moving).is_err());
     }
 
     #[test]

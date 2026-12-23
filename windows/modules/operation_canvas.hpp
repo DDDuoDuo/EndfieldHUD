@@ -1,6 +1,8 @@
 #pragma once
 #include "modules/hud_design_page.hpp"
 #include "modules/operation_state.hpp"
+#include "modules/map_intro.hpp"
+#include <array>
 
 namespace endfield::modules {
 // The disc, country view and assignment inspector all share a single Rust
@@ -18,9 +20,25 @@ public:
     void buildPage(design::Page&) override;
     void didActivate() override;
     void recordingModeChanged() override;
-    void willEndInteraction() override { drag_.reset(); }
+    void playPageEntrance(design::Point, double delay) override;
+    void willEndInteraction() override;
+    void willLeave() override;
+    void didDeactivate() override;
+    void suspendInput() override;
+    void reduceMotionChanged() override;
+    bool interceptKey(const design::KeyInput&) override;
+    bool interceptPointerDown(design::Point, const design::PointerInput&) override;
+    bool handleRightPointerDown(design::Point) override;
+    void handlePointerMoved(std::optional<design::Point>) override;
+    std::optional<design::Cursor> cursor(std::optional<design::Point>) const override;
+    std::optional<double> nextWakeTime(double) const override;
+    void wake(double) override;
+    bool briefingActive() const noexcept { return briefing_.has_value(); }
+    bool introActive() const { return intro_.active(); }
+    bool capturesPointer() const override { return briefingActive() || Canvas::capturesPointer(); }
+    bool capturesKeys() const override { return briefingActive(); }
     design::Rect hitBounds() const override;
-    bool inputLocked() const override { return Canvas::inputLocked() || drag_.has_value(); }
+    bool inputLocked() const override { return Canvas::inputLocked() || drag_ || markDrag_ || rowDrag_ || briefing_; }
     bool handlePointerDown(design::Point, const design::PointerInput&) override;
     void handlePointerDragged(design::Point) override;
     void handlePointerUp(design::Point) override;
@@ -32,20 +50,66 @@ public:
 
 private:
     using Json = OperationState::Json;
-    enum class Edit { none, create, rename, deadline, addOperation, addItem };
+    enum class Edit { none, create, rename, deadline, duration, addOperation, addItem };
     struct Focus { std::string id, label; std::uint64_t session; };
     struct Marker {
         std::size_t index;
-        hud_point_t world;
+        hud_point_t world, stored;
         design::Layer* layer;
         std::string label;
     };
+    struct PlaceLabel { hud_point_t world; design::Layer* layer; bool city; };
+    struct MarkDrag {
+        std::size_t marker;
+        hud_point_t start, press, origin, current;
+        bool moved{};
+    };
+    struct Flight { hud_terra_camera_t from; double start, duration; };
+    struct FogChange { std::uint32_t held; bool shown; double start; };
+    struct Briefing {
+        double start, opening, shot, overview, end;
+        std::vector<std::string> items;
+        design::Layer *root{}, *scene{}, *headline{}, *timer{};
+        std::vector<design::Layer*> tags;
+        struct Tile { double x,y,height; };
+        double radius{};
+        std::vector<Tile> tiles, sites;
+    };
+    std::shared_ptr<int> lifetime_=std::make_shared<int>();
+    bool archiving_{};
+    void requestCycle();
+    void finishCycle(std::string document,std::optional<std::string> category,bool saved);
+    void pickDeadline(const design::Control&);
+    void dragRow(std::size_t,design::DragGrip::Phase,design::Point);
+    std::vector<design::DragGrip*> grips_;
+    std::vector<design::Layer*> rows_;
+    design::ScrollArea* list_{};
+    std::optional<design::ListReorder> rowDrag_;
+    design::Point rowGrab_{};
+    std::array<std::uint8_t,8> rowParents_{};
+    hud_operation_drag_t drop_{};
+    std::vector<design::Layer*> dropRings_,dropCorners_;
+    MapIntro intro_;
+    std::optional<Flight> flight_;
+    std::optional<double> foldDeadline_;
+    std::optional<FogChange> fogChange_;
+    std::optional<Briefing> briefing_;
+    std::optional<std::size_t> framedCountry_, hover_, pressedCountry_, pressedAssignment_;
+    std::uint64_t briefingRevision_{};
+    double nextFrame_{};
     OperationOptions options_;
     std::unique_ptr<OperationState> state_;
     std::optional<std::size_t> country_, assignment_, operation_;
     bool unlocking_{}, showFog_{true}, folded_{}, cleared_{};
     Edit edit_{};
-    std::string draft_, date_, codename_;
+    struct Draft {
+        std::string title,date,codename;
+        std::optional<std::size_t> sector;
+        std::array<std::string,8> operations;
+    } draft_;
+    std::vector<design::TextField*> draftFields_;
+    void nextDraftField(std::size_t);
+    void pickSector(const design::Control&);
     std::optional<Focus> focus_;
     design::Layer *surface_{}, *clock_{}, *zoomText_{};
     design::Rect panel_{};
@@ -53,7 +117,10 @@ private:
     hud_terra_country_limit_t limit_{};
     const hud_terra_country_limit_t* limit() const { return country_ ? &limit_ : nullptr; }
     std::optional<hud_terra_drag_t> drag_;
+    std::optional<MarkDrag> markDrag_;
+    std::vector<hud_terra_tag_t> tags_;
     std::vector<Marker> markers_;
+    std::vector<PlaceLabel> places_;
     std::vector<hud_terra_label_t> labels_;
     std::vector<hud_terra_pin_t> pins_;
     struct RasterKey {
@@ -66,11 +133,28 @@ private:
     };
     std::optional<RasterKey> painted_;
     std::uint64_t revision_{};
-    design::Layer* route_{};
+    design::Layer *route_{}, *outline_{}, *location_{}, *panelLayer_{};
 
     void buildSurface(design::Page&);
     void drawSurface();
-    void frame();
+    void frame(double duration=.9);
+    void startFlight(hud_terra_camera_t previous,double duration);
+    hud_terra_camera_t presentationCamera(double time) const;
+    void land();
+    void changeFog();
+    void toggleList();
+    void updateLocation();
+    std::optional<std::size_t> nearestHeld() const;
+    void switchLocation(int direction=1);
+    void cancelDrag();
+    std::optional<std::size_t> pick(hud_point_t) const;
+    void hover(std::optional<std::size_t>);
+    void beginBriefing();
+    void buildBriefing(design::Page&);
+    void drawBriefing(double time);
+    bool skipPresentation();
+    void finishBriefing();
+    void buildFocusBar(design::Page&);
     void zoom(design::Point, double);
     bool terrain(design::Point) const;
     void select(std::size_t);

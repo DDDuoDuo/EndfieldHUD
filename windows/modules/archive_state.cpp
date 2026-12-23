@@ -1,4 +1,5 @@
 #include "modules/archive_state.hpp"
+#include "core/data/data_store.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -205,6 +206,55 @@ void ArchiveState::select(std::optional<std::string>id){auto&i=*impl_;i.onThread
         else {const auto retained=outgoing?(self->selected&&self->selected->id==outgoing->id?self->selected:(self->dirty.contains(outgoing->id)?std::optional(self->dirty.at(outgoing->id).entry):outgoing)):std::nullopt;self->selected=id?(self->dirty.contains(*id)?std::optional(self->dirty.at(*id).entry):retained):std::nullopt;self->readError=message(failure);}self->changed();});if(!accepted){i.readError="Archive file queue is busy. Retry after pending work completes";i.changed();}
 }
 bool ArchiveState::create(std::string id,double date,std::optional<std::string>category){auto&i=*impl_;i.onThread();need(ehud::data::validUUID(id)&&std::isfinite(date),"Invalid new Archive identity/date");if(!i.categoryExists(category)){i.readError="Invalid Archive category";i.changed();return false;}if(i.entries.size()>=archiveMaximumEntries){i.readError="The archive is full";i.changed();return false;}if(!i.writeErrors.empty()||!i.categoryErrors.empty())return false;need(std::none_of(i.entries.begin(),i.entries.end(),[&](const auto&e){return e.id==id;}),"Repeated new Archive identity");i.relock();i.flush();i.invalidate();ArchiveEntry entry;entry.id=id;entry.date=entry.modified=date;entry.categoryID=std::move(category);i.selected=entry;i.unannounced.insert(id);i.dirty[id]={entry,++i.dirtyRevision};i.upsertSummary(entry);i.pendingCreatedSelection=id;++i.selectionRevision;i.selectionFailed=false;i.flush();i.changed();return true;
+}
+// Operation handoff. The worker resolves categories from durable records,
+// including when Archive has never been opened. An interrupted cycle can
+// retry under its original identity without overwriting an edited journal.
+void ArchiveState::saveDocument(ArchiveEntry entry,std::string name,std::function<void(std::optional<std::string>)> finish) {
+    auto self=impl_;
+    self->onThread();
+    if (hasUnsavedChanges() || self->deleting.contains(entry.id) || self->isLocked(entry.id)) {
+        finish({}); return;
+    }
+    struct Saved { ArchiveCategory category; ArchiveEntry entry; bool created; };
+    const auto save=[store=self->store,rules=self->rules,entry=std::move(entry),name=std::move(name)]() mutable {
+        validateArchiveEntry(entry,rules);
+        auto categories=store->categories();
+        const auto find=[&](const std::string& id) {
+            return std::find_if(categories.begin(),categories.end(),[&](const auto& c){return c.id==id;});
+        };
+        if (auto old=store->entry(entry.id)) {
+            need(!store->isClassified(entry.id) && old->title==entry.title && old->body==entry.body &&
+                 old->type==entry.type && old->categoryID,"Existing journal differs");
+            const auto category=find(*old->categoryID);
+            need(category!=categories.end(),"Missing journal category");
+            return Saved{*category,std::move(*old),false};
+        }
+        need(store->summaries().size()<archiveMaximumEntries,"Archive is full");
+        auto found=entry.categoryID ? find(*entry.categoryID) : categories.end();
+        if (found==categories.end()) {
+            const auto key=rules.categoryNameKey(name);
+            found=std::find_if(categories.begin(),categories.end(),[&](const auto& c){ return rules.categoryNameKey(c.name)==key; });
+        }
+        if (found==categories.end()) {
+            need(categories.size()<archiveMaximumCategories,"Archive category limit");
+            categories.push_back({ehud::data::makeUUID(),name,entry.date,{},true});
+            validateArchiveCategory(categories.back(),rules);
+            store->saveCategory(categories.back());
+            found=categories.end()-1;
+        }
+        entry.categoryID=found->id;
+        store->save(entry);
+        return Saved{*found,std::move(entry),true};
+    };
+    if (!self->perform<Saved>(save,[self,finish](auto failure,auto saved) {
+        if (failure || !saved) { finish({}); return; }
+        self->upsertCategory(saved->category);
+        self->upsertSummary(saved->entry);
+        if (saved->created) self->events.push_back({"created",saved->entry.id});
+        self->changed();
+        finish(saved->category.id);
+    })) finish({});
 }
 std::optional<std::string>ArchiveState::createCategory(std::string id,std::string name,double date){auto&i=*impl_;i.onThread();ArchiveCategory category{std::move(id),i.rules.trimmed(name),date,{},true};validateArchiveCategory(category,i.rules);const auto key=i.rules.categoryNameKey(category.name);for(const auto&c:i.categories)if(i.rules.categoryNameKey(c.name)==key)return c.id;return i.insertDraftCategory(std::move(category));
 }

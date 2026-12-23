@@ -1,4 +1,5 @@
 #include "modules/event_log_canvas.hpp"
+#include "modules/operation_names.hpp"
 #include "modules/charge_indicator.hpp"
 #include "modules/display_center_logo.hpp"
 #include "modules/work_mode_canvas.hpp"
@@ -86,6 +87,11 @@ std::string eventLogLine(const SystemEvent& event, core::Language language) {
     const bool stopwatch = value(m, "kind") == "stopwatch";
     std::optional<std::string> duration;
     if (!stopwatch) if (const auto seconds = value(m, "seconds")) if (const auto n = integer(*seconds)) duration = WorkModeCanvas::durationTitle(double(*n), language);
+    if (const auto code=value(m,"operation")) {
+        auto operation=std::string(*code);
+        if (const auto sector=value(m,"sector")) operation+=" "+operationSectorName(*sector,language);
+        duration=duration ? joined(*duration,operation) : operation;
+    }
     std::optional<std::string> percentage;
     if (const auto p = value(m, "percentage")) percentage = std::string(*p) + "%";
     const auto action = value(m, "action");

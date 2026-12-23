@@ -24,6 +24,26 @@ m::WorkModePhase phase(std::string_view v) {
     using P = m::WorkModePhase;
     return v == "running" ? P::running : v == "paused" ? P::paused : v == "stopped" ? P::stopped : v == "completed" ? P::completed : P::idle;
 }
+void operationTimer() {
+    std::vector<m::EventMetadata> events;
+    core::ApplicationEventRecorder recorder([&](m::EventKind k,m::EventMetadata fields) {
+        events.push_back(m::sanitizedEventMetadata(k,fields));
+    });
+    m::WorkModeSnapshot timer;
+    recorder.receiveWork(timer);
+    timer.phase=m::WorkModePhase::running;
+    timer.operation="QL-2-1"; timer.sector="yan";
+    recorder.receiveWork(timer);
+    timer.phase=m::WorkModePhase::paused;
+    recorder.receiveWork(timer);
+    recorder.receiveWork({});
+    check(events.size()==3,"Start, pause and reset were recorded once");
+    for (const auto& metadata:events)
+        check(metadata.at("operation")=="QL-2-1" && metadata.at("sector")=="yan","Only the operation code and sector are added");
+    const auto rejected=m::sanitizedEventMetadata(m::EventKind::workStarted,{{"operation","Private title"},{"sector","x/y"}});
+    check(rejected.empty(),"Timer metadata rejects free-form content");
+}
+
 void oracle(const Json& source) {
     check(source["provenance"]["compiledUnchanged"].array().size() == 1, "Unchanged Mac recorder");
     std::size_t steps{};
@@ -79,6 +99,7 @@ int main(int argc, char** argv) {
         const auto bytes = ehud::data::detail::readFile(argv[1], 1024 * 1024);
         check(bytes.has_value(), "Read the bounded oracle");
         oracle(Json::parse(*bytes));
+        operationTimer();
         std::cout << "Event recorder: " << checks << " source checks passed\n";
         return 0;
     } catch (const std::exception& e) {

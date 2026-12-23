@@ -10,6 +10,7 @@
 
 namespace endfield::native { class LayerImageSource; }
 namespace endfield::modules {
+class ArchiveState;
 struct OperationOptions {
     std::filesystem::path resources; // WorldMap
     std::filesystem::path dataRoot;  // empty for memory-only use
@@ -18,6 +19,7 @@ struct OperationOptions {
     std::function<CalendarTimeZone()> zone;
     std::function<WorkModeController*()> workMode;
     native::LayerImageSource* images{};
+    std::function<ArchiveState*()> archive;
 };
 
 // The immutable geometry and projection grids are shared by the levels of

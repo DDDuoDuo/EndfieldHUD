@@ -65,7 +65,8 @@ enum hud_oem_space {
     HUD_OEM_GAME_TO_MAP = 2,
     HUD_OEM_MAP_TO_GAME = 3,
     HUD_OEM_LIVE_TO_MAP = 4,
-    HUD_OEM_LOCATE_LIVE = 5
+    HUD_OEM_LOCATE_LIVE = 5,
+    HUD_OEM_LOCATE_GAME = 6
 };
 
 /* Map and game use (x,z). Plane uses (x,y), with y increasing down. */
@@ -80,7 +81,8 @@ typedef struct hud_oem_position {
     hud_point_t position;
 } hud_oem_position_t;
 /* Caller supplies count distinct output elements. Ignore all on error.
- * LOCATE_LIVE uses map_id/level_id and yields region SIZE_MAX when unknown. */
+ * Both LOCATE modes resolve a live reading via map_id/level_id and return
+ * SIZE_MAX for unknown regions. LIVE outputs map units, GAME world metres. */
 hud_status_t hud_oem_project(const hud_oem_source_t *source, const hud_oem_projection_t *input,
                              size_t count, hud_oem_position_t *out);
 

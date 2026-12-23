@@ -94,6 +94,9 @@ public:
     bool mediaRemoved(std::string entryID,ArchiveJson macMedia);
     void select(std::optional<std::string>);
     bool create(std::string id,double foundationDate,std::optional<std::string>categoryID={});
+    // Persist a journal without stealing the current selection. Completion
+    // delivers its category ID after durable save, nullopt on failure.
+    void saveDocument(ArchiveEntry,std::string categoryName,std::function<void(std::optional<std::string>)>);
     // Kept API (ArchiveController.createCategory): same-name returns the
     // existing id; 80-Character load rule; the new category has the NEW badge.
     std::optional<std::string>createCategory(std::string id,std::string name,double foundationDate);

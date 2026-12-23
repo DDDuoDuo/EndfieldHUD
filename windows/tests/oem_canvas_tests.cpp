@@ -35,14 +35,27 @@ struct Fixture {
         context.update(d::geometry::baseUnit,2/d::geometry::baseUnit,now);
         appearance(Language::english);
         canvas.setActive(true,now);
+        drain();
+        check(data.source() && !data.error(),"Open the packaged SDK without networking");
+        check(item("oem.mapView:0").on && findLayer(canvas.root(),"oem.scene"),
+              "The 3D view is the initial selection wherever the SDK advertises it");
+        press("oem.filter");
+        check(!item("oem.filter.borders").enabled && !item("oem.filter.share").enabled,
+              "3D excludes 2D boundaries, sharing requires an account");
+        press("oem.layer:overview");
+        key(d::key::escape);
+        press("oem.mapView:1");
+        drain();
+        check(findLayer(canvas.root(),"oem.tile:0"),"Show real packaged map imagery on switching to 2D");
+    }
+    void drain() {
         const auto limit = std::chrono::steady_clock::now()+20s;
         while (data.busy()) {
             if (data.poll()) canvas.dataChanged();
             check(std::chrono::steady_clock::now()<limit,"Offline image jobs timed out");
             std::this_thread::sleep_for(2ms);
         }
-        check(data.source() && !data.error(),"Open the packaged SDK without networking");
-        check(layer("oem.tiles").children().size()>0,"Show real packaged map imagery");
+
     }
     void appearance(Language lang,bool reduced=true) {
         d::Context::Appearance a;
@@ -73,12 +86,108 @@ struct Fixture {
     }
 };
 
+void playerProjection(const hud_oem_source_t& source) {
+    m::hypergryph::MapPosition reading{"fixture-role","map01","map01_lv001",14,8,25,true,1000};
+    const auto first=m::projectPlayer(source,reading,{},false);
+    check(first && first->regionID=="Valley_4" && first->x==14 && first->z==25 &&
+          first->height==8 && first->online,"Project a reading into Valley IV");
+    reading.observedAt+=2;
+    reading.x+=4;
+    const auto moved=m::projectPlayer(source,reading,first,false);
+    check(moved && moved->glides && moved->plane.x!=first->plane.x && std::abs(std::abs(moved->heading)-90)<.001,
+          "A walk updates the marker heading using projected coordinates");
+    reading.observedAt+=2;
+    reading.z+=1000;
+    const auto jump=m::projectPlayer(source,reading,moved,true);
+    check(jump && !jump->glides && !jump->online && jump->heading==moved->heading,"Do not turn after a teleport or a stopped feed");
+    reading.mapID="base01";
+    reading.levelID="base01_lv001";
+    const auto ship=m::projectPlayer(source,reading,{},false);
+    check(ship && ship->regionID=="Dijiang" && ship->x==-reading.z && ship->z==reading.x,
+          "The ship chart's quarter turn is applied once in 3D");
+    reading.mapID="unknown";
+    reading.levelID.clear();
+    check(!m::projectPlayer(source,reading,ship,false),"Unknown maps leave no visible arrow");
+}
+
+void locationFlow(const std::filesystem::path& resources) {
+    namespace h=m::hypergryph;
+    struct Queue final : h::AccountWorkQueue {
+        std::function<void()> drain;
+        void run(std::function<void()> work,std::function<void(std::exception_ptr)> done) override {
+            drain=[work,done]{work();done({});};
+        }
+    } queue;
+    struct File final : h::AccountCacheFile {
+        std::string bytes;
+        std::optional<std::string> read() override {return bytes;}
+        bool exists() override {return true;}
+        void write(const std::string& data) override {bytes=data;}
+    } file;
+    struct Transport final : h::HttpTransport {
+        std::vector<h::HttpRequest> calls;
+        std::function<void(h::HttpOutcome)> reply;
+        h::RequestHandle start(h::HttpRequest r,std::function<void(h::HttpOutcome)> done) override {
+            calls.push_back(std::move(r));reply=std::move(done);return {};
+        }
+        void post(std::function<void()> callback) override {callback();}
+        void respond(std::string json) {auto callback=std::move(reply);callback({{},200,std::move(json)});}
+    } transport;
+    h::AccountCache cache;
+    const h::Role role{h::Region::mainland,h::Game::endfield,"11","22","33"};
+    auto& record=cache.records["mainland"];
+    record.linked=true;record.roles={role};record.selectedRoleID=role.id();
+    file.bytes=h::encodeCacheBytes(cache);
+    h::MemoryCredentialVault vault;
+    vault.save({"SYNTHETIC-C","synthetic-t","synthetic-d"},role.region);
+    h::AccountControllerOptions options;
+    options.now=[]{return 800000000.;};
+    unsigned settings{};
+    options.onEvent=[&](std::string_view name){check(name=="settings","Only a settings event");++settings;};
+    h::HypergryphAccountClient client(transport,options.now);
+    h::HypergryphAccountController account(client,vault,queue,&file,nullptr,nullptr,nullptr,options);
+    account.setShowsHeaderGauge(false);
+    account.setVisible(true,false);
+    Fixture f(resources,{});
+    f.canvas.setLive({[&]{return &account;},&f.data});
+    f.canvas.liveChanged();
+    f.press("oem.filter");
+    const auto share="oem.filter.share";
+    f.press(share);
+    auto& overlay=f.context.overlay();
+    check(overlay.isConfirming() && !f.item(share).on && !queue.drain,"Consent precedes any vault access");
+    overlay.decide(d::ConfirmState::Decision::cancel);
+    check(transport.calls.empty() && !account.nextWakeTime(),"Cancelling consent schedules nothing");
+    f.press(share);
+    overlay.decide(d::ConfirmState::Decision::confirm);
+    check(bool(queue.drain),"Confirmed policy requests credentials");
+    queue.drain();
+    check(transport.calls.size()==1 && transport.calls.back().path==h::mapPolicyPath,"Single role agreement");
+    transport.respond(R"({"code":0})");
+    f.canvas.liveChanged();
+    check(f.item(share).on && settings==1,"Share only after acknowledgement");
+    account.tick();
+    check(transport.calls.size()==2 && transport.calls.back().path==h::mapPositionPath,"First location read");
+    transport.respond(R"({"code":0,"data":{"pos":{"x":11,"y":2,"z":3},"isOnline":true,"mapId":"map01","levelId":"map01_lv001"}})");
+    f.canvas.liveChanged();
+    check(account.mapPosition() && file.bytes.find("map01_lv001")==std::string::npos,"Only a transient reading");
+    f.press(share);
+    check(!account.mapPosition() && !account.nextWakeTime() && settings==2,"Stopping removes the position immediately");
+    f.press(share);
+    check(!overlay.isConfirming() && f.item(share).on && transport.calls.size()==2,"Agreed roles reuse consent");
+    f.canvas.setActive(false,f.now);
+    check(account.nextWakeTime().has_value(),"Newly enabled sharing defaults to Follow across a close");
+    account.setMapRecording(true);
+    check(!account.nextWakeTime(),"Recording ends the hidden Follow window");
+}
+
 void exercise(Fixture& f) {
-    check(f.item("oem.mapView:0").on,"Open to the main floor in 2D");
+    playerProjection(*f.data.source());
+    check(f.item("oem.mapView:1").on,"Switch to the main floor in 2D");
     f.press("oem.credit");
     check(f.opened=="https://opendfieldmap.org/","Use the international attribution link");
-    f.press("oem.mapView:1");
-    check(f.item("oem.mapView:1").on,"Switch to satellite");
+    f.press("oem.mapView:2");
+    check(f.item("oem.mapView:2").on,"Switch to satellite");
     f.press("oem.filter");
     check(f.item("oem.filter.lighting").value=="Follow Theme","Default lighting follows appearance");
     for (auto lang : {Language::english,Language::simplifiedChinese,Language::traditionalChinese,
@@ -134,6 +243,11 @@ void exercise(Fixture& f) {
     f.press("oem.region:1");
     check(f.item("oem.region:1").on,"Switch region");
     f.appearance(Language::english,false);
+    f.canvas.playPageEntrance({},0);
+    check(!f.canvas.scroll({-800,300},{0,36},f.now) && !f.canvas.magnify({-800,300},.1,f.now),
+          "A gesture outside OEM passes through to the navigation list");
+    check(f.canvas.interceptKey({d::key::escape}) && !f.canvas.interceptKey({d::key::escape}),
+          "Skip the shared survey intro once");
     f.press("oem.filter");
     const auto& mask=f.layer("oem.panelMask");
     check(mask.masksToBounds() && mask.maskCornerRadius()==mask.bounds().width*.5 &&
@@ -157,14 +271,26 @@ int main(int argc,char** argv) {
             check(!std::filesystem::exists(file),"Use an isolated archive");
         }
         {
+            locationFlow(argv[1]);
             Fixture f(argv[1],file);
             exercise(f);
         }
         if (!file.empty()) {
             m::OEMProgress p(file);
             check(!p.readOnly && p.lighting=="night" && p.borders && !p.names && p.hidesCollected &&
-                  p.views.at("Valley_4")=="satellite" && p.collected.size()==1 && p.goals.empty(),
+                  p.views.at("Valley_4")=="satellite" && p.overviews.contains("Valley_4") && p.collected.size()==1 && p.goals.empty(),
                   "Round trip display choices and marker progress");
+            p.agreedRoles={{"global","fixture-role","fixture-server"}};
+            p.sharesLiveLocation=true;
+            check(p.save(),"Save the consent associated with this test role");
+            const m::OEMProgress copy(file);
+            check(copy.sharesLiveLocation && copy.agreedRoles==p.agreedRoles,
+                  "The role and its consent survive a reload");
+            std::ifstream saved(file);
+            const std::string bytes((std::istreambuf_iterator<char>(saved)),{});
+            saved.close();
+            check(bytes.find("observedAt")==std::string::npos && bytes.find("plane")==std::string::npos &&
+                  bytes.find("levelID")==std::string::npos,"The archive omits the transient position");
             std::ofstream(file) << R"({"version":42,"collected":[]})";
             m::OEMProgress future(file);
             check(future.readOnly && !future.save(),"Never replace a future-format archive");

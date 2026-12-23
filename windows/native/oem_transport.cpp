@@ -31,6 +31,16 @@ bool allowed(std::string_view url) {
     if (url == homepage) return true;
     if (url.starts_with(entryPrefix) && url.ends_with(".js"))
         return identifier(url.substr(entryPrefix.size(), url.size() - entryPrefix.size() - 3));
+    if (url.starts_with(overviewPrefix)) {
+        auto file=url.substr(overviewPrefix.size());
+        if (file=="atlos-valley.json" || file=="atlos-wuling.json" || file=="atlos-dijiang.json") return true;
+        constexpr std::string_view hex="0123456789abcdef";
+        if (file.starts_with("textures/") && file.ends_with(".webp") && file.size()==9+64+5)
+            return file.substr(9,64).find_first_not_of(hex)==file.npos;
+        const auto stem=part(file,'-');
+        return (stem=="region01" || stem=="region02" || stem=="dijiang") && file.size()==16 &&
+               file.ends_with(".bin") && file.substr(0,12).find_first_not_of(hex)==file.npos;
+    }
     if (url.starts_with(satellitePrefix)) {
         auto path = url.substr(satellitePrefix.size());
         if (!identifier(part(path, '/'))) return false;
@@ -69,7 +79,8 @@ std::string get(std::string_view url, std::size_t limit, std::stop_token stop) {
     if (!allowed(url) || stop.stop_requested()) return {};
     thread_local auto session = openSession();
     if (!session) return {};
-    const auto deadline = steady_clock::now() + seconds(15);
+    const bool layer = url.starts_with(overviewPrefix) || url.find("/layers/")!=url.npos;
+    const auto deadline = steady_clock::now() + seconds(layer ? 120 : 15);
     const auto slash = url.find('/', 8);
     std::wstring host(url.begin() + 8, url.begin() + slash);
     std::wstring path(url.begin() + slash, url.end());

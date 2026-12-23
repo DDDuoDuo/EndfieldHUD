@@ -2,6 +2,8 @@
 
 #include "modules/hud_design_page.hpp"
 #include "modules/oem_data.hpp"
+#include "modules/oem_live.hpp"
+#include "modules/oem_3d.hpp"
 
 namespace endfield::modules {
 
@@ -12,6 +14,12 @@ public:
     OEMCanvas(design::Context&, OEMData&, std::filesystem::path progressFile = {},
               std::function<void(std::string_view)> openURL = {});
     ~OEMCanvas() override;
+    void setLive(OEMLiveHooks);
+    void liveChanged();
+    void playPageEntrance(design::Point offset,double delay) override;
+    bool interceptKey(const design::KeyInput&) override;
+    void reduceMotionChanged() override;
+    void recordingModeChanged() override;
     void dataChanged(); // UI thread, after OEMData::poll
     void buildPage(design::Page&) override;
     void didActivate() override;
@@ -39,6 +47,15 @@ private:
     void chooseFloor(std::size_t);
     void jumpTo(std::size_t);
     void mapChanged();
+    void selectView(std::string);
+    void syncModel();
+    void redrawModel(bool moving = false);
+    void displayModel();
+    void chooseTier(int,bool reset = false);
+    void enterArea(std::string);
+    void follow(bool);
+    void locate();
+    void updatePlayer();
     void drawTiles();
     void updateMarkers();
     void buildStrips(design::Page&);

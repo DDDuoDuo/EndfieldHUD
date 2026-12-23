@@ -1,6 +1,7 @@
 #pragma once
 #include "core/localization.hpp"
 #include "modules/hud_design_nodes.hpp"
+#include "modules/oem_model.hpp"
 #include "hud_oem.h"
 
 #include <filesystem>
@@ -45,6 +46,13 @@ public:
     const hud_oem_source_t* source() const;
     native::LayerImageSource& images();
     void select(std::size_t region);
+    // Empty selects the regional overview. A subregion or an interior's
+    // level ID selects an SDK layer. Calls are idempotent while loading.
+    std::shared_ptr<const OEMModel> model(std::size_t region, std::string_view area = {});
+    bool modelAvailable(std::size_t region, std::string_view area = {}) const;
+    bool modelError() const;
+    void cancelModel();
+    std::optional<OEMPlace> modelPlace(std::string_view mapID, std::string_view levelID, OEMVec3 game) const;
     const std::vector<OEMPoint>& points(std::size_t region) const;
     const std::vector<OEMArea>& areas(std::size_t region) const;
     const std::vector<OEMLabel>& labels(std::size_t region) const;

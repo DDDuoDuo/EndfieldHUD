@@ -8,6 +8,11 @@
 
 namespace endfield::modules {
 
+struct OEMAgreedRole {
+    std::string region, roleID, serverID;
+    bool operator==(const OEMAgreedRole&) const = default;
+};
+
 // Mirrors OEMProgressState's version-1 keys. A newer or unreadable archive
 // stays read-only. Keep other fields (including 3D choices) on round trips.
 class OEMProgress {
@@ -47,13 +52,30 @@ class OEMProgress {
                 if (goals.size() + collected.size() >= pointLimit) break;
                 if (id.isString() && tag(id.string()) && !collected.contains(id.string())) goals.insert(id.string());
             }
-        const auto& hidden = obj["hiddenTypes"];
-        if (hidden.isArray() && hidden.array().size() <= filterLimit)
-            for (const auto& id : hidden.array()) {
-                if (!id.isString() || !tag(id.string())) { hiddenTypes.clear(); break; }
-                hiddenTypes.insert(id.string());
+        const auto tags = [&](const char* key, Tags& out, std::size_t limit) {
+            const auto& values = obj[key];
+            if (!values.isArray() || values.array().size() > limit) return;
+            for (const auto& id : values.array()) {
+                if (!id.isString() || !tag(id.string())) { out.clear(); return; }
+                out.insert(id.string());
             }
+        };
+        tags("hiddenTypes", hiddenTypes, filterLimit);
+        tags("hiddenLinks", hiddenLinks, filterLimit);
+        tags("overviews", overviews, regionLimit);
         const auto flag = [&](const char* key, bool& value) { if (obj[key].isBool()) value = obj[key].boolean(); };
+        flag("hidesLandmarks", hidesLandmarks);
+        const auto& roles = obj["agreedRoles"];
+        if (roles.isArray() && roles.array().size() <= roleLimit) {
+            for (const auto& item : roles.array()) {
+                if (!item["region"].isString() || !item["roleID"].isString() || !item["serverID"].isString()) continue;
+                OEMAgreedRole role{item["region"].string(),item["roleID"].string(),item["serverID"].string()};
+                if (tag(role.region) && tag(role.roleID) && tag(role.serverID) &&
+                    std::find(agreedRoles.begin(),agreedRoles.end(),role) == agreedRoles.end())
+                    agreedRoles.push_back(std::move(role));
+            }
+            if (!agreedRoles.empty()) flag("sharesLiveLocation", sharesLiveLocation);
+        }
         flag("stacks", stacks);
         flag("showsNames", names);
         flag("showsBorders", borders);
@@ -70,7 +92,10 @@ class OEMProgress {
     }
 public:
     static constexpr std::size_t pointLimit = 100000;
-    Tags collected, goals, hiddenTypes;
+    static constexpr std::size_t roleLimit = 32;
+    Tags collected, goals, hiddenTypes, hiddenLinks, overviews;
+    bool hidesLandmarks{}, sharesLiveLocation{};
+    std::vector<OEMAgreedRole> agreedRoles;
     std::map<std::string,std::string> views;
     std::string lighting{"theme"};
     bool stacks{true}, names{true}, borders{}, hidesCollected{}, readOnly{};
@@ -82,6 +107,7 @@ public:
     bool save() {
         if (path_.empty()) return true;
         if (readOnly || hiddenTypes.size() > filterLimit || views.size() > regionLimit ||
+            agreedRoles.size() > roleLimit || hiddenLinks.size() > filterLimit || overviews.size() > regionLimit ||
             collected.size() + goals.size() > pointLimit) return false;
         try {
             archive_["version"] = 1;
@@ -92,6 +118,14 @@ public:
             archive_["showsNames"] = names;
             archive_["showsBorders"] = borders;
             archive_["hidesCollected"] = hidesCollected;
+            archive_["hiddenLinks"] = array(hiddenLinks);
+            archive_["overviews"] = array(overviews);
+            archive_["hidesLandmarks"] = hidesLandmarks;
+            archive_["sharesLiveLocation"] = sharesLiveLocation;
+            Json::Array roles;
+            for (const auto& role : agreedRoles)
+                roles.emplace_back(Json::Object{{"region", role.region},{"roleID", role.roleID},{"serverID", role.serverID}});
+            archive_["agreedRoles"] = std::move(roles);
             archive_["lighting"] = lighting;
             Json::Object modes;
             for (const auto& [region, view] : views) modes.emplace(region, view);

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <set>
+#include <utility>
 #include <stdexcept>
 
 namespace endfield::modules::hypergryph {
@@ -114,6 +115,11 @@ struct HypergryphAccountController::Impl:std::enable_shared_from_this<Impl> {
         for(const auto& role:r.roles) if(role.id()==*r.selectedRoleID) return &role;
         return nullptr;
     }
+    const Role* presentedRole(Game game) const {
+        if(const auto* role=selectedRole();role && role->game==game) return role;
+        for(const auto& role:record().roles) if(role.game==game && role.isAvailable) return &role;
+        return nullptr;
+    }
     const Snapshot* selectedSnapshot() const {
         const auto& r=record();if(!r.selectedRoleID) return nullptr;
         const auto f=r.snapshots.find(*r.selectedRoleID);return f==r.snapshots.end()?nullptr:&f->second;
@@ -122,8 +128,117 @@ struct HypergryphAccountController::Impl:std::enable_shared_from_this<Impl> {
     bool hasActiveRequest() const {return busy||pendingDisconnects.count(region());}
     bool gameSyncActive() const {const auto* role=selectedRole();return cache.syncProfile&&record().linked&&role&&role->game==Game::endfield;}
     ehud::data::ProfileSyncFields gameSyncedFields() const {return gameSyncActive()?accountSyncFields(cache):ehud::data::ProfileSyncFields{};}
-    int advanceRevision(Region r) {const int value=accountRevisions[r]+1;accountRevisions[r]=value;return value;}
+    // The map and the account card share the vault and clock, but have
+    // independent cancellation. A card refresh never restarts a consent POST.
+    struct MapSession {
+        std::string roleID, approved;
+        std::optional<Role> consent;
+        std::optional<MapPosition> position;
+        RequestHandle request;
+        Time due{}, until{};
+        std::uint64_t generation{}, revision{1};
+        int failures{};
+        bool page{}, showing{}, following{}, recording{}, pending{}, policy{}, failedPolicy{};
+        bool stopped() const { return failures>=5; }
+        void stop() {
+            ++generation;
+            pending=policy=failedPolicy=false;
+            if(auto handle=std::move(request)) handle->cancel();
+            consent.reset(); position.reset();
+            failures=0; due=until=0;
+            ++revision;
+        }
+    } map;
+
+    const Role* mapRole() const {
+        if(!record().linked || record().requiresReconnect || pendingDisconnects.count(region())) return nullptr;
+        const auto* role=presentedRole(Game::endfield);
+        return role && role->region==region() && role->isAvailable && role->serverID &&
+               !role->serverID->empty() && !role->roleID.empty() ? role : nullptr;
+    }
+    void observeRole() {
+        const auto* role=mapRole();
+        const auto id=role ? role->id() : std::string{};
+        if(id==map.roleID) return;
+        map.stop();
+        map.roleID=id;
+        map.approved.clear();
+    }
+    void setShowing(bool value) {
+        if(value==map.showing) return;
+        map.showing=value;
+        if(value) {
+            map.until=0;
+            if(map.stopped()) { map.failures=0; map.due=0; ++map.revision; }
+        } else if(map.following && !map.approved.empty() && !map.recording && !map.stopped()) {
+            map.until=now()+followWindow;
+        } else map.stop();
+    }
+    std::optional<Time> mapWake() const {
+        if(map.recording || map.approved.empty() || map.stopped() || (!map.showing && !map.until)) return {};
+        if(map.pending) return map.until ? std::optional<Time>(map.until) : std::nullopt;
+        return std::max(now(),map.until ? std::min(map.due,map.until) : map.due);
+    }
+    void finishMap(Time start, Error error, std::optional<MapPosition> reading, bool accepted) {
+        const bool policy=map.policy;
+        map.request.reset();
+        map.pending=map.policy=false;
+        ++map.revision;
+        if(map.until && now()>=map.until) { map.stop(); return; }
+        if(error.kind==ErrorKind::authenticationExpired || error.kind==ErrorKind::invalidCredentials) {
+            mutableRecord(region()).requiresReconnect=true;
+            changed(true);
+            map.failedPolicy=policy;
+            return;
+        }
+        if(policy) {
+            if(accepted && mapRole()) map.consent=*mapRole();
+            else map.failedPolicy=error.kind!=ErrorKind::cancelled;
+        } else if(reading && reading->roleID==map.roleID) {
+            map.due=start+(reading->online ? positionInterval : offlineInterval);
+            map.position=std::move(reading);
+            map.failures=0;
+        } else {
+            map.due=start+offlineInterval;
+            if(++map.failures>=5 && map.until) map.stop();
+        }
+    }
+    void requestMap(const Role& role, bool policy) {
+        const auto token=++map.generation;
+        const auto start=now();
+        map.pending=true; map.policy=policy;
+        const auto weak=weak_from_this();
+        auto send=[weak,token,start,role,policy](const Credentials* value) {
+            auto self=weak.lock();
+            if(!self || self->map.generation!=token) return;
+            if(!value) { self->finishMap(start,Error{ErrorKind::authenticationExpired},{},false); return; }
+            if(self->map.until && self->now()>=self->map.until) { self->map.stop(); return; }
+            RequestHandle handle;
+            if(policy) {
+                handle=self->api.agreeMapPolicy(role,*value,[weak,token,start](Outcome<bool> reply) {
+                    if(auto owner=weak.lock();owner && owner->map.generation==token)
+                        owner->finishMap(start,reply.error(),{},reply.ok() && reply.value());
+                });
+            } else {
+                handle=self->api.mapPosition(role,*value,[weak,token,start](Outcome<MapPosition> reply) {
+                    if(auto owner=weak.lock();owner && owner->map.generation==token)
+                        owner->finishMap(start,reply.error(),reply.ok() ? std::optional(reply.value()) : std::nullopt,false);
+                });
+            }
+            if(self->map.pending && self->map.generation==token) self->map.request=std::move(handle);
+        };
+        loadCredentials(role.region,[weak,token]{auto self=weak.lock();return self && self->map.generation==token;},std::move(send));
+    }
+    void tickMap() {
+        if(map.until && now()>=map.until) { map.stop(); return; }
+        if(const auto wake=mapWake();wake && *wake<=now() && !map.pending)
+            if(const auto* role=mapRole();role && role->id()==map.approved) requestMap(*role,false);
+    }
+    int advanceRevision(Region r) {
+        if(r==region()) { map.stop(); map.approved.clear(); }
+        const int value=accountRevisions[r]+1;accountRevisions[r]=value;return value;}
     void changed(bool save=false) {
+        observeRole();
         if(save&&writesAllowed&&file) {
             try {file->write(encodeCacheBytes(cache));}
             catch(const std::exception&) {statusMessage=t("Profile cache could not be saved","无法保存账户缓存");}
@@ -292,13 +407,25 @@ struct HypergryphAccountController::Impl:std::enable_shared_from_this<Impl> {
         manualRefreshPending=manual;
         lastAttemptDates[region()]=now();busy=true;statusMessage.clear();const int token=generation;const auto r=region();
         changed();
-        if(const auto f=credentials.find(r);f!=credentials.end()) {refreshSigningIfNeeded(f->second,token);return;}
-        std::weak_ptr<Impl> weak=shared_from_this();AccountCredentialVault* v=&vault;
+        const auto weak=weak_from_this();
+        loadCredentials(r,[weak,token]{auto self=weak.lock();return self && self->generation==token;},
+            [weak,token](const Credentials* value) {
+                if(auto self=weak.lock()) {
+                    if(value) self->refreshSigningIfNeeded(*value,token);
+                    else self->fail(Error{ErrorKind::authenticationExpired});
+                }
+            });
+    }
+    void loadCredentials(Region r, std::function<bool()> current, std::function<void(const Credentials*)> done) {
+        if(const auto f=credentials.find(r);f!=credentials.end()) { done(&f->second); return; }
         auto loaded=std::make_shared<std::optional<Credentials>>();
-        vaultWork([v,r,loaded]{*loaded=v->load(r);},[weak,token,r,loaded](std::exception_ptr error) {
-            auto self=weak.lock();if(!self||self->generation!=token) return;
-            if(error||!*loaded) {self->fail(Error{ErrorKind::authenticationExpired});return;}
-            self->credentials[r]=**loaded;self->refreshSigningIfNeeded(**loaded,token);
+        vaultWork([v=&vault,r,loaded]{*loaded=v->load(r);},
+                  [weak=weak_from_this(),r,loaded,current,done](std::exception_ptr error) {
+            auto self=weak.lock();
+            if(!self || !current()) return;
+            if(error || !*loaded) { done(nullptr); return; }
+            const auto result=self->credentials.try_emplace(r,**loaded);
+            done(&result.first->second);
         });
     }
     void acceptLogin(const std::string& cred,Region r,std::optional<std::string> signingToken,std::optional<std::string> deviceID) {
@@ -401,6 +528,7 @@ HypergryphAccountController::HypergryphAccountController(AccountService& api,Acc
         if(loaded) i.writesAllowed=true;
         else {try {i.writesAllowed=!file->exists();} catch(const std::exception&) {i.writesAllowed=false;}}
     }
+    i.observeRole();
     i.knownAvatarFilename=i.options.initialAvatarFilename;
     // A previously enabled sync stays authoritative after an update: reuse the
     // cached snapshot without a startup network or credential read.
@@ -410,6 +538,7 @@ HypergryphAccountController::HypergryphAccountController(AccountService& api,Acc
 }
 HypergryphAccountController::~HypergryphAccountController() {
     auto& i=*impl_;
+    i.map.stop();
     if(auto r=std::move(i.request)) r->cancel();
     if(auto a=std::move(i.avatar)) a->cancel();
     if(i.loginActive&&i.login) {i.loginActive=false;i.login->cancel();}
@@ -419,13 +548,49 @@ void HypergryphAccountController::setLanguage(core::Language l) {impl_->options.
 void HypergryphAccountController::setVisible(bool value,bool accountModule) {
     auto& i=*impl_;i.moduleVisible=accountModule;
     if(i.visible==value) return;i.visible=value;
+    i.setShowing(value && i.map.page);
     if(!value) {
         ++i.generation;if(auto r=std::move(i.request)) r->cancel();i.request.reset();
         if(auto a=std::move(i.avatar)) a->cancel();i.avatar.reset();i.busy=false;
         if(i.loginActive&&i.login) {i.loginActive=false;i.login->cancel();}
     }
 }
-void HypergryphAccountController::tick() {impl_->tick();}
+std::optional<Role> HypergryphAccountController::oemRole() const {
+    if(const auto* role=impl_->mapRole()) return *role;
+    return {};
+}
+void HypergryphAccountController::setMapRecording(bool on) {
+    auto& m=impl_->map;
+    if(m.recording==on) return;
+    m.recording=on;
+    if(on) m.stop();
+    else ++m.revision;
+}
+void HypergryphAccountController::setMapSharing(std::string approved, bool showing, bool following) {
+    auto& m=impl_->map;
+    if(approved!=m.roleID) approved.clear();
+    if(m.approved!=approved) { m.stop(); m.approved=std::move(approved); }
+    m.following=following;
+    if(!following && m.until) m.stop();
+    m.page=showing;
+    impl_->setShowing(showing && impl_->visible);
+}
+void HypergryphAccountController::agreeMapPolicy(const Role& role) {
+    auto& i=*impl_;
+    if(!i.visible || !i.map.showing || i.map.recording || i.map.pending || !i.map.approved.empty()) return;
+    if(const auto* current=i.mapRole();current && current->id()==role.id()) {
+        ++i.map.revision;
+        i.requestMap(*current,true);
+    }
+}
+bool HypergryphAccountController::takePolicyFailure() {return std::exchange(impl_->map.failedPolicy,false);}
+void HypergryphAccountController::mapSettingChanged() {impl_->event("settings");}
+bool HypergryphAccountController::mapPolicyPending() const {return impl_->map.policy;}
+std::optional<Role> HypergryphAccountController::takeMapConsent() {return std::exchange(impl_->map.consent,{});}
+std::uint64_t HypergryphAccountController::mapRevision() const {return impl_->map.revision;}
+std::optional<MapPosition> HypergryphAccountController::mapPosition() const {return impl_->map.position;}
+bool HypergryphAccountController::livePositionStopped() const {return impl_->map.stopped();}
+void HypergryphAccountController::tick() {impl_->tickMap();impl_->tick();}
 std::optional<Time> HypergryphAccountController::nextWakeTime() const {
     const auto& i=*impl_;std::optional<Time> wake;
     // tick() can act only once refresh() accepts it: after nextRefresh and after
@@ -441,6 +606,7 @@ std::optional<Time> HypergryphAccountController::nextWakeTime() const {
             const auto enable=i.lastAttempt()+5;if(!s->refreshAvailable&&enable>i.now()) wake=wake?std::min(*wake,enable):enable;
         }
     }
+    if(const auto due=i.mapWake()) wake=wake ? std::min(*wake,*due) : *due;
     return wake;
 }
 void HypergryphAccountController::perform(const AccountAction& a) {impl_->perform(a);}
@@ -480,9 +646,7 @@ AccountPresentation HypergryphAccountController::presentation() const {
 std::optional<SanityPresentation> HypergryphAccountController::sanityPresentation(std::optional<Time> at) const {
     const auto& i=*impl_;if(!i.record().linked) return std::nullopt;
     const auto game=i.headerGame();if(!game) return std::nullopt;
-    const Role* role=nullptr;
-    if(const auto* s=i.selectedRole();s&&s->game==*game) role=s;
-    else for(const auto& r:i.record().roles) if(r.game==*game&&r.isAvailable) {role=&r;break;}
+    const auto* role=i.presentedRole(*game);
     if(!role) return std::nullopt;
     const auto f=i.record().snapshots.find(role->id());if(f==i.record().snapshots.end()) return std::nullopt;
     const Time date=at.value_or(i.now());

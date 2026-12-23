@@ -1,6 +1,8 @@
 #include "modules/operation_canvas.hpp"
+#include "modules/operation_names.hpp"
 #include "core/data/data_store.hpp"
 #include "modules/hud_design_format.hpp"
+#include "modules/hud_design_badges.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -26,36 +28,17 @@ void OperationCanvas::didActivate() {
 }
 
 void OperationCanvas::recordingModeChanged() {
+    if (env().recordingMode) briefing_.reset();
     if (env().recordingMode && edit_!=Edit::none) {
         endEditing(false);
-        draft_.clear(); codename_.clear();
+        draft_={};
         edit_=Edit::none;
     }
     Canvas::recordingModeChanged();
 }
 
 std::string OperationCanvas::sectorName(std::size_t index) const {
-    const auto id = state_->sectorID(index);
-    if (id == "victoria") return text("Victoria", "维多利亚");
-    if (id == "laterano") return text("Laterano", "拉特兰");
-    if (id == "kazdel") return text("Kazdel", "卡兹戴尔");
-    if (id == "siracusa") return text("Siracusa", "叙拉古");
-    if (id == "leithanien") return text("Leithanien", "莱塔尼亚");
-    if (id == "kazimierz") return text("Kazimierz", "卡西米尔");
-    if (id == "ursus") return text("Ursus", "乌萨斯");
-    if (id == "yan") return text("Yan", "炎国");
-    if (id == "higashi") return text("Higashi", "东国");
-    if (id == "sami") return text("Sami", "萨米");
-    if (id == "columbia") return text("Columbia", "哥伦比亚");
-    if (id == "bolivar") return text("Bolívar", "玻利瓦尔");
-    if (id == "kjerag") return text("Kjerag", "谢拉格");
-    if (id == "minos") return text("Minos", "米诺斯");
-    if (id == "siesta") return text("Siesta", "汐斯塔");
-    if (id == "sargon") return text("Sargon", "萨尔贡");
-    if (id == "iberia") return text("Iberia", "伊比利亚");
-    if (id == "rim") return text("Rim Billiton", "雷姆必拓");
-    if (id == "aegir") return text("Aegir", "阿戈尔");
-    return id;
+    return operationSectorName(state_->sectorID(index),env().language);
 }
 
 const Json& OperationCanvas::assignment() const { return state_->assignments().at(*assignment_); }
@@ -69,6 +52,7 @@ Json::Object OperationCanvas::command(std::string verb) const {
 }
 
 bool OperationCanvas::apply(Json::Object change) {
+    if (archiving_) return false;
     if (state_->apply(std::move(change))) {
         reconcileFocus();
         return true;
@@ -79,12 +63,18 @@ bool OperationCanvas::apply(Json::Object change) {
 }
 
 void OperationCanvas::buildPage(d::Page& page) {
-    surface_ = clock_ = zoomText_ = nullptr;
+    if (foldDeadline_) { folded_=true; foldDeadline_.reset(); }
+    surface_ = clock_ = zoomText_ = panelLayer_ = nullptr;
+    list_=nullptr;
+    rowDrag_.reset();
+    grips_.clear(); rows_.clear(); draftFields_.clear();
+    dropRings_.clear(); dropCorners_.clear();
     drag_.reset();
+    markDrag_.reset();
     if (!state_) {
         try {
             state_ = std::make_unique<OperationState>(options_,std::make_shared<TerraResources>(options_.resources));
-            frame();
+            frame(0);
         } catch (const std::exception&) {
             header().configure({"OPERATION",text("TERRA","泰拉")}, "MOD-13", title("Operation","作战"), "", false);
             page.layer().add(d::makeText(page.builder(),"map.error", text("Unable to load the map or assignments","无法加载地图或委托"),
@@ -92,18 +82,26 @@ void OperationCanvas::buildPage(d::Page& page) {
             return;
         }
     }
+    const bool focusing=ownsFocus();
+    setShowsHeader(!focusing);
     const bool picking = !heldMask() || unlocking_;
     const bool editing = edit_ != Edit::none;
     const bool goesUp = country_ || unlocking_ || editing;
     std::vector<d::Control*> actions;
     if (heldMask() && !editing) {
-        bool ready = false;
-        for (std::size_t i=0; i<state_->map().sectors_len; ++i) if (state_->progress(i).can_unlock) ready=true;
-        auto& points = page.make<Button>("map.points",text("SURVEY","勘测点")+"  "+std::to_string(state_->progress()["surveyPoints"].integer()),
-                                         ready ? Icon::unlock : Icon::lock,Button::Kind::secondary,Button::Height::compact);
+        bool ready=false,all=true;
+        for (std::size_t i=0; i<state_->map().sectors_len; ++i) {
+            ready=ready || state_->progress(i).can_unlock;
+            all=all && state_->progress(i).held;
+        }
+        auto& points = page.make<Button>("map.points",all ? text("NEW CYCLE","新周期") :
+                                         text("SURVEY","勘测点")+"  "+std::to_string(state_->progress()["surveyPoints"].integer()),
+                                         all ? Icon::refresh : ready ? Icon::unlock : Icon::lock,Button::Kind::secondary,Button::Height::compact);
         points.place({});
-        points.setEnabled(ready && !picking);
-        points.onActivate = [this] {
+        points.setEnabled(!archiving_ && !state_->readOnly() && !picking &&
+                          (all ? state_->progress()["cycle"].integer()<999 && !focusing : ready));
+        points.onActivate = [this,all] {
+            if (all) { requestCycle(); return; }
             unlocking_=true; operation_.reset(); assignment_.reset(); country_.reset(); frame(); rerender();
         };
         actions.push_back(&points);
@@ -117,21 +115,23 @@ void OperationCanvas::buildPage(d::Page& page) {
     }
     auto& fog = page.make<d::IconButton>("map.fog",showFog_ ? text("Reveal map","显示全图") : text("Show fog","显示迷雾"),
                                        showFog_ ? Icon::eye : Icon::eyeoff);
-    fog.onActivate = [this] { showFog_=!showFog_; rerender(); };
+    fog.onActivate = [this] { changeFog(); showFog_=!showFog_; rerender(); };
     actions.push_back(&fog);
     std::vector<std::string> crumbs{"OPERATION",text("TERRA","泰拉")};
     if (country_) crumbs.push_back(sectorName(*country_));
     if (assignment_ && !env().recordingMode) crumbs.push_back(assignment()["code"].string());
-    header().configure(std::move(crumbs), "MOD-13", title("Operation","作战"), std::to_string(state_->assignments().size()), goesUp, actions);
+    const auto counter=text("CYCLE","周期")+" "+d::format::pad2(state_->progress()["cycle"].integer())+"  "+
+        d::format::pad2(std::int64_t(state_->progress()["unlocked"].array().size()))+"/"+d::format::pad2(std::int64_t(state_->map().sectors_len));
+    header().configure(std::move(crumbs), "MOD-13", title("Operation","作战"), counter, goesUp, actions);
     if (goesUp) wireBack(page, [this] { back(); });
     const bool list = !picking && !assignment_ && !editing;
     const bool panel = !picking && !(list && folded_);
-    panel_ = panel ? d::Rect{332, d::metric::headerHeight+d::metric::rowGap,258,416} : d::Rect{};
+    panel_ = panel ? d::Rect{list ? 0. : 332., d::metric::headerHeight+d::metric::rowGap,list ? 236. : 258.,416} : d::Rect{};
     buildSurface(page);
     if (list) {
-        auto& fold = page.make<d::IconButton>("map.list.fold", text("ASSIGNMENTS","作战委托"), folded_ ? Icon::left : Icon::right);
-        fold.layer().setPosition({folded_ ? 572. : 311., d::metric::headerHeight+25});
-        fold.onActivate = [this]{ folded_=!folded_; rerender(); };
+        auto& fold = page.make<d::IconButton>("map.list.fold", text("ASSIGNMENTS","作战委托"), folded_ ? Icon::right : Icon::left);
+        fold.layer().setPosition({folded_ ? 18. : 257., d::metric::headerHeight+25});
+        fold.onActivate = [this]{ toggleList(); };
         page.layer().add(fold.layer()); page.add(fold);
     }
     if (picking) {
@@ -158,12 +158,18 @@ void OperationCanvas::buildPage(d::Page& page) {
         }
         page.layer().add(banner);
     } else if (panel) buildPanel(page);
+    if (briefing_ && focusing) buildBriefing(page);
+    else if (focusing) buildFocusBar(page);
+    intro_.build(page,env(),text("ESTABLISHING UPLINK","正在建立连接"),text("COMMENCE BRIEFING","开始任务简报"),
+                 text("TERRA_CARTOGRAPHY / SURVEY NET","泰拉测绘 / 勘测网络"));
 }
 
 void OperationCanvas::select(std::size_t index) {
     if (country_) {
-        if (assignment_) operation_=index;
-        else assignment_=index;
+        if (assignment_) {
+            if (operation_==index) operation_.reset();
+            else operation_=index;
+        } else assignment_=index;
         frame(); rerender(); return;
     }
     const auto sector = state_->sectorID(index);
@@ -186,15 +192,16 @@ void OperationCanvas::select(std::size_t index) {
                             : text("SURVEY","勘测点")+"   −"+std::to_string(state_->sector(index).cost);
     request.confirmTitle = first ? text("Start","开始") : text("Unlock","解锁");
     confirm(std::move(request), [this,sector,first] {
-        if (!apply({{"verb",first ? "start" : "unlock"},{"sector",sector}})) return;
+        changeFog();
+        if (!apply({{"verb",first ? "start" : "unlock"},{"sector",sector}})) { fogChange_.reset(); return; }
         unlocking_ = false;
-        frame(); rerender();
+        frame(1.3); rerender();
     });
 }
 
 void OperationCanvas::back() {
     endEditing(false);
-    if (edit_ != Edit::none) { edit_=Edit::none; draft_.clear(); codename_.clear(); }
+    if (edit_ != Edit::none) { edit_=Edit::none; draft_={}; }
     else if (unlocking_) unlocking_=false;
     else if (operation_) operation_.reset();
     else if (assignment_) assignment_.reset();
@@ -203,12 +210,26 @@ void OperationCanvas::back() {
 }
 
 void OperationCanvas::begin(Edit edit) {
-    draft_.clear(); codename_.clear();
-    if (edit==Edit::rename) draft_=(operation_ ? operation() : assignment())["title"].string();
+    draft_={};
+    if (edit==Edit::duration) draft_.title=workModeDurationEditText(operation()["focusSeconds"].number());
+    if (edit==Edit::rename) draft_.title=(operation_ ? operation() : assignment())["title"].string();
     if (edit==Edit::create) {
+        auto& target=draft_.sector;
+        target=country_;
+        if (!target && state_->progress()["home"].isString()) {
+            const auto home=state_->sectorIndex(state_->progress()["home"].string());
+            if (home && state_->progress(*home).held) target=home;
+        }
+        if (!target) for (const auto& id:state_->progress()["unlocked"].array()) {
+            if (const auto index=state_->sectorIndex(id.string())) { target=index; break; }
+        }
+        if (!target) return;
         const auto today = state_->today();
-        date_=today.advanced(7).value_or(today).string();
-    } else if (edit==Edit::deadline) date_=due(assignment()).string();
+        draft_.date=today.advanced(7).value_or(today).string();
+    } else if (edit==Edit::deadline || (edit==Edit::rename && !operation_)) {
+        draft_.date=due(assignment()).string();
+        if (assignment()["codename"].isString()) draft_.codename=assignment()["codename"].string();
+    }
     edit_=edit;
     rerender();
 }
@@ -216,29 +237,36 @@ void OperationCanvas::begin(Edit edit) {
 void OperationCanvas::save() {
     endEditing(true);
     auto c = command("rename");
-    c["text"] = draft_;
-    if (edit_==Edit::create || edit_==Edit::deadline) {
-        const auto date = CalendarDay::parse(date_);
+    if (edit_==Edit::duration) {
+        const auto seconds=parseWorkModeDuration(draft_.title);
+        if (!seconds) { toast(Icon::warn,"Notice","提示",text("Enter minutes or mm:ss","请输入分钟数或 mm:ss")); return; }
+        c["verb"]="focus";
+        c["seconds"]=int(*seconds);
+    } else c["text"] = draft_.title;
+    if (edit_==Edit::create || edit_==Edit::deadline || (edit_==Edit::rename && !operation_)) {
+        const auto date = CalendarDay::parse(draft_.date);
         if (!date) { toast(Icon::warn,"Notice","提示",text("Invalid date","日期无效")); return; }
         c["deadline"] = Json::Object{{"year",date->year},{"month",date->month},{"day",date->day}};
-        c["verb"] = "deadline";
+        if (edit_==Edit::deadline) c["verb"]="deadline";
+        else c["codename"]=draft_.codename;
     }
-    auto target = country_;
     if (edit_==Edit::create) {
-        if (!target && state_->progress()["home"].isString()) target=state_->sectorIndex(state_->progress()["home"].string());
-        if (!target) for (std::size_t i=0; i<state_->map().sectors_len; ++i)
-            if (state_->progress(i).held) { target=i; break; }
-        if (!target) return;
-        c["verb"]="create"; c["sector"]=state_->sectorID(*target); c["codename"]=codename_;
+        if (!draft_.sector) return;
+        c["verb"]="create"; c["sector"]=state_->sectorID(*draft_.sector);
         c["assignment"]=ehud::data::makeUUID(); c["operation"]=ehud::data::makeUUID();
+        Json::Array operations;
+        for (const auto& title:draft_.operations) if (!title.empty())
+            operations.emplace_back(Json::Object{{"id",ehud::data::makeUUID()},{"title",title}});
+        c["operations"]=std::move(operations);
     } else if (edit_==Edit::addOperation) {
         c["verb"]="addOperation"; c["operation"]=ehud::data::makeUUID();
     } else if (edit_==Edit::addItem) c["verb"]="addItem";
     if (!apply(std::move(c))) return;
     if (edit_==Edit::create) {
-        country_=target; assignment_=state_->assignments().size()-1; operation_.reset();
+        country_=draft_.sector; assignment_=state_->assignments().size()-1; operation_.reset();
+        toast(Icon::plus,"ASSIGNMENT ESTABLISHED","委托已建立",assignment()["code"].string());
     }
-    edit_=Edit::none; draft_.clear(); codename_.clear();
+    edit_=Edit::none; draft_={};
     frame(); rerender();
 }
 
@@ -261,6 +289,10 @@ void OperationCanvas::remove() {
 void OperationCanvas::buildPanel(d::Page& page) {
     auto& card = page.makeLayer("map.panel");
     card.setFrame(panel_);
+    card.setAnimatable();
+    panelLayer_=&card;
+    if (!env().reduceMotion && isActive())
+        d::motion::enter(card,{panel_.x==0 ? -38. : 38.,0},clock(),panel_.x==0 ? .4 : .5);
     card.setContent(d::solid("map.panel.fill", {0,0,panel_.width,panel_.height},env().palette.token(d::ThemeToken::panel)));
     page.layer().add(card);
     const double width = panel_.width-24;
@@ -290,15 +322,17 @@ void OperationCanvas::buildPanel(d::Page& page) {
         y += item.layer().frame().height+d::metric::rowGap;
         return item;
     };
-    const auto field = [&](std::string id,std::string prompt,std::string& value,std::size_t limit) {
+    const auto field = [&](std::string id,std::string prompt,std::string& value,std::size_t limit,double inset=0.) -> d::TextField& {
         d::TextFieldOptions options;
         options.maximumLength=limit;
-        auto& input=page.make<d::TextField>(std::move(id),prompt,value,prompt,d::Size{width,32},options);
+        auto& input=page.make<d::TextField>(std::move(id),prompt,value,prompt,d::Size{width-inset,32},options);
         input.layer().setOrigin({0,y});
         input.onChange = input.onCommit = [&value](const std::string& s){ value=s; };
+        input.onCancel=[&value,&input]{value=input.text();};
         registerField(input);
         column.add(input.layer());
         y+=38;
+        return input;
     };
     const auto safe = [this](const Json& value) { return env().recordingMode ? std::string("••••") : value.string(); };
     const auto status = [this](const Json& score) {
@@ -312,13 +346,38 @@ void OperationCanvas::buildPanel(d::Page& page) {
     if (edit_!=Edit::none) {
         if (edit_==Edit::create) label("map.prompt",text("New assignment","新建委托"));
         if (edit_!=Edit::deadline) {
-            if (edit_==Edit::addItem) field("map.item",text("Checklist item","清单项"),draft_,80);
-            else field("map.title",text("Title","标题"),draft_,60);
+            if (edit_==Edit::duration) field("map.duration",text("Minutes or mm:ss","分钟或 mm:ss"),draft_.title,12);
+            else if (edit_==Edit::addItem) field("map.item",text("Checklist item","清单项"),draft_.title,80);
+            else field("map.title",text("Title","标题"),draft_.title,60);
         }
-        if (edit_==Edit::create) field("map.codename",text("Codename","代号"),codename_,20);
-        if (edit_==Edit::create || edit_==Edit::deadline) {
-            label("map.deadline.label",text("Deadline","截止日期")+"   YYYY-MM-DD");
-            field("map.deadline",text("Deadline","截止日期"),date_,10);
+        if (edit_==Edit::create || (edit_==Edit::rename && !operation_))
+            field("map.codename",text("Codename","代号"),draft_.codename,20);
+        if (edit_==Edit::create && draft_.sector) {
+            auto& sector=button("map.form.sector",sectorName(*draft_.sector),Icon::pin,{});
+            sector.onActivate=[this,&sector]{pickSector(sector);};
+        }
+        if (edit_==Edit::create || edit_==Edit::deadline || (edit_==Edit::rename && !operation_)) {
+            auto& picker=button("map.pickDate",text("Deadline","截止日期"),Icon::grid,{});
+            picker.onActivate=[this,&picker]{pickDeadline(picker);};
+            field("map.deadline",text("Deadline","截止日期"),draft_.date,10);
+        }
+        if (edit_==Edit::create) {
+            list_=&area;
+            auto& titles=draft_.operations;
+            std::size_t count=1;
+            for (std::size_t i=0;i<titles.size();++i) if (!titles[i].empty()) count=std::min(i+2,titles.size());
+            for (std::size_t i=0;i<count;++i) {
+                const bool last=i+1==count && count<titles.size();
+                auto& entry=field("map.form.operation:"+std::to_string(i),
+                    text("OPERATIONS","作战")+" "+d::format::pad2(std::int64_t(i+1)),titles[i],60,last ? 36. : 0.);
+                draftFields_.push_back(&entry);
+                entry.onReturn=[this,i]{nextDraftField(i);};
+                if (!last) continue;
+                auto& add=page.make<d::IconButton>("map.form.addOperation",text("Add operation","添加作战"),Icon::plus);
+                add.layer().setPosition({width-15,y-22});
+                add.onActivate=entry.onReturn;
+                column.add(add.layer()); page.add(add);
+            }
         }
         button("map.save",text("Save","保存"),Icon::check,[this]{save();},true);
         button("map.cancel",text("Cancel","取消"),Icon::x,[this]{back();});
@@ -360,14 +419,53 @@ void OperationCanvas::buildPanel(d::Page& page) {
             if (a["codename"].isString() && !a["codename"].string().empty()) label("map.code",safe(a["codename"]));
             for (std::size_t i=0; i<ops.size(); ++i) {
                 const auto& item=rows[i];
-                row("map.op:"+std::to_string(i),item["label"].string()+"   "+safe(ops[i]["title"]),
-                    status(item)+"   "+percent(item["progress"].number()),[this,i]{select(i);});
+                const bool movable=ops.size()>1 && !state_->readOnly() && !archiving_;
+                const double indent=ops[i]["under"].isNull() ? 0. : 18.;
+                auto& plate=row("map.op:"+std::to_string(i),item["label"].string()+"   "+safe(ops[i]["title"]),
+                    status(item)+"   "+percent(item["progress"].number()),[this,i]{select(i);},"›",indent+(movable ? 20 : 0));
+                auto& layer=plate.layer();
+                const auto frame=layer.frame();
+                layer.setOrigin({width-frame.width,frame.y});
+                if (movable) {
+                    rows_.push_back(&layer);
+                    list_=&area;
+                    rowParents_[i]=UINT8_MAX;
+                    for (std::size_t j=0;j<i;++j) if (ops[i]["under"]==ops[j]["id"]) rowParents_[i]=std::uint8_t(j);
+                    auto& ring=page.makeLayer("map.drop.ring."+std::to_string(i));
+                    ring.setFrame({0,0,frame.width,frame.height});
+                    ring.setContent(d::bordered(ring.id()+".stroke",{0,0,frame.width,frame.height},{},env().palette.yellow(),2));
+                    ring.setHidden(true); layer.add(ring); dropRings_.push_back(&ring);
+                    auto& corner=page.makeLayer("map.drop.corner."+std::to_string(i));
+                    corner.setFrame({-15,0,15,frame.height/2});
+                    d::PathBuilder line;
+                    line.move({2,0}).line({2,frame.height/2-2}).line({15,frame.height/2-2});
+                    d::StrokeStyle stroke;
+                    stroke.width=2;
+                    corner.setContent(d::shape(corner.id()+".path",{0,0,15,frame.height/2},line,{},env().palette.yellow(),stroke));
+                    corner.setHidden(ops[i]["under"].isNull()); layer.add(corner); dropCorners_.push_back(&corner);
+                    auto& grip=page.make<d::DragGrip>("map.grip:"+std::to_string(i),text("Move","移动"),
+                                                     d::Size{20,frame.height},d::Point{7,frame.height/2-5});
+                    grip.layer().setOrigin({-20,0});
+                    grip.onDrag=[this,i,&grip](d::DragGrip::Phase phase,d::Point local) {
+                        if (const auto p=d::convert(local,grip.layer(),root())) dragRow(i,phase,*p);
+                    };
+                    grip.onActivate=[this,i]{select(i);};
+                    layer.add(grip.layer()); page.add(grip); grips_.push_back(&grip);
+                }
             }
             if (ops.size()<8 && !env().recordingMode)
                 button("map.addOperation",text("Add operation","添加作战"),Icon::plus,[this]{begin(Edit::addOperation);},true);
             button("map.editDeadline",text("Deadline","截止日期"),Icon::timer,[this]{begin(Edit::deadline);});
         } else {
             const auto& op = operation();
+            const auto& stars=selected["stars"].array();
+            for (std::size_t i=0; i<stars.size(); ++i) {
+                auto& diamond=d::badge::diamond(page.builder(),"map.stars."+std::to_string(i),8);
+                d::setBackground(diamond,stars[i].boolean() ? env().palette.yellow() : env().palette.foreground(.25));
+                diamond.setPosition({8+double(i)*16,y+8});
+                column.add(diamond);
+            }
+            y+=24;
             const auto& items = op["checklist"].array();
             const bool editable = selected["status"].integer()!=HUD_OPERATION_LOCKED;
             const auto toggle = [this](std::string verb,std::optional<std::size_t> index) {
@@ -399,20 +497,22 @@ void OperationCanvas::buildPanel(d::Page& page) {
                 button("map.addItem",text("Add item","添加清单项"),Icon::plus,[this]{begin(Edit::addItem);});
             const bool owner = ownsFocus() && focus_->id==op["id"].string();
             if (auto* work=timer(); work && (owner || deployable())) {
-                if (owner) clock_ = &label("map.time",work->snapshot(now()).timeText());
-                else {
+                if (!owner) {
                     const auto seconds = op["focusSeconds"].integer();
-                    const int current = seconds==900 ? 0 : seconds==3000 ? 2 : 1;
+                    const int current = seconds==900 ? 0 : seconds==1500 ? 1 : seconds==3000 ? 2 : -1;
                     auto& duration=page.make<d::SegmentedControl>("map.preset",text("FOCUS TIME","专注时间"),
                         std::vector<std::string>{"15:00","25:00","50:00"},current,width,true);
                     duration.onChange=[this](int i) {
                         auto c=command("focus");
                         c["seconds"]=i==0 ? 900 : i==2 ? 3000 : 1500;
-                        if (!apply(std::move(c))) rerender();
+                        apply(std::move(c));
+                        rerender();
                     };
                     duration.layer().setOrigin({0,y});
                     column.add(duration.layer()); page.add(duration); page.add(duration.segments());
                     y += duration.layer().frame().height+d::metric::rowGap;
+                    button("map.focus.custom",text("Custom","自定义")+"   "+workModeDurationEditText(double(seconds)),
+                           Icon::timer,[this]{begin(Edit::duration);});
                 }
                 button("map.focus",owner ? text("Stop","停止") : text("Start focus","开始专注"),
                     owner ? Icon::x : Icon::play,[this]{toggleFocus();},true);
@@ -478,6 +578,7 @@ bool OperationCanvas::deployable() const {
 void OperationCanvas::endFocus() {
     auto* work=ownedTimer();
     focus_.reset();
+    briefing_.reset();
     clock_=nullptr;
     if (work && work->snapshot(now()).active()) work->reset(now());
 }
@@ -494,7 +595,10 @@ void OperationCanvas::reconcileFocus() {
                 if (ops[i]["id"].string()!=focus_->id) continue;
                 const auto& row=state_->score(a)["rows"].array()[i];
                 if (row["status"].integer()==HUD_OPERATION_CLEARED) endFocus();
-                else focus_->label=row["label"].string();
+                else {
+                    focus_->label=row["label"].string();
+                    ownedTimer()->relabelOperation(focus_->label,assignments[a]["sector"].string());
+                }
                 return;
             }
         }
@@ -516,9 +620,10 @@ void OperationCanvas::toggleFocus() {
         auto* controller=timer();
         if (!controller || !deployable() || operation()["id"].string()!=id) return;
         if (!controller->chooseCountdown(operation()["focusSeconds"].number(),now())) return;
-        controller->start(now());
         const auto& row=state_->score(*assignment_)["rows"].array().at(*operation_);
+        controller->start(now(),row["label"].string(),assignment()["sector"].string());
         focus_=Focus{id,row["label"].string(),controller->sessionRevision()};
+        beginBriefing();
         rerender();
     };
     if (!work->snapshot(now()).active()) { start(); return; }
@@ -559,6 +664,8 @@ bool OperationCanvas::wakeFocus(double time) {
     }
     const auto label=focus_->label;
     focus_.reset();
+    briefing_.reset();
+    clock_=nullptr;
     // Work Mode already emits the in-HUD toast. Only a hidden session
     // needs an additional Windows notification with the operation code.
     if (completed && options_.countdownCompletion &&

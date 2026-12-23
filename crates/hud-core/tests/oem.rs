@@ -91,6 +91,10 @@ fn oem_ship_and_level_transforms() {
         m.locate(" BaSe01 ", "", game),
         Some((0, Point::new(15., 2.)))
     );
+    assert_eq!(
+        m.locate_player("base01", "", game),
+        Some((0, Point::new(15., 2.), Point::new(-3., 2.)))
+    );
     assert_eq!(m.locate("", "unrecognized", game), None);
     assert_eq!(r.plane(asset), Point::new(68., 52.));
     assert_eq!(r.map(r.plane(asset)), asset);

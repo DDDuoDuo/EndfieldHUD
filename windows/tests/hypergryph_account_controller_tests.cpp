@@ -326,6 +326,69 @@ void avatarSync() {
 }
 // A due refresh blocked by the 5 s attempt guard wakes once when the guard
 // opens; it never reports a past/now deadline that tick() cannot act on.
+void liveMap() {
+    struct MapAPI : FakeAPI {
+        h::PositionReply position;
+        h::PolicyReply policy;
+        int posts{},reads{};
+        h::RequestHandle agreeMapPolicy(const h::Role&,const h::Credentials&,h::PolicyReply done) override {
+            ++posts; policy=std::move(done); return handle();
+        }
+        h::RequestHandle mapPosition(const h::Role&,const h::Credentials&,h::PositionReply done) override {
+            ++reads; position=std::move(done); return handle();
+        }
+    } api;
+    double now=800000000;
+    h::AccountControllerOptions options;
+    options.now=[&]{return now;};options.localDate=utc;
+    FakeVault vault;
+    ManualQueue queue;
+    MemoryFile file;
+    h::AccountCache cache;
+    const h::Role role{h::Region::mainland,h::Game::endfield,"1","22","33"};
+    const h::Role other{role.region,role.game,"1","44","33"};
+    auto& record=cache.records["mainland"];
+    record.linked=true;record.roles={role,other};record.selectedRoleID=role.id();
+    file.bytes=h::encodeCacheBytes(cache);
+    vault.values[role.region]={"SYNTHETIC-C","synthetic-t","synthetic-d"};
+    h::HypergryphAccountController c(api,vault,queue,&file,nullptr,nullptr,nullptr,options);
+    c.setShowsHeaderGauge(false);c.setVisible(true,false);
+    c.setMapSharing({},true,false);
+    c.agreeMapPolicy(other);c.tick();
+    check(c.oemRole() && !c.nextWakeTime() && queue.items.empty(),"Another role cannot opt in or start a read");
+    c.agreeMapPolicy(role);c.agreeMapPolicy(role);queue.pump();
+    check(c.mapPolicyPending() && api.posts==1 && !api.reads,"One deliberate policy agreement without a position request");
+    api.policy(true);
+    check(c.takeMapConsent()->id()==role.id() && !c.takeMapConsent(),"Consume consent once for the active role");
+    c.setMapSharing(role.id(),true,true);c.tick();c.tick();
+    check(api.reads==1 && !c.nextWakeTime(),"Only one in-flight position read");
+    h::MapPosition reading{role.id(),"map01","map01_lv001",11,22,33,true,now};
+    api.position(reading);
+    check(c.mapPosition()->online && c.nextWakeTime()==now+2,"Live reads use a two second cadence");
+    now+=2;c.tick();reading.online=false;api.position(reading);
+    check(!c.mapPosition()->online && c.nextWakeTime()==now+5,"Offline reads use a five second cadence");
+    c.setVisible(false,false);
+    c.setMapSharing(role.id(),true,true); // A last UI refresh while the HUD is hidden.
+    const auto end=now+300;
+    now+=5;c.tick();
+    check(c.nextWakeTime()==end,"A pending follow read cannot extend the five minute window");
+    now=end;c.tick();api.position(reading);
+    check(!c.mapPosition() && !c.nextWakeTime(),"Closing cancels reads and late replies at expiry");
+    c.setVisible(true,false);c.setMapSharing(role.id(),true,false);
+    for(int i=0;i<5;++i) {c.tick();api.position(h::Error{h::ErrorKind::transport});now+=5;}
+    check(c.livePositionStopped() && !c.nextWakeTime(),"Five failures pause reads");
+    c.setMapSharing(role.id(),false,false);c.setMapSharing(role.id(),true,false);
+    c.tick();api.position(reading);
+    check(!c.livePositionStopped() && c.mapPosition().has_value(),"Reopening restarts reads");
+    c.setMapRecording(true);
+    check(!c.mapPosition() && !c.nextWakeTime(),"Recording drops the reading and stops the clock");
+    c.setMapRecording(false);c.tick();
+    h::AccountAction select;select.kind=h::AccountAction::Kind::selectRole;select.roleID=other.id();
+    c.perform(select);api.position(reading);
+    check(!c.mapPosition() && !c.nextWakeTime() && file.bytes->find("map01")==std::string::npos,
+          "A late reply after a role switch is discarded and never archived");
+}
+
 void guardWake() {
     double now=800000000;FakeAPI api;api.now=[&]{return now;};FakeVault vault;ManualQueue queue;
     h::AccountControllerOptions o;o.now=[&]{return now;};o.localDate=utc;
@@ -617,7 +680,7 @@ int main(int argc,char** argv) {
         check(argc==2,"Pass tests/fixtures/hypergryph-account-source.json");
         const auto bytes=ehud::data::detail::readFile(argv[1],4*1024*1024);check(bytes.has_value(),"Read bounded account oracle");
         const auto fixture=Json::parse(*bytes,4*1024*1024);
-        replay(fixture["controller"]);lifecycle();guardWake();vaultWording();globalWithoutDevice();avatarSync();avatarPolicy(fixture["avatar"]);identitySync();cacheFields();perFieldSync();
+        replay(fixture["controller"]);lifecycle();liveMap();guardWake();vaultWording();globalWithoutDevice();avatarSync();avatarPolicy(fixture["avatar"]);identitySync();cacheFields();perFieldSync();
         importedCache(fixture["controller"]);showSanity(fixture["controller"]);
         std::cout<<"PASS "<<checks<<" Hypergryph account controller checks\n";return 0;
     } catch(const std::exception& e) {std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}

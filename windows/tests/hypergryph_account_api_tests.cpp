@@ -202,6 +202,33 @@ void api(const Json& scenarios) {
     }
     check(requests>=40,"API oracle exercised many signed requests");
 }
+void mapRequests() {
+    FakeTransport transport;
+    h::HypergryphAccountClient client(transport,[]{return 800000000.0;});
+    const h::Credentials c{"SYNTHETIC-C","synthetic-t","synthetic-d"};
+    const h::Role role{h::Region::global,h::Game::endfield,"1","22","33"};
+    auto stub=[&](std::string body){transport.script.push_back(Json::Object{{"status",200},{"body",body}});};
+    stub(R"({"code":10003})");
+    int replies{};
+    auto request=client.agreeMapPolicy(role,c,[&](h::Outcome<bool> reply){++replies;check(!reply.ok(),"Policy error stays an error");});
+    transport.drain();
+    check(replies==1 && transport.captured.size()==1,"No automatic replay of a policy POST");
+    const auto& policy=transport.captured.front();
+    check(policy.path==h::mapPolicyPath && policy.query.empty() && policy.body==R"({"roleId":"22","serverId":"33"})" &&
+          policy.header("sk-game-role")=="3_22_33" && policy.header("sign"),"Policy uses the selected game identity and a signed body");
+    stub(R"({"code":0,"data":{"pos":{"x":"-1.5","y":2,"z":"3.125"},"isOnline":1,"mapId":"base01","levelId":"base01_lv001"}})");
+    request=client.mapPosition(role,c,[&](h::Outcome<h::MapPosition> reply){
+        ++replies;
+        check(reply.ok() && reply.value().online && reply.value().x==-1.5 && reply.value().y==2 &&
+              reply.value().roleID==role.id() && reply.value().levelID=="base01_lv001","Position parses numeric and textual axes");
+    });
+    transport.drain();
+    const auto& get=transport.captured.back();
+    check(replies==2 && get.path==h::mapPositionPath && get.query=="roleId=22&serverId=33" && get.body.empty() &&
+          get.header("sk-game-role")=="3_22_33","Position is a scoped GET");
+    check(!h::decodeMapPosition(Json::parse(R"({"pos":{"x":1,"y":2,"z":"NaN"}})"),role,0).ok(),"Reject non-finite readings");
+}
+
 void cancellation() {
     FakeTransport transport;h::HypergryphAccountClient client(transport,[]{return 800000000.0;});
     const h::Credentials c{"SYNTHETIC-C","synthetic-t","synthetic-d"};
@@ -250,7 +277,7 @@ int main(int argc,char** argv) {
         const auto fixture=Json::parse(*bytes,4*1024*1024);
         check(fixture["provenance"]["modifications"].array().empty()&&fixture["provenance"]["sourceAuthority"].string()=="5bca47c83e9dc226bc6e17f8f667be28dce63b2d","Oracle executed unchanged pinned Mac sources");
         crypto();unicode(fixture["unicode"]);identity(fixture["identity"]);sanity(fixture["sanity"]);signatures(fixture["signature"]);
-        decode(fixture["decode"]);api(fixture["api"]);cancellation();redaction(fixture["redaction"]);
+        decode(fixture["decode"]);api(fixture["api"]);mapRequests();cancellation();redaction(fixture["redaction"]);
         std::cout<<"PASS "<<checks<<" Hypergryph account API checks\n";return 0;
     } catch(const std::exception& e) {std::cerr<<"FAIL after "<<checks<<": "<<e.what()<<'\n';return 1;}
 }

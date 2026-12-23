@@ -22,6 +22,7 @@ void Application::Impl::constructOperation(){
     modules::OperationOptions cfg;
     cfg.resources=args.mapGeography;cfg.dataRoot=args.dataRoot;cfg.images=operationImages.get();
     cfg.hudVisible=[this]{return session&&hudShowing();};
+    cfg.archive=[this]{return archiveService ? &archiveService->state() : nullptr;};
     cfg.workMode=[this]{return workMode.get();};
     cfg.zone=[this]{return calendarCivil?calendarCivil->timeZone():modules::calendarUTC();};
     if(production()&&!diagnosticRun()&&!args.isolatedDataRoot&&calendarNotifications)
@@ -49,15 +50,30 @@ void Application::Impl::constructOEM(){
         folder.empty()?fs::path{}:folder/"progress.json",
         [this](std::string_view url){openAfterClose(std::string(url),areaClock());});
     auto* page=canvas.get();
+    using Account=modules::hypergryph::HypergryphAccountController;
+    auto account=[this]() -> Account* {
+        return areaHost ? areaHost->find<Account>(Account::serviceKey) : nullptr;
+    };
+    canvas->setLive({account,oemData.get()});
+    auto revision=[account]() -> std::uint64_t {
+        const auto* service=account();
+        return service ? service->mapRevision() : 0;
+    };
+    auto seen=std::make_shared<std::uint64_t>(0);
     auto options=designOwnerOptions("oem",mapRouting());
     options.raster.memoryImages=&oemData->images();
-    options.nextWakeTime=[this](double t)->std::optional<double>{
+    options.nextWakeTime=[this,revision,seen](double t)->std::optional<double>{
+        if(*seen!=revision())return t;
         if(oemData->busy())return t+.05;
         return {};
     };
-    options.deadline=[this,page](double){
-        if(!oemData->poll())return false;
-        page->dataChanged();return true;
+    options.deadline=[this,page,revision,seen](double){
+        const bool data=oemData->poll();
+        if(data)page->dataChanged();
+        if(*seen==revision())return data;
+        *seen=revision();
+        page->liveChanged();
+        return true;
     };
     auto owner=std::make_unique<tools::DesignOwnerCore>(rasterizer,context,std::move(options));
     owner->add(std::move(canvas));

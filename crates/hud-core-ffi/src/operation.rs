@@ -112,6 +112,97 @@ impl HudOperationEntry {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HudOperationDrag {
+    mode: u8,
+    target: u8,
+    branch: u8,
+    slots: [u8; MAX_OPERATIONS],
+}
+
+/// # Safety
+/// Parents must have len readable slots and preview must be initialized,
+/// separately writable and retained between updates to the same drag.
+#[no_mangle]
+pub unsafe extern "C" fn hud_operation_preview_drag(
+    parents: *const u8,
+    len: usize,
+    source: usize,
+    hovered: usize,
+    shift: f64,
+    fraction: f64,
+    preview: *mut HudOperationDrag,
+) -> HudStatus {
+    use operation::{DropIntent, MoveMode};
+    checked(|| {
+        if len > MAX_OPERATIONS
+            || source >= len
+            || hovered >= len
+            || !shift.is_finite()
+            || !fraction.is_finite()
+        {
+            return Err(Status::InvalidArgument);
+        }
+        check_output(preview, 1)?;
+        let last = unsafe { preview.read() };
+        let parents = unsafe { input_slice(parents, len)? };
+        // Slot identities suffice for the model; no UUID or archive
+        // round trip is needed in the pointer-move path.
+        let id = |i: usize| [i as u8 + 1; 16];
+        let mut ops = Vec::with_capacity(len);
+        for (i, &parent) in parents.iter().enumerate() {
+            let mut op = Operation::new(id(i), i, String::new());
+            if parent != u8::MAX {
+                let j = usize::from(parent);
+                if j >= i || parents[j] != u8::MAX {
+                    return Err(Status::InvalidArgument);
+                }
+                op.under = Some(id(j));
+            }
+            ops.push(op);
+        }
+        let modes = [MoveMode::Before, MoveMode::After, MoveMode::Branch];
+        let previous = if last.mode == 0 {
+            None
+        } else {
+            if usize::from(last.target) >= len || last.mode > 3 {
+                return Err(Status::InvalidArgument);
+            }
+            Some(DropIntent {
+                target: id(usize::from(last.target)),
+                mode: modes[usize::from(last.mode - 1)],
+            })
+        };
+        let intent = operation::drop_intent(
+            &ops,
+            source,
+            (hovered != source).then_some(hovered),
+            shift,
+            fraction,
+            previous,
+        );
+        let mut result = HudOperationDrag::default();
+        if let Some(drop) = intent {
+            result.mode = match drop.mode {
+                MoveMode::Before => 1,
+                MoveMode::After => 2,
+                MoveMode::Branch => 3,
+            };
+            result.target = drop.target[0] - 1;
+            operation::move_operation(&mut ops, id(source), drop);
+        }
+        for (slot, op) in ops.iter().enumerate() {
+            result.slots[usize::from(op.id[0] - 1)] = slot as u8;
+            if op.id == id(source) {
+                result.branch = u8::from(op.under.is_some());
+            }
+        }
+        unsafe { preview.write(result) };
+        Ok(())
+    })
+}
+
 /// # Safety
 /// The optional view must be live. Entries and output rows have len slots
 /// each. The summary and row array must be writable without aliasing inputs.

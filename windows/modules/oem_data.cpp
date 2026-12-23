@@ -1,4 +1,4 @@
-#include "modules/oem_data_source.hpp"
+#include "modules/oem_model_internal.hpp"
 #include "core/data/sha256.hpp"
 #include "native/layer_image_source.hpp"
 #include "native/now_playing_image.hpp"
@@ -65,7 +65,7 @@ Frame image(o::Store& store, const Request& request, std::stop_token stop) {
 
 struct OEMData::Impl {
     o::Store store;
-    native::LayerImageSource images{{memoryCount,memoryCount+16,memoryBytes + (4u<<20),512}};
+    native::LayerImageSource images{{memoryCount+2,memoryCount+16,memoryBytes + (16u<<20),1024}};
     Snapshot current;
     bool active{}, failed{};
     std::optional<std::size_t> selected;
@@ -87,6 +87,17 @@ struct OEMData::Impl {
     std::deque<Request> queue;
     std::set<std::string,std::less<>> pending;
     std::deque<Completion> ready;
+    // One expensive model request at a time. Superseding the selection stops
+    // its transport and suppresses late results without stopping 2D work.
+    struct ModelJob {
+        Snapshot release;
+        std::size_t region{};
+        std::string selection;
+        std::stop_source cancel;
+        std::shared_ptr<const OEMModel> result;
+        bool queued{},done{},failed{};
+    } model;
+    bool building{};
     std::vector<std::jthread> pool;
 
     Impl(o::fs::path data,o::fs::path cache,bool online)
@@ -94,6 +105,7 @@ struct OEMData::Impl {
 
     ~Impl() {
         session.request_stop();
+        model.cancel.request_stop();
         for (auto& thread : pool) thread.request_stop();
         wake.notify_all();
     }
@@ -101,7 +113,8 @@ struct OEMData::Impl {
     void work(std::stop_token quitting) {
         for (;;) {
             std::unique_lock lock(mutex);
-            if (!wake.wait(lock,quitting,[&]{return (load && !loading) || (!queue.empty() && ready.size()<16);})) return;
+            if (!wake.wait(lock,quitting,[&]{return (load && !loading) ||
+                (model.queued && !building) || (!queue.empty() && ready.size()<16);})) return;
             if (quitting.stop_requested()) return;
             auto stop = session.get_token();
             if (load && !loading) {
@@ -129,6 +142,26 @@ struct OEMData::Impl {
                 if (load) wake.notify_one();
                 continue;
             }
+            if (model.queued && !building) {
+                building=true;
+                model.queued=false;
+                auto release=model.release;
+                auto region=model.region;
+                auto selection=model.selection;
+                auto token=model.cancel.get_token();
+                lock.unlock();
+                std::shared_ptr<const OEMModel> scene;
+                try { scene=o::loadModel(store,*release,region,selection,token); } catch (...) {}
+                lock.lock();
+                building=false;
+                if (!token.stop_requested()) {
+                    model.result=std::move(scene);
+                    model.failed=!model.result;
+                    model.done=true;
+                }
+                if (model.queued) wake.notify_one();
+                continue;
+            }
             auto request = std::move(queue.front());
             queue.pop_front();
             lock.unlock();
@@ -137,6 +170,11 @@ struct OEMData::Impl {
             lock.lock();
             if (!stop.stop_requested()) ready.push_back({std::move(request.url),std::move(frame)});
         }
+    }
+
+    void resetModel() {
+        model.cancel.request_stop();
+        model={};
     }
 
     // A visible layer keeps its descriptor. Drop old entries before publishing
@@ -222,6 +260,7 @@ void OEMData::idle() {
     // A completed refresh can land after the final UI poll. Keep its snapshot
     // for didActivate(), even when the next check is still a day away.
     if (i.next) i.current=std::move(i.next);
+    i.resetModel();
     i.load=false;
     i.loaded=false;
     i.base.reset();
@@ -232,7 +271,8 @@ void OEMData::idle() {
 bool OEMData::busy() const {
     const auto& i=*impl_;
     std::lock_guard lock(i.mutex);
-    return i.active && (i.load || i.loading || i.loaded || i.next || !i.pending.empty());
+    return i.active && (i.load || i.loading || i.loaded || i.next || !i.pending.empty() || i.model.queued || i.model.done ||
+                        (i.building && i.model.release));
 }
 bool OEMData::poll() {
     auto& i=*impl_;
@@ -240,7 +280,12 @@ bool OEMData::poll() {
     bool changed=false;
     {
         std::lock_guard lock(i.mutex);
+        if (i.model.done) {
+            changed=true;
+            i.model.done=false;
+        }
         if (i.next && i.next!=i.current) {
+            if (i.model.release && i.model.release->channel!=i.next->channel) i.resetModel();
             i.current=std::move(i.next);
             i.failed=false;
             i.misses.clear();
@@ -269,9 +314,39 @@ const hud_oem_source_t* OEMData::source() const { return impl_->current ? &impl_
 native::LayerImageSource& OEMData::images() { return impl_->images; }
 void OEMData::select(std::size_t index) {
     if (impl_->selected!=index) {
+        cancelModel();
         impl_->discardTiles();
         impl_->selected=index;
     }
+}
+bool OEMData::modelAvailable(std::size_t region,std::string_view selection) const {
+    return impl_->current && o::available(*impl_->current,region,selection);
+}
+std::optional<OEMPlace> OEMData::modelPlace(std::string_view mapID,std::string_view levelID,OEMVec3 game) const {
+    if (!impl_->current) return {};
+    return o::resolvePlace(*impl_->current,mapID,levelID,game);
+}
+void OEMData::cancelModel() {
+    std::lock_guard lock(impl_->mutex);
+    impl_->resetModel();
+}
+bool OEMData::modelError() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->model.failed;
+}
+std::shared_ptr<const OEMModel> OEMData::model(std::size_t region,std::string_view selection) {
+    auto& i=*impl_;
+    if (!i.active || !modelAvailable(region,selection)) return {};
+    std::lock_guard lock(i.mutex);
+    auto& m=i.model;
+    if (m.release && m.region==region && m.selection==selection) return m.result;
+    i.resetModel();
+    m.release=i.current;
+    m.region=region;
+    m.selection=selection;
+    m.queued=true;
+    i.wake.notify_one();
+    return {};
 }
 const std::vector<OEMPoint>& OEMData::points(std::size_t index) const {
     static const std::vector<OEMPoint> empty;

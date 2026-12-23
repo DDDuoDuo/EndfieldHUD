@@ -1,3 +1,4 @@
+#include <charconv>
 #include "modules/hypergryph_account_api.hpp"
 #include "modules/hypergryph_account_crypto.hpp"
 #include "modules/hypergryph_account_unicode.hpp"
@@ -34,6 +35,7 @@ std::optional<std::string> HttpRequest::header(std::string_view name) const {
 std::string_view endfieldCardPath(EndfieldCardRoute r) noexcept {return r==EndfieldCardRoute::web?"/web/v1/game/endfield/card/detail":"/api/v1/game/endfield/card/detail";}
 bool requiresCommunityUser(EndfieldCardRoute r) noexcept {return r!=EndfieldCardRoute::authenticatedSelf;}
 bool allowedPath(std::string_view path) noexcept {
+    if(path==mapPolicyPath||path==mapPositionPath) return true;
     for(const std::string_view p:{"/web/v1/auth/refresh","/api/v1/game/player/binding","/web/v1/user",
         "/web/v1/game/endfield/card/detail","/api/v1/game/endfield/card/detail","/api/v1/game/player/info"}) if(p==path) return true;
     return false;
@@ -57,7 +59,7 @@ std::string signature(std::string_view path,std::string_view query,std::string_v
 }
 HttpRequest makeRequest(Region region,std::string_view path,const std::vector<std::pair<std::string,std::string>>& query,
                         const std::optional<std::string>& cred,const Credentials* credentials,Time now,double offset) {
-    need(allowedPath(path),"Only the fixed read-only community endpoints are reachable");
+    need(allowedPath(path),"Only the fixed community endpoints are reachable");
     HttpRequest r;r.host=std::string(apiHost(region));r.path=std::string(path);r.queryItems=query;
     for(std::size_t i=0;i<query.size();++i) {if(i) r.query.push_back('&');r.query+=queryEscape(query[i].first)+"="+queryEscape(query[i].second);}
     auto set=[&](std::string name,std::string value){r.headers.emplace_back(std::move(name),std::move(value));};
@@ -66,13 +68,24 @@ HttpRequest makeRequest(Region region,std::string_view path,const std::vector<st
     set("platform","3");set("vName","1.0.0");set("Origin",std::string(gameOrigin(region)));set("Referer",std::string(gameOrigin(region))+"/");
     // Mainland game tools omit the language; SKPORT's client sends en.
     if(region==Region::global) set("sk-language","en");
+    if(path==mapPolicyPath||path==mapPositionPath) {
+        need(credentials&&query.size()==2&&query[0].first=="roleId"&&query[1].first=="serverId"&&
+             validIdentifier(query[0].second)&&validIdentifier(query[1].second),"Map request needs an Endfield role");
+        const auto& role=query[0].second;
+        const auto& server=query[1].second;
+        set("sk-game-role","3_"+role+"_"+server);
+        if(path==mapPolicyPath) {
+            r.body="{\"roleId\":\""+role+"\",\"serverId\":\""+server+"\"}";
+            r.query.clear();
+        }
+    }
     if(credentials) {
         const double seconds=toUnix(now)+offset;
         need(std::isfinite(seconds)&&seconds>-9223372036854775808.0&&seconds<9223372036854775808.0,"Request clock is not representable");
         const auto timestamp=std::to_string(static_cast<std::int64_t>(seconds));
         set("timestamp",timestamp);
         if(credentials->deviceID) set("dId",*credentials->deviceID);
-        set("sign",signature(path,r.query,timestamp,credentials->signingToken,credentials->deviceID));
+        set("sign",signature(path,r.body.empty()?r.query:r.body,timestamp,credentials->signingToken,credentials->deviceID));
     }
     return r;
 }
@@ -411,9 +424,21 @@ struct HypergryphAccountClient::Impl:std::enable_shared_from_this<Impl> {
             chain->finish([&]{completion(std::move(value));});
         }));
     }
+    RequestHandle mapCall(const Role& role,const Credentials& credentials,std::string_view path,
+                          std::function<void(EnvelopeOutcome)> completion) {
+        if(!valid(credentials)) {deliver<Json>(std::move(completion),fail(ErrorKind::invalidCredentials));return {};}
+        if(role.game!=Game::endfield||!role.isAvailable||!role.serverID||
+           !validIdentifier(role.roleID)||!validIdentifier(*role.serverID)) {
+            deliver<Json>(std::move(completion),fail(ErrorKind::invalidRole));return {};
+        }
+        return fetchSigned(role.region,std::string(path),{{"roleId",role.roleID},{"serverId",*role.serverID}},
+                           credentials,std::move(completion));
+    }
     RequestHandle fetchSigned(Region region,std::string path,std::vector<std::pair<std::string,std::string>> query,const Credentials& credentials,std::function<void(EnvelopeOutcome)> completion) {
         auto chain=std::make_shared<Chain>(transport,[completion]{completion(fail(ErrorKind::cancelled));});
-        performSigned(region,std::move(path),std::move(query),effective(credentials,region),true,chain,std::move(completion));
+        // A policy acceptance is a single deliberate write. Never replay it.
+        const bool canRetry=path!=mapPolicyPath;
+        performSigned(region,std::move(path),std::move(query),effective(credentials,region),canRetry,chain,std::move(completion));
         return chain;
     }
     void performSigned(Region region,std::string path,std::vector<std::pair<std::string,std::string>> query,Credentials credentials,bool mayRecover,ChainPtr chain,std::function<void(EnvelopeOutcome)> completion) {
@@ -490,6 +515,45 @@ RequestHandle HypergryphAccountClient::bindings(const Credentials& credentials,R
         }));
     }));
     return chain;
+}
+Outcome<MapPosition> decodeMapPosition(const Json& data,const Role& role,Time observedAt) {
+    const auto coordinate=[](const Json& value,double& out) {
+        if(value.isNumber()) out=value.number();
+        else if(value.isString()&&!value.string().empty()&&value.string().size()<=64) {
+            const auto& s=value.string();
+            const auto* end=s.data()+s.size();
+            const auto result=std::from_chars(s.data()+(s.front()=='+'),end,out);
+            if(result.ec!=std::errc{}||result.ptr!=end) return false;
+        } else return false;
+        return std::isfinite(out);
+    };
+    MapPosition p;
+    const auto& pos=data["pos"];
+    if(!coordinate(pos["x"],p.x)||!coordinate(pos["y"],p.y)||!coordinate(pos["z"],p.z))
+        return fail(ErrorKind::invalidResponse);
+    p.observedAt=observedAt;p.roleID=role.id();
+    p.mapID=jsonIdentifier(data["mapId"]).value_or("");
+    p.levelID=jsonIdentifier(data["levelId"]).value_or("");
+    p.online=jsonBool(data["isOnline"]).value_or(jsonInteger(data["isOnline"])==1);
+    return p;
+}
+RequestHandle HypergryphAccountClient::agreeMapPolicy(const Role& role,const Credentials& c,PolicyReply reply) {
+    return impl_->mapCall(role,c,mapPolicyPath,[reply=std::move(reply)](EnvelopeOutcome result){
+        if(!result.ok()) {reply(result.error());return;}
+        const auto code=jsonInteger(result.value()["code"]);
+        if(!code) reply(fail(ErrorKind::invalidResponse));
+        else if(*code==10002) reply(fail(ErrorKind::authenticationExpired));
+        else if(*code) reply(fail(ErrorKind::service,*code));
+        else reply(true); // data is absent on some successful acknowledgements
+    });
+}
+RequestHandle HypergryphAccountClient::mapPosition(const Role& role,const Credentials& c,PositionReply reply) {
+    return impl_->mapCall(role,c,mapPositionPath,[role,now=impl_->now,reply=std::move(reply)](EnvelopeOutcome result){
+        if(!result.ok()) {reply(result.error());return;}
+        const auto data=payload(result.value());
+        if(!data.ok()) reply(data.error());
+        else reply(decodeMapPosition(data.value(),role,now()));
+    });
 }
 RequestHandle HypergryphAccountClient::profile(const Role& role,const Credentials& credentials,std::function<void(Outcome<Snapshot>)> completion) {
     if(!Impl::valid(credentials)) {impl_->deliver<Snapshot>(std::move(completion),fail(ErrorKind::invalidCredentials));return nullptr;}

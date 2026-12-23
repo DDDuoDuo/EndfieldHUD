@@ -242,10 +242,11 @@ pub unsafe extern "C" fn hud_oem_project(
             if !point.is_finite() {
                 return Err(Status::InvalidArgument);
             }
-            let (region, position) = if p.space == 5 {
+            let (region, position) = if matches!(p.space, 5 | 6) {
                 let map = unsafe { hud_str_to_rust(p.map_id) }?;
                 let level = unsafe { hud_str_to_rust(p.level_id) }?;
-                m.locate(map, level, point)
+                m.locate_player(map, level, point)
+                    .map(|(i, map, game)| (i, if p.space == 5 { map } else { game }))
                     .unwrap_or((usize::MAX, Point::new(0., 0.)))
             } else {
                 let r = m.regions.get(p.region).ok_or(Status::InvalidArgument)?;

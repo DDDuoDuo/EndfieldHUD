@@ -7,7 +7,7 @@
 #include <variant>
 #include <vector>
 
-// Port of HypergryphAccountAPI.swift: fixed read-only endpoints, byte-identical
+// Port of HypergryphAccountAPI.swift: fixed endpoints, byte-identical
 // request canonicalization and signing, signing-token recovery (10000), clock
 // calibration (10003), bounded response interpretation and payload decoding.
 // Everything runs on the owner thread; a transport delivers completions only
@@ -37,6 +37,7 @@ struct HttpRequest {
     std::string host,path,query; // query is the exact percent-encoded string that is signed
     std::vector<std::pair<std::string,std::string>> queryItems; // unescaped values (redaction only)
     std::vector<std::pair<std::string,std::string>> headers;    // Mac setValue(_:forHTTPHeaderField:) order
+    std::string body; // only the confirmed map policy request has a body
     std::string url() const;
     std::optional<std::string> header(std::string_view name) const; // case-insensitive
 };
@@ -49,7 +50,7 @@ struct HttpOutcome {std::optional<Error> failure;int status{200};std::string bod
 class HttpTransport {
 public:
     virtual ~HttpTransport()=default;
-    // One GET. completion runs once on the owner thread (never inside start()).
+    // One request. completion runs once on the owner thread (never inside start()).
     // After cancel() the completion may be skipped or receive `cancelled`.
     virtual RequestHandle start(HttpRequest,std::function<void(HttpOutcome)> completion)=0;
     // DispatchQueue.main.async equivalent: runs on the next owner drain.
@@ -78,6 +79,20 @@ std::optional<bool> jsonBool(const Json&); // Swift `as? Bool` on JSONSerializat
 
 struct Diagnostic {DiagnosticEndpoint endpoint;std::int64_t code{};DiagnosticReason reason;};
 
+inline constexpr std::string_view mapPolicyPath="/web/v1/game/endfield/map/agree-policy";
+inline constexpr std::string_view mapPositionPath="/web/v1/game/endfield/map/me/position";
+
+// Transient only. Never included in the account cache or event log.
+struct MapPosition {
+    std::string roleID, mapID, levelID;
+    double x{}, y{}, z{};
+    bool online{};
+    Time observedAt{};
+};
+using PolicyReply=std::function<void(Outcome<bool>)>;
+using PositionReply=std::function<void(Outcome<MapPosition>)>;
+Outcome<MapPosition> decodeMapPosition(const Json&,const Role&,Time);
+
 // The controller's service seam (HypergryphAccountServing).
 class AccountService {
 public:
@@ -86,6 +101,8 @@ public:
     virtual RequestHandle refreshCredentials(const Credentials&,Region,std::function<void(Outcome<Credentials>)>);
     virtual RequestHandle bindings(const Credentials&,Region,std::function<void(Outcome<std::vector<Role>>)>)=0;
     virtual RequestHandle profile(const Role&,const Credentials&,std::function<void(Outcome<Snapshot>)>)=0;
+    virtual RequestHandle agreeMapPolicy(const Role&,const Credentials&,PolicyReply reply) {reply(Error{});return {};}
+    virtual RequestHandle mapPosition(const Role&,const Credentials&,PositionReply reply) {reply(Error{});return {};}
 };
 
 class HypergryphAccountClient final:public AccountService {
@@ -98,6 +115,8 @@ public:
     RequestHandle refreshCredentials(const Credentials&,Region,std::function<void(Outcome<Credentials>)>) override;
     RequestHandle bindings(const Credentials&,Region,std::function<void(Outcome<std::vector<Role>>)>) override;
     RequestHandle profile(const Role&,const Credentials&,std::function<void(Outcome<Snapshot>)>) override;
+    RequestHandle agreeMapPolicy(const Role&,const Credentials&,PolicyReply) override;
+    RequestHandle mapPosition(const Role&,const Credentials&,PositionReply) override;
     // Explicit diagnostics only (null in the HUD). No response text or headers
     // other than the redacted service sentence ever cross this boundary.
     void setDiagnostics(std::function<void(const Diagnostic&)>,

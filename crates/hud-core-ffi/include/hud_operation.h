@@ -83,6 +83,17 @@ hud_status_t hud_operation_progress(const hud_terra_view_t *view, uint32_t held_
                                     uint16_t survey_points, const uint32_t *revealed, size_t len,
                                     hud_operation_sector_t *out_sectors, size_t capacity);
 
+/* Row indices are in the saved order. UINT8_MAX denotes a main row in
+ * parents. Zero preview at lift and reuse it until release for hysteresis.
+ * slots[i] is row i's landing slot. hovered == source means no other row. */
+enum hud_operation_drop { HUD_DROP_NONE, HUD_DROP_BEFORE, HUD_DROP_AFTER, HUD_DROP_BRANCH };
+typedef struct hud_operation_drag {
+    uint8_t mode, target, branch, slots[8];
+} hud_operation_drag_t;
+hud_status_t hud_operation_preview_drag(const uint8_t *parents, size_t len, size_t source,
+                                        size_t hovered, double shift, double fraction,
+                                        hud_operation_drag_t *preview);
+
 /* Atomically validate or edit one operations.json archive. The host supplies
  * the current Foundation time and local calendar day, UUIDs for new records,
  * and civil days keyed by UUID for previously cleared operations. An absent
