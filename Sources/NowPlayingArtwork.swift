@@ -290,23 +290,30 @@ final class NowPlayingArtworkLoader {
               let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
               let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
               width > 0, height > 0, width <= 8_192, height <= 8_192, width * height <= maximumPixels else { return nil }
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: limit,
-            kCGImageSourceShouldCacheImmediately: true]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-              image.width <= limit, image.height <= limit else { return nil }
         let turned = (5...8).contains((properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1)
         let native = CGSize(width: turned ? height : width, height: turned ? width : height)
-        let plan = layout(native: native, pixels: limit), thumbnail = NowPlayingArtworkImage(image: image, native: native, backdrop: nil)
-        guard plan.small else { return thumbnail }
-        let picture = trimmingLetterbox(image)
+        let plan = layout(native: native, pixels: limit)
+        // ImageIO sizes the long side. A square aspect fill needs the short
+        // side at the slot's resolution before the centre is cut out.
+        let fill = !plan.small || fills
+        let short = min(width, height), long = max(width, height)
+        let decodeSide = fill ? min(maximumPixelSize, (limit * long + short - 1) / short) : limit
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: decodeSide,
+            kCGImageSourceShouldCacheImmediately: true]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              image.width <= decodeSide, image.height <= decodeSide else { return nil }
+        let thumbnail = NowPlayingArtworkImage(image: image, native: native, backdrop: nil)
+        guard plan.small || max(image.width, image.height) > limit else { return thumbnail }
+        let picture = plan.small ? trimmingLetterbox(image) : image
         let canvas = CIImage(cgImage: picture), extent = canvas.extent, clamped = canvas.clampedToExtent()
         let square = min(extent.width, extent.height)
         let centre = CGRect(x: extent.midX - square / 2, y: extent.midY - square / 2, width: square, height: square)
         // A failed fill render gives no cover, as a failed decode does: the
         // loader keeps a cover already shown and does not try again
-        if fills {
-            return HUDPortraitArtwork.scaledImage(clamped, region: centre, factor: CGFloat(limit) / square)
+        if fill {
+            let scale = CGFloat(limit) / square
+            return HUDPortraitArtwork.scaledImage(clamped, region: centre, factor: plan.small ? scale : min(1, scale))
                 .map { NowPlayingArtworkImage(image: $0, native: native, backdrop: nil) }
         }
         let factor = CGFloat(plan.side) / max(extent.width, extent.height)
