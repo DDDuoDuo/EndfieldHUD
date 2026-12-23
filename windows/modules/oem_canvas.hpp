@@ -49,7 +49,7 @@ private:
     void mapChanged();
     void selectView(std::string);
     void syncModel();
-    void redrawModel(bool moving = false);
+    void redrawModel();
     void displayModel();
     void chooseTier(int,bool reset = false);
     void enterArea(std::string);

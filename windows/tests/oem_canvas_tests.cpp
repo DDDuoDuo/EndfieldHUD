@@ -246,6 +246,8 @@ void exercise(Fixture& f) {
     f.canvas.playPageEntrance({},0);
     check(!f.canvas.scroll({-800,300},{0,36},f.now) && !f.canvas.magnify({-800,300},.1,f.now),
           "A gesture outside OEM passes through to the navigation list");
+    check(!f.canvas.keyDown({d::key::leftWindows},f.now) && !f.canvas.keyDown({d::key::browserBack},f.now),
+          "Windows and system commands pass through during the survey intro");
     check(f.canvas.interceptKey({d::key::escape}) && !f.canvas.interceptKey({d::key::escape}),
           "Skip the shared survey intro once");
     f.press("oem.filter");

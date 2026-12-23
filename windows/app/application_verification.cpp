@@ -880,7 +880,7 @@ int Application::Impl::runIdleTrace(){
 // watch_session_preview --animation-trace: the production owner with the
 // module coverage inputs, hidden, on the REAL clock through the production
 // frame scheduling (as --idle-trace: offscreen hardware renderer, finite
-// motion paced at idleTraceRefreshRate, the laptop's 165 Hz). Every frame of
+// motion on a simulated display, the laptop's 165 Hz by default). Every frame of
 // the openings and closings is recorded: its interval, the main thread's busy
 // time (thread cycles), present()'s stages and owners, and what it uploaded,
 // rasterized or rendered. Openings: the session's first (after the launch
@@ -955,7 +955,16 @@ int Application::Impl::runAnimationTrace(){
             const auto fast=chromePlan->clipCenter(viewport,settings.hudOffset,settings.hudScale,contentScale,exit,at);need(projected==fast.has_value(),"clipCenter projects as the full layout does");
             if(fast){const auto full=source::nativeProjectiveTextTransform(quad,{1000,640});for(unsigned n=0;n<16;++n)need(std::abs(full.values[n]-fast->values[n])<=1e-9*std::max(1.,std::abs(full.values[n])),"clipCenter equals the full pose and layout");}}}
     pump(2,{},{});
-    const double period=1000./args.idleTraceRefreshRate;
+    // Count late frames against the scheduled cadence. Keep the raw
+    // display refresh count separately so older traces remain comparable.
+    const double refreshMS=1000./args.idleTraceRefreshRate;
+    DisplayPacing pacing; pacing.setRefreshPeriod(refreshMS/1000.);
+    FrameWakePlan plan; core::FrameDemand openingDemand;
+    openingDemand.phase=core::VisibilityPhase::opening;
+    openingDemand.presented=openingDemand.onScreen=true;
+    openingDemand.lowPower=settings.lowPower;
+    plan.refresh(openingDemand,true);
+    const double period=1000.*pacing.interval(plan).value();
     constexpr std::array stageIds{LiveProbe::prepare,LiveProbe::backdrop,LiveProbe::sourcePose,LiveProbe::materials,LiveProbe::nativeLabels,LiveProbe::notesPose,LiveProbe::publication,LiveProbe::draw,LiveProbe::message};
     constexpr std::array stageNames{"prepare","backdrop","sourcePose","materials","nativeLabels","notesPose","publication","draw","message"};
     const auto quantile=[](std::vector<double> v,double p){if(v.empty())return 0.;std::sort(v.begin(),v.end());return v[std::min(v.size()-1,static_cast<std::size_t>(std::ceil(p*double(v.size()))-1))];};
@@ -1006,7 +1015,7 @@ int Application::Impl::runAnimationTrace(){
         // the settled HUD holds exactly the density RC 139 settled at.
         need(densitySteps==0,"The design density holds through the opening or closing");
         if(opening&&rc139Density)need(density()==*rc139Density,"The settled design density is RC 139's");
-        double dropped=0;std::int64_t late{};for(const double i:intervals){dropped+=std::max(0.,std::round(i/period)-1);late+=i>1.5*period;}
+        double dropped=0;std::int64_t late{};for(const double i:intervals){dropped+=std::max(0.,std::round(i/refreshMS)-1);late+=i>1.5*period;}
         const auto last=snapshot();
         std::cout<<"Animation trace "<<name<<": "<<intervals.size()<<" frames, first "<<(intervals.empty()?0.:intervals.front())<<" ms, p95 "<<quantile(intervals,.95)<<" ms, max "<<quantile(intervals,1)<<" ms, late "<<late<<"\n";
         segments.push_back(Json::Object{{"segment",name},{"requestMS",requestMS},{"frames",std::int64_t(intervals.size())},{"durationMS",(doneAt>0?doneAt-start:0)*1000},
@@ -1098,7 +1107,7 @@ int Application::Impl::runAnimationTrace(){
     }
     const Json report=Json::Object{{"schema",1},
         {"scope","EndfieldHUD hidden animation trace: every frame of the openings and closings on the real clock through the production frame scheduling; numbers, owner and module names only"},
-        {"device",renderer.deviceInfo().name},{"refreshHz",args.idleTraceRefreshRate},{"closedGraphicsGraceSeconds",closedGraphicsGrace()},{"cyclesPerMillisecond",cyclesPerMS},
+        {"device",renderer.deviceInfo().name},{"refreshHz",args.idleTraceRefreshRate},{"motionHz",1000./period},{"closedGraphicsGraceSeconds",closedGraphicsGrace()},{"cyclesPerMillisecond",cyclesPerMS},
         {"logicalWidth",metrics.width},{"logicalHeight",metrics.height},{"dpiScale",metrics.scale},{"contentScale",contentScale},{"densityReplayMilliseconds",replayMS},{"launchStartUnderDefaults",launchStartDefault},{"launchStart",launchStart},{"cutRecorded",cutRecorded.value_or(0.)},{"cutLive",cutLive.value_or(0.)},{"cutSteps",cutSteps},{"firstPoseRawUnderDefaults",firstRawDefault},{"firstPoseRaw",firstRaw},{"densityPlaneResolves",std::int64_t(designDensityResolves)},{"densityPlaneResolveMilliseconds",designDensityResolveMilliseconds},{"segments",std::move(segments)}};
     const std::size_t bound=32*1024*1024;ehud::data::detail::replaceFile(args.animationTrace,std::nullopt,report.encode(bound),bound);
     std::cout<<"Wrote hidden animation trace\n"<<"Animation trace peak deadline wakes in a second: "<<spins.peak()<<"\n";

@@ -21,6 +21,7 @@ void Application::Impl::constructOperation(){
 
     modules::OperationOptions cfg;
     cfg.resources=args.mapGeography;cfg.dataRoot=args.dataRoot;cfg.images=operationImages.get();
+    cfg.lowPower=[this]{return settings.lowPower;};
     cfg.hudVisible=[this]{return session&&hudShowing();};
     cfg.archive=[this]{return archiveService ? &archiveService->state() : nullptr;};
     cfg.workMode=[this]{return workMode.get();};
@@ -54,7 +55,7 @@ void Application::Impl::constructOEM(){
     auto account=[this]() -> Account* {
         return areaHost ? areaHost->find<Account>(Account::serviceKey) : nullptr;
     };
-    canvas->setLive({account,oemData.get()});
+    canvas->setLive({account,oemData.get(),[this]{return settings.lowPower;}});
     auto revision=[account]() -> std::uint64_t {
         const auto* service=account();
         return service ? service->mapRevision() : 0;

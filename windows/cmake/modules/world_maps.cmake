@@ -1,14 +1,30 @@
 # The launchers share the Terra and OEM implementations in hud-core-ffi.
 if(WIN32 AND TARGET hud_application)
+  # Keep all map passes on the existing HUD device. The same entry table
+  # supports SDK builds with fxc and minimal hosts using D3DCompile.
+  set(operation_entries "OpScreen|vs_5_0,OpEmblem|vs_5_0,OpBriefing|vs_5_0,OpTerra|ps_5_0,OpEmblemColor|ps_5_0,OpGrid|ps_5_0,OpRelief|ps_5_0")
+  set(oem_entries "OEMShadowVS|vs_5_0,OEMTerrainVS|vs_5_0,OEMTerrainPS|ps_5_0,OEMLinkVS|vs_5_0,OEMLinkPS|ps_5_0")
+  foreach(program IN ITEMS operation oem)
+    set(source "${CMAKE_CURRENT_SOURCE_DIR}/modules/${program}_gpu.hlsl")
+    set(header "${CMAKE_CURRENT_BINARY_DIR}/generated/native/${program}_shaders.hpp")
+    set(generator "${CMAKE_CURRENT_SOURCE_DIR}/native/media_assembly_gpu.shaders.cmake")
+    add_custom_command(OUTPUT "${header}"
+      COMMAND "${CMAKE_COMMAND}" "-DFXC=${EHUD_FXC}" "-DSOURCE=${source}" "-DOUTPUT=${header}"
+        "-DSHADER_SET=${program}" "-DENTRY_POINTS=${${program}_entries}" -P "${generator}"
+      DEPENDS "${source}" "${generator}" VERBATIM)
+    target_sources(hud_native PRIVATE "${header}")
+  endforeach()
+  target_include_directories(hud_native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_sources(hud_native PRIVATE native/map_surface.cpp native/map_shaders.cpp)
   add_library(hud_map_intro modules/map_intro.cpp)
-  target_link_libraries(hud_map_intro PUBLIC hud_design)
+  target_link_libraries(hud_map_intro PUBLIC hud_design hud_native)
   add_library(hud_operation modules/operation_state.cpp modules/operation_canvas.cpp modules/operation_surface.cpp
-    modules/operation_motion.cpp modules/operation_briefing.cpp
+    modules/operation_gpu.cpp modules/operation_motion.cpp modules/operation_briefing.cpp
     modules/operation_cycle.cpp modules/operation_editor.cpp)
   target_link_libraries(hud_operation PUBLIC hud_map_intro hud_archive hud_calendar hud_work_mode hud_profile_native)
   add_library(hud_oem modules/oem_data.cpp modules/oem_data_source.cpp modules/oem_canvas.cpp
     modules/oem_live.cpp modules/oem_model.cpp modules/oem_model_overview.cpp modules/oem_model_links.cpp
-    modules/oem_3d.cpp native/oem_transport.cpp)
+    modules/oem_3d.cpp modules/oem_gpu.cpp native/oem_transport.cpp)
   target_link_libraries(hud_oem PUBLIC hud_map_intro hud_hypergryph_account hud_now_playing_image winhttp windowscodecs ole32)
   foreach(target IN ITEMS hud_operation hud_oem)
     target_link_libraries(${target} PUBLIC hud_core_ffi hud_design hud_data hud_layer_images)
@@ -19,6 +35,8 @@ if(WIN32 AND TARGET hud_application)
     endif()
   endforeach()
   if(BUILD_TESTING)
+    add_executable(oem_render_benchmark EXCLUDE_FROM_ALL tests/oem_render_benchmark.cpp)
+    target_link_libraries(oem_render_benchmark PRIVATE hud_oem hud_native d3d11 dxgi)
     # The online probe uses an explicit scratch directory and is opt-in.
     add_executable(oem_online_tests EXCLUDE_FROM_ALL tests/oem_online_tests.cpp)
     target_link_libraries(oem_online_tests PRIVATE hud_oem)
@@ -26,11 +44,12 @@ if(WIN32 AND TARGET hud_application)
     foreach(name IN ITEMS operation oem_data oem_canvas oem_model oem_3d)
       add_executable(${name}_tests tests/${name}_tests.cpp)
       if(name STREQUAL "operation")
-        target_link_libraries(${name}_tests PRIVATE hud_operation)
+        target_link_libraries(${name}_tests PRIVATE hud_operation hud_native d3d11 dxgi)
         add_test(NAME operation_contracts COMMAND operation_tests "${EHUD_MAP_RESOURCE_DIR}")
       else()
         target_link_libraries(${name}_tests PRIVATE hud_oem)
         if(name STREQUAL "oem_model" OR name STREQUAL "oem_3d")
+          target_link_libraries(${name}_tests PRIVATE hud_native d3d11 dxgi)
           add_test(NAME ${name}_contracts COMMAND ${name}_tests "${EHUD_OEM_RESOURCE_DIR}" ${EHUD_OEM_FIXTURES})
         else()
           add_test(NAME ${name}_contracts COMMAND ${name}_tests "${EHUD_OEM_RESOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")

@@ -170,9 +170,13 @@ void LayerScene::uploadResources(Renderer& renderer){
         // is left (the ten-minute release, a new renderer).
         if(renderer.textureRevision(s.id)!=s.imageRevision&&
            !(s.parked&&s.parked->revision()==s.imageRevision&&renderer.restoreTexture(s.id,*s.parked))){
-            std::span<const std::uint8_t> pixels=s.image->straightRGBA;
-            if(s.image->pixelsReleased()){rasterizer_->repaint(*s.image,repainted);pixels=repainted;}
-            renderer.setTexture(s.id,s.imageRevision,{s.image->width,s.image->height,pixels,TextureColorSpace::sRGB,s.options.mipmapped?TextureFilter::trilinear:TextureFilter::linear});
+            if(s.image->mapPass) {
+                renderer.setMapTexture(s.id,s.imageRevision,s.image->width,*s.image->mapPass);
+            } else {
+                std::span<const std::uint8_t> pixels=s.image->straightRGBA;
+                if(s.image->pixelsReleased()){rasterizer_->repaint(*s.image,repainted);pixels=repainted;}
+                renderer.setTexture(s.id,s.imageRevision,{s.image->width,s.image->height,pixels,TextureColorSpace::sRGB,s.options.mipmapped?TextureFilter::trilinear:TextureFilter::linear});
+            }
         }
         s.parked.reset();resident->texture=true;
         // The GPU texture holds the unchanged surface: its CPU copy goes.

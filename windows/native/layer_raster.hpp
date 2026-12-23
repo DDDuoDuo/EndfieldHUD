@@ -18,6 +18,7 @@
 namespace endfield::native {
 class PaintedTextLayout;
 class LayerImageSource;
+struct MapPass;
 class LayerRasterizer;
 class Renderer;
 // A retained module page in the shared cache that can give its artwork back
@@ -141,11 +142,12 @@ struct LayerRasterImage {
     core::Point textContentInset{}; // source single-line field, otherwise zero
     double textDocumentWidth{}; // finite logical document; independent of bitmap
     bool complete() const noexcept { return unsupported.empty(); }
-    // The raster's size in bytes, whether or not its pixels are held now.
-    std::size_t pixelBytes() const noexcept { return std::size_t(width) * height * 4; }
+    std::shared_ptr<const MapPass> mapPass;
+    // Map commands have no CPU raster allocation.
+    std::size_t pixelBytes() const noexcept { return mapPass ? 0 : std::size_t(width) * height * 4; }
     // LayerRasterizer::releasePixels gave the pixels back; repaint() paints
     // the same bytes again from what painted them.
-    bool pixelsReleased() const noexcept { return straightRGBA.empty() && width && height; }
+    bool pixelsReleased() const noexcept { return !mapPass && straightRGBA.empty() && width && height; }
     // A releasable image (LayerRasterRetention::releasable) keeps what painted it.
     bool releasable() const noexcept { return recipe_ != nullptr; }
 private:

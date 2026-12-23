@@ -5,8 +5,11 @@
 #include "modules/archive_repository.hpp"
 #include "native/archive_text_rules.hpp"
 #include "native/layer_image_source.hpp"
+#include "tests/map_test_device.hpp"
 #include "core/data/data_store.hpp"
 #include "core/data/file_io.hpp"
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 
@@ -37,6 +40,37 @@ struct Metrics final : d::TextMeasurer {
         return {s.size*s.lineHeight,s.size*.8,s.size*.2};
     }
 };
+
+constexpr unsigned side=unsigned(d::centreBackdropRadius*2);
+using endfield::native::MapPass;
+using endfield::native::MapTestDevice;
+const d::Layer* findLayer(const d::Layer& layer,std::string_view suffix) {
+    if (layer.id().ends_with(suffix)) return &layer;
+    for (const auto* child:layer.children()) if (const auto* result=findLayer(*child,suffix)) return result;
+    return nullptr;
+}
+std::shared_ptr<const MapPass> command(const m::OperationCanvas& canvas,const endfield::native::LayerImageSource& images) {
+    const auto* layer=findLayer(canvas.root(),canvas.briefingActive() ? "map.briefing.scene" : "operation.surface");
+    check(layer && layer->animatable() && layer->content() && layer->children().empty(),"Dedicated map image layer");
+    const auto& source=(*layer->content())["contents"];
+    unsigned size{};
+    auto pass=images.acquireMap(source["memoryImage"].string(),std::uint64_t(source["revision"].integer()),&size);
+    check(pass && size==side && !images.stats().liveBytes,"Full-size GPU command without CPU pixels");
+    return pass;
+}
+std::vector<std::uint8_t> picture(MapTestDevice& device,const MapPass& pass) {
+    device.render(pass);
+    const auto pixels=device.read();
+    check(pixels.size()==side*side*4 && !pixels[3] && pixels[(side/2*side+side/2)*4+3]==255,
+          "Disc has a clear corner and opaque centre");
+    std::size_t lit{};
+    for (std::size_t i=0;i<pixels.size();i+=4) {
+        for (unsigned c=0;c<3;++c) check(pixels[i+c]<=pixels[i+3]+1,"Premultiplied colour within the disc");
+        lit+=pixels[i]>30 || pixels[i+1]>30 || pixels[i+2]>30;
+    }
+    check(lit>1000,"Visible terrain geometry");
+    return pixels;
+}
 
 void branchPreview() {
     std::array<std::uint8_t,3> parents{UINT8_MAX,UINT8_MAX,UINT8_MAX};
@@ -78,12 +112,16 @@ void exercise(m::OperationOptions options) {
     m::OperationCanvas canvas(context,options);
     canvas.show(1); canvas.setActive(true,1);
     check(canvas.ready() && !canvas.heldMask(),"Fresh Terra");
-    check(bool(images.acquire("operation.terra",1)),"Published relief");
+    MapTestDevice device(side,true);
+    const auto overview=command(canvas,images);
+    const auto before=picture(device,*overview);
     double time=2;
     const auto click=[&](const char* id){check(canvas.performAccessibilityAction(id,time),id);};
     const double zoom=canvas.camera().zoom;
     click("operation.zoomIn");
     check(canvas.camera().zoom>zoom,"Zoom through Rust");
+    check(before!=picture(device,*command(canvas,images)),"Terra shader follows the Rust camera");
+    check(before==picture(device,*overview),"Retained terrain command reproduces its original camera");
     click("operation.reset");
     check(std::abs(canvas.camera().zoom-zoom)<1.e-9,"Overview reset");
     click("operation.sector:0");
@@ -181,17 +219,50 @@ void exercise(m::OperationOptions options) {
 
 // A second host session reopens the real saved archive. Sample the native
 // controller at deterministic times, without creating a window or a timer.
-void motionAndMarkers(m::OperationOptions options) {
+void motionAndMarkers(m::OperationOptions options,bool benchmark) {
     Metrics metrics;
     d::Context context(metrics,d::asciiUppercase);
     endfield::native::LayerImageSource images({3,6,24*1024*1024,1024});
     m::WorkModeController work;
     options.images=&images;
     options.workMode=[&]{return &work;};
+    bool lowPower=false;
+    options.lowPower=[&] { return lowPower; };
     m::OperationCanvas canvas(context,options);
     double t=10;
     const auto click=[&](const char* id){check(canvas.performAccessibilityAction(id,t),id);};
     const auto advance=[&](double by){t+=by;canvas.wake(t);};
+    // Use the same presentation samples on both backends. At 34 ms
+    // between samples, even a 30 Hz animation renders every sample.
+    const auto play=[&](const char* name,int frames) {
+        constexpr double step=.034;
+        MapTestDevice device(side);
+        auto previous=command(canvas,images);
+        const auto frame=[&] {
+            advance(step);
+            auto pass=command(canvas,images);
+            check(pass!=previous,"Benchmark command advanced");
+            device.render(*pass);
+            previous=std::move(pass);
+        };
+        for (int i=0;i<3;++i) frame();
+        device.finish();
+        std::vector<double> samples;
+        samples.reserve(frames);
+        double sum{};
+        device.begin();
+        for (int i=0;i<frames;++i) {
+            const auto start=std::chrono::steady_clock::now();
+            frame();
+            const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+            samples.push_back(ms);
+            sum+=ms;
+        }
+        const double gpuMs=device.elapsed()*1000/frames;
+        std::sort(samples.begin(),samples.end());
+        std::cout<<"Operation "<<name<<" samples="<<frames<<" mean_ms="<<sum/frames
+                 <<" p95_ms="<<samples[(frames*95-1)/100]<<" gpu_batch_ms_per_frame="<<gpuMs<<'\n';
+    };
     const auto file=options.dataRoot/"WorldMap"/"operations.json";
     const auto saved=[&] {
         const auto bytes=ehud::data::detail::readFile(file,m::OperationState::maximumBytes);
@@ -220,10 +291,16 @@ void motionAndMarkers(m::OperationOptions options) {
           "A gesture over the navigation list leaves the Operation intro alone");
     d::KeyInput escape;
     escape.virtualKey=d::key::escape;
+    check(!canvas.keyDown({d::key::leftWindows},t) && canvas.introActive(),"The Windows key leaves the opening visible");
     check(canvas.keyDown(escape,t) && !canvas.introActive(),"Escape skips the intro");
     click("operation.sector:0");
-    check(canvas.nextWakeTime(t).has_value(),"Camera transition has a bounded wake");
-    advance(.4);
+    const auto cadence=[&](double hz) {
+        const auto next=canvas.nextWakeTime(t);
+        check(next && std::abs((*next-t)*hz-1.)<1.e-5,"Mac motion cadence");
+    };
+    cadence(60);
+    if (benchmark) play("flight",24);
+    else { lowPower=true; advance(.4); cadence(30); lowPower=false; }
     check(canvas.nextWakeTime(t).has_value(),"Country camera in flight");
     advance(.7);
     check(!canvas.nextWakeTime(t),"Country camera at rest");
@@ -242,7 +319,9 @@ void motionAndMarkers(m::OperationOptions options) {
         return std::hypot(pa["x"].number()-pb["x"].number(),pa["y"].number()-pb["y"].number());
     };
     const auto original=saved();
+    const auto terrain=command(canvas,images);
     const auto cancelled=drag("operation.pin:0",{26,11});
+    check(terrain==command(canvas,images),"Moving a marker reuses the terrain");
     check(canvas.keyDown(escape,t),"Escape cancels a pin drag");
     canvas.handlePointerUp(cancelled);
     check(saved()==original && !canvas.inputLocked(),"Cancelled pin never persisted");
@@ -267,10 +346,20 @@ void motionAndMarkers(m::OperationOptions options) {
     click("map.toggle:0");
     click("map.focus");
     check(canvas.briefingActive() && canvas.ownsFocus(),"Deployment begins immediately with the focus session");
-    const auto first=images.stats().publications;
-    advance(1.4);
-    advance(2.5);
-    check(images.stats().publications>=first+2,"3D tile and site frames published");
+    cadence(60);
+    if (benchmark) play("deploy",110);
+    else {
+        MapTestDevice device(side,true);
+        lowPower=true;
+        advance(1.4);
+        cadence(30);
+        const auto wide=picture(device,*command(canvas,images));
+        lowPower=false;
+        advance(2.5);
+        cadence(60);
+        check(wide!=picture(device,*command(canvas,images)),"DEPLOY camera and site reveal advance");
+    }
+    check(!canvas.keyDown({d::key::rightWindows},t) && canvas.briefingActive(),"The Windows key leaves DEPLOY visible");
     check(canvas.keyDown(escape,t) && !canvas.briefingActive() && canvas.ownsFocus(),"Skip keeps the countdown running");
     check(canvas.keyDown(escape,t) && canvas.ownsFocus(),"Escape leaves focus and its checklist open");
     click("map.focus.pause");
@@ -446,13 +535,14 @@ void reopen(const m::OperationOptions& options) {
 } // namespace
 
 int main(int argc,char** argv) try {
-    check(argc==2,"Expected WorldMap resource folder");
+    const bool benchmark=argc==3 && std::string_view(argv[2])=="--benchmark";
+    check(argc==2 || benchmark,"Expected WorldMap resource folder [--benchmark]");
     Scratch scratch;
     m::OperationOptions options;
     options.resources=argv[1]; options.dataRoot=scratch.root;
     branchPreview();
     exercise(options);
-    motionAndMarkers(options);
+    motionAndMarkers(options,benchmark);
     multiDraft(options);
     cycle(options);
     reopen(options);

@@ -17,7 +17,7 @@
 namespace endfield::modules {
 namespace d = design;
 namespace {
-constexpr double frameInterval = 1./60, floorGlide = .44, playerGlide = .9, switchFade = .2, dampingTime = .06;
+constexpr double floorGlide = .44, playerGlide = .9, switchFade = .2, dampingTime = .06;
 constexpr float degree = std::numbers::pi_v<float>/180;
 constexpr std::string_view modelImage = "oem:scene";
 std::string floorName(int tier) {
@@ -93,8 +93,10 @@ struct OEMCanvas::State {
     double sampledAt{-1};
     std::shared_ptr<const OEMModel> model;
     std::string modelKey, interior;
-    OEMRenderer3D renderer;
-    std::unique_ptr<OEMFrame3D> frame;
+    std::shared_ptr<const OEMFrame3D> frame;
+    std::function<bool()> lowPower;
+    double frameInterval() const { return lowPower && lowPower() ? 1./30 : 1./60; }
+    double lastFrameAt{-1};
     std::uint64_t revision{};
     std::optional<double> frameAt;
     int tier{};
@@ -138,6 +140,13 @@ struct OEMCanvas::State {
     std::optional<double> groupLevel;
     std::optional<std::size_t> spread;
     std::vector<hud_oem_position_t> groupPositions;
+    std::vector<OEMVec3> anchors;
+    OEMOrbit groupedAt;
+    bool needsRegroup() const {
+        if (!threeD || !frame || !groupLevel) return false;
+        const auto& next=frame->camera;
+        return groupedAt.scale!=next.scale || groupedAt.yaw!=next.yaw || groupedAt.elevation!=next.elevation;
+    }
     struct Tile { d::Layer* layer{}; d::ImageSource image; };
     struct Mark {
         d::Layer* layer{};
@@ -187,8 +196,9 @@ struct OEMCanvas::State {
         if (following) flight.reset();
     }
     void dropScene() {
-        renderer.cancel();
+        lastFrameAt=-1;
         frame.reset();
+        anchors.clear();
         model.reset();
         modelKey.clear();
         tiers.clear();
@@ -603,19 +613,26 @@ void OEMCanvas::updateMarkers() {
         for (auto& mark:s.layers.marks) mark.layer->setHidden(true);
         return;
     }
-    // For an orbit, group the depth-tested points in projected HUD space.
-    // At zoom 0 the Rust grouping threshold is already in screen pixels.
+    // OEMSurface3D.settle: pan and Follow do not change marker spacing.
+    // Keep each stack anchored in world space throughout a turn or zoom.
+    // Regroup once on settling, with Rust's threshold in HUD pixels.
+    if (s.needsRegroup()) {
+        s.spread.reset();
+        if (!s.spin && !s.flight && !s.holdUntil && !(s.press && s.press->moved)) s.groupLevel.reset();
+    }
     const auto zoom = s.threeD?0.:s.camera().zoom;
     const auto level = std::floor(zoom+.5);
     if (s.groupLevel != level) {
         s.spread.reset();
         hud_oem_clusters_free(&s.groups);
         s.groupPositions.clear();
+        s.anchors.clear();
         std::unordered_map<std::string,std::uint32_t> kinds;
         std::vector<hud_oem_marker_t> inputMarkers;
         inputMarkers.reserve(points.size());
         for (const auto& point : points) {
-            const auto kind = kinds.try_emplace(point.kind,std::uint32_t(kinds.size())).first->second;
+            const auto key=s.threeD ? point.kind+'\x1f'+point.floor : point.kind;
+            const auto kind = kinds.try_emplace(key,std::uint32_t(kinds.size())).first->second;
             std::uint32_t flags = 0;
             if (!s.progress.hiddenTypes.contains(point.kind)) flags |= HUD_OEM_SHOWN;
             if (s.progress.collected.contains(point.id)) flags |= HUD_OEM_COLLECTED;
@@ -624,8 +641,8 @@ void OEMCanvas::updateMarkers() {
             auto position=point.position;
             if (s.threeD) {
                 const auto found=s.model->points.find(point.id);
-                if (found==s.model->points.end() || !s.frame->visible(found->second) ||
-                    (s.tier && !point.floor.empty() && point.floor!=s.floorID)) flags=0;
+                if (found==s.model->points.end() || (s.tier && !point.floor.empty() && point.floor!=s.floorID &&
+                    !(flags&HUD_OEM_EXTRA))) flags=0;
                 else {
                     const auto at=s.frame->camera.project(found->second);
                     position={at.x,-at.y};
@@ -635,13 +652,17 @@ void OEMCanvas::updateMarkers() {
         }
         if (hud_oem_group(inputMarkers.data(),inputMarkers.size(),zoom,s.threeD?0.:s.current()->min_zoom,
                 s.progress.stacks,s.progress.hidesCollected,&s.groups)==HUD_STATUS_OK && s.groups.len) {
-            s.groupPositions.resize(s.groups.len);
             if (s.threeD) {
+                s.anchors.reserve(s.groups.len);
                 for (std::size_t i=0;i<s.groups.len;++i) {
-                    const auto p=s.groups.groups[i].position;
-                    s.groupPositions[i].position={p.x,-p.y};
+                    const auto group=s.groups.groups[i];
+                    OEMVec3 sum{};
+                    for (std::size_t j=0;j<group.count;++j)
+                        sum=sum+s.model->points.at(points[s.groups.members[group.start+j]].id);
+                    s.anchors.push_back(sum*(1.f/float(group.count)));
                 }
             } else {
+                s.groupPositions.resize(s.groups.len);
                 std::vector<hud_oem_projection_t> requests(s.groups.len);
                 for (std::size_t i=0; i<s.groups.len; ++i) {
                     requests[i].region = s.region;
@@ -652,17 +673,19 @@ void OEMCanvas::updateMarkers() {
                     s.groupPositions.clear();
             }
         }
+        if (s.threeD) s.groupedAt=s.frame->camera;
         s.groupLevel = level;
     }
+    const auto total=s.threeD?s.anchors.size():s.groupPositions.size();
     const auto position=[&](std::size_t i) {
-        const auto p=s.groupPositions[i].position;
-        return s.threeD?d::Point{p.x,p.y}:s.screen(p);
+        return s.threeD?s.frame->camera.project(s.anchors[i]):s.screen(s.groupPositions[i].position);
     };
     auto& hits = s.hits;
     hits.clear();
-    for (std::size_t i=0; i<s.groupPositions.size(); ++i) {
+    for (std::size_t i=0; i<total; ++i) {
         const auto at = position(i);
-        if (distance2(at) > d::centreBackdropRadius*d::centreBackdropRadius) continue;
+        if (distance2(at) > d::centreBackdropRadius*d::centreBackdropRadius ||
+            (s.threeD && !s.frame->visible(s.anchors[i]))) continue;
         const auto group = s.groups.groups[i];
         if (group.count && s.spread != i) hits.push_back({i,s.groups.members[group.start],at,0});
     }
@@ -677,7 +700,7 @@ void OEMCanvas::updateMarkers() {
         hits.resize(visibleLimit);
         std::sort(hits.begin(),hits.end(),[](const auto& a,const auto& b) { return a.group<b.group; });
     }
-    if (s.spread && *s.spread<s.groupPositions.size()) {
+    if (s.spread && *s.spread<total) {
         const auto group = s.groups.groups[*s.spread];
         const auto at = position(*s.spread);
         constexpr double turn = 2*std::numbers::pi;
@@ -1237,11 +1260,11 @@ void OEMCanvas::handlePointerDragged(d::Point point) {
             constexpr float rate=360*degree/float(disc.height);
             s.orbit.turn(*s.model,-float(x)*(s.overview?.35f*degree:rate),
                          float(y)*(s.overview?.25f*degree:rate),press.pivot);
-            const auto span=float(std::max(frameInterval,now()-press.speed.time));
+            const auto span=float(std::max(s.frameInterval(),now()-press.speed.time));
             press.speed={now(),(s.orbit.yaw-previous.yaw)/span,
                          (s.orbit.elevation-previous.elevation)/span,press.pivot};
         }
-        redrawModel(true);
+        redrawModel();
         return;
     }
     follow(false);
@@ -1259,8 +1282,8 @@ void OEMCanvas::handlePointerUp(d::Point point) {
         if (!env().reduceMotion && !press.pan && !press.speed.decayed(now()-press.speed.time)) {
             s.spin=press.speed;
             s.spin->time=now();
-            s.frameAt=now()+frameInterval;
-        } else redrawModel();
+            redrawModel();
+        } else if (!s.frameAt && s.needsRegroup()) updateMarkers();
     }
     if (!press.moved && onTerrain(point)) {
         if (const auto hit = s.hit(press.start)) activateMarker(hit->group,hit->index);
@@ -1287,7 +1310,7 @@ void OEMCanvas::moved() {
         s.spin.reset();
         if (!s.holdUntil && context().onLockParallax) context().onLockParallax();
         s.holdUntil=now()+gesturePause;
-        redrawModel(true);
+        redrawModel();
         return;
     }
     auto& center = s.cameras[s.regionID].center;
@@ -1406,10 +1429,15 @@ void OEMCanvas::wake(double time) {
     if (s.saveAt && time>=*s.saveAt) save();
     if (s.holdUntil && time>=*s.holdUntil) {
         s.holdUntil.reset();
-        if (s.threeD) redrawModel();
+        if (!s.frameAt && s.active && !swapPending() && s.needsRegroup()) updateMarkers();
         if (context().onInputStateChange) context().onInputStateChange();
     }
     if (s.frameAt && time>=*s.frameAt && s.active && s.model) {
+        if (swapPending()) {
+            s.frameAt=time+s.frameInterval();
+            return;
+        }
+        const double scheduled=*s.frameAt;
         s.frameAt.reset();
         if (s.spin) {
             auto& spin=*s.spin;
@@ -1419,31 +1447,29 @@ void OEMCanvas::wake(double time) {
             s.orbit.turn(*s.model,(old.yaw-spin.yaw)*float(dampingTime),
                          (old.tilt-spin.tilt)*float(dampingTime),spin.pivot);
             if (done) s.spin.reset();
-            redrawModel(!done);
         }
         if (s.flight) {
             const auto progress=(time-s.flight->start)/(s.following?playerGlide:floorGlide);
             s.orbit=OEMOrbit::interpolate(s.flight->from,s.flight->to,progress);
             if (progress>=1) s.flight.reset();
-            redrawModel(bool(s.flight));
         }
-        if (auto next=s.renderer.poll();next && next->model==s.model) {
-            try {
-                s.data.images().publish(modelImage,++s.revision,next->side,next->side,next->pixels);
-                std::vector<std::uint8_t>().swap(next->pixels);
-                s.frame=std::move(next);
-                s.groupLevel.reset();
-                mapChanged();
-            } catch (const std::exception&) {
-                s.modelFailed=true;
-                rerender();
-            }
-        }
-        if (s.renderer.busy() || s.flight || s.spin) s.frameAt=time+frameInterval;
-        else if (!s.frame && !s.modelFailed) {
+        // Coalesce rapid pointer events into one retained draw, with matching
+        // label and pick positions. A resting camera requests no more ticks.
+        s.orbits[s.modelKey]=s.orbit;
+        try {
+            auto next=std::make_shared<OEMFrame3D>(s.model,s.orbit,
+                OEMStyle3D{s.tier,s.progress.hidesLandmarks,s.progress.hiddenLinks});
+            s.data.images().publishMap(modelImage,++s.revision,unsigned(disc.width),next);
+            s.frame=std::move(next);
+            mapChanged();
+        } catch (const std::exception&) {
             s.modelFailed=true;
             rerender();
+            return;
         }
+        const auto interval=s.frameInterval();
+        s.lastFrameAt=time-scheduled>=interval ? time : scheduled;
+        if (s.flight || s.spin) s.frameAt=s.lastFrameAt+interval;
     }
     if (s.panelRemoval && time>=*s.panelRemoval) {
         s.panelRemoval.reset();
@@ -1586,12 +1612,10 @@ void OEMCanvas::syncModel() {
     redrawModel();
 }
 
-void OEMCanvas::redrawModel(bool moving) {
+void OEMCanvas::redrawModel() {
     auto& s=*state_;
-    if (!s.model || !s.active) return;
-    s.orbits[s.modelKey]=s.orbit;
-    s.renderer.submit(s.model,s.orbit,{s.tier,s.progress.hidesLandmarks,s.progress.hiddenLinks},moving);
-    if (!s.frameAt) s.frameAt=now()+frameInterval;
+    if (!s.model || !s.active || s.frameAt) return;
+    s.frameAt=std::max(now(),s.lastFrameAt+s.frameInterval());
 }
 void OEMCanvas::displayModel() {
     auto& s=*state_;
@@ -1667,11 +1691,8 @@ void OEMCanvas::chooseTier(int tier,bool reset) {
     if (env().reduceMotion) {
         s.flight.reset();
         s.orbit=goal;
-        redrawModel();
-    } else {
-        s.flight=State::Flight{s.orbit,goal,now()};
-        s.frameAt=now()+frameInterval;
-    }
+    } else s.flight=State::Flight{s.orbit,goal,now()};
+    redrawModel();
     rerender();
 }
 void OEMCanvas::enterArea(std::string target) {
@@ -1690,6 +1711,7 @@ void OEMCanvas::enterArea(std::string target) {
     rerender();
 }
 void OEMCanvas::setLive(OEMLiveHooks hooks) {
+    state_->lowPower=std::move(hooks.lowPower);
     state_->live.bind(std::move(hooks),state_->progress,[this]{
         state_->following=state_->live.sharing();
         scheduleSave();
@@ -1811,11 +1833,8 @@ void OEMCanvas::locate() {
                 if (env().reduceMotion || (fresh && !p.glides)) {
                     s.flight.reset();
                     s.orbit=next;
-                    redrawModel();
-                } else {
-                    s.flight=State::Flight{s.orbit,next,now()};
-                    s.frameAt=now()+frameInterval;
-                }
+                } else s.flight=State::Flight{s.orbit,next,now()};
+                redrawModel();
             }
         }
         break;
@@ -1839,7 +1858,7 @@ void OEMCanvas::updatePlayer() {
         const auto next=camera.project(*scene+s.direction);
         angle=std::atan2(next.x-point.x,point.y-next.y);
         // In Follow the moving camera already performs the glide. Keep
-        // the arrow pinned through the last in-flight worker frame.
+        // the arrow pinned through the current frame.
         if (s.following && wasVisible && distance2(layer.position())<.01 &&
             (s.flight || distance2(s.orbit.project(*scene))<.01)) point=centre;
     }

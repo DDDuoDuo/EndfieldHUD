@@ -790,6 +790,17 @@ bool Canvas::magnify(Point point, double magnification, double now) {
 bool Canvas::keyDown(const KeyInput& input, double now) {
     begin(now);
     if (!active_) return false;
+    // Modifier presses and system commands never reach the Mac's keyDown.
+    // Pass them through before an intro or briefing can take a "skip" key.
+    // Settings still needs the actual Windows chord while recording a hotkey.
+    if (module() != core::Module::system || !capturesKeys()) {
+        switch (input.virtualKey) {
+        case key::shift: case key::control: case key::menu: case key::leftWindows: case key::rightWindows: return false;
+        default: break;
+        }
+        if (input.win || (input.alt && input.virtualKey == key::f4) ||
+            (input.virtualKey >= key::browserBack && input.virtualKey <= key::launchApp2)) return false;
+    }
     if (interceptKey(input)) return true;
     if (menu_) {
         const double before = menu_->scrollOffset();
@@ -809,18 +820,10 @@ bool Canvas::keyDown(const KeyInput& input, double now) {
     // digits, their chords) would act on the leaving page, so they are
     // dropped quietly (Mac 89b8735). Esc and plain Q / E retarget the swap as
     // before, and a canvas passes the keys that act outside the page
-    // (handlesKeyDuringSwap). The Mac lets its summon shortcut reach the
-    // host; here the summon arrives as WM_HOTKEY or through the summon hook,
-    // never as a canvas key, and what still passes is what the host or the
-    // system acts on: modifier presses and the volume, media, browser and
-    // launch keys (the Mac's keyDown never sees either), Windows-key chords
-    // and Alt+F4.
-    if (swapPending() && input.virtualKey != key::escape && !(!input.commandModifiers() && (c == U'q' || c == U'e')) && !handlesKeyDuringSwap(input)) {
-        switch (input.virtualKey) {
-        case key::shift: case key::control: case key::menu: case key::leftWindows: case key::rightWindows: return false;
-        default: return !(input.win || (input.alt && input.virtualKey == key::f4) || (input.virtualKey >= key::browserBack && input.virtualKey <= key::launchApp2));
-        }
-    }
+    // (handlesKeyDuringSwap). The summon shortcut arrives separately as
+    // WM_HOTKEY or through the summon hook.
+    if (swapPending() && input.virtualKey != key::escape && !(!input.commandModifiers() && (c == U'q' || c == U'e')) && !handlesKeyDuringSwap(input))
+        return true;
     if (handleKey(input)) return true;
     if (input.commandModifiers()) return false;
     if (input.virtualKey == key::escape) {

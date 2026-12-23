@@ -1,34 +1,27 @@
 #include "modules/oem_3d.hpp"
 #include "tests/oem_model_fixture.hpp"
 
-#include <chrono>
+#include "tests/map_test_device.hpp"
+#include "modules/map_canvas.hpp"
 #include <iostream>
 #include <numbers>
-#include <thread>
+#include <cmath>
 
 namespace {
 using namespace endfield::modules;
-using namespace std::chrono_literals;
+using endfield::native::MapTestDevice;
+constexpr unsigned side=unsigned(MapCanvas::mapFrame.width);
 
 void check(bool ok,const char* name) {
     if (!ok) throw std::runtime_error(name);
 }
 
-std::unique_ptr<OEMFrame3D> render(OEMRenderer3D& painter,std::shared_ptr<const OEMModel> scene,
-                                   const OEMOrbit& camera,OEMStyle3D style={},bool moving=false) {
-    painter.submit(scene,camera,style,moving);
-    const auto timeout=std::chrono::steady_clock::now()+15s;
-    while (std::chrono::steady_clock::now()<timeout) {
-        if (auto frame=painter.poll()) {
-            check(frame->model==scene,"Late work from another model cannot replace the chosen scene");
-            return frame;
-        }
-        std::this_thread::sleep_for(2ms);
-    }
-    throw std::runtime_error("3D frame did not land");
+std::size_t pixelAt(endfield::core::Point point) {
+    const auto p=MapCanvas::local(point);
+    return (std::size_t(p.y)*side+std::size_t(p.x))*4;
 }
 
-void picking() {
+void picking(MapTestDevice& painter) {
     // Two intersecting screen silhouettes at different depths. Paint the
     // farther one last to catch painter's-order rendering without a z buffer.
     auto scene=std::make_shared<OEMModel>();
@@ -45,33 +38,35 @@ void picking() {
         if (z>0) mesh.texture=0;
     }
     scene->textures.push_back({1,1,{128,79,216,255},true});
-    OEMRenderer3D painter;
+    scene->indexSurfaces();
     auto camera=OEMOrbit::fit(*scene);
     const endfield::core::Point middle{295,304};
-    auto frame=render(painter,scene,camera);
-    check(frame->side==860 && frame->area(middle)=="front","Pick the front area");
-    const auto pixel=frame->sample(middle).value();
-    check(frame->pixels[pixel*4]==128 && frame->pixels[pixel*4+1]==79 &&
-          frame->pixels[pixel*4+2]==216,"Use the model texture");
-    check(!frame->visible({0,0,-4}) && frame->visible({0,0,4}),"Hide labels behind nearer floors");
-    const auto pivot=frame->pivot(middle);
+    OEMFrame3D frame(scene,camera,{});
+    painter.render(frame);
+    const auto image=painter.read();
+    check(frame.area(middle)=="front","Pick the front area");
+    const auto pixel=pixelAt(middle);
+    check(image[pixel]==128 && image[pixel+1]==79 &&
+          image[pixel+2]==216,"Use the model texture");
+    check(!frame.visible({0,0,-4}) && frame.visible({0,0,4}),"Hide labels behind nearer floors");
+    const auto pivot=frame.pivot(middle);
     check(std::abs(pivot.z-4)<.01f,"Unproject the visible floor for a turn");
     camera.turn(*scene,.2f,.1f,pivot);
     camera.zoom(*scene,1.5,pivot);
     const auto after=camera.project(pivot);
     check(std::hypot(after.x-middle.x,after.y-middle.y)<.001,"Keep the pivot under the pointer");
-    auto sample=OEMOrbit::interpolate(frame->camera,camera,.5);
-    check(sample.yaw>frame->camera.yaw && sample.yaw<camera.yaw,"A floor change interpolates the orbit");
+    auto sample=OEMOrbit::interpolate(frame.camera,camera,.5);
+    check(sample.yaw>frame.camera.yaw && sample.yaw<camera.yaw,"A floor change interpolates the orbit");
     OEMStyle3D style;
     style.floor=-1;
-    auto back=render(painter,scene,frame->camera,style,true);
-    check(back->side==430 && back->area(middle)=="back","Moving resolution and floor visibility");
-    painter.submit(scene,camera,{},false);
-    painter.cancel();
-    check(!painter.poll(),"Cancel retires outstanding frames");
+    OEMFrame3D back(scene,frame.camera,style);
+    painter.render(back);
+    check(back.area(middle)=="back" && painter.read()[pixel]==0x11,"Hidden tiers do not draw or capture picks");
+    painter.render(frame);
+    check(painter.read()==image,"Replay the original camera and tier without stale pixels");
 }
 
-void levelLayers() {
+void levelLayers(MapTestDevice& painter) {
     auto scene=std::make_shared<OEMModel>();
     scene->minimum={-20,0,-20};
     scene->maximum={20,6,20};
@@ -91,42 +86,48 @@ void levelLayers() {
     OEMOrbit camera;
     camera.elevation=std::numbers::pi_v<float>/2;
     camera.scale=10;
-    OEMRenderer3D painter;
-    auto all=render(painter,scene,camera);
+    scene->indexSurfaces();
+    OEMFrame3D all(scene,camera,{});
+    painter.render(all);
+    const auto shaded=painter.read();
     OEMStyle3D style;
     style.floor=1;
-    auto first=render(painter,scene,camera,style);
+    OEMFrame3D first(scene,camera,style);
+    painter.render(first);
+    const auto top=painter.read();
     // Key light (-550,670,460) casts the platform's shadow onto this
     // off-centre sample of the ground, clear of the platform itself.
-    const auto at=all->sample(camera.project({6*550.f/670,0,-6*460.f/670})).value();
-    check(first->pixels[at*4]>all->pixels[at*4]+15,"Ghost slabs stop casting shadows");
+    const auto at=pixelAt(camera.project({6*550.f/670,0,-6*460.f/670}));
+    check(top[at]>shaded[at]+15,"Ghost slabs stop casting shadows");
     const auto middle=camera.project({});
-    check(all->area(middle)=="platform" && first->area(middle)=="floor","Ghost slabs do not capture picks");
+    check(all.area(middle)=="platform" && first.area(middle)=="floor","Ghost slabs do not capture picks");
     style.hiddenLinks.insert(path.kind);
-    auto hidden=render(painter,scene,camera,style);
-    check(hidden->pixels!=first->pixels && hidden->depth==first->depth,"Mechanism paths only affect colour");
+    OEMFrame3D hidden(scene,camera,style);
+    painter.render(hidden);
+    check(painter.read()!=top && hidden.area(middle)==first.area(middle),"Mechanism paths only affect colour");
+    painter.render(all);
+    check(painter.read()==shaded,"Switching back restores the original shadow map");
 }
 
-void packaged(const std::filesystem::path& resources,const std::filesystem::path& fixture) {
+void packaged(MapTestDevice& renderer,const std::filesystem::path& resources,const std::filesystem::path& fixture) {
     namespace o=oem_detail;
     o::Store store(resources,{},true,endfield::tests::modelFixture(fixture));
     auto release=store.open();
     check(bool(release),"Open the packaged channel");
-    OEMRenderer3D renderer;
     for (std::string_view selection:{"VL_1",""}) {
         auto scene=o::loadModel(store,*release,release->source.default_region,selection,{});
         check(scene && !scene->meshes.empty() && scene->overview==selection.empty(),"Decode level and overview");
         auto camera=OEMOrbit::fit(*scene);
         check(camera.scale>0 && std::isfinite(camera.scale),"Fit SDK geometry");
-        auto frame=render(renderer,scene,camera);
+        renderer.render(OEMFrame3D(scene,camera,{}));
+        const auto frame=renderer.read();
         std::size_t painted=0;
-        for (std::size_t i=0;i<frame->depth.size();++i)
-            if (std::isfinite(frame->depth[i]) && frame->pixels[i*4+3]) ++painted;
+        for (std::size_t i=3;i<frame.size();i+=4) if (frame[i]) ++painted;
         check(painted>256,"The packaged model produces a nonempty depth-tested image");
         const auto target=camera.target;
         camera.turn(*scene,-.34f,.17f,target);
-        auto turned=render(renderer,scene,camera);
-        check(turned->depth!=frame->depth && turned->pixels!=frame->pixels,
+        renderer.render(OEMFrame3D(scene,camera,{}));
+        check(renderer.read()!=frame,
               "Orbiting real model geometry changes its visibility");
     }
 }
@@ -134,9 +135,10 @@ void packaged(const std::filesystem::path& resources,const std::filesystem::path
 
 int main(int argc,char** argv) {
     try {
-        picking();
-        levelLayers();
-        if (argc==3) packaged(argv[1],argv[2]);
+        MapTestDevice renderer(side,true); // WARP also exercises this on a GPU-less CI host.
+        picking(renderer);
+        levelLayers(renderer);
+        if (argc==3) packaged(renderer,argv[1],argv[2]);
         std::cout << "OEM 3D checks passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -1,0 +1,21 @@
+#pragma once
+#include "native/map_d3d.hpp"
+#include <typeindex>
+
+namespace endfield::native {
+// Same-device render target, sampled directly by the HUD's encoded-sRGB
+// input path. The command and GPU cache have separate lifetimes.
+class MapSurface final {
+    template<class T> using ComPtr=Microsoft::WRL::ComPtr<T>;
+    ComPtr<ID3D11RenderTargetView> color_;
+    ComPtr<ID3D11DepthStencilView> depth_;
+    ComPtr<ID3D11ShaderResourceView> view_;
+    std::type_index kind_{typeid(void)};
+    std::shared_ptr<void> cache_;
+    unsigned side_;
+public:
+    MapSurface(ID3D11Device* device,unsigned side);
+    ID3D11ShaderResourceView* view() const {return view_.Get();}
+    void draw(ID3D11Device*,ID3D11DeviceContext*,const MapPass&);
+};
+}

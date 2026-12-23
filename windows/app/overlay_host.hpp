@@ -41,25 +41,21 @@ private:
     bool canPresent_{};
 };
 
-// The display refresh paces finite motion: the source gate's normal finite
-// tick (60 Hz, every tick presents) becomes one frame per refresh of the
-// display the window presents on - 60, 144 or 165 Hz - instead of a fixed
-// 60 Hz. Ambient idle (every second 60 Hz tick: 30 Hz) and low-power motion
-// (30 Hz) keep the source cadence, and nothing that does not animate gets a
-// frame. Every frame samples the clock, so the time-based source curves are
-// unchanged: only more of their samples are shown. Pure: no clock, timer or
-// display query.
+// The source gate owns animation cadence. The display can slow finite
+// motion down, but a fast monitor must not resample the whole HUD on every
+// refresh. Ambient motion and low power retain their own source intervals.
 class DisplayPacing {
 public:
     // The display's refresh period in seconds. None, or a period outside
     // 1/1000..1/20 s, keeps the source 60 Hz cadence.
     void setRefreshPeriod(std::optional<double> seconds);
     std::optional<double> refreshPeriod() const { return period_; }
-    // Normal-rate finite motion (a transition or a finite animation, not low
-    // power): the cadence that follows the display.
+    // Normal-rate finite motion (a transition or a finite animation).
     static bool paced(const FrameWakePlan&);
-    // Seconds from one frame to the next for this plan: the refresh period
-    // for paced motion, the plan's own interval otherwise, none when idle.
+    // Only the swap chain of a known, sufficiently slow display can drive
+    // consecutive frames itself. Faster displays still admit every frame.
+    bool chainAdmissions(const FrameWakePlan&) const;
+    // Seconds between draws, or none when idle.
     std::optional<double> interval(const FrameWakePlan&) const;
 private:
     std::optional<double> period_;
@@ -258,8 +254,8 @@ struct OverlayCallbacks {
     // the next frame). With them, a requested frame waits in the pump while
     // input keeps being dispatched, then runs the moment the swap chain
     // accepts a frame - sampling the newest input, presenting without
-    // blocking or queueing - and display-paced finite motion asks for each
-    // next frame at once, admitted once per refresh. An object that admits
+    // blocking or queueing. Fast displays wait for the next animation
+    // tick before requesting another admission. An object that admits
     // nothing within 50 ms (an occluded or suspended target) runs the frame
     // anyway. Absent: frames run when posted, motion on the waitable timer.
     std::function<void*()> presentationWaitable;
@@ -319,8 +315,7 @@ struct OverlayHostStats {
     std::uint64_t pointerHistorySamples{};
     // Moves place() made (none for a window already where it was asked).
     std::uint64_t placeMoves{};
-    // Refresh rate of the window's display (Hz, 0 unknown) and the frames
-    // finite motion presented at that pace.
+    // Actual display rate (Hz, 0 unknown) and normal finite motion frames.
     double refreshRate{};
     std::uint64_t pacedFrames{};
     // Z-band and activation (show/hide): whether the window is in the

@@ -8,7 +8,6 @@ namespace d=design;
 namespace {
 constexpr auto middle=d::centreBackdropCentre;
 constexpr double radius=d::centreBackdropRadius;
-constexpr double step=1./30;
 hud_point_t surfacePoint(d::Point p) { return {p.x-middle.x+radius,p.y-middle.y+radius}; }
 }
 
@@ -31,7 +30,7 @@ void OperationCanvas::startFlight(hud_terra_camera_t from,double duration) {
     if (duration<=0 || env().reduceMotion || !isActive() ||
         (from.center.x==camera_.center.x && from.center.y==camera_.center.y && from.zoom==camera_.zoom)) return;
     flight_=Flight{from,now(),duration};
-    nextFrame_=now()+step;
+    nextFrame_=now()+frameInterval();
 }
 
 hud_terra_camera_t OperationCanvas::presentationCamera(double time) const {
@@ -51,21 +50,21 @@ void OperationCanvas::land() {
 void OperationCanvas::changeFog() {
     if (env().reduceMotion) return;
     fogChange_=FogChange{heldMask(),showFog_,now()};
-    nextFrame_=now()+step;
+    nextFrame_=now()+frameInterval();
 }
 
 std::optional<double> OperationCanvas::nextWakeTime(double) const {
-    if (!isActive()) return {};
+    if (!isActive() || transitioning()) return {};
     if (flight_ || fogChange_ || briefing_) return std::min(nextFrame_,foldDeadline_.value_or(nextFrame_));
     return foldDeadline_;
 }
 
 void OperationCanvas::wake(double time) {
-    if (!isActive()) return;
+    if (!isActive() || transitioning()) return;
     env().now=std::max(env().now,time);
     if (foldDeadline_ && time>=*foldDeadline_) rerender();
     if (time<nextFrame_) return;
-    nextFrame_=time+step;
+    nextFrame_=time+frameInterval();
     if (briefing_) {
         if (!ownsFocus() || time>=briefing_->start+briefing_->end) finishBriefing();
         else drawBriefing(time);

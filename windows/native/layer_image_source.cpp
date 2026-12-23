@@ -25,6 +25,13 @@ struct LayerImageSource::Impl {
     std::shared_ptr<detail::LayerImageBudget>budget{std::make_shared<detail::LayerImageBudget>()};
     std::vector<std::shared_ptr<const LayerMemoryImage>>cache; // oldest first
     std::vector<std::weak_ptr<const LayerMemoryImage>>live; // bounded revision conflict registry
+    struct MapEntry {
+        std::string key;
+        std::uint64_t revision;
+        unsigned side;
+        std::shared_ptr<const MapPass> pass;
+    };
+    std::vector<MapEntry> maps;
     LayerImageSourceStats counts;
     explicit Impl(LayerImageSourceLimits value):limits(value){
         need(limits.cachedImages>0&&limits.liveImages>=limits.cachedImages&&limits.liveBytes>0&&limits.dimension>0&&limits.dimension<=16384,"Layer image provider limits must hold its cached images");
@@ -61,7 +68,32 @@ std::shared_ptr<const LayerMemoryImage>LayerImageSource::acquire(std::string_vie
     if(found==i.cache.end()){++i.counts.cacheMisses;return {};}
     auto result=*found;std::rotate(found,std::next(found),i.cache.end());++i.counts.cacheHits;return result;
 }
-bool LayerImageSource::retire(std::string_view key){auto&i=*impl_;i.onThread();const auto found=std::find_if(i.cache.begin(),i.cache.end(),[&](const auto&entry){return entry->key()==key;});if(found==i.cache.end())return false;i.cache.erase(found);return true;}
-void LayerImageSource::clear(){auto&i=*impl_;i.onThread();i.cache.clear();i.live.erase(std::remove_if(i.live.begin(),i.live.end(),[](const auto&entry){return entry.expired();}),i.live.end());}
+void LayerImageSource::publishMap(std::string_view key,std::uint64_t revision,unsigned side,std::shared_ptr<const MapPass> pass) {
+    auto& i=*impl_; i.onThread();
+    need(!key.empty() && key.size()<=maximumKeyBytes && ehud::data::Json::validUtf8(key) &&
+         key.find('\0')==key.npos && pass && revision && side && side<=i.limits.dimension,"Invalid map publication");
+    for(auto& map:i.maps) if(map.key==key) {
+        need(revision>map.revision || (revision==map.revision && pass==map.pass && side==map.side),"Stale or conflicting map");
+        if(map.revision==revision) return;
+        map.revision=revision; map.side=side; map.pass=std::move(pass);
+        ++i.counts.publications;
+        return;
+    }
+    need(i.maps.size()<i.limits.cachedImages,"Map surface limit");
+    i.maps.push_back({std::string(key),revision,side,std::move(pass)});
+    ++i.counts.publications;
+}
+std::shared_ptr<const MapPass> LayerImageSource::acquireMap(std::string_view key,std::uint64_t revision,unsigned* side) const {
+    const auto& i=*impl_; i.onThread();
+    for(const auto& map:i.maps) if(map.key==key && map.revision==revision) {
+        if(side) *side=map.side;
+        return map.pass;
+    }
+    return {};
+}
+bool LayerImageSource::retire(std::string_view key){auto&i=*impl_;i.onThread();
+    if(std::erase_if(i.maps,[&](const auto& m){return m.key==key;})) return true;
+    const auto found=std::find_if(i.cache.begin(),i.cache.end(),[&](const auto&entry){return entry->key()==key;});if(found==i.cache.end())return false;i.cache.erase(found);return true;}
+void LayerImageSource::clear(){auto&i=*impl_;i.onThread();i.maps.clear();i.cache.clear();i.live.erase(std::remove_if(i.live.begin(),i.live.end(),[](const auto&entry){return entry.expired();}),i.live.end());}
 LayerImageSourceStats LayerImageSource::stats()const{const auto&i=*impl_;i.onThread();auto result=i.counts;result.cachedImages=i.cache.size();for(const auto&entry:i.cache)result.cachedBytes+=entry->premultipliedBGRA().size();result.liveImages=i.budget->count.load(std::memory_order_relaxed);result.liveBytes=i.budget->bytes.load(std::memory_order_relaxed);return result;}
 } // namespace endfield::native

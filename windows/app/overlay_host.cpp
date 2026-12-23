@@ -53,8 +53,11 @@ bool DisplayPacing::paced(const FrameWakePlan& plan) {
     return plan.interval() && !demand.lowPower &&
         (demand.phase != core::VisibilityPhase::visible || demand.finiteAnimation);
 }
+bool DisplayPacing::chainAdmissions(const FrameWakePlan& plan) const {
+    return paced(plan) && period_ && *period_ >= *plan.interval();
+}
 std::optional<double> DisplayPacing::interval(const FrameWakePlan& plan) const {
-    if (paced(plan) && period_) return period_;
+    if (chainAdmissions(plan)) return period_;
     return plan.interval();
 }
 std::size_t newerMouseHistory(std::span<const MouseHistoryPoint> newestFirst, MouseHistoryPoint current,
@@ -201,7 +204,7 @@ struct OverlayHost::Impl {
     DisplayPacing pacing;
     std::optional<std::uintptr_t> gated;
     double gatedSince{};
-    bool gateTimedOut{}, frameWaitedInPump{};
+    bool gateTimedOut{}, frameWaitedInPump{}, gateTimerActive{};
     std::optional<double> frameInterval;
     // The last pointer position delivered (screen pixels, message time) and
     // the coalesced samples recovered for the current drag move.
@@ -346,10 +349,21 @@ struct OverlayHost::Impl {
         deadlines.setFrame({});
         if (stopped || !window) deadlines.clear();
     }
+    // A native modal loop dispatches WM_TIMER but does not pump the
+    // waitable timer. While it owns input, let the existing gate timer
+    // service the same animation deadline. Module deadlines stay in pumpOnce.
+    void syncGateTimer() noexcept {
+        if (!window) return;
+        const bool needed = gated || (deadlines.frame() && DisplayPacing::paced(plan) &&
+            (menuDepth || sizeMoveDepth || !IsWindowEnabled(window)));
+        if (needed == gateTimerActive) return;
+        if (needed) gateTimerActive = SetTimer(window, gateTimer, USER_TIMER_MINIMUM, nullptr) != 0;
+        else { KillTimer(window, gateTimer); gateTimerActive = false; }
+    }
     void clearGate() noexcept {
-        if (gated && window) KillTimer(window, gateTimer);
         gated.reset();
         gateTimedOut = false;
+        syncGateTimer();
     }
     // The owner's frame latency object while a frame must still wait for
     // its admission; null when there is none or the next frame holds one.
@@ -359,8 +373,9 @@ struct OverlayHost::Impl {
         if (!object || (handlers->presentationHeld && handlers->presentationHeld())) return nullptr;
         return object;
     }
-    // Display-paced frames follow one another through the owner's gate.
+    // Chaining on a fast display would bypass the source timer entirely.
     bool gateChains() const {
+        if (!pacing.chainAdmissions(plan)) return false;
         const auto handlers = callbacks;
         return handlers && handlers->presentationWaitable && handlers->presentationWaitable() != nullptr;
     }
@@ -378,7 +393,7 @@ struct OverlayHost::Impl {
     // paced finite motion (none while the gate chains those frames), the
     // source cadence otherwise.
     std::optional<double> timerInterval() const {
-        if (DisplayPacing::paced(plan) && gateChains()) return {};
+        if (gateChains()) return {};
         return pacing.interval(plan);
     }
     void refreshDisplayRate() {
@@ -397,6 +412,10 @@ struct OverlayHost::Impl {
             frameInterval = interval;
             deadlines.setFrame(interval ? std::optional<double>(monotonicSeconds() + *interval) : std::optional<double>());
             syncTimer();
+            syncGateTimer();
+            // Moving from a fast monitor onto a gate-driven one disarms
+            // the frame timer. Start the admission chain on the new display.
+            if (!interval && DisplayPacing::paced(plan)) postFrame();
         }
     }
     // Runs the frame of a still-current ticket; display-paced motion then
@@ -408,7 +427,7 @@ struct OverlayHost::Impl {
         const bool paced = DisplayPacing::paced(plan);
         if (paced) ++counts.pacedFrames;
         handlers->frame(monotonicSeconds());
-        if (!window || stopped || !plan.canPresent() || !DisplayPacing::paced(plan) || !gateChains()) return;
+        if (!window || stopped || !plan.canPresent() || !gateChains()) return;
         if (gateObject(callbacks)) postFrame();
         else if (const auto period = pacing.interval(plan)) { deadlines.setFrame(monotonicSeconds() + *period); syncTimer(); }
     }
@@ -479,6 +498,16 @@ struct OverlayHost::Impl {
         else if (chosen == openHandCursor || chosen == closedHandCursor) ++counts.handCursorSets;
         return true;
     }
+    // Leave input delivery untouched. During an animation a frame is
+    // already due on the source clock, so hover, owner and timer changes
+    // belong to that frame. Posting another one for each change can render
+    // at the mouse report rate even when the animation timer is capped.
+    void invalidate() {
+        const auto& current = plan.demand();
+        if (deadlines.frame() && (current.finiteAnimation || current.phase != core::VisibilityPhase::visible))
+            return;
+        postFrame();
+    }
     void postFrame() {
         ++counts.frameRequests;
         const auto ticket = frames.request(window && !stopped && plan.canPresent());
@@ -515,7 +544,16 @@ struct OverlayHost::Impl {
             deadlines.setFrame(monotonicSeconds() + *interval);
         frameInterval = interval;
         syncTimer();
-        if (result.present || (DisplayPacing::paced(plan) && gateChains())) postFrame();
+        syncGateTimer();
+        if (result.present) postFrame();
+    }
+    void advanceFrame(double due, double now) {
+        if (plan.wake().present) postFrame();
+        frameInterval = timerInterval();
+        if (!frameInterval || !window || stopped) { deadlines.setFrame({}); return; }
+        // No catch-up burst after a busy frame, sleep, resize, or debugger.
+        const auto next = due + *frameInterval;
+        deadlines.setFrame(next > now ? next : now + *frameInterval);
     }
     void timerReady() {
         if (!armed) return;
@@ -523,18 +561,7 @@ struct OverlayHost::Impl {
         ++counts.timerWakes;
         const auto now=monotonicSeconds();
         const auto due=deadlines.takeDue(now);
-        if (due.frame) {
-            const auto result = plan.wake();
-            if (result.present) postFrame();
-            const auto interval = timerInterval();
-            frameInterval = interval;
-            if (interval && window && !stopped) {
-            auto deadline = *due.frame + *interval;
-            // No catch-up burst after a busy frame, sleep, resize, or debugger.
-            if (deadline <= now) deadline = now + *interval;
-            deadlines.setFrame(deadline);
-            }
-        }
+        if (due.frame) advanceFrame(*due.frame, now);
         if (due.external && window && !stopped) {
             ++counts.externalWakes;
             const auto handlers=callbacks;
@@ -648,8 +675,9 @@ struct OverlayHost::Impl {
             // and posted messages come before input, WM_PAINT and WM_TIMER,
             // so the dialog never painted or took input (a white frame).
             if (window && !stopped && visible && !minimized && plan.canPresent() && !admitFrame(handlers)) {
-                if (!gated) { gatedSince = monotonicSeconds(); ++counts.presentationWaits; SetTimer(target, gateTimer, USER_TIMER_MINIMUM, nullptr); }
+                if (!gated) { gatedSince = monotonicSeconds(); ++counts.presentationWaits; }
                 gated = ticket;
+                syncGateTimer();
                 return 0;
             }
             runFrame(ticket, handlers);
@@ -657,7 +685,15 @@ struct OverlayHost::Impl {
         }
         case WM_TIMER:
             if (w != gateTimer) break;
-            if (gateDue(handlers)) runGated();
+            if (gated) {
+                if (gateDue(handlers)) runGated();
+            } else if (gateTimerActive && deadlines.frame()) {
+                const auto now = monotonicSeconds();
+                if (*deadlines.frame() <= now) {
+                    advanceFrame(*deadlines.frame(), now);
+                    syncTimer();
+                }
+            }
             return 0;
         case WM_SHOWWINDOW:
             visible = w != 0;
@@ -741,11 +777,12 @@ struct OverlayHost::Impl {
         }
         case WM_ENABLE:
             if (!w) releaseCursor();
+            syncGateTimer();
             break;
-        case WM_ENTERMENULOOP: ++menuDepth; releaseCursor(); break;
-        case WM_EXITMENULOOP: if (menuDepth) --menuDepth; break;
-        case WM_ENTERSIZEMOVE: ++sizeMoveDepth; releaseCursor(); break;
-        case WM_EXITSIZEMOVE: if (sizeMoveDepth) --sizeMoveDepth; break;
+        case WM_ENTERMENULOOP: ++menuDepth; releaseCursor(); syncGateTimer(); break;
+        case WM_EXITMENULOOP: if (menuDepth) --menuDepth; syncGateTimer(); break;
+        case WM_ENTERSIZEMOVE: ++sizeMoveDepth; releaseCursor(); syncGateTimer(); break;
+        case WM_EXITSIZEMOVE: if (sizeMoveDepth) --sizeMoveDepth; syncGateTimer(); break;
         case WM_SETCURSOR:
             if (reinterpret_cast<HWND>(w) == target && LOWORD(l) == HTCLIENT && HIWORD(l) != 0 &&
                 ownsCursorAt(target) && applyCursor(target, handlers))
@@ -779,7 +816,10 @@ struct OverlayHost::Impl {
                 static_cast<std::uint32_t>(GET_KEYSTATE_WPARAM(w)), history};
             const bool handled = ready && handlers && handlers->pointer && handlers->pointer(event);
             if (window != target) return 0;
-            if (ready) postFrame();
+            if (ready) {
+                if (message == WM_MOUSEMOVE) invalidate();
+                else postFrame();
+            }
             if (handled) return buttonFor(message, w) == PointerButton::extra1 ||
                 buttonFor(message, w) == PointerButton::extra2 ? TRUE : 0;
             break;
@@ -805,7 +845,7 @@ struct OverlayHost::Impl {
                 message == WM_MOUSEHWHEEL, static_cast<std::uint32_t>(GET_KEYSTATE_WPARAM(w)),message==WM_MOUSEHWHEEL?wheelChars:wheelLines};
             const bool handled = ready && handlers && handlers->wheel && handlers->wheel(event);
             if (window != target) return 0;
-            if (ready) postFrame();
+            if (ready) invalidate();
             if (handled) return 0;
             break;
         }
@@ -995,7 +1035,7 @@ void OverlayHost::setFrameDemand(core::FrameDemand demand) {
     p.demand = demand;
     p.refreshSchedule();
 }
-void OverlayHost::invalidate() { auto& p = *impl_; p.requireThread(); p.rethrow(); p.postFrame(); }
+void OverlayHost::invalidate() { auto& p = *impl_; p.requireThread(); p.rethrow(); p.invalidate(); }
 void OverlayHost::setTestDpi(unsigned dpi) {
     auto& p = *impl_; p.requireThread(); p.rethrow();
     if (!p.testDpi || dpi < 48 || dpi > 768) throw std::logic_error("Only a test-DPI hidden window changes its DPI");

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/scene.hpp"
+#include "native/map_pass.hpp"
 #include "modules/oem_model.hpp"
 #include <memory>
 #include <optional>
@@ -34,32 +35,19 @@ struct OEMStyle3D {
     std::set<std::string> hiddenLinks;
 };
 
-struct OEMFrame3D {
+// One immutable GPU submission and its exact picking state. No rendered
+// pixels are copied to the CPU to determine the label visibility or pivot.
+struct OEMFrame3D final : native::MapPass {
+    enum class Layer { hidden, solid, overlay, ghost, landmark };
+    OEMFrame3D(std::shared_ptr<const OEMModel>, OEMOrbit, OEMStyle3D);
     std::shared_ptr<const OEMModel> model;
     OEMOrbit camera;
-    unsigned side{};
-    std::vector<std::uint8_t> pixels; // straight RGBA, relinquished after publication
-    std::vector<float> depth;
-    std::vector<std::uint32_t> mesh;
-    std::optional<std::size_t> sample(core::Point) const;
+    OEMStyle3D style;
+    std::vector<Layer> layers;
+
+    void draw(native::MapTarget&) const override;
     OEMVec3 pivot(core::Point) const;
     bool visible(OEMVec3,float bias = 2) const;
     std::string area(core::Point) const;
-};
-
-// The worker only sees immutable scene data. The design owner thread alone
-// publishes a completed image and its matching depth and picking buffers.
-class OEMRenderer3D final {
-public:
-    OEMRenderer3D();
-    ~OEMRenderer3D();
-    void submit(std::shared_ptr<const OEMModel>,const OEMOrbit&,const OEMStyle3D&,bool moving);
-    std::unique_ptr<OEMFrame3D> poll();
-    bool busy() const;
-    void cancel();
-
-private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
 };
 }

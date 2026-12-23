@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "native/map_surface.hpp"
 #include "source_graphics.hpp"
 #include "core/shell_packet.hpp"
 #include "native/dxgi_adapter.hpp"
@@ -538,6 +539,7 @@ struct Renderer::Impl {
         // An updatable texture keeps its resource for updateTexture().
         ComPtr<ID3D11Texture2D> resource;
         gpu_copy::Copy saved; bool hasSaved{}; // suspendDevice(): the texels and view in system memory
+        std::shared_ptr<MapSurface> map;
         bool updatable{};TextureColorSpace colorSpace{TextureColorSpace::sRGB};std::uint32_t width{},height{};
         TextureFilter filter{};
         std::uint64_t revision{};
@@ -1112,7 +1114,7 @@ struct Renderer::Impl {
     // identities, values and system-memory copies).
     void releaseDeviceObjects() noexcept {
         for (auto& [id, mesh] : meshes) { (void)id; mesh.vertices.Reset(); mesh.indices.Reset(); }
-        for (auto& [id, texture] : textures) { (void)id; texture.view.Reset(); texture.resource.Reset(); }
+        for (auto& [id, texture] : textures) { (void)id; texture.view.Reset(); texture.resource.Reset(); texture.map.reset(); }
         for (auto& [id, group] : groups) { (void)id; group->camera.Reset(); group->target.Reset(); for (auto& draw : group->draws) draw.constants.Reset(); }
         for (auto& draw : draws) draw.constants.Reset();
         white.view.Reset(); white.resource.Reset();
@@ -1332,6 +1334,36 @@ bool Renderer::setTexture(std::string sourceID, std::uint64_t revision, TextureD
     texture.owner = LayerRasterAttribution::current(); if (texture.owner.empty() && existing != r.textures.end()) texture.owner = std::move(existing->second.owner);
     auto updated=r.textures.insert_or_assign(std::move(sourceID), std::move(texture));r.invalidate(&updated.first->second);r.touch();if(updated.second)++r.resourceEpoch;
     r.counters.resourceBytes = r.counters.resourceBytes - previousBytes + nativeBytes; ++r.counters.textureUploads;
+    return true;
+}
+bool Renderer::setMapTexture(std::string id, std::uint64_t revision, unsigned side, const MapPass& pass) {
+    require(impl_ && side && side<=2048, "Invalid map target");
+    auto& r=*impl_; r.thread(); identity(id);
+    auto it=r.textures.find(id);
+    const bool fresh=it==r.textures.end();
+    require(!fresh || r.textures.size()<maximumTextures,"Retained texture count exceeds bounds");
+    require(fresh || (!it->second.groupOwned && !it->second.mediaOwned),"Map cannot replace a managed texture");
+    if(!fresh && revision==it->second.revision) return false;
+    r.ensureDevice();
+    const auto previous=fresh?0:it->second.bytes;
+    constexpr auto encoded=TextureColorSpace::encodedSRGB;
+    constexpr auto filter=TextureFilter::trilinear;
+    const auto bytes=Impl::textureBytes({side,side,{},encoded,filter},false)+std::size_t(side)*side*4;
+    r.budget(previous,bytes);
+    Impl::Texture texture;
+    if(!fresh && it->second.width==side) texture.map=it->second.map;
+    if(!texture.map) texture.map=std::make_shared<MapSurface>(r.device.Get(),side);
+    texture.map->draw(r.device.Get(),r.context.Get(),pass);
+    texture.view=texture.map->view();
+    texture.filter=filter; texture.colorSpace=encoded; texture.encodedSRGB=true;
+    texture.width=texture.height=side; texture.revision=revision; texture.bytes=bytes;
+    texture.owner=LayerRasterAttribution::current();
+    if(texture.owner.empty() && !fresh) texture.owner=std::move(it->second.owner);
+    const auto updated=r.textures.insert_or_assign(std::move(id),std::move(texture));
+    r.invalidate(&updated.first->second);
+    r.touch();
+    if(fresh) ++r.resourceEpoch;
+    r.counters.resourceBytes=r.counters.resourceBytes-previous+bytes;
     return true;
 }
 TextureFactory Renderer::textureFactory() const {

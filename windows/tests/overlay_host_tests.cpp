@@ -120,10 +120,8 @@ void scheduling() {
     checkNear(*plan.refresh(demand, true).afterSeconds, 1.0 / 60, "normal finite cadence60Hz");
     check(!plan.refresh(demand, false).present && !plan.interval(), "hidden overrides even finite demanded motion");
 }
-// Finite motion follows the display's refresh (live RC: the HUD presented
-// its transitions at 60 fps on a 165 Hz display); ambient idle and low power
-// keep the source 30 Hz; nothing that does not animate gets a frame. One
-// simulated second of host wakes, each presenting what the plan presents.
+// One simulated second of host wakes, including the initial presentation.
+// High refresh display admissions must not bypass the Mac animation clock.
 unsigned framesInOneSecond(const DisplayPacing& pacing, FrameDemand demand, bool shown = true) {
     FrameWakePlan plan; auto wake = plan.refresh(demand, shown);
     unsigned frames = wake.present ? 1 : 0; double time = 0;
@@ -142,13 +140,18 @@ void displayPacing() {
     auto opening = visibleDemand(); opening.phase = VisibilityPhase::opening; opening.canAdvanceTransition = true;
     auto ambient = visibleDemand(); ambient.ambientEnabled = true;
     auto lowPower = finite; lowPower.lowPower = true;
-    for (const double hz : {60.0, 144.0, 165.0}) {
+    auto closing = opening; closing.phase = VisibilityPhase::closing;
+    for (const double hz : {30.0, 60.0, 75.0, 120.0, 144.0, 165.0, 240.0, 360.0, 1000.0}) {
         DisplayPacing pacing; pacing.setRefreshPeriod(1 / hz);
         FrameWakePlan plan; plan.refresh(finite, true);
-        check(DisplayPacing::paced(plan) && pacing.interval(plan) && std::abs(*pacing.interval(plan) - 1 / hz) < 1e-12, "Finite motion is paced by the display refresh");
-        const auto expected = static_cast<unsigned>(std::lround(hz)) + 1; // the frame the demand presents at once, then one per refresh
-        check(framesInOneSecond(pacing, finite) == expected, "A finite animation presents once per refresh of a 60, 144 or 165 Hz display");
-        check(framesInOneSecond(pacing, opening) == expected, "An opening transition presents once per refresh");
+        const auto target = std::min(hz, 60.);
+        check(DisplayPacing::paced(plan) && pacing.interval(plan) && std::abs(*pacing.interval(plan) - 1 / target) < 1e-12,
+            "Finite motion uses the source rate or a slower display's rate");
+        check(pacing.chainAdmissions(plan) == (hz <= 60), "Only a slow enough display can drive animation from swap-chain admissions alone");
+        const auto expected = static_cast<unsigned>(std::lround(target)) + 1;
+        check(framesInOneSecond(pacing, finite) == expected, "Finite motion never exceeds the Mac cadence");
+        check(framesInOneSecond(pacing, opening) == expected && framesInOneSecond(pacing, closing) == expected,
+            "Both transition directions respect the animation clock");
         check(framesInOneSecond(pacing, ambient) == 31, "Ambient idle keeps the source 30 Hz on any display");
         check(framesInOneSecond(pacing, lowPower) == 31, "Low-power motion keeps the source 30 Hz on any display");
         check(framesInOneSecond(pacing, visibleDemand()) <= 1 && !pacing.interval([&] { FrameWakePlan idle; idle.refresh(visibleDemand(), true); return idle; }()),
@@ -163,15 +166,14 @@ void displayPacing() {
         DisplayPacing pacing; pacing.setRefreshPeriod(period);
         check(!pacing.refreshPeriod() && framesInOneSecond(pacing, finite) == 61, "Without a known refresh, finite motion keeps the source 60 Hz");
     }
-    // Animation timing is time based: the source curve sampled at 165 Hz
-    // frame times passes through the same values at the shared instants.
+    // Animation timing is time based. High refresh uses the same source samples.
     {
         DisplayPacing fast; fast.setRefreshPeriod(1 / 165.); DisplayPacing source;
         VisibilityClock a(.6, .3), b(.6, .3); a.open(0); b.open(0);
         FrameWakePlan pa, pb; pa.refresh(opening, true); pb.refresh(opening, true);
         const auto sa = a.sample(.3), sb = b.sample(.3);
         check(sa && sb && sa->entranceTime == sb->entranceTime, "Frame cadence never changes the sampled source timing");
-        check(fast.interval(pa) && source.interval(pb) && *fast.interval(pa) < *source.interval(pb), "Only the number of samples differs");
+        check(fast.interval(pa) && fast.interval(pa) == source.interval(pb), "A 165 Hz display samples the same instants as the source clock");
     }
 }
 // Windows coalesces mouse moves into one WM_MOUSEMOVE per read of the queue;
@@ -841,7 +843,7 @@ void nativeDeadlines() {
 // trace): never shown, yet scheduled exactly like a shown one at the given
 // refresh, so the traced frames are the production cadence. Ambient idle
 // draws at the source's 30 Hz and is never display-paced, finite motion
-// follows the 165 Hz display, and nothing animating, a hidden window or a
+// follows the 60 Hz source, and nothing animating, a hidden window or a
 // closed HUD gets no frame and no timer.
 void offscreenCadence() {
     OverlayHost host; unsigned frames{};
@@ -864,13 +866,55 @@ void offscreenCadence() {
     auto finite = ambient; finite.finiteAnimation = true;
     host.setFrameDemand(finite);
     frames = 0; before = host.stats(); run(.5);
-    check(frames >= 40 && host.stats().pacedFrames - before.pacedFrames >= 40, "Finite motion follows the 165 Hz display, not the source 60 Hz");
+    check(frames >= 22 && frames <= 32 && host.stats().pacedFrames - before.pacedFrames == frames,
+        "Finite motion follows the source clock on a 165 Hz display");
     host.setFrameDemand(visibleDemand()); drain(host);
     frames = 0; run(.3);
     check(frames == 0 && !host.stats().timerArmed, "A shown HUD with nothing animating schedules nothing");
     host.setFrameDemand(ambient); host.hide();
     frames = 0; run(.3);
     check(frames == 0 && !host.stats().timerArmed && !host.stats().framePending && !IsWindowVisible(window), "A hidden window gets no frame and no timer");
+    host.destroy();
+}
+// A continuously ready DXGI gate on a 240 Hz panel must not start a
+// tight chain of draw submissions. Owner invalidations from a high-rate
+// source are folded into the next sample instead of creating extra draws.
+void fastDisplayAdmissions() {
+    const HANDLE gate = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+    check(gate != nullptr, "Create the always-ready presentation gate");
+    struct Gate { HANDLE h; ~Gate() { CloseHandle(h); } } owned{gate};
+    OverlayHost host;
+    unsigned frames{}, requests{}, lastSample{};
+    OverlayCallbacks callbacks;
+    callbacks.presentationWaitable = [&] { return static_cast<void*>(gate); };
+    callbacks.frame = [&](double) { ++frames; lastSample = requests; };
+    OverlayOptions options{L"Hidden fast display", 0, 0, 16, 16, nullptr};
+    options.offscreenScheduling = true; options.refreshRate = 240;
+    host.create(options, callbacks);
+    auto demand = visibleDemand(); demand.finiteAnimation = true;
+    host.setFrameDemand(demand); host.show(false);
+    for (const bool lowPower : {false, true}) {
+        demand.lowPower = lowPower;
+        host.setFrameDemand(demand);
+        const auto begin = host.stats();
+        frames = 0;
+        const double start = OverlayHost::clockNow();
+        do {
+            ++requests;
+            host.invalidate();
+            host.pumpOnce(1);
+        } while (OverlayHost::clockNow() < start + .5);
+        const auto elapsed = OverlayHost::clockNow() - start;
+        const auto target = (lowPower ? 30. : 60.) * elapsed;
+        check(frames >= target * .65 && frames <= target + 2, "Fast admissions and repeated changes cannot bypass the animation clock");
+        check(host.stats().presentationAdmissions - begin.presentationAdmissions == frames,
+            "Every frame takes exactly one swap-chain admission");
+        std::cout << "240 Hz gate, " << (lowPower ? "low power" : "normal") << ": " << frames / elapsed << " fps\n";
+        for (unsigned k = 0; k < 12 && lastSample != requests; ++k) host.pumpOnce(50);
+        check(lastSample == requests, "The last invalidation is sampled even after the burst ends");
+    }
+    host.hide();
+    check(!host.stats().timerArmed && !host.stats().framePending, "Hiding cancels the fast display clock");
     host.destroy();
 }
 // The never-shown fixture lies under no cursor, so Windows answers the host's
@@ -1038,7 +1082,7 @@ LRESULT CALLBACK standInDialog(HWND window, UINT message, WPARAM w, LPARAM l) {
     if (message == WM_TIMER && w == 1) { ++standInTicks; if (standInGate) SetEvent(standInGate); return 0; }
     return DefWindowProcW(window, message, w, l);
 }
-void nestedModalLoopUnderPacedMotion() {
+void nestedModalLoopUnderPacedMotion(double refresh) {
     const HANDLE gate = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     check(gate != nullptr, "Create the stand-in frame latency object");
     struct Gate { HANDLE h; ~Gate() { CloseHandle(h); standInGate = nullptr; } } owned{gate};
@@ -1047,7 +1091,7 @@ void nestedModalLoopUnderPacedMotion() {
     callbacks.frame = [&](double) { ++frames; };
     callbacks.presentationWaitable = [&] { return static_cast<void*>(gate); };
     OverlayOptions options{L"Hidden nested modal loop fixture", 0, 0, 16, 16, nullptr};
-    options.offscreenScheduling = true; options.refreshRate = 60;
+    options.offscreenScheduling = true; options.refreshRate = refresh;
     OverlayHost host; host.create(options, callbacks);
     const auto window = static_cast<HWND>(host.hwnd());
     leaveFixture = window;
@@ -1064,6 +1108,7 @@ void nestedModalLoopUnderPacedMotion() {
     // The modal loop: GetMessage-style dispatch (never pumpOnce) for `seconds`.
     const auto modal = [&](double seconds, bool admit) {
         standInTicks = 0; frames = 0; standInGate = admit ? gate : nullptr;
+        SendMessageW(window, WM_ENTERMENULOOP, TRUE, 0);
         check(SetTimer(dialog, 1, USER_TIMER_MINIMUM, nullptr) != 0, "Start the stand-in dialog's timer");
         SetEvent(gate); host.invalidate();
         MSG message{};
@@ -1073,6 +1118,7 @@ void nestedModalLoopUnderPacedMotion() {
             MsgWaitForMultipleObjectsEx(0, nullptr, left, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
         KillTimer(dialog, 1); standInGate = nullptr;
+        SendMessageW(window, WM_EXITMENULOOP, TRUE, 0);
     };
     // The swap chain admits a frame whenever the dialog's loop is idle (a
     // display refresh): the dialog's timer keeps running and the HUD keeps drawing.
@@ -1081,7 +1127,10 @@ void nestedModalLoopUnderPacedMotion() {
     std::cout << "Nested modal loop under paced motion: " << standInTicks << " dialog timer ticks, " << frames << " HUD frames\n";
     check(standInTicks >= 5, "A modal loop run on the HUD thread gets its own timers while the HUD animates");
     check(frames >= 3 && frames <= standInTicks + 2, "The HUD keeps drawing in the modal loop, one frame per admission");
-    check(host.stats().presentationWaits > before.presentationWaits, "Frames the modal loop dispatches wait for the swap chain's admission");
+    if (refresh <= 60) check(host.stats().presentationWaits > before.presentationWaits,
+        "Frames the modal loop dispatches wait for the swap chain's admission");
+    else check(frames <= 26 && host.stats().presentationAdmissions > before.presentationAdmissions,
+        "A 240 Hz modal loop admits frames on the source clock");
     // An occluded or suspended target never admits one: the 50 ms bound
     // still draws the HUD and the dialog's loop keeps its timers.
     before = host.stats();
@@ -1347,7 +1396,8 @@ int main(int argc,char**argv) {
 #endif
         scheduling(); coalescing(); deadlines(); displayPacing(); mouseHistory();
 #ifdef _WIN32
-        nativeWindow(); callbackFailures(); firstOpeningBand(); zBandAndActivation(); zBandNative(); bandLostAtShow(); monitorCover(); nativeDeadlines(); offscreenCadence(); gatedFrameUnderContinuousInput(); nestedModalLoopUnderPacedMotion();
+        nativeWindow(); callbackFailures(); firstOpeningBand(); zBandAndActivation(); zBandNative(); bandLostAtShow(); monitorCover(); nativeDeadlines(); offscreenCadence(); fastDisplayAdmissions(); gatedFrameUnderContinuousInput();
+        nestedModalLoopUnderPacedMotion(60); nestedModalLoopUnderPacedMotion(240);
         std::cout<<"Additional hidden-startup/first-frame gate is explicit --interactive-startup on an interactive station; it is not part of this Session-0-compatible suite.\n";
         std::cout << checks << " source scheduling and hidden native host checks passed\n";
 #else

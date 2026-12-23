@@ -20,6 +20,7 @@ struct OperationOptions {
     std::function<WorkModeController*()> workMode;
     native::LayerImageSource* images{};
     std::function<ArchiveState*()> archive;
+    std::function<bool()> lowPower;
 };
 
 // The immutable geometry and projection grids are shared by the levels of
@@ -40,6 +41,7 @@ public:
     using Json = ehud::data::Json;
     static constexpr std::size_t maximumBytes = 1024 * 1024;
     OperationState(const OperationOptions&, std::shared_ptr<const TerraResources>);
+    std::shared_ptr<const TerraResources> resourceHandle() const noexcept { return resources_; }
     const TerraResources& resources() const noexcept { return *resources_; }
     const hud_terra_map_t& map() const noexcept { return resources_->surface.map; }
     const hud_terra_view_t* view() const noexcept { return resources_->view; }

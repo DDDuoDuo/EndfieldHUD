@@ -14,6 +14,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <d3d11.h>
+#include "native/layer_image_source.hpp"
+#include "native/map_pass.hpp"
 #include <objbase.h>
 #include <algorithm>
 #include <array>
@@ -83,6 +86,88 @@ struct Tree {
         clip.add(content); root.add(clip);
     }
 };
+// The maps are ordinary animatable design images. The native surface keeps
+// the pass instead of a decoded bitmap, even across a release and reshow.
+void mapImage(Renderer& renderer, LayerRasterizer& raster, LayerRasterOptions options, d::TextServices& text) {
+    struct Paint final : MapPass {
+        explicit Paint(std::array<float,4> value) : ink(value) {}
+        std::array<float,4> ink;
+        mutable unsigned draws{};
+        mutable std::weak_ptr<void> storage;
+        void draw(MapTarget& target) const override {
+            check(target.side == 64 && target.color && target.depth, "The GPU target keeps the requested resolution");
+            if (!target.cache) target.cache = std::make_shared<int>(0);
+            storage = target.cache;
+            ++draws;
+            target.context->ClearRenderTargetView(target.color, ink.data());
+        }
+    };
+    LayerImageSource images;
+    options.memoryImages = &images;
+    NativeDesignScene maps(raster, options, "design.maps");
+    LayerComposition published;
+    d::LayerArena arena{"m"};
+    auto& root = arena.make("root");
+    root.setFrame({0, 0, 590, 510});
+    auto& map = arena.make("map");
+    map.setPartRoot(true);
+    map.setAnimatable();
+    map.setFrame({64, 80, 128, 128});
+    root.add(map);
+    std::uint64_t revision{};
+    const auto paint = [&](std::array<float,4> ink) {
+        auto command = std::make_shared<Paint>(ink);
+        images.publishMap("map.scene", ++revision, 64, command);
+        images.publishMap("map.scene", revision, 64, command);
+        check(images.stats().publications == revision && images.stats().cachedBytes == 0,
+              "Each new map command publishes once without a CPU pixel copy");
+        map.setContent(d::image("map.image", {0, 0, 128, 128},
+            {d::ImageSource::Kind::memory, "map.scene", {}, revision}, "resize"));
+        return command;
+    };
+    const auto frame = [&](double at) {
+        maps.syncContent(root, text, revision, 1, at);
+        maps.updatePose({core::Matrix4{}, 1, at, {}, {}});
+        maps.uploadAnimations(renderer);
+        published.setEntries(renderer, maps.entries());
+        published.present(renderer);
+        renderer.draw(false);
+        check(maps.collectRetired(renderer), "The map retires old artwork after publication");
+        return renderer.readback();
+    };
+    const auto uploads = renderer.stats().textureUploads;
+    const auto first = paint({.5f, .25f, 0, 1});
+    auto pixel = rgba(frame(1), 128, 144);
+    check(first->draws == 1 && similar(pixel[0], 128) && similar(pixel[1], 64) && !pixel[2] && pixel[3] == 255,
+          "GPU image reaches the HUD with its encoded colours");
+    const auto rasters = raster.stats().rasterizations;
+    d::motion::animate(map, d::Channel::translateX, 160, .5, {1, false}, d::easing::linear);
+    const auto halfway = frame(1.25);
+    pixel = rgba(halfway, 208, 144);
+    check(!rgba(halfway, 128, 144)[3] && similar(pixel[0], 128) && pixel[3] == 255,
+          "A pose-only animation moves the retained map");
+    check(first->draws == 1 && raster.stats().rasterizations == rasters && renderer.stats().textureUploads == uploads,
+          "A changed pose neither repaints the map nor uploads pixels");
+    const auto second = paint({0, .25f, .5f, .5f});
+    const auto updated = frame(1.5);
+    pixel = rgba(updated, 288, 144);
+    check(first->draws == 1 && second->draws == 1 && !pixel[0] && similar(pixel[1], 64) &&
+          similar(pixel[2], 128) && similar(pixel[3], 128), "A second revision composites its premultiplied alpha");
+    check(!first->storage.expired() && first->storage.lock() == second->storage.lock() &&
+          !images.stats().liveBytes && renderer.stats().textureUploads == uploads,
+          "Successive map revisions reuse the GPU surface without a CPU bitmap");
+    check(renderer.suspendDevice() && second->storage.expired() && renderer.resumeDevice(),
+          "Suspending the HUD releases its map device cache");
+    check(frame(1.6).pixels == updated.pixels, "The same map survives device restoration");
+    published.detach(renderer);
+    check(maps.releaseResources(renderer), "Detached map releases its resources");
+    const auto calls = second->draws;
+    check(frame(1.7).pixels == updated.pixels && second->draws == calls + 1,
+          "A released surface replays the retained pass on its new device");
+    published.detach(renderer);
+    check(maps.releaseResources(renderer), "The map fixture releases everything");
+}
+
 void run(const std::filesystem::path& shader) {
     Window window;
     Renderer renderer;
@@ -441,6 +526,7 @@ void run(const std::filesystem::path& shader) {
         published.detach(renderer);
         check(bars.releaseResources(renderer), "The thumb scene releases everything");
     }
+    mapImage(renderer, raster, options, text);
     check(!IsWindowVisible(window.hwnd) && renderer.stats().presents == 0, "The fixture never shows a window");
 }
 }

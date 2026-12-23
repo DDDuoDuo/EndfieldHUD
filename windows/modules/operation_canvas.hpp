@@ -1,6 +1,6 @@
 #pragma once
 #include "modules/hud_design_page.hpp"
-#include "modules/operation_state.hpp"
+#include "modules/operation_gpu.hpp"
 #include "modules/map_intro.hpp"
 #include <array>
 
@@ -71,9 +71,10 @@ private:
         std::vector<std::string> items;
         design::Layer *root{}, *scene{}, *headline{}, *timer{};
         std::vector<design::Layer*> tags;
-        struct Tile { double x,y,height; };
+        using Tile=operation_gpu::Tile;
         double radius{};
-        std::vector<Tile> tiles, sites;
+        std::shared_ptr<const std::vector<Tile>> tiles;
+        std::vector<Tile> sites;
     };
     std::shared_ptr<int> lifetime_=std::make_shared<int>();
     bool archiving_{};
@@ -126,9 +127,9 @@ private:
     struct RasterKey {
         double x, y, zoom;
         std::optional<std::size_t> country;
-        std::uint32_t mask;
-        unsigned side;
-        bool fog;
+        std::uint32_t held, cloudy, prior;
+        float dissolve;
+        bool flat;
         bool operator==(const RasterKey&) const = default;
     };
     std::optional<RasterKey> painted_;
@@ -137,6 +138,7 @@ private:
 
     void buildSurface(design::Page&);
     void drawSurface();
+    double frameInterval() const { return options_.lowPower && options_.lowPower() ? 1./30 : 1./60; }
     void frame(double duration=.9);
     void startFlight(hud_terra_camera_t previous,double duration);
     hud_terra_camera_t presentationCamera(double time) const;

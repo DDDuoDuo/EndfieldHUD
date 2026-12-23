@@ -1248,16 +1248,39 @@ std::shared_ptr<const LayerRasterImage> LayerRasterizer::Impl::raster(std::strin
         ++r.counts.cacheHits;return old->second.image;}
     if(old==r.entries.end()&&r.entries.size()>=maximumEntries)invalid("Retained layer cache is full; remove unused source IDs");
     auto result=std::make_shared<LayerRasterImage>();if(options.retainedPlainText)result->fontSubstitutions=old->second.image->fontSubstitutions;
-    r.measureRaster(layer,options,*result);
+    // Design artwork wraps a standalone animatable image in one placement
+    // layer. Keep that placement (pose, mask and opacity) on the compositor,
+    // and bypass WIC/Direct2D only for a complete map image.
+    if(options.memoryImages && releasable) {
+        const auto& nodes=layer["children"];
+        const auto& node=nodes.isArray() && nodes.array().size()==1 ? nodes.array().front() : layer;
+        const auto& contents=node["contents"];
+        if(contents["memoryImage"].isString() && contents["revision"].isNumber() &&
+           string(node["contentsGravity"],"resize")=="resize" && !node.contains("contentsSourceInTint") &&
+           contents["revision"].integer()>0) {
+            unsigned side{};
+            result->mapPass=options.memoryImages->acquireMap(contents["memoryImage"].string(),
+                static_cast<std::uint64_t>(contents["revision"].integer()),&side);
+            if(result->mapPass) {
+                result->bounds=rectangle(layer["bounds"]);
+                result->width=result->height=side;
+            }
+        }
+    }
+    if(!result->mapPass) r.measureRaster(layer,options,*result);
     const auto bytes=result->pixelBytes(),previous=old==r.entries.end()?0:old->second.image->pixelBytes();
     // What the replaced entry holds now (nothing once its pixels were given back).
     const auto previousReleased=old!=r.entries.end()&&old->second.image->pixelsReleased()?previous:0,previousHeld=previous-previousReleased;
     if(bytes>maximumResourceBytes-(r.heldBytes()-previousHeld))invalid("Retained layer resource budget exceeded");
     std::vector<ComPtr<IDWriteTextLayout>> layouts;r.memoryImageUsed=false;r.memoryImageMissing=false;r.lineBoxPainted=false;
-    const auto bitmap=r.paintRaster(layer,options,*result,layouts);const bool memoryImage=r.memoryImageUsed,placeholder=r.memoryImageMissing;r.memoryImageUsed=r.memoryImageMissing=false;
+    if(!result->mapPass) {
+        const auto bitmap=r.paintRaster(layer,options,*result,layouts);
+        straightPixels(bitmap.Get(),result->width,result->height,result->straightRGBA);
+    }
+    const bool memoryImage=r.memoryImageUsed || result->mapPass,placeholder=r.memoryImageMissing;
+    r.memoryImageUsed=r.memoryImageMissing=false;
     // Image cache growth while drawing also counts against the same bound.
     if(bytes>maximumResourceBytes-(r.heldBytes()-previousHeld))invalid("Retained layer resource budget exceeded after image decode");
-    straightPixels(bitmap.Get(),result->width,result->height,result->straightRGBA);
     // A released memory image drew its placeholder: the caller shows this
     // paint, the cache keeps what it had (the same id and revision paints
     // again once the image is there).

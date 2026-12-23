@@ -20,128 +20,6 @@ hud_point_t world(const OperationState& state, const OperationState::Json& op) {
     const auto size = state.map().world_size;
     return {point["x"].number()*size.width, point["y"].number()*size.height};
 }
-
-// TerraEmblems carries cropped 8-bit alpha masks. Paint the two hard
-// silhouettes into the existing relief image so dragging a map never has to
-// allocate a separate native texture per sector.
-void emblems(std::vector<std::uint8_t>& pixels, unsigned n, const OperationState& state, hud_terra_camera_t camera) {
-    const auto& atlas = state.resources().surface.emblems;
-    const auto entries = std::span(atlas.emblems, atlas.emblems_len);
-    const auto scale = n/side;
-    for (std::size_t i=0; i<state.map().sectors_len; ++i) {
-        hud_terra_projection_t p{};
-        if (hud_terra_project(camera, &state.sector(i).label, 1, &p)!=HUD_STATUS_OK || p.depth_scale<=0) continue;
-        if (p.point.y+disc.y<d::metric::headerHeight+16 || std::hypot(p.point.x-radius,p.point.y-radius)>MapSurfaceGeometry::radius) continue;
-        const auto id = state.sectorID(i);
-        const auto match = std::find_if(entries.begin(), entries.end(), [&](const auto& entry) {
-            return std::string_view(reinterpret_cast<const char*>(entry.id.data),entry.id.len)==id;
-        });
-        if (match==entries.end()) continue;
-        const auto& mask=*match;
-        const bool held = !state.heldMask() || state.progress(i).held;
-        const auto length = int(std::round((held ? 54 : 38)*std::clamp(camera.zoom*p.depth_scale,.5,1.)*scale));
-        const int left=int(std::round(p.point.x*scale))-length/2;
-        const int top=int(std::round((p.point.y-16)*scale))-length;
-        for (const int offset : {std::max(1,length/12),0}) {
-            for (int y=0; y<length; ++y) {
-                const int srcY = y*mask.side/length-mask.y, dstY=top+y+offset;
-                if (srcY<0 || srcY>=mask.height || dstY<0 || dstY>=int(n)) continue;
-                for (int x=0; x<length; ++x) {
-                    const int srcX=x*mask.side/length-mask.x, dstX=left+x-offset;
-                    if (srcX<0 || srcX>=mask.width || dstX<0 || dstX>=int(n)) continue;
-                    const auto a=mask.mask[srcY*mask.width+srcX];
-                    const int ink=offset ? 0 : held ? 255 : 170;
-                    auto dst=&pixels[4*(dstY*int(n)+dstX)];
-                    for (int c=0;c<3;++c) dst[c]=std::uint8_t((ink*a+dst[c]*(255-a))/255);
-                }
-            }
-        }
-    }
-}
-
-// Projection is linear along each scanline. Ask Rust for both endpoints
-// per row, including the inverse country enlargement, then sample the
-// decoded relief and fog at the same world points used by sector picking.
-std::vector<std::uint8_t> raster(const OperationState& state, hud_terra_camera_t camera,
-                                std::optional<std::size_t> country, unsigned n, std::uint32_t cloudy,
-                                std::uint32_t previousClouds, double dissolve) {
-    std::vector<hud_point_t> ends(n*2), rows(n*2);
-    const double step = side/n;
-    for (unsigned y=0; y<n; ++y) {
-        ends[2*y] = {.5*step, (y+.5)*step};
-        ends[2*y+1] = {side-.5*step, (y+.5)*step};
-    }
-    if (hud_terra_unproject(camera, ends.data(), ends.size(), rows.data()) != HUD_STATUS_OK) return {};
-    if (country) {
-        if (hud_terra_country_points(state.view(), *country, rows.data(), rows.size(), 1, ends.data()) != HUD_STATUS_OK) return {};
-        rows.swap(ends);
-    }
-    const auto& relief = state.resources().relief;
-    const auto& surface = state.resources().surface;
-    const auto& grid = surface.hover;
-    const auto& fog = surface.fog;
-    const auto size = state.map().world_size;
-    const bool started = state.heldMask() != 0;
-    std::vector<std::uint8_t> out(n*n*4);
-    for (unsigned y=0; y<n; ++y) {
-        const auto a = rows[2*y], b = rows[2*y+1];
-        if (!std::isfinite(a.y) || !std::isfinite(a.x) || !std::isfinite(b.x)) continue;
-        const double dx = (b.x-a.x)/(n-1), py = (y+.5)*step-radius;
-        const double scrim = std::clamp((py+center.y-d::metric::headerHeight+60)/86., .3, 1.);
-        for (unsigned x=0; x<n; ++x) {
-            const double px = (x+.5)*step-radius, r2 = px*px+py*py;
-            if (r2 >= radius*radius) continue;
-            const double u = a.x+dx*x, v = a.y;
-            double shade = 27, tint{};
-            hud_colour_t color{};
-            if (u>=0 && u<size.width && v>=0 && v<size.height) {
-                if (!relief.rgba.empty()) {
-                    const auto rx = std::min(relief.width-1,unsigned(u*relief.width/size.width));
-                    const auto ry = std::min(relief.height-1,unsigned(v*relief.height/size.height));
-                    const auto src = &relief.rgba[4*(ry*relief.width+rx)];
-                    shade = 22 + .13*src[0] + .32*src[1] + .05*src[2];
-                }
-                const auto i = unsigned(u/grid.step), j = unsigned(v/grid.step);
-                if (i < grid.columns && j < grid.rows) {
-                    const auto cell = j*grid.columns+i;
-                    const auto owner = grid.owners[cell];
-                    if (owner < state.map().sectors_len) {
-                        const bool held = state.progress(owner).held;
-                        const bool border = (i && grid.owners[cell-1] != owner) ||
-                                            (j && grid.owners[cell-grid.columns] != owner);
-                        color = state.sector(owner).colour;
-                        tint = held || !started ? .50 : .28;
-                        const auto bit=std::uint32_t{1}<<owner;
-                        if ((cloudy|previousClouds)&bit) {
-                            const auto fx = (u-fog.origin.x)/fog.step, fy = (v-fog.origin.y)/fog.step;
-                            if (fx>=0 && fy>=0 && fx<fog.width && fy<fog.height) {
-                                const auto k = unsigned(fy)*fog.width+unsigned(fx);
-                                const auto amount=std::clamp((dissolve-.70*fog.delay[k]/255.)/.30,0.,1.);
-                                const auto opacity=std::lerp(double(bool(previousClouds&bit)),double(bool(cloudy&bit)),amount);
-                                const auto cloud=.22*shade+fog.noise[k]*.27+fog.light[k]*.26+fog.fine[k]*.12;
-                                shade=std::lerp(shade,cloud,opacity);
-                                tint*=1-.65*opacity;
-                            }
-                        }
-                        if (border) { shade += held ? 93 : 55; tint *= .6; }
-                        if (country && owner != *country) { shade *= .38; tint *= .25; }
-                    } else shade *= .49;
-                }
-            }
-            auto* dst = &out[4*(y*n+x)];
-            const auto channel = [&](double c) {
-                return static_cast<std::uint8_t>(std::min(255., (shade*(1-tint)+c*tint)*scrim));
-            };
-            dst[0] = channel(color.red); dst[1] = channel(color.green); dst[2] = channel(color.blue);
-            // HUDCentreBackdrop's radial opacity stops.
-            const double t = std::sqrt(r2)/radius;
-            const double alpha = t<.52 ? 1 : t<.74 ? 1-.45*(t-.52)/.22 : .55*(1-t)/.26;
-            dst[3] = static_cast<std::uint8_t>(255*alpha);
-        }
-    }
-    if (!country) emblems(out,n,state,camera);
-    return out;
-}
 } // namespace
 
 void OperationCanvas::frame(double duration) {
@@ -359,19 +237,26 @@ void OperationCanvas::updateLocation() {
 void OperationCanvas::drawSurface() {
     const auto shown=presentationCamera(now());
     if (options_.images) {
-        const unsigned n = (drag_ && drag_->moved) || flight_ || fogChange_ ? 430 : 860;
-        const RasterKey key{shown.center.x,shown.center.y,shown.zoom,country_,heldMask(),n,showFog_};
-        if (fogChange_ || painted_!=key || !options_.images->acquire("operation.terra",revision_)) {
-            const auto cloudy=showFog_ ? ~heldMask() : 0u;
-            const auto prior=fogChange_ ? (fogChange_->shown ? ~fogChange_->held : 0u) : cloudy;
-            const auto dissolve=fogChange_ ? (now()-fogChange_->start)/2. : 1.;
-            const auto pixels=raster(*state_,shown,country_,n,cloudy,prior,dissolve);
-            if (pixels.empty()) return;
-            options_.images->publish("operation.terra", ++revision_, n,n,pixels);
+        const auto cloudy=showFog_ ? ~heldMask() : 0u;
+        const auto prior=fogChange_ ? (fogChange_->shown ? ~fogChange_->held : 0u) : cloudy;
+        const auto dissolve=fogChange_ && prior!=cloudy ? float((now()-fogChange_->start)/2.) : 1.f;
+        const RasterKey key{shown.center.x,shown.center.y,shown.zoom,country_,heldMask(),cloudy,prior,dissolve,shown.is_flat!=0};
+        const bool changed=painted_!=key || !options_.images->acquireMap("operation.terra",revision_);
+        if (changed) {
+            auto pass=std::make_shared<operation_gpu::Terrain>();
+            pass->resources=state_->resourceHandle();
+            pass->camera=shown;
+            pass->country=country_;
+            pass->held=key.held;
+            pass->cloudy=cloudy;
+            pass->prior=prior;
+            pass->dissolve=dissolve;
+            options_.images->publishMap("operation.terra",++revision_,unsigned(side),std::move(pass));
             painted_=key;
         }
-        surface_->setContent(d::image("operation.terra", {0,0,side,side},
-            {d::ImageSource::Kind::memory,"operation.terra",{},revision_},"resize"));
+        if (changed || !surface_->content())
+            surface_->setContent(d::image("operation.terra", {0,0,side,side},
+                {d::ImageSource::Kind::memory,"operation.terra",{},revision_},"resize"));
     }
     const auto zoomValue=std::to_string(std::lround(shown.zoom*100))+"%";
     if (d::textOf(*zoomText_).text()!=zoomValue) d::editText(*zoomText_,[&](d::TextBlock& b){ b.setText(zoomValue); });

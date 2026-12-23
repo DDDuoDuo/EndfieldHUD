@@ -2,6 +2,8 @@
 #include "core/localization.hpp"
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,7 @@ struct OEMPlace {
     std::string area,level;
     bool exact{};
 };
+class OEMHitIndex;
 // Immutable after publication. Geometry and annotations share one coordinate
 // space. Floor numbers are SDK tiers (0=M, 1=L1, -1=B1).
 struct OEMModel {
@@ -58,6 +61,8 @@ struct OEMModel {
     std::map<std::string,OEMVec3,std::less<>> points;
     std::vector<OEMModelLabel> labels,portals;
     std::vector<OEMModelLink> links;
+    std::shared_ptr<const OEMHitIndex> hitIndex;
+    void indexSurfaces(std::stop_token stop = {});
     OEMVec3 scene(OEMVec3 game) const;
     OEMVec3 game(OEMVec3 scene) const;
 };

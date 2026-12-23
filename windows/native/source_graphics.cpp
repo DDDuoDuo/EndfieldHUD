@@ -84,6 +84,10 @@ struct SourceGraphics::Impl {
     ComPtr<ID3D11Texture2D> color, depth;
     ComPtr<ID3D11RenderTargetView> colorView; ComPtr<ID3D11DepthStencilView> depthView;
     unsigned width{}, height{};
+    // The original material pass owns its color attachment. Native layers
+    // composite into a different texture, so an unchanged shell can reuse
+    // these pixels even when an animated module needs another frame.
+    bool colorCurrent{};
     SourceGraphicsStats counters;
     bool suspended{}; std::size_t suspendedBytes{};
     void thread() const { need(owner == GetCurrentThreadId(), "Source GPU calls require their owner thread"); }
@@ -93,12 +97,18 @@ struct SourceGraphics::Impl {
         for (auto& [id, t] : textures) { (void)id; t.view.Reset(); t.sampler.Reset(); }
         for (auto& [id, p] : pipelines) { (void)id; p.vs.Reset(); p.ps.Reset(); p.layout.Reset(); p.blend.Reset(); p.depth.Reset(); p.raster.Reset(); }
         for (auto& [id, u] : uniforms) { (void)id; u.buffer.Reset(); }
-        colorView.Reset(); depthView.Reset(); color.Reset(); depth.Reset(); width = height = 0;
+        resetTargets();
         if (context) { context->ClearState(); context->Flush(); }
     }
     void budget(std::size_t previous, std::size_t incoming) const {
         need(incoming <= maxBytes && counters.payloadBytes - previous <= maxBytes - incoming, "Original GPU resource budget exceeded");
     }
+    void resetTargets() noexcept {
+        colorView.Reset(); depthView.Reset(); color.Reset(); depth.Reset();
+        width = height = 0;
+        colorCurrent = false;
+    }
+    void rasterize();
     void targets(unsigned w, unsigned h) {
         need(w && h && std::uint64_t(w) * h <= Renderer::maximumRenderPixels, "Invalid original target extent");
         if (w == width && h == height) return;
@@ -112,6 +122,7 @@ struct SourceGraphics::Impl {
         d.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT; d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
         okay(device->CreateTexture2D(&d, nullptr, &nextDepth), "Create original depth32 stencil8 attachment");
         okay(device->CreateDepthStencilView(nextDepth.Get(), nullptr, &nextDepthView), "Bind original depth/stencil");
+        colorCurrent = false;
         color = std::move(nextColor); depth = std::move(nextDepth);
         colorView = std::move(nextColorView); depthView = std::move(nextDepthView); width = w; height = h;
     }
@@ -120,7 +131,7 @@ std::size_t SourceGraphics::releaseTargets() noexcept {
     auto& r = *impl_;
     if (r.owner != GetCurrentThreadId() || !r.color) return 0;
     const auto bytes = std::size_t(r.width) * r.height * 12; // B8G8R8A8 color + D32_FLOAT_S8X24 depth
-    r.colorView.Reset(); r.depthView.Reset(); r.color.Reset(); r.depth.Reset(); r.width = r.height = 0;
+    r.resetTargets();
     return bytes;
 }
 SourceGraphics::SourceGraphics(void* device, void* context) : impl_(std::make_unique<Impl>()) {
@@ -168,6 +179,7 @@ void SourceGraphics::setMesh(const std::string& id, std::uint64_t revision, unsi
         std::memcpy(mapped.pData,data,bytes);r.context->Unmap(output,0);};
     std::vector<std::uint32_t> firstIndices;if(old==r.meshes.end())firstIndices.assign(indices.begin(),indices.end());
     else if(changedIndex)old->second.indexData.reserve(indices.size()); // before GPU writes
+    r.colorCurrent = false;
     upload(vertexBuffer.Get(),vertices.data(),vertices.size_bytes());if(changedIndex)upload(indexBuffer.Get(),indices.data(),indices.size_bytes());
     if(old==r.meshes.end()){Impl::Mesh mesh;mesh.vertices=std::move(vertexBuffer);mesh.indices=std::move(indexBuffer);mesh.stride=stride;mesh.indexCount=static_cast<unsigned>(indices.size());
         mesh.bytes=size;mesh.vertexCapacity=vertexCapacity;mesh.indexCapacity=indexCapacity;mesh.revision=revision;mesh.indexData=std::move(firstIndices);r.meshes.emplace(id,std::move(mesh));}
@@ -207,6 +219,7 @@ void SourceGraphics::setTexture(std::string id, std::uint64_t revision, const So
     sampler.MaxLOD = input.mipFilter ? D3D11_FLOAT32_MAX : 0;
     okay(r.device->CreateSamplerState(&sampler, &value.sampler), "Create exact original sampler");
     value.bytes = size; value.revision = revision;
+    r.colorCurrent = false;
     r.textures.insert_or_assign(std::move(id), std::move(value)); r.counters.payloadBytes += size - previous; ++r.counters.textureUploads;
 }
 void SourceGraphics::setPipeline(std::string id, const SourcePipeline& input) {
@@ -251,6 +264,7 @@ void SourceGraphics::setPipeline(std::string id, const SourcePipeline& input) {
     pipeline.vertexCode.assign(input.vertexBytecode.begin(), input.vertexBytecode.end());
     pipeline.fragmentCode.assign(input.fragmentBytecode.begin(), input.fragmentBytecode.end());
     pipeline.elements = std::move(attributes);
+    // A new pipeline cannot affect pixels until setDraws selects it.
     r.pipelines.emplace(std::move(id), std::move(pipeline));
 }
 void SourceGraphics::setUniform(const std::string& id, std::span<const std::uint8_t> bytes) {
@@ -260,6 +274,8 @@ void SourceGraphics::setUniform(const std::string& id, std::span<const std::uint
     if (old != r.uniforms.end() && std::equal(bytes.begin(), bytes.end(), old->second.bytes.begin(), old->second.bytes.end())) return;
     need(old != r.uniforms.end() || r.uniforms.size() < 8192, "Original uniform count exceeds bounds");
     const auto previous = old == r.uniforms.end() ? 0 : old->second.bytes.size(); r.budget(previous, bytes.size());
+    // Includes clock-only changes such as the ambient material shaders.
+    r.colorCurrent = false;
     if (old == r.uniforms.end() || previous != bytes.size()) {
         Impl::Uniform value{buffer(r.device.Get(), D3D11_BIND_CONSTANT_BUFFER, bytes.data(), bytes.size(), true), {bytes.begin(), bytes.end()}};
         r.uniforms.insert_or_assign(id, std::move(value)); ++r.counters.uniformAllocations;
@@ -296,6 +312,7 @@ void SourceGraphics::setDraws(std::span<const SourceDraw> inputs) {
         draws.push_back(std::move(draw));
     }
     r.draws = std::move(draws);
+    r.colorCurrent = false;
 }
 void SourceGraphics::renderTo(void* destination, unsigned width, unsigned height) {
     auto& r = *impl_; r.live(); need(destination, "Missing original output target"); const SourceTimed timed{r.counters.renderSeconds};
@@ -303,6 +320,12 @@ void SourceGraphics::renderTo(void* destination, unsigned width, unsigned height
     need(outputDescription.Width == width && outputDescription.Height == height && outputDescription.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
          outputDescription.SampleDesc.Count == 1, "Original output target contract mismatch");
     r.targets(width,height); r.context->ClearState();
+    if (!r.colorCurrent) r.rasterize();
+    r.context->CopyResource(output,r.color.Get());
+    ++r.counters.frames;
+}
+void SourceGraphics::Impl::rasterize() {
+    auto& r = *this;
     auto* target = r.colorView.Get(); r.context->OMSetRenderTargets(1, &target, r.depthView.Get());
     const float transparent[4]{}; r.context->ClearRenderTargetView(target, transparent);
     r.context->ClearDepthStencilView(r.depthView.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
@@ -339,7 +362,8 @@ void SourceGraphics::renderTo(void* destination, unsigned width, unsigned height
         }
         r.context->DrawIndexed(draw.indexCount,draw.firstIndex,0);
     }
-    r.context->OMSetRenderTargets(0,nullptr,nullptr); r.context->CopyResource(output,r.color.Get()); ++r.counters.frames;
+    r.context->OMSetRenderTargets(0,nullptr,nullptr);
+    r.colorCurrent = true;
 }
 bool SourceGraphics::active() const noexcept { return !impl_->draws.empty(); }
 void SourceGraphics::suspend() {
@@ -398,7 +422,7 @@ bool SourceGraphics::suspended() const noexcept { return impl_->suspended; }
 std::size_t SourceGraphics::suspendedBytes() const noexcept { return impl_->suspendedBytes; }
 void SourceGraphics::clear() {
     auto& r = *impl_; r.thread(); if (r.context) r.context->ClearState(); r.draws.clear(); r.suspendedBytes = 0; r.meshes.clear(); r.textures.clear(); r.pipelines.clear(); r.uniforms.clear();
-    r.colorView.Reset(); r.depthView.Reset(); r.color.Reset(); r.depth.Reset(); r.width = r.height = 0; r.counters.payloadBytes = 0;
+    r.resetTargets(); r.counters.payloadBytes = 0;
 }
 SourceGraphicsStats SourceGraphics::stats() const {
     auto result = impl_->counters; result.meshes = impl_->meshes.size(); result.textures = impl_->textures.size();

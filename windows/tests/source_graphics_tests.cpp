@@ -7,6 +7,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <array>
@@ -46,6 +47,9 @@ struct Interpolated { float4 position : SV_Position; float4 color : TEXCOORD0; }
 cbuffer Fixture : register(b0) { float4 tint; };
 Interpolated vs(Vertex v) { Interpolated o; o.position=v.position; o.color=v.color; return o; }
 float4 ps(Interpolated i) : SV_Target { return i.color*tint; }
+Texture2D<float4> painted : register(t0);
+cbuffer Animation : register(b1) { float4 effectTime; };
+float4 pulse(Interpolated i) : SV_Target { return painted.Load(int3(0,0,0))*float4(effectTime.xxx,i.color.a); }
 )";
     ComPtr<ID3DBlob> code,error;
     const auto result=D3DCompile(text,sizeof(text)-1,nullptr,nullptr,nullptr,entry,target,D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_WARNINGS_ARE_ERRORS,0,&code,&error);
@@ -59,7 +63,9 @@ void run(const std::filesystem::path& shader) {
     } window;
     check(window.value!=nullptr && !IsWindowVisible(window.value),"Owned fixture stays hidden");
     Renderer renderer;
-    renderer.initialize(window.value,32,32,{Driver::warpForTests,shader,RenderTarget::offscreenForTests});
+    RendererOptions options{Driver::warpForTests,shader,RenderTarget::offscreenForTests};
+    options.mediaVideo=true; // borrow the same device for a pipeline query
+    renderer.initialize(window.value,32,32,options);
     auto& source=renderer.sourceGraphics();
     auto vs=compile("vs","vs_5_0"),ps=compile("ps","ps_5_0");
     SourcePipeline pipeline;
@@ -100,7 +106,37 @@ void run(const std::filesystem::path& shader) {
     check(source.stats().geometryUploads==before.geometryUploads && source.stats().payloadBytes==before.payloadBytes,"Rejected replacements preserve resources and accounting");
     source.setMesh(meshID,1,32,bytes(quad),indices);
     source.setUniform(uniformID,bytes(tint));
-    for(unsigned i=0;i<20;++i) renderer.draw(false);
+    {
+        const auto lease=renderer.mediaDevice();
+        auto* device=static_cast<ID3D11Device*>(lease.get());
+        ComPtr<ID3D11DeviceContext> context;device->GetImmediateContext(&context);
+        const D3D11_QUERY_DESC description{D3D11_QUERY_PIPELINE_STATISTICS,0};
+        ComPtr<ID3D11Query> query;
+        check(SUCCEEDED(device->CreateQuery(&description,&query)),"Measure source shader submissions");
+        const auto primitives=[&](unsigned frames){
+            context->Begin(query.Get());
+            for(unsigned n=0;n<frames;++n)renderer.draw(false);
+            context->End(query.Get());
+            image=renderer.readback();
+            D3D11_QUERY_DATA_PIPELINE_STATISTICS result{};
+            HRESULT status=S_FALSE;
+            for(unsigned poll=0;poll<100 && status==S_FALSE;++poll){
+                status=context->GetData(query.Get(),&result,sizeof(result),0);
+                if(status==S_FALSE)Sleep(1);
+            }
+            check(status==S_OK,"Read the finished source pass query");
+            return result.IAPrimitives;
+        };
+        const auto original=image.pixels;
+        check(primitives(20)==0 && image.pixels==original,"Twenty unchanged presentations reuse the GPU color attachment without drawing triangles");
+        check(source.releaseTargets()>0 && primitives(2)==2 && image.pixels==original,
+              "Recreating the shell target draws its two triangles only once");
+        renderer.resize(48,24);
+        check(primitives(1)==2 && image.pixels[(12*48+24)*4+2]==255,"A new extent refreshes the retained color");
+        renderer.resize(32,32);
+        check(primitives(1)==2 && image.pixels==original,"Returning to the old size also refreshes the shell");
+        std::cout<<"HUD material pass: 0 triangles for 20 unchanged frames, 2 on target recreation\n";
+    }
     check(source.stats().geometryUploads==before.geometryUploads && source.stats().uniformUploads==before.uniformUploads && source.stats().textureUploads==before.textureUploads,"Unchanged frames do not recreate or upload GPU data");
     const std::array<float,4> dim{.25f,1,1,1};
     source.setUniform(uniformID,bytes(dim));
@@ -127,6 +163,32 @@ void run(const std::filesystem::path& shader) {
           source.stats().vertexUploads==geometryBefore.vertexUploads+20,"Repeated source vertex updates retain GPU capacity and do not reupload unchanged indices");
     renderer.draw(false);image=renderer.readback();check(std::abs(int(image.pixels[(16*32+16)*4+2])-99)<=1,"Retained dynamic vertices preserve original color math and sRGB encoding");
     source.setMesh(meshID,22,32,bytes(quad),indices);
+    renderer.draw(false);image=renderer.readback();
+    check(std::abs(int(image.pixels[(16*32+16)*4+2])-137)<=1,"A mesh-only change refreshes the retained color");
+    {
+        auto pulse=compile("pulse","ps_5_0");
+        auto animated=pipeline;
+        animated.fragmentBytecode={static_cast<const std::uint8_t*>(pulse->GetBufferPointer()),pulse->GetBufferSize()};
+        source.setPipeline("animated",animated);
+        const std::array<std::uint8_t,4> green{0,255,0,255}, blue{0,0,255,255};
+        SourceTexture texture;texture.pixelFormat="rgba8Unorm";texture.mips={{1,1,4,bytes(green)}};
+        source.setTexture("paint",1,texture);
+        source.setUniform("time",bytes(tint));
+        SourceDraw motion{meshID,"animated",0,6,0,{{SourceStage::fragment,1,"time"}},{{SourceStage::fragment,0,0,"paint","painted"}}};
+        source.setDraws(std::span(&motion,1));
+        renderer.draw(false);image=renderer.readback();
+        check(image.pixels[(16*32+16)*4+1]==255,"The animated pipeline samples its original texture");
+        source.setUniform("time",bytes(dim));
+        renderer.draw(false);image=renderer.readback();
+        check(std::abs(int(image.pixels[(16*32+16)*4+1])-137)<=1,"A time-only shader update invalidates the retained pass");
+        texture.mips.front().bytes=bytes(blue);
+        source.setTexture("paint",2,texture);
+        renderer.draw(false);image=renderer.readback();
+        check(std::abs(int(image.pixels[(16*32+16)*4])-137)<=1,"A texture-only change refreshes the shell");
+        source.setDraws(std::span(&draw,1));
+        renderer.draw(false);image=renderer.readback();
+        check(std::abs(int(image.pixels[(16*32+16)*4+2])-137)<=1,"A draw-list change alone restores the earlier material");
+    }
     source.setDraws({});const auto beforeShrink=source.stats();source.setMesh(meshID,23,32,bytes(quad),std::span(indices).first(3));
     check(source.stats().meshBufferAllocations==beforeShrink.meshBufferAllocations&&source.stats().indexUploads==beforeShrink.indexUploads+1,"Smaller triangle count reuses retained index capacity after explicit draw transaction");
     auto triangleDraw=draw;triangleDraw.indexCount=3;source.setDraws(std::span(&triangleDraw,1));
@@ -149,6 +211,10 @@ void run(const std::filesystem::path& shader) {
     check(source.stats().frames==mixedGate.frames,"Native-only draws do not increment original source frame statistics");
     renderer.setSourcePassEnabled(true);renderer.draw(false);image=renderer.readback();
     check(pixel(24,3)==255&&std::abs(pixel(24,2)-137)<=1,"Source resumes underneath existing native content without republishing either list");
+    const auto composed=image.pixels;
+    check(renderer.suspendDevice() && renderer.deviceSuspended(),"The parked HUD drops its source attachment");
+    renderer.draw(false);image=renderer.readback();
+    check(image.pixels==composed,"A resumed device rebuilds the same shell underneath its native overlay");
     renderer.clearResources(); renderer.draw(false); image=renderer.readback();
     check(source.stats().payloadBytes==0 && !source.active(),"Scene teardown releases all original resources");
     check(image.pixels[(16*32+16)*4+3]==0,"Source teardown does not leave old content visible");

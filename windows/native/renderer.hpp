@@ -18,6 +18,7 @@
 
 namespace endfield::native {
 class SourceGraphics;
+struct MapPass;
 struct SourceGraphicsStats;
 class DesktopBackdrop;
 
@@ -406,6 +407,7 @@ public:
     bool sourcePassEnabled()const noexcept;
     bool setMesh(std::string sourceID, std::uint64_t revision, MeshData mesh);
     bool setTexture(std::string sourceID, std::uint64_t revision, TextureData texture);
+    bool setMapTexture(std::string sourceID, std::uint64_t revision, unsigned side, const MapPass&);
     // The device's free-threaded resource creation for a worker: the function
     // creates a texture (updatable or immutable) from TextureData on any thread (conversion
     // and the driver's copy happen there; empty while no device exists or it

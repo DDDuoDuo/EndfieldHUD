@@ -18,6 +18,7 @@ std::optional<OEMPlayer> projectPlayer(const hud_oem_source_t&, const hypergryph
 struct OEMLiveHooks {
     std::function<hypergryph::HypergryphAccountController*()> account;
     OEMData* data{};
+    std::function<bool()> lowPower;
 };
 class OEMLive {
 public:

@@ -547,6 +547,7 @@ std::shared_ptr<const OEMModel> loadModel(Store& store,const Release& release,st
         buildLevel(store,*value,files,stop);
     }
     check(!stop.stop_requested() && !value->meshes.empty());
+    value->indexSurfaces(stop);
     return value;
 }
 }
