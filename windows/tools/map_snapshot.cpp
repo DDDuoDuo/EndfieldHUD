@@ -36,17 +36,17 @@ struct Target {
 // The GPU fence is measured separately from submission. There is no PNG
 // readback, file I/O or frame pacing inside the measured interval.
 void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerImageSource& images,
-                   LayerRasterizer& raster,Renderer& renderer,const core::Matrix4& place,const fs::path& out,double now) {
+                   LayerRasterizer& raster,Renderer& renderer,const core::Matrix4& place,const fs::path& out,double now,bool batch) {
     const auto device=renderer.deviceInfo();
     if(device.software) throw std::runtime_error("Operation motion requires hardware D3D11");
     std::cout<<"Operation adapter="<<device.name<<" side="<<side<<" scale="<<scale
-             <<" simulated_hz=60 pointer_hz=240 gpu_completion_per_frame=1"<<std::endl;
+             <<" simulated_hz=60 pointer_hz=240 gpu_completion_per_frame="<<!batch<<std::endl;
     LayerRasterOptions options;
     options.memoryImages=&images;
     options.pixelsPerPoint=scale;
     NativeDesignScene scene(raster,options,"motion.");
     LayerComposition composition;
-    std::ofstream csv(out/"motion.csv");
+    std::ofstream csv(out/(batch?"submission.csv":"motion.csv"));
     csv.exceptions(std::ios::failbit|std::ios::badbit);
     csv<<"phase,frame,input_wake_ms,sync_pose_ms,upload_ms,draw_ms,gpu_wait_ms,total_ms,rasters,uploads,publications,emits,loads,groups,draw_calls\n";
     using Clock=std::chrono::steady_clock;
@@ -69,6 +69,7 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
         const auto source=images.stats();
         const auto native=scene.stats();
         const double work=cpu();
+        const auto phaseStart=Clock::now();
         for(int i=0;i<count;++i) {
             const auto stats=renderer.stats();
             const auto art=raster.stats();
@@ -90,7 +91,7 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
             renderer.draw(false);
             scene.collectRetired(renderer);
             const auto submitted=Clock::now();
-            const auto waited=renderer.waitForGpuIdle();
+            const auto waited=batch?0.:renderer.waitForGpuIdle();
             const auto end=Clock::now();
             const auto result=renderer.stats();
             const auto changed=scene.stats();
@@ -99,6 +100,10 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
                 images.stats().publications-commands.publications,changed.emits-parts.emits,changed.partsLoaded-parts.partsLoaded,
                 changed.groupSwitches-parts.groupSwitches,result.drawCalls-stats.drawCalls});
         }
+        // The continuous run drains once per gesture. Its row times are
+        // submission costs, and only the whole gesture includes completion.
+        if (batch) (void)renderer.waitForGpuIdle();
+        const auto completed=ms(phaseStart,Clock::now())/count;
         const auto process=(cpu()-work)/count;
         const auto after=renderer.stats();
         std::vector<double> totals;
@@ -116,7 +121,8 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
         csv.flush();
         const auto worst=std::max_element(totals.begin(),totals.end())-totals.begin();
         std::sort(totals.begin(),totals.end());
-        std::cout<<"Operation "<<name<<" frames="<<count<<" process_cpu_incl_wait_ms/frame="<<process
+        std::cout<<"Operation "<<name<<" frames="<<count<<" completed_ms/frame="<<completed
+                 <<" process_cpu_incl_wait_ms/frame="<<process
                  <<" submit_ms/frame="<<submit/count<<" gpu_wait_ms/frame="<<wait/count
                  <<" first_ms="<<frames.front().total<<" p50_ms="<<totals[(count-1)/2]<<" p95_ms="<<totals[(count*95-1)/100]
                  <<" max_ms="<<totals.back()<<" worst_index="<<worst<<" over_60hz="<<overTick<<" over25="<<over25
@@ -193,7 +199,7 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
 }
 
 void capture(const fs::path& shader,const fs::path& resources,const fs::path& archive,const fs::path& out,
-             const fs::path& fixture,bool intro,bool motion) {
+             const fs::path& fixture,bool intro,bool motion,bool batch) {
     if(!fs::create_directory(out)) throw std::runtime_error("Use a fresh output directory");
     Target target;
     if(!target.window || IsWindowVisible(target.window)) throw std::runtime_error("Expected a hidden target");
@@ -255,7 +261,7 @@ void capture(const fs::path& shader,const fs::path& resources,const fs::path& ar
         cfg.images=&images;
         cfg.workMode=[&]{return &work;};
         modules::OperationCanvas canvas(context,cfg);
-        if(motion) return profileMotion(canvas,context,images,raster,renderer,place,out,time);
+        if(motion) return profileMotion(canvas,context,images,raster,renderer,place,out,time,batch);
         canvas.show(time);
         canvas.setActive(true,time);
         if(intro) {
@@ -331,10 +337,11 @@ void capture(const fs::path& shader,const fs::path& resources,const fs::path& ar
 }
 int wmain(int argc,wchar_t** argv) {
     const bool intro=argc==7 && std::wstring_view(argv[6])==L"--intro";
-    const bool motion=argc==7 && std::wstring_view(argv[6])==L"--motion";
+    const bool batch=argc==7 && std::wstring_view(argv[6])==L"--motion-batch";
+    const bool motion=batch || (argc==7 && std::wstring_view(argv[6])==L"--motion");
     if((argc!=6 && !intro && !motion) || FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
     int result=0;
-    try{capture(argv[1],argv[2],argv[3],argv[4],argv[5],intro,motion);}
+    try{capture(argv[1],argv[2],argv[3],argv[4],argv[5],intro,motion,batch);}
     catch(const std::exception& error){std::cerr<<error.what()<<'\n';result=1;}
     CoUninitialize();
     return result;
