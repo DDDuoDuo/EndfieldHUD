@@ -240,7 +240,12 @@ bool Application::Impl::onWheel(const WheelEvent&e){
     if(auto*owner=registry.first(C::wheel,[&](ModuleOwner&o,const ModuleRouting&){return session->inputEnabled()&&o.wheel(e,hostTime(time));},"wheel")){
         automationChanged();
         if(owner->routing().wheelRefreshesPointerLock){environment.pointerLocked=pointerLocked();session->setEnvironment(environment,hostTime(time));}
-        refresh(time);return true;
+        // Both maps publish camera changes at their next wake. Painting the
+        // old image for each wheel sample also consumes a presentation slot.
+        const bool pending=(owner==oemModuleOwner.get() && oem->cameraFramePending()) ||
+                           (owner==mapModuleOwner.get() && operation->cameraFramePending());
+        refresh(time,!pending);
+        return true;
     }
     // Wheel input over the clock changes its style (horizontal) and never scrolls navigation.
     if(clockWheel(e,hostTime(time)))return true;
@@ -340,6 +345,13 @@ void Application::Impl::onDeadline(double time){
     // Midnight is taken before the Calendar call: a Calendar owner disabled
     // by a failure (its call skipped) keeps no past wake for the host.
     if(calendarNextWake&&*calendarNextWake<=time){calendarNextWake.reset();isolate(calendarModuleOwner,"midnight",[&]{calendarSystemChanged();updateCalendarWake();});artwork=true;}
+    if(frameTargetsIdleAt&&*frameTargetsIdleAt<=time){
+        frameTargetsIdleAt.reset();
+        if(session->phase()==core::VisibilityPhase::concealed&&!projectionHandoff.active()&&!projectionShown()&&renderer.stats().initialized){
+            try{(void)renderer.releaseFrameTargets();}
+            catch(const std::exception&){if(!production())throw;}
+        }
+    }
     if(graphicsIdleAt&&*graphicsIdleAt<=time)releaseIdleGraphics(time);
     if(artworkPrewarmAt&&*artworkPrewarmAt<=time)prewarmNextPage(time);
     if(transitionDeadline&&*transitionDeadline<=time){transitionDeadlineExpired(time);if(stopping)return;time=hostTime(time);}

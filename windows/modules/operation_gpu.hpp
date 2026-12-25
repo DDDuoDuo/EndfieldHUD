@@ -18,7 +18,7 @@ struct Survey {
 // These values only affect the draw constants. Survey is the immutable
 // illustration cache key, so an opening never invalidates that artwork.
 struct Opening {
-    float outlines{1}, player{1};
+    float outlines{1};
     std::array<float,32> emblems{};
     Opening() { emblems.fill(1); }
     bool operator==(const Opening&) const=default;

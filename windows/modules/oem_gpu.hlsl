@@ -6,9 +6,12 @@ cbuffer Camera : register(b0) {
     float3 up; float span;          // longest scene axis
     float3 eye; float ground;
     float3 centre; float seaLevel;
+    float viewportSide; float3 cameraPadding;
 };
 cbuffer Surface : register(b1) {
     uint tint; uint kind; uint textured; float opacity;
+    float4 colourA,colourB,picture,axis;
+    float4 contourA,contourB,contourC,contourD,look;
 };
 Texture2D<float4> decal : register(t0);
 Texture2D<float> lightMap : register(t1);
@@ -16,6 +19,7 @@ SamplerState decalSampler : register(s0);
 SamplerComparisonState compareDepth : register(s1);
 
 static const uint slab=0, mechanism=1, ghost=2, bridge=3, rainbow=4, landmark=5, overview=6;
+static const uint relief=7,building=8,plate=9,hull=10;
 static const float3 keyDirection=normalize(float3(-550,670,460));
 static const float3 fillDirection=normalize(float3(450,260,-540));
 
@@ -64,9 +68,21 @@ TerrainPixel OEMTerrainVS(TerrainVertex v) {
     o.normal=v.n;
     o.uv=deck?v.p.xz:v.uv;
     o.height=v.p.y;
-    o.light=sun(v.p+v.n*.36).xyz*float3(.5,-.5,1)+float3(.5,.5,0);
-    float3 colour=rgb(v.colour?v.colour:tint);
-    o.ink=kind==overview?colour:linearLight(colour);
+    if (kind>=relief) {
+        // The overview has no shadow pass. Carry its second normal and
+        // local height or, on the hull, the world-space face position.
+        o.light=v.p;
+        if (kind==relief) {
+            uint3 octets=uint3(v.colour,v.colour>>8,v.colour>>16)&255u;
+            o.light=(float3(octets^128u)-128)/127;
+            o.height=(v.colour>>24)?1:0;
+        }
+        o.ink=0;
+    } else {
+        o.light=sun(v.p+v.n*.36).xyz*float3(.5,-.5,1)+float3(.5,.5,0);
+        float3 colour=rgb(v.colour?v.colour:tint);
+        o.ink=kind==overview?colour:linearLight(colour);
+    }
     return o;
 }
 
@@ -110,7 +126,75 @@ float contour(float h) {
     float w=fwidth(h), d=abs(frac(h/12+.5)-.5)*12;
     return (1-smoothstep(0,clamp(w,.22,1.25),d))*smoothstep(.06,.34,w)*(1-smoothstep(3,8,w));
 }
-float4 OEMTerrainPS(TerrainPixel p) : SV_TARGET {
+// OEMOverviewRenderer: Unity allows reversed or coincident ramp endpoints.
+float recovered(float low,float high,float value) {
+    float d=high-low;
+    if (abs(d)<1e-7) return value>=low?1:0;
+    float t=saturate((value-low)/d);
+    return t*t*(3-2*t);
+}
+float bandTo(float x) {
+    return floor(x)*(.75-.257)+clamp(frac(x),.257,.75)-.257;
+}
+float hatch(float2 px) {
+    float2 rate=picture.xy/viewportSide;
+    float u=px.x*rate.x-px.y*rate.y;
+    float w=max(abs(rate.x)+abs(rate.y),.0001);
+    return picture.z*(bandTo(u+.5*w)-bandTo(u-.5*w))/w;
+}
+float4 diorama(TerrainPixel p,bool front) {
+    if (kind==plate) {
+        // Plates only add light, leaving the existing coverage untouched.
+        float mask=decal.Sample(decalSampler,p.uv).a;
+        return float4(colourA.rgb*(look.y*look.x*mask),0);
+    }
+    float3 n=normalize(p.normal+1e-9);
+    float facing=saturate(dot(eye,n));
+    float sf=facing*facing*(3-2*facing);
+    if (kind==relief) {
+        float phase=frac(p.uv.x*contourA.x);
+        float2 uv=float2(p.uv.x,.5)*picture.xy+picture.zw;
+        float3 ramp=decal.Sample(decalSampler,float2(uv.x,1-uv.y)).rgb;
+        float nh=dot(n,axis.xyz);
+        float slope=sqrt(saturate(1-nh*nh));
+        float2 q=normalize(float2(dot(right,n),dot(up,n))*scale+1e-9)*(.1*contourA.y);
+        float eps=contourA.z/3600;
+        float2 rep=abs(q)<eps?-sign(q)*eps:0;
+        float aa=max(length(rep),.1*contourA.y);
+        float cover=saturate((aa*slope-phase)*contourA.w)+saturate((aa*slope+phase-1)*contourA.w);
+        cover+=contourB.z*recovered(contourB.x,contourB.y,sf);
+        float3 terrainN=lerp(normalize(p.light+1e-9),n,contourC.y);
+        float faced=axis.w>.5 && p.height<=0?0:saturate(dot(eye,terrainN));
+        float3 terrain=lerp(colourB.rgb*colourB.a,colourA.rgb*colourA.a,recovered(contourB.w,contourC.x,faced));
+        float3 c=(cover*ramp*contourC.z+terrain*contourC.w)*look.y;
+        float2 e=saturate(abs(p.position.xy/viewportSide*2-1)*contourD.x);
+        float num=max(1-dot(e,e),0);
+        float den=max((1-contourD.y)*num+contourD.y,.001);
+        float a=look.x*(contourD.z==0?1:num/den);
+        return float4(c*a,a);
+    }
+    float lines=hatch(p.position.xy);
+    if (kind==building) {
+        float dw=max(fwidth(sf),1e-5);
+        float rim=recovered(look.z-dw,look.w+dw,sf);
+        float3 c=lerp(colourA.rgb,colourB.rgb,rim)*look.y+lines*rim;
+        return float4(c*look.x,look.x);
+    }
+    float3 raw=cross(ddy(p.light),ddx(p.light));
+    float3 smoothN=front?n:-n;
+    float3 faceN=length(raw)>1e-8?normalize(raw):smoothN;
+    float crease=1-smoothstep(.80,.97,dot(smoothN,faceN));
+    n=normalize(lerp(smoothN,faceN,.35+.65*crease));
+    float3 local=float3(dot(colourA.xyz,n),dot(colourB.xyz,n),dot(axis.xyz,n));
+    float3 c=lerp(linearLight(rgb(0x8e8a87)),linearLight(rgb(0xf5f8ff)),.5+.5*local.y)*.94;
+    c+=linearLight(rgb(0xfff8ed))*2.36*max(dot(local,keyDirection),0);
+    c+=linearLight(rgb(0xe6f0ff))*.43*max(dot(local,fillDirection),0);
+    c=.84*sqrt(max(c,0)/3.14159265)+.035*pow(1-saturate(dot(n,eye)),3)+.1*lines;
+    float a=front?.62:.12;
+    return float4(c*a,a);
+}
+float4 OEMTerrainPS(TerrainPixel p,bool front:SV_IsFrontFace) : SV_TARGET {
+    if (kind>=relief) return diorama(p,front);
     float3 c=p.ink;
     float alpha=opacity;
     if (kind==overview) {

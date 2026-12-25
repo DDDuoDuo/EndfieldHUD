@@ -129,14 +129,14 @@ public:
     // `revision`: the canvas's contentRevision (or any monotonic content key).
     // pixelsPerPoint changes (render scale) re-rasterize every part.
     bool syncContent(const modules::design::Layer& root, const modules::design::TextServices&, std::uint64_t revision,
-        double pixelsPerPoint, double now);
+        double pixelsPerPoint, double now, bool incoming = false);
     void setImages(DesignImages);
     // The tree's on-screen magnification changed (LayerRasterOptions::
     // magnification, e.g. the facility tags at a Display > HUD elements size):
     // the next syncContent re-rasterizes every part for it (its density is
     // then layerContentsScale(s, magnification)).
     void setMagnification(double);
-    // Spread an incoming page's uploads over the departing page's exit.
+    // Spread an incoming page's new rasterizations and uploads over the departing page's exit.
     void prepareIncoming(Renderer&,bool atLaunch=false);
     void updatePose(const NativeDesignScenePose&);
     // Uploads lazily painted surfaces and group targets (attaches the groups

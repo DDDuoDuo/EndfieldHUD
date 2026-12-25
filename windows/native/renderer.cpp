@@ -790,10 +790,12 @@ struct Renderer::Impl {
         UINT count{}; if (SUCCEEDED(swapchain->GetLastPresentCount(&count))) counters.lastPresentCount = count;
         ++counters.presents; frameAcquired = false;
     }
+    bool fitsBudget(std::size_t oldBytes, std::size_t newBytes) const {
+        return newBytes <= Renderer::maximumResourceBytes &&
+               counters.resourceBytes - oldBytes + mediaBudget->bytes.load(std::memory_order_relaxed) <= Renderer::maximumResourceBytes - newBytes;
+    }
     void budget(std::size_t oldBytes, std::size_t newBytes) const {
-        require(newBytes <= Renderer::maximumResourceBytes &&
-                counters.resourceBytes - oldBytes + mediaBudget->bytes.load(std::memory_order_relaxed) <= Renderer::maximumResourceBytes - newBytes,
-                "Retained GPU resource budget exceeded");
+        require(fitsBudget(oldBytes,newBytes),"Retained GPU resource budget exceeded");
     }
     // Whether a texture is stored alpha-only (texture()): one byte per texel.
     static bool alphaStorage(const TextureData& input) noexcept {
@@ -1406,11 +1408,23 @@ bool Renderer::setMapTexture(std::string id, std::uint64_t revision, unsigned si
     const auto previous=fresh?0:it->second.bytes;
     constexpr auto encoded=TextureColorSpace::encodedSRGB;
     constexpr auto filter=TextureFilter::trilinear;
-    const auto bytes=Impl::textureBytes({side,side,{},encoded,filter},false)+std::size_t(side)*side*4;
-    r.budget(previous,bytes);
+    // Match the Mac discrete GPU path for 3D geometry. The resolved
+    // colour stays mipmapped. The 2x colour and extra depth sample add
+    // three 32-bit values per pixel, with a single-sample budget fallback.
+    const auto plane=std::size_t(side)*side*4;
+    auto bytes=Impl::textureBytes({side,side,{},encoded,filter},false)+plane;
     Impl::Texture texture;
     if(!fresh && it->second.width==side) texture.map=it->second.map;
-    if(!texture.map) texture.map=std::make_shared<MapSurface>(r.device.Get(),side);
+    bool multisample=pass.multisample() && r.fitsBudget(previous,bytes+3*plane);
+    if(multisample && (!texture.map || !texture.map->multisampled())) {
+        UINT color{},depth{};
+        multisample=SUCCEEDED(r.device->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM,2,&color)) && color &&
+                    SUCCEEDED(r.device->CheckMultisampleQualityLevels(DXGI_FORMAT_D32_FLOAT,2,&depth)) && depth;
+    }
+    if(multisample) bytes+=3*plane;
+    r.budget(previous,bytes);
+    if(!texture.map || texture.map->multisampled()!=multisample)
+        texture.map=std::make_shared<MapSurface>(r.device.Get(),side,multisample);
     texture.map->draw(r.device.Get(),r.context.Get(),pass,&r.preparedMap);
     texture.view=texture.map->view();
     texture.filter=filter; texture.colorSpace=encoded; texture.encodedSRGB=true;

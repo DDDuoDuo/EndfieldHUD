@@ -201,6 +201,15 @@ void run(const std::filesystem::path& shader) {
         renderer.draw(false);
         check(scene.collectRetired(renderer), "Old parts retire after publication");
     };
+    // Preparing a detached page must not front-load rasterization, and
+    // attaching it early must still publish the complete visible window.
+    check(scene.syncContent(tree.root, text, revision, 1, 0, true), "An incoming page has a generation");
+    check(scene.entries().empty() && !scene.stats().partsLoaded, "The incoming content pass painted no parts");
+    scene.prepareIncoming(renderer);
+    const auto prepared = scene.stats().partsLoaded;
+    check(prepared > 0 && prepared <= 7, "The first budget advances only resident parts");
+    check(!scene.syncContent(tree.root, text, revision, 1, 0, true) && scene.stats().partsLoaded == prepared,
+          "A second detached sync does not bypass the paint budget");
     // --- first generation ----------------------------------------------------
     publish(0);
     const auto first = scene.stats();
@@ -467,6 +476,28 @@ void run(const std::filesystem::path& shader) {
             renderer.draw(false);
             check(menus.collectRetired(renderer), "Detached menu group targets go after the publication");
         };
+        // The first two rows have staggered starts. Wait for the row as
+        // a whole instead of painting transparent placeholders for its ink.
+        auto* firstRow = content.children()[0];
+        auto* secondRow = content.children()[1];
+        firstRow->setAnimatable();
+        secondRow->setAnimatable();
+        d::motion::enter(*firstRow, {}, {0, false, nullptr}, .38, .06);
+        d::motion::enter(*secondRow, {}, {0, false, nullptr}, .38, .2);
+        frame(0);
+        check(menus.stats().partsLoaded == 4 && menus.requiresFrames(0) && rgba(renderer.readback(), 200, 130)[1] == 0,
+              "The panel, its edge and two slack rows are resident before the stagger");
+        frame(.1);
+        check(menus.stats().partsLoaded == 5 && rgba(renderer.readback(), 200, 130)[1] > 0,
+              "The first visible stagger frame includes the row");
+        secondRow->removeMotion(d::MotionSlot::enter);
+        frame(.11);
+        check(menus.stats().partsLoaded == 6 && rgba(renderer.readback(), 200, 180)[1] == 255,
+              "Cancelling a pending entrance reveals the row immediately");
+        d::motion::enter(*firstRow, {}, {.11, false, nullptr}, .38, .2);
+        frame(.12);
+        check(menus.stats().partsLoaded == 6 && menus.entries().size() == 6,
+              "Replaying an entrance keeps resident rows");
         frame(1);
         check(menus.stats().groups == 0 && menus.entries().size() == 6, "At rest the panel, the four resident rows and the ring draw directly");
         menu.setValue(d::Channel::opacity, .5);
@@ -516,18 +547,33 @@ void run(const std::filesystem::path& shader) {
         panel.setPartRoot(true);
         panel.setContent(d::solid("panel", {0, 0, 100, 100}, d::rgb(0x000000, .5)));
         root.add(panel);
-        disc.syncContent(root, text, 1, 1, 1);
-        disc.updatePose({core::Matrix4::scale(.5, .5), 1, 1, {}, {}});
-        disc.uploadAnimations(renderer);
-        published.setEntries(renderer, disc.entries());
-        published.present(renderer);
-        renderer.draw(false);
-        const auto shot = renderer.readback();
+        const auto paint = [&](std::uint64_t generation) {
+            const double at = double(generation);
+            disc.syncContent(root, text, generation, 1, at);
+            disc.updatePose({core::Matrix4::scale(.5, .5), 1, at, {}, {}});
+            disc.uploadAnimations(renderer);
+            published.setEntries(renderer, disc.entries());
+            published.present(renderer);
+            renderer.draw(false);
+            check(disc.collectRetired(renderer), "The old backdrop leaves after publication");
+            return renderer.readback();
+        };
+        const auto shot = paint(1);
         const int shoulder = rgba(shot, 374, 215)[3];
         check(similar(rgba(shot, 215, 215)[0], 127), "A translucent map panel blends in encoded sRGB");
         check(rgba(shot, 215, 215)[3] == 255 && shoulder > 130 && shoulder < 149 &&
               similar(shoulder, rgba(shot, 215, 374)[3]) && rgba(shot, 428, 215)[3] < 8,
               "The entire backdrop follows the Mac radial alpha stops on both axes");
+        const auto switches = disc.stats().groupSwitches;
+        panel.setContent(d::solid("panel", {0, 0, 100, 100}, d::rgb(0x000000, .25)));
+        const auto edit = paint(2);
+        check(disc.stats().groupSwitches == switches && disc.entries().size() == 2 &&
+              similar(rgba(edit, 215, 215)[0], 191) && rgba(edit, 374, 215)[3] == shoulder,
+              "Editing a panel preserves the masked group and its coverage");
+        tile.setContent(d::solid("ink", {0, 0, 860, 860}, d::rgb(0x00FF00)));
+        const auto replaced = rgba(paint(3), 215, 215);
+        check(disc.stats().groupSwitches == switches + 2 && replaced[0] == 0 && similar(replaced[1], 191),
+              "Changing a borrowed tile rebuilds the group with its new pixels");
         published.detach(renderer);
         check(disc.releaseResources(renderer) && renderer.stats().nativeGroups == 0, "The masked group releases its target");
     }

@@ -957,7 +957,7 @@ void Application::Impl::concealed(double time){
     // The density the next opening deploys at: as the retract would have left it, then the deploy.
     if(!designDensityRetracted)retractDesignDensity(); // (a delivered shelf drag's retract was modelled when it settled)
     designDensityRetracted=false;
-    releaseConcealedGraphics(visibleMode());
+    releaseConcealedGraphics(visibleMode(),liveScheduling());
     // ENDFIELDHUD_MEMORY_TRACE: the first closings (the hidden run records its own stages).
     if(lifecycleTraced()&&memoryTrace->closings<8)recordMemory("closed-"+std::to_string(++memoryTrace->closings),true);
 }
@@ -972,9 +972,20 @@ void Application::Impl::concealed(double time){
 // NVIDIA GPU, with the four-byte textures: 229 -> 189 MiB private at launch
 // idle, 543 -> 335 MiB after the first close, 548 -> 255 MiB after ten more
 // open/close cycles).
-void Application::Impl::releaseConcealedGraphics(bool preparePages){
+void Application::Impl::releaseConcealedGraphics(bool preparePages,bool deferTargets){
     if(!ready||stopping||!renderer.stats().initialized)return;
-    try{shellPlateCutWanted=false;publishNative();if(moduleContrast&&moduleContrast->scene.park(renderer))moduleContrast->posed=false;(void)renderer.releaseFrameTargets();}
+    // Retire owner artwork immediately. Driver Trim can block for an
+    // entire refresh, so defer it to the same idle window as page prep.
+    // A quick reversal can then use the targets already allocated.
+    const double idleAt=now()+.5;
+    frameTargetsIdleAt.reset();
+    try{
+        shellPlateCutWanted=false;
+        publishNative();
+        if(moduleContrast&&moduleContrast->scene.park(renderer))moduleContrast->posed=false;
+        if(deferTargets)frameTargetsIdleAt=idleAt;
+        else (void)renderer.releaseFrameTargets();
+    }
     catch(const std::exception&e){
         if(!production())throw;
         const auto line=std::string("EndfieldHUD could not release the closed HUD's graphics (")+typeid(e).name()+")\n";
@@ -985,7 +996,7 @@ void Application::Impl::releaseConcealedGraphics(bool preparePages){
     // part of the same bounded pass if a summon interrupted the previous one.
     if(preparePages&&artworkPrewarmIndex<artworkPages.size()&&designOverlay&&notes&&chromePlan&&
        chromePlan->projection().center&&!settings.lowPower&&!suspensions&&!rasterizer.crowded())
-        artworkPrewarmAt=now()+.5;
+        artworkPrewarmAt=idleAt;
     // Still closed after the grace: the presentation and the device go too.
     idleGraphicsAttempted=idleGraphicsRefused=false;graphicsIdleAt=now()+closedGraphicsGrace();scheduleDeadline();
 }
@@ -2106,6 +2117,20 @@ void Application::Impl::openPresentation(core::Module initial,double time){
 // inside a frame leaves the pose to that frame, once its nested dispatch
 // returns, and shows the window at once: frames run while it is shown.)
 void Application::Impl::showOpening(double time){
+    frameTargetsIdleAt.reset();
+    if(liveScheduling()&&renderer.deviceSuspended()){
+        // Device creation was started during display selection. Finish
+        // restoring the retained scene before starting any entrance clock.
+        // The request trace includes this wait, even on a hidden window.
+        try{
+            if(visibleMode())(void)renderer.restorePresentation();
+            else (void)renderer.sourceGraphics();
+        }catch(const std::exception&){
+            if(!production())throw;
+            // open() and the first present retain their normal recovery.
+        }
+        time=hostTime(OverlayHost::clockNow());
+    }
     open(time);
     if(liveScheduling()&&ready&&!stopping&&!framePresenting&&!projectionShown()){
         if(!presentFrame(time)||stopping)return;
@@ -2475,7 +2500,7 @@ void Application::Impl::scheduleDeadline(){if(!liveScheduling()||!ready||stoppin
     if(!graphicsIdleAt&&idleGraphicsAttempted&&session->phase()==core::VisibilityPhase::concealed&&renderer.stats().initialized&&!renderer.deviceSuspended()&&
        !projectionHandoff.active()&&!projectionShown()&&(idleDeviceSuspended||(idleGraphicsRefused&&renderer.deviceReleasable()))){
         idleGraphicsAttempted=false;graphicsIdleAt=now()+std::min(closedGraphicsRelease,closedGraphicsGrace());}
-    include(calendarNextWake);include(graphicsIdleAt);include(artworkPrewarmAt);if(lifecycleOpening||lifecycleClosing)include(transitionDeadline);include(preparedGraphicsUntil);include(trayFocusLossAt);if(projection)include(projection->dismissalDeadline());include(headerClock.nextDeadline());include(registry.nextWakeTime(now()));
+    include(calendarNextWake);include(frameTargetsIdleAt);include(graphicsIdleAt);include(artworkPrewarmAt);if(lifecycleOpening||lifecycleClosing)include(transitionDeadline);include(preparedGraphicsUntil);include(trayFocusLossAt);if(projection)include(projection->dismissalDeadline());include(headerClock.nextDeadline());include(registry.nextWakeTime(now()));
     if(mediaBroker){const auto wake=mediaBroker->nextWakeTime();if(wake&&*wake>now())include(wake);}if(eventOwner)include(eventOwner->saveDeadline());if(activityProbe)include(activityPlan.nextWakeTime());include(lifecycle.nextWakeTime());host.setDeadline(next);
 }
 void Application::Impl::markPointerDirty(bool automation){
@@ -2677,6 +2702,9 @@ void Application::Impl::prewarm(){
                             renderer.prewarmMap(map->side,*map->pass);
                     }
                 }
+                // The two meters first appear mid-deploy. Prepare their
+                // static ticks while hidden, before the first publication.
+                if (rimCues) rimCues->prepare();
                 materials->flush(renderer.sourceGraphics());publishNative();composition.present(renderer);
                 renderer.setCamera(gpu::layerViewportProjection(metrics.pixelWidth,metrics.pixelHeight)*core::Matrix4::scale(metrics.scale,metrics.scale,1));
                 renderer.draw(false);

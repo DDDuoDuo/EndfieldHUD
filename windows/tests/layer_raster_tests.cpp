@@ -209,6 +209,15 @@ void run(){
             std::all_of(blank->straightRGBA.begin(),blank->straightRGBA.end(),[](auto value){return value==0;}),
             "A reused drawing target clears and crops to the new dimensions");
         raster.remove("blank");
+        Json lazy=Json::Object{{"id","lazy"},{"kind","layer"},{"bounds",Json::Array{0,0,1,1}},
+            {"backgroundColor",rgba(1,1,1,0)},{"children",Json::Array{}}};
+        auto clear=raster.rasterize("lazy",1,lazy,options);
+        check(clear->width==3 && clear->height==3 && clear->straightRGBA==std::vector<std::uint8_t>(36),
+              "A transparent placeholder keeps its padded footprint without retaining any color");
+        lazy["children"]=Json::Array{red};
+        auto visible=raster.rasterize("lazy",2,lazy,options);
+        pixel(*visible,16,16,{255,0,0,128},1,"A transparent parent still paints visible children");
+        raster.remove("lazy");
     }
     auto before=raster.stats();
     for(unsigned frame=0;frame<120;++frame)check(raster.rasterize("red",1,Json{},options)==first,"Unchanged revisions reuse the exact retained image without parsing");

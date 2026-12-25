@@ -9,6 +9,7 @@ struct RimCueFrame;
 class RimCues final {
 public:
     explicit RimCues(native::LayerRasterizer& rasterizer):scene_(rasterizer){}
+    void prepare();
     void update(const RimCueFrame&);
     native::LayerScene* scene()noexcept{return scene_.report().surfaces?&scene_:nullptr;}
 private:
@@ -17,6 +18,5 @@ private:
     native::LayerScene scene_;
     std::array<native::LayerPlacement,2*(tickSlots+1)> placements_{};
     bool shown_{};
-    void prepare();
 };
 } // namespace endfield::app

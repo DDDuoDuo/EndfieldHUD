@@ -16,7 +16,7 @@ namespace endfield::native { class LayerImageSource; }
 namespace endfield::modules {
 struct OEMPoint {
     std::string id, kind, area, floor;
-    hud_point_t position{}, plane{}, game{};
+    hud_point_t position{}, plane{};
     std::optional<float> height;
     int tier{};
 };
@@ -47,6 +47,9 @@ public:
     OEMData(const OEMData&) = delete;
     OEMData& operator=(const OEMData&) = delete;
 
+    // Read the installed channel on an incoming page. Only start() may
+    // check the network, request artwork or begin a 3D download.
+    void prepareRelease();
     void start();
     void idle();
     bool busy() const;

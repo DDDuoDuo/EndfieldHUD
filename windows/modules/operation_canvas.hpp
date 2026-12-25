@@ -14,6 +14,7 @@ public:
     bool ready() const noexcept { return bool(state_); }
     hud_terra_camera_t camera() const noexcept { return camera_; }
     std::uint32_t heldMask() const noexcept { return state_ ? state_->heldMask() : 0; }
+    bool cameraFramePending() const noexcept { return cameraPending_; }
     bool ownsFocus() const;
     std::optional<double> focusDeadline(double now) const;
     bool wakeFocus(double now);
@@ -104,6 +105,8 @@ private:
     std::optional<std::size_t> framedCountry_, hover_, pressedCountry_, pressedAssignment_;
     std::uint64_t briefingRevision_{};
     double nextFrame_{};
+    bool cameraPending_{};
+    void requestCameraFrame();
     OperationOptions options_;
     std::unique_ptr<OperationState> state_;
     std::optional<std::size_t> country_, assignment_, operation_;
@@ -161,7 +164,6 @@ private:
     struct Player {
         hud_point_t world{};
         design::Layer* mark{};
-        design::Layer* glyph{};
         std::array<design::Layer*,2> waves{};
     } player_;
     void updatePulses(bool stop=false);
@@ -187,7 +189,7 @@ private:
     bool skipPresentation();
     void finishBriefing();
     void buildFocusBar(design::Page&);
-    void zoom(design::Point, double);
+    void zoom(design::Point, double, bool continuous=false);
     bool terrain(design::Point) const;
     void select(std::size_t);
     std::string sectorName(std::size_t) const;

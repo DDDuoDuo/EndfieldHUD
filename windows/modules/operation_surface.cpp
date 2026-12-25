@@ -356,34 +356,48 @@ void OperationCanvas::buildSurface(d::Page& page) {
         spot.y+=state_->map().cell_radius*.45;
         player_.world=spot;
         if (country_==index) hud_terra_country_points(state_->view(),*index,&spot,1,0,&player_.world);
+        // WorldMapPinMarker: keep the halo, pulse, tinted beam and arrow
+        // together on the pin plane. Depth scales that plane once.
+        constexpr double k=MapSurfaceGeometry::unitScale*1.2;
+        constexpr d::Point pin{24*k,24*k};
         player_.mark=&page.makeLayer("operation.player");
-        player_.mark->setFrame(d::metric::box);
+        player_.mark->setBounds({48*k,48*k});
         player_.mark->setAnimatable();
         if (country_) plane.add(*player_.mark);
         for (std::size_t i=0;i<player_.waves.size();++i) {
             auto& wave=page.makeLayer("operation.player.wave."+std::to_string(i));
             wave.setAnimatable();
             wave.setBounds({68*demoScale,34*demoScale});
+            wave.setPosition(pin);
             const auto frame=d::localBounds(wave);
             wave.setContent(d::shape(wave.id()+".ring",frame,d::PathBuilder().ellipse(frame),{},pinInk(MapPinStyle::yellow),{2*demoScale}));
             wave.setValue(d::Channel::opacity,0);
             player_.mark->add(wave);
             player_.waves[i]=&wave;
         }
-        // The arrow belongs to the pin plane above the sector names, while
-        // the halo and screen-blended beam light the terrain underneath.
-        constexpr auto key="operation.player.glyph";
-        static_assert(sizeof(operation_player::glyph)==90*92*4);
-        if (options_.images && (options_.images->acquire(key,1) ||
-                options_.images->publish(key,1,90,92,operation_player::glyph))) {
-            auto& arrow=page.makeLayer(key);
-            arrow.setAnimatable();
-            arrow.setBounds({90,92});
-            arrow.setAnchorPoint({.44578593,.5}); // WorldMapPinArtwork.playerGlyphAxis
-            arrow.setContent(d::image(key,d::localBounds(arrow),{d::ImageSource::Kind::memory,key,{},1},"resize"));
-            player_.mark->add(arrow);
-            player_.glyph=&arrow;
-        }
+        // The captured RGBA assets already carry the Mac material tint.
+        // Blend them over the other marks in their actual stacking order.
+        const auto artwork=[&](const char* key,unsigned width,unsigned height,std::span<const std::uint8_t> rgba,
+                               d::Rect rect,double opacity) {
+            if (!options_.images || (!options_.images->acquire(key,1) &&
+                !options_.images->publish(key,1,width,height,rgba))) return;
+            auto& image=page.makeLayer(key);
+            image.setAnimatable();
+            image.setFrame({pin.x+rect.x*k,pin.y+rect.y*k,rect.width*k,rect.height*k});
+            image.setValue(d::Channel::opacity,opacity);
+            image.setContent(d::image(key,d::localBounds(image),{d::ImageSource::Kind::memory,key,{},1},"resize"));
+            player_.mark->add(image);
+        };
+        artwork("operation.player.halo",191,208,operation_player::halo,{-24,-26,48,52},.149);
+        auto& ring=page.makeLayer("operation.player.pulse");
+        ring.setFrame({pin.x-9*k,pin.y-9*k,18*k,18*k});
+        auto yellow=pinInk(MapPinStyle::yellow);
+        yellow.a=.65;
+        ring.setContent(d::shape(ring.id()+".ring",d::localBounds(ring),d::PathBuilder().ellipse({k,k,16*k,16*k}),{},yellow,{.55*k}));
+        player_.mark->add(ring);
+        artwork("operation.player.beam",256,256,operation_player::beam,{-3,-106,6,102},.72);
+        constexpr double glyphWidth=24.*90/92;
+        artwork("operation.player.glyph",90,92,operation_player::glyph,{-.44578593*glyphWidth,-12,glyphWidth,24},1);
     }
     hover_.reset();
     outline_=&page.makeLayer("operation.outline");
@@ -424,8 +438,8 @@ void OperationCanvas::buildSurface(d::Page& page) {
         const auto key="operation.place."+id;
         auto& label=page.makeLayer(key);
         label.setFrame({0,0,env().text.width(title,style)+1,size});
-        label.add(d::makeText(page.builder(),key+".shadow",title,style.colored(d::black(.55)),{-2,2,label.bounds().width,size}));
-        label.add(d::makeText(page.builder(),key+".title",title,style,d::localBounds(label)));
+        label.add(d::makeText(page.builder(),key+".shadow",title,style.colored(d::black(.55)),{-2,2,label.bounds().width,size},d::TextAlignment::center));
+        label.add(d::makeText(page.builder(),key+".title",title,style,d::localBounds(label),d::TextAlignment::center));
         label.setAnimatable();
         plane.add(label);
         places_.push_back({point,&label});
@@ -518,7 +532,7 @@ void OperationCanvas::buildSurface(d::Page& page) {
     intro.picture=surface_;
     intro.outlines.push_back(outline_);
     for (auto& label:places_) intro.outlines.push_back(label.layer);
-    const bool playerVisible=player_.mark && !player_.waves.front()->hidden();
+    const bool playerVisible=player_.mark && !player_.mark->hidden();
     if (playerVisible && country_) intro.markers.push_back(player_.mark);
     for (auto& mark:markers_) if (!mark.layer->hidden()) intro.markers.push_back(mark.layer);
     if (playerVisible && !country_) intro.markers.push_back(player_.mark);
@@ -648,15 +662,13 @@ void OperationCanvas::drawTerrain(hud_terra_camera_t shown) {
         const auto player=!unlocking_ && home.isString() ? state_->sectorIndex(home.string()) : std::nullopt;
         operation_gpu::Opening opening;
         if (introFrame_) {
-            // Emblems and the beam are baked into the terrain pass. Follow
-            // their actual label and player tracks, including the stagger,
-            // without multiplying their settled radial opacity a second time.
+            // Emblems in the terrain pass follow the label stagger. The
+            // complete player now follows its own compositor track.
             const auto alpha=[&](const d::Layer& layer) {
                 const auto full=layer.value(d::Channel::opacity);
                 return full>0 ? float(layer.presented(d::Channel::opacity,now())/full) : 0.f;
             };
             opening.outlines=alpha(*outline_);
-            if (player_.mark) opening.player=alpha(*player_.mark);
             if (!country_) for (std::size_t i=0;i<markers_.size();++i)
                 opening.emblems[i]=alpha(*markers_[i].layer);
         }
@@ -692,38 +704,35 @@ void OperationCanvas::drawTerrain(hud_terra_camera_t shown) {
 }
 
 void OperationCanvas::drawSurface() {
+    cameraPending_=false;
     const auto shown=presentationCamera(now());
     drawTerrain(shown);
-    if (player_.waves[0]) {
+    if (player_.mark) {
         hud_terra_projection_t p{};
         hud_terra_project(shown,&player_.world,1,&p);
-        const bool hidden=p.depth_scale<=0 || std::hypot(p.point.x-radius,p.point.y-radius)>MapSurfaceGeometry::radius;
-        if (player_.glyph) {
-            player_.glyph->setHidden(hidden);
-            if (!hidden) {
-                const double scale=24*MapSurfaceGeometry::unitScale*1.2*p.depth_scale/92;
-                player_.glyph->setPosition({disc.x+p.point.x,disc.y+p.point.y});
-                player_.glyph->setValue(d::Channel::scaleX,scale);
-                player_.glyph->setValue(d::Channel::scaleY,scale);
-            }
-        }
-        for (auto* wave:player_.waves) {
-            wave->setHidden(hidden);
-            if (!hidden) wave->setPosition({disc.x+p.point.x,disc.y+p.point.y});
+        player_.mark->setHidden(p.depth_scale<=0);
+        if (!player_.mark->hidden()) {
+            player_.mark->setPosition({disc.x+p.point.x,disc.y+p.point.y});
+            player_.mark->setValue(d::Channel::scaleX,p.depth_scale);
+            player_.mark->setValue(d::Channel::scaleY,p.depth_scale);
         }
     }
     for (const auto& place:places_) {
-        hud_terra_projection_t projection{};
-        hud_terra_project(shown,&place.world,1,&projection);
-        const auto p=d::Point{disc.x+projection.point.x,disc.y+projection.point.y};
-        const auto distance=std::hypot(p.x-center.x,p.y-center.y)/radius;
-        place.layer->setHidden(projection.depth_scale<=0 || distance>=1);
-        if (!place.layer->hidden()) {
-            place.layer->setPosition(p);
-            const auto scale=shown.zoom*projection.depth_scale*demoScale;
-            place.layer->setValue(d::Channel::scaleX,scale);
-            place.layer->setValue(d::Channel::scaleY,scale*projection.depth_scale);
-        }
+        // TerraSurface.places lies on the tilted ground. Project the
+        // baseline and its vertical tangent instead of counter-tilting it
+        // like the floating badges. The common disc clips long names even
+        // when their midpoint falls beyond the rim.
+        const auto height=place.layer->bounds().height;
+        const auto point=place.world;
+        const hud_point_t samples[]{point,{point.x,point.y-height/2},{point.x,point.y+height/2}};
+        hud_terra_projection_t p[3]{};
+        hud_terra_project(shown,samples,3,p);
+        place.layer->setHidden(p[0].depth_scale<=0 || p[1].depth_scale<=0 || p[2].depth_scale<=0);
+        if (place.layer->hidden()) continue;
+        const auto scale=shown.zoom*p[0].depth_scale*demoScale;
+        place.layer->setPosition({disc.x+p[0].point.x+scale/2,disc.y+p[0].point.y});
+        place.layer->setBaseTransform({scale,0,(p[2].point.x-p[1].point.x)/height,
+                                             (p[2].point.y-p[1].point.y)/height,0,0});
     }
     labels_.clear(); pins_.clear(); tags_.clear();
     for (auto& marker : markers_) {
@@ -891,7 +900,7 @@ void OperationCanvas::handlePointerDragged(d::Point p) {
     hud_terra_camera_t next{};
     if (hud_terra_drag_step(state_->view(),camera_,limit(),local(p),&*drag_,&next)==HUD_STATUS_OK && drag_->moved) {
         camera_=next;
-        drawSurface();
+        requestCameraFrame();
     }
 }
 
@@ -934,14 +943,15 @@ void OperationCanvas::handlePointerUp(d::Point p) {
     if (terrain(p)) if (const auto index=pick(press.start)) select(markers_[*index].index);
 }
 
-void OperationCanvas::zoom(d::Point p, double factor) {
+void OperationCanvas::zoom(d::Point p, double factor, bool continuous) {
     if (drag_ || markDrag_) return;
     land();
     hover({});
     hud_terra_camera_t next{};
     if (factor>0 && hud_terra_zoom(state_->view(),camera_,limit(),local(p),factor,&next)==HUD_STATUS_OK) {
         camera_ = next;
-        drawSurface();
+        if (continuous) requestCameraFrame();
+        else drawSurface();
     }
 }
 
@@ -949,14 +959,14 @@ bool OperationCanvas::handleScroll(d::Point p, d::Point delta) {
     if (!terrain(p)) return false;
     if (briefingActive() || skipPresentation()) return true;
     hud_terra_gestures_t gesture{};
-    if (hud_terra_gesture_factors(-delta.y/12,0,&gesture)==HUD_STATUS_OK) zoom(p,gesture.wheel_factor);
+    if (hud_terra_gesture_factors(-delta.y/12,0,&gesture)==HUD_STATUS_OK) zoom(p,gesture.wheel_factor,true);
     return true;
 }
 bool OperationCanvas::handleMagnify(d::Point p, double amount) {
     if (!terrain(p)) return false;
     if (briefingActive() || skipPresentation()) return true;
     hud_terra_gestures_t gesture{};
-    if (hud_terra_gesture_factors(0,amount,&gesture)==HUD_STATUS_OK) zoom(p,gesture.pinch_factor);
+    if (hud_terra_gesture_factors(0,amount,&gesture)==HUD_STATUS_OK) zoom(p,gesture.pinch_factor,true);
     return true;
 }
 

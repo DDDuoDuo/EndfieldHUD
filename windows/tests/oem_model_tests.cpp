@@ -120,7 +120,13 @@ void fixtures(const fs::path& resources,const fs::path& directory) {
             check(found!=area->points.end() || !alone,"An unambiguous channel point is visible in the level");
             if (found==area->points.end()) continue;
             const auto ground=area->game(found->second.position);
-            check(std::abs(ground.x-point.game.x)<.005 && std::abs(ground.z-point.game.y)<.005 &&
+            // The open city uses Wuling's chart. Its interior shares WL_2
+            // but uses the subregion transform, as do the other local scenes.
+            const auto chart=area->level=="map02_lv002"?hud_str_t{}:hud_str_t{o::bytes(point.area),point.area.size()};
+            hud_oem_projection_t request{place->region,chart,{},{},point.position,HUD_OEM_MAP_TO_GAME};
+            hud_oem_position_t expected{};
+            check(hud_oem_project(&release->source,&request,1,&expected)==HUD_STATUS_OK,"Project the reference chart");
+            check(std::abs(ground.x-expected.position.x)<.005 && std::abs(ground.z-expected.position.y)<.005 &&
                   (!point.height || std::abs(ground.y-*point.height)<.005),
                   "3D points track current channel coordinates and elevation");
         }

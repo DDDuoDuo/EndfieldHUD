@@ -722,6 +722,10 @@ void run(const std::filesystem::path& shader) {
             show(sample(pageO), 29.9); show(sample(pageO), 29.95);
             show(sample(pageA), 30); show(sample(pageA), 30.05);
             show(skipping(pageA, pageB, pageB), 30.1);
+            // Give this large incoming page enough preparation slices to
+            // exercise eviction of an unseen page regardless of CPU speed.
+            for (unsigned n = 0; n < 600 && stats(*y, pageB).rasterEntries < line + 1 - lowMark; ++n)
+                y->upload(renderer);
             check(canvases[2]->isShown() && stats(*y, pageB).rasterEntries > 0, "The incoming B screen is shown and prepared (unattached)");
             show(skipping(pageA, pageC, pageC), 30.15);
             check(!canvases[2]->isShown() && canvases[3]->isShown(), "C requested inside A's leave: B is skipped, C comes in");

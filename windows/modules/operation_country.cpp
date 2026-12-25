@@ -498,7 +498,7 @@ SurveyArt::SurveyArt(ID3D11Device* device,const Terrain& frame):survey(frame.sur
             canvas->FillGeometry(wash.Get(),art.brush(rgb(0xffffff,.09)));
             canvas->DrawGeometry(boundary.Get(),art.brush(rgb(0,.62)),4.6f);
             for (const auto& edge:std::span(data.sector_edges+shape.edges_offset,shape.edges_len))
-                art.line(edge.a,edge.b,tone(edge.tone),3.2);
+                art.line(edge.a,edge.b,tone(edge.tone,.42f),3.2); // TerraGeometry.outlineTint
             const auto r=float(shape.ring_radius);
             canvas->DrawEllipse({point(shape.ring_centre),r,r},art.brush(survey.overdue&bit ? rgb(0xf44a4c,.5) : rgb(0xffffff,.16)),.8f,rings.Get());
         }

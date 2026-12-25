@@ -44,6 +44,12 @@ struct Track {
     // implementation of those curves); `offset` is their offset component.
     enum class Kind : std::uint8_t { keyframes, enterOpacity, enterTranslation, leaveOpacity, leaveTranslation } kind{Kind::keyframes};
     double offset{}, fromOpacity{1};
+    // For a projected line, the end / start homogeneous W. Screen-space
+    // motion and unprojected layers retain the ordinary keyframe clock.
+    double endWeight{1};
+    double projectProgress(double x) const noexcept {
+        return endWeight == 1 ? x : x * endWeight / (1 - x + x * endWeight);
+    }
     // Order of addition (CALayer.add): a later absolute track overrides an
     // earlier one and the additive tracks added before it; 0 = no track.
     std::uint64_t serial{};

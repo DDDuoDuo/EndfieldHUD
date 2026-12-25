@@ -8,6 +8,7 @@ namespace endfield::app {
 namespace design=modules::design;
 
 void RimCues::prepare(){
+    if(scene_.report().surfaces)return;
     using namespace design;
     constexpr auto face=metric::rimThumb,coreSize=SliderThumb::coreFor(face),tick=metric::rimTickSize;
     constexpr auto cut=metric::rimThumbCut,width=face.width+2*cut;
@@ -26,7 +27,11 @@ void RimCues::prepare(){
     }
     scene_.load(part.finish().layers,{});
     if(scene_.report().surfaces!=placements_.size())throw std::runtime_error("Incomplete source rim cue scene");
-    for(std::size_t i=0;i<placements_.size();++i)placements_[i].surface=i;
+    for(std::size_t i=0;i<placements_.size();++i){
+        placements_[i].surface=i;
+        placements_[i].opacity=0;
+    }
+    scene_.setPlacements(placements_);
 }
 
 void RimCues::update(const RimCueFrame& frame){
@@ -35,7 +40,7 @@ void RimCues::update(const RimCueFrame& frame){
     // Transparent draws are culled by the renderer until the next reveal.
     if(!visible && !shown_)return;
     shown_=visible;
-    if(!scene_.report().surfaces)prepare();
+    prepare();
     std::size_t slot=0;
     for(const auto& meter:frame.meters){
         const auto end=slot+tickSlots;

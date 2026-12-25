@@ -590,17 +590,30 @@ void buildLevel(Store& store,OEMModel& model,const Region& region,const Level& f
 
 // OEMScene3D.place uses current channel locations, including points moved
 // since the 3D export. Only the level knows its own floor assignment.
-void placePoints(OEMModel& model,const Region& region) {
+void placePoints(OEMModel& model,const Release& release,std::size_t region) {
     const bool alone=std::none_of(model.portals.begin(),model.portals.end(),
                                   [&](const auto& p){return p.area==model.area;});
     decltype(model.points) listed;
     listed.swap(model.points);
-    for (const auto& point:region.points) {
-        if (point.area!=model.area) continue;
+    // Only the opened level can disambiguate a city's regional coordinates
+    // from its interior's local coordinates. Project that level in one batch.
+    const hud_str_t area{bytes(model.area),model.area.size()},level{bytes(model.level),model.level.size()};
+    std::vector<const OEMPoint*> points;
+    std::vector<hud_oem_projection_t> input;
+    for (const auto& point:release.regions[region].points) {
+        if (point.area!=model.area || (!alone && !listed.contains(point.id))) continue;
+        points.push_back(&point);
+        input.push_back({region,area,{},level,point.position,HUD_OEM_MAP_TO_GAME});
+    }
+    if (points.empty()) return;
+    std::vector<hud_oem_position_t> output(points.size());
+    check(hud_oem_project(&release.source,input.data(),input.size(),output.data())==HUD_STATUS_OK);
+    for (std::size_t i=0;i<points.size();++i) {
+        const auto& point=*points[i];
+        const auto game=output[i].position;
         const auto found=listed.find(point.id);
-        if (found==listed.end() && !alone) continue;
         const int tier=found==listed.end()?point.tier:found->second.tier;
-        auto anchor=model.scene({float(point.game.x),point.height.value_or(model.centre.y),float(point.game.y)});
+        auto anchor=model.scene({float(game.x),point.height.value_or(model.centre.y),float(game.y)});
         if (!point.height) anchor.y=found==listed.end()?model.surfaceHeight(anchor,tier):found->second.position.y;
         if (std::isfinite(anchor.x) && std::isfinite(anchor.y) && std::isfinite(anchor.z))
             model.points.emplace(point.id,OEMModel::Point{anchor,tier});
@@ -624,7 +637,7 @@ std::shared_ptr<const OEMModel> loadModel(Store& store,const Release& release,st
     }
     check(!stop.stop_requested() && !value->meshes.empty());
     value->indexSurfaces(stop);
-    if (!value->overview) placePoints(*value,release.regions[region]);
+    if (!value->overview) placePoints(*value,release,region);
     return value;
 }
 }

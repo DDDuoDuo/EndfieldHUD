@@ -60,10 +60,19 @@ void OperationCanvas::changeFog() {
     nextFrame_=now()+frameInterval();
 }
 
+// Keep every gesture delta in the camera but project the terrain, labels
+// and routes only once at the next camera tick, like the OEM map.
+void OperationCanvas::requestCameraFrame() {
+    if (!isActive() || transitioning()) { drawSurface(); return; }
+    if (cameraPending_) return;
+    cameraPending_=true;
+    nextFrame_=std::max(nextFrame_,now());
+}
+
 std::optional<double> OperationCanvas::nextWakeTime(double) const {
     if (!isActive() || transitioning()) return {};
     auto wake=foldDeadline_;
-    if (flight_ || fogChange_ || briefing_) wake=std::min(nextFrame_,wake.value_or(nextFrame_));
+    if (cameraPending_ || flight_ || fogChange_ || briefing_) wake=std::min(nextFrame_,wake.value_or(nextFrame_));
     if (introFrame_) wake=std::min(*introFrame_,wake.value_or(*introFrame_));
     return wake;
 }
@@ -78,13 +87,14 @@ void OperationCanvas::wake(double time) {
         drawTerrain(presentationCamera(now()));
     }
     if (time<nextFrame_) return;
-    nextFrame_=time+frameInterval();
+    const auto interval=frameInterval();
+    nextFrame_=(cameraPending_ && time-nextFrame_<interval ? nextFrame_ : time)+interval;
     if (briefing_) {
         if (!ownsFocus() || time>=briefing_->start+briefing_->end) finishBriefing();
         else drawBriefing(time);
         return;
     }
-    if (!flight_ && !fogChange_) return;
+    if (!cameraPending_ && !flight_ && !fogChange_) return;
     if (flight_ && time>=flight_->start+flight_->duration) flight_.reset();
     if (fogChange_ && time>=fogChange_->start+2.) fogChange_.reset();
     drawSurface();
@@ -293,11 +303,16 @@ std::optional<d::Cursor> OperationCanvas::cursor(std::optional<d::Point> p) cons
     if (p && !briefing_ && !intro_.active() && terrain(*p)) return d::Cursor::openHand;
     return {};
 }
-void OperationCanvas::willEndInteraction() { cancelDrag(); hover({}); }
+void OperationCanvas::willEndInteraction() {
+    cancelDrag();
+    if (cameraPending_) drawSurface();
+    hover({});
+}
 void OperationCanvas::suspendInput() { willEndInteraction(); Canvas::suspendInput(); }
 void OperationCanvas::willLeave() {
     updatePulses(true);
-    const bool rebuild=flight_ || fogChange_ || briefing_ || foldDeadline_;
+    const bool rebuild=cameraPending_ || flight_ || fogChange_ || briefing_ || foldDeadline_;
+    cameraPending_=false;
     if (foldDeadline_) { folded_=true; foldDeadline_.reset(); }
     briefing_.reset();
     flight_.reset();

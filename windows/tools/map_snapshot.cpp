@@ -8,10 +8,12 @@
 #include "native/layer_image_source.hpp"
 #include "tools/snapshot_png.hpp"
 #include "tests/oem_model_fixture.hpp"
+#include "tests/map_test_device.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <initializer_list>
 #include <numbers>
 #include <vector>
 #include <iostream>
@@ -36,7 +38,8 @@ struct Target {
 // The GPU fence is measured separately from submission. There is no PNG
 // readback, file I/O or frame pacing inside the measured interval.
 void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerImageSource& images,
-                   LayerRasterizer& raster,Renderer& renderer,const core::Matrix4& place,const fs::path& out,double now,bool batch) {
+                   LayerRasterizer& raster,Renderer& renderer,const core::Matrix4& place,const fs::path& out,double now,
+                   bool batch,MapGpuTimer& gpu) {
     const auto device=renderer.deviceInfo();
     if(device.software) throw std::runtime_error("Operation motion requires hardware D3D11");
     std::cout<<"Operation adapter="<<device.name<<" side="<<side<<" scale="<<scale
@@ -45,10 +48,13 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
     options.memoryImages=&images;
     options.pixelsPerPoint=scale;
     NativeDesignScene scene(raster,options,"motion.");
+    scene.keepDeparted(true); // DesignOwnerCore retains the previous page until HUD close.
     LayerComposition composition;
     std::ofstream csv(out/(batch?"submission.csv":"motion.csv"));
     csv.exceptions(std::ios::failbit|std::ios::badbit);
-    csv<<"phase,frame,input_wake_ms,sync_pose_ms,upload_ms,draw_ms,gpu_wait_ms,total_ms,rasters,uploads,publications,emits,loads,groups,draw_calls\n";
+    csv<<"phase,frame,input_wake_ms,sync_pose_ms,upload_ms,draw_ms,gpu_wait_ms,total_ms,rasters,uploads,publications,emits,loads,groups,draw_calls";
+    if (gpu.enabled()) csv<<",gpu_span_ms";
+    csv<<'\n';
     using Clock=std::chrono::steady_clock;
     const auto ms=[](auto start,auto end){return std::chrono::duration<double,std::milli>(end-start).count();};
     const auto cpu=[] {
@@ -68,6 +74,7 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
         const auto painted=raster.stats();
         const auto source=images.stats();
         const auto native=scene.stats();
+        gpu.begin(count);
         const double work=cpu();
         const auto phaseStart=Clock::now();
         for(int i=0;i<count;++i) {
@@ -84,11 +91,13 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
             scene.syncContent(canvas.root(),context.env().text,canvas.contentRevision(),scale,now);
             scene.updatePose({place,1,now,{},{}});
             const auto uploaded=Clock::now();
+            gpu.stamp();
             scene.uploadAnimations(renderer);
             composition.setEntries(renderer,scene.entries());
             composition.present(renderer);
             const auto drawn=Clock::now();
             renderer.draw(false);
+            gpu.stamp();
             scene.collectRetired(renderer);
             const auto submitted=Clock::now();
             const auto waited=batch?0.:renderer.waitForGpuIdle();
@@ -102,10 +111,12 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
         }
         // The continuous run drains once per gesture. Its row times are
         // submission costs, and only the whole gesture includes completion.
+        gpu.end();
         if (batch) (void)renderer.waitForGpuIdle();
         const auto completed=ms(phaseStart,Clock::now())/count;
         const auto process=(cpu()-work)/count;
         const auto after=renderer.stats();
+        auto timings=gpu.milliseconds();
         std::vector<double> totals;
         double submit=0,wait=0;
         int index=0,overTick=0,over25=0;
@@ -115,8 +126,14 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
             wait+=s.wait;
             overTick+=s.total>1000./60;
             over25+=s.total>25;
-            csv<<name<<','<<index++<<','<<s.input<<','<<s.sync<<','<<s.upload<<','<<s.draw<<','<<s.wait<<','<<s.total
-               <<','<<s.rasters<<','<<s.uploads<<','<<s.publications<<','<<s.emits<<','<<s.loads<<','<<s.groups<<','<<s.calls<<'\n';
+            csv<<name<<','<<index<<','<<s.input<<','<<s.sync<<','<<s.upload<<','<<s.draw<<','<<s.wait<<','<<s.total
+               <<','<<s.rasters<<','<<s.uploads<<','<<s.publications<<','<<s.emits<<','<<s.loads<<','<<s.groups<<','<<s.calls;
+            if (gpu.enabled()) {
+                csv<<',';
+                if (!timings.empty()) csv<<timings.at(index);
+            }
+            csv<<'\n';
+            ++index;
         }
         csv.flush();
         const auto worst=std::max_element(totals.begin(),totals.end())-totals.begin();
@@ -131,7 +148,9 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
                  <<" rasters="<<raster.stats().rasterizations-painted.rasterizations
                  <<" uploads="<<after.textureUploads-before.textureUploads<<" publications="<<images.stats().publications-source.publications
                  <<" draws="<<after.drawCalls-before.drawCalls
-                 <<" entries="<<raster.stats().entries<<"/"<<LayerRasterizer::maximumEntries<<std::endl;
+                 <<" entries="<<raster.stats().entries<<"/"<<LayerRasterizer::maximumEntries;
+        gpu.report(std::move(timings));
+        std::cout<<std::endl;
     };
     const auto click=[&](const char* name,const char* id) {
         // Locate the control in the supplied archive before timing. Send
@@ -193,18 +212,23 @@ void profileMotion(modules::OperationCanvas& canvas,d::Context& context,LayerIma
     move("assignment-zoom",{180,300},true);
     click("select-operation","map.op:1");
     measure("rest",60,[](int){});
+    click("back-to-assignment","map.panel.close");
+    click("back-to-list","map.panel.close");
+    click("repeat-assignment","map.assignment:0");
+    click("repeat-operation","map.op:1");
     canvas.setActive(false,now);
     composition.detach(renderer);
     scene.releaseResources(renderer);
 }
 
 void capture(const fs::path& shader,const fs::path& resources,const fs::path& archive,const fs::path& out,
-             const fs::path& fixture,bool intro,bool motion,bool batch) {
+             const fs::path& fixture,bool intro,bool motion,bool batch,bool timestamps) {
     if(!fs::create_directory(out)) throw std::runtime_error("Use a fresh output directory");
     Target target;
     if(!target.window || IsWindowVisible(target.window)) throw std::runtime_error("Expected a hidden target");
     Renderer renderer;
-    renderer.initialize(target.window,side,side,{Driver::hardware,shader,RenderTarget::offscreenForTests});
+    const auto lease=initializeMapProbe(renderer,target.window,side,side,shader,timestamps);
+    MapGpuTimer gpu(static_cast<ID3D11Device*>(lease.get()));
     renderer.setCamera(layerViewportProjection(side,side));
     LayerRasterizer raster;
     NativeDesignTextMeasurer text(raster);
@@ -234,20 +258,24 @@ void capture(const fs::path& shader,const fs::path& resources,const fs::path& ar
     };
     // Keep the UI clock fixed while the offline fixture loads. Each phase
     // samples the real canvas and the native renderer, including its mask.
-    const auto phases=[&](d::Canvas& canvas,LayerImageSource& images,const char* prefix) {
-        const auto start=time;
-        for (int ms:{100,140,300,800,900,1250,1320,1800,1960,2200,2600,2800,2850,3150,3700}) {
-            time=start+ms/1000.;
+    // TerraSurfacePreview names its halfway wipe 1.77 s but uses the
+    // inverse standard timing curve, including its Float control points.
+    constexpr auto ease=d::easing::standard;
+    constexpr core::CubicTiming inverse{float(ease.y1),float(ease.x1),float(ease.y2),float(ease.x2)};
+    constexpr double commence=1.15;
+    const auto middle=modules::MapIntro::reveal+inverse.value(.5)*modules::MapIntro::buildTime;
+    const auto phases=[&](d::Canvas& canvas,LayerImageSource& images,const char* prefix,
+                          std::initializer_list<int> moments,double shift=0.) {
+        const auto start=time-shift;
+        for (int ms:moments) {
+            time=start+(ms==1770?middle:ms==620?middle-commence:ms/1000.);
             context.update(d::geometry::baseUnit,scale/d::geometry::baseUnit,time);
             if(const auto wake=canvas.nextWakeTime(time);wake && *wake<=time)canvas.wake(time);
             const auto path=std::string(prefix)+"-"+std::to_string(ms)+".png";
             shoot(canvas,images,path.c_str());
         }
-        time=start+4;
-        look.reduceMotion=true;
-        context.apply(look,time);
     };
-    const auto press=[&](d::Canvas& canvas,const char* id){
+    const auto press=[&](d::Canvas& canvas,const std::string& id){
         if(!canvas.performAccessibilityAction(id,time)) throw std::runtime_error(id);
     };
     {
@@ -261,14 +289,17 @@ void capture(const fs::path& shader,const fs::path& resources,const fs::path& ar
         cfg.images=&images;
         cfg.workMode=[&]{return &work;};
         modules::OperationCanvas canvas(context,cfg);
-        if(motion) return profileMotion(canvas,context,images,raster,renderer,place,out,time,batch);
+        if(motion) return profileMotion(canvas,context,images,raster,renderer,place,out,time,batch,gpu);
         canvas.show(time);
         canvas.setActive(true,time);
         if(intro) {
             look.reduceMotion=false;
             context.apply(look,time);
             canvas.playEntrance({},time);
-            phases(canvas,images,"Terra");
+            phases(canvas,images,"Terra",{100,140,300,550,800,900,1250,1320,1500,1600,1800,1960,2000,2200,
+                                         2400,2600,2800,2850,3150,3700});
+            look.reduceMotion=true;
+            context.apply(look,time+=.3);
         }
         const auto shot=[&](const char* name){
             time+=2;
@@ -292,6 +323,17 @@ void capture(const fs::path& shader,const fs::path& resources,const fs::path& ar
     }
     tests::cacheValleyModel(resources/"OEM",out/"tiles",fixture);
     modules::OEMData data(resources/"OEM",out/"tiles",false);
+    const auto settle=[&](modules::OEMCanvas& canvas,bool freeze){
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(25);
+        do {
+            if(std::chrono::steady_clock::now()>limit)throw std::runtime_error("OEM did not settle");
+            if(!freeze)time+=.3;
+            context.update(d::geometry::baseUnit,scale/d::geometry::baseUnit,time);
+            if(data.poll())canvas.dataChanged();
+            if(auto wake=canvas.nextWakeTime(time);wake&&*wake<=time)canvas.wake(time);
+            if(data.busy())std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }while(data.busy()||(!freeze && canvas.nextWakeTime(time)));
+    };
     // Switching out of a 3D scene deliberately transfers its orbit target.
     // Use independent pages, as the Mac reference does for these views.
     for (const bool model : {false,true}) {
@@ -300,26 +342,18 @@ void capture(const fs::path& shader,const fs::path& resources,const fs::path& ar
         modules::OEMCanvas canvas(context,data,raster,model ? fs::path{} : progress,[](std::string_view){});
         canvas.show(time);
         canvas.setActive(true,time);
-        const auto settle=[&](bool freeze){
-            const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(25);
-            do {
-                if(std::chrono::steady_clock::now()>limit)throw std::runtime_error("OEM did not settle");
-                if(!freeze)time+=.3;
-                context.update(d::geometry::baseUnit,scale/d::geometry::baseUnit,time);
-                if(data.poll())canvas.dataChanged();
-                if(auto wake=canvas.nextWakeTime(time);wake&&*wake<=time)canvas.wake(time);
-                if(data.busy())std::this_thread::sleep_for(std::chrono::milliseconds(4));
-            }while(data.busy()||(!freeze && canvas.nextWakeTime(time)));
-        };
         if(intro && !model) {
             look.reduceMotion=false;
             context.apply(look,time);
             canvas.playEntrance({},time);
-            settle(true);
-            phases(canvas,data.images(),"OEM");
+            settle(canvas,true);
+            phases(canvas,data.images(),"OEM",{100,140,200,300,800,900,1250,1320,1400,1770,1800,1960,2200,
+                                              2600,2800,2850,3150,3700});
+            look.reduceMotion=true;
+            context.apply(look,time+=.3);
         }
         const auto shot=[&](const char* name){
-            settle(false);
+            settle(canvas,false);
             shoot(canvas,data.images(),name);
         };
         if(model) {
@@ -333,15 +367,86 @@ void capture(const fs::path& shader,const fs::path& resources,const fs::path& ar
         }
         canvas.setActive(false,time);
     }
+    if(!intro)return;
+
+    // TerraSurfacePreview.renderOEMOpening uses Wuling's default 2D camera,
+    // Wuling City (WL_2), the regional overview, and the Old Dam (WL_11).
+    namespace o=modules::oem_detail;
+    const auto* source=data.source();
+    std::size_t region=0;
+    while(source && region<source->region_count && o::text(source->regions[region].id)!="Wuling")++region;
+    if(!source || region==source->region_count)throw std::runtime_error("Missing Wuling");
+    const auto& areas=data.areas(region);
+    o::Store store(resources/"OEM",out/"tiles",true,tests::modelFixture(fixture));
+    const auto release=store.open();
+    if(!release)throw std::runtime_error("No offline OEM release");
+    look.reduceMotion=false;
+    context.apply(look,time);
+    enum class Opening { flat,failed,city,overview,delayed };
+    // Run failure before caching the dam so it follows the real offline path.
+    for(auto view:{Opening::flat,Opening::failed,Opening::city,Opening::overview,Opening::delayed}) {
+        const bool flat=view==Opening::flat,overview=view==Opening::overview,city=view==Opening::city;
+        const std::string_view area=flat || overview ? "" : city ? "WL_2" : "WL_11";
+        if(!flat && view!=Opening::failed) {
+            const auto folder=fixture/(overview?"dial":"layer");
+            const auto prefix=overview?"region02-":city?"map02_lv002-":"map02_lv011-";
+            if(!fs::is_directory(folder) || std::none_of(fs::directory_iterator(folder),fs::directory_iterator{},
+                [&](const auto& entry){return entry.path().extension()==".bin" && entry.path().filename().string().starts_with(prefix);})) {
+                std::cout<<"Skipping optional Wuling fixture "<<prefix<<"*.bin"<<std::endl;
+                continue;
+            }
+            if(!o::loadModel(store,*release,region,area,{}))throw std::runtime_error("Missing Wuling model");
+        }
+        fs::path progress;
+        if(overview) {
+            progress=out/"overview.json";
+            std::ofstream(progress)<<R"({"version":1,"overviews":["Wuling"]})";
+        }
+        modules::OEMCanvas canvas(context,data,raster,progress,[](std::string_view){});
+        canvas.show(time);
+        press(canvas,"oem.region:"+std::to_string(region));
+        if(!area.empty()) {
+            const auto row=std::find_if(areas.begin(),areas.end(),[&](const auto& a){return a.id==area;});
+            if(row==areas.end())throw std::runtime_error("Missing Wuling area");
+            press(canvas,"oem.area:"+std::to_string(row-areas.begin()));
+        }
+        // Select 2D before any model result is polled so no orbit is transferred.
+        canvas.playEntrance({},time);
+        canvas.setActive(true,time);
+        if(flat)press(canvas,"oem.mapView:1");
+        if(view==Opening::delayed) {
+            // Defer polling until the UI has spent six seconds waiting for the first frame.
+            phases(canvas,data.images(),"OEM-held",{3460,3710,3960,4210,4250,6000});
+        } else if(city || overview) {
+            // Mac references 05/06 have a cold 3D load. Their header and tabs
+            // finish during the wait. Only the map wipe follows the first frame.
+            time+=4;
+            context.advance(time);
+        }
+        settle(canvas,true);
+        if(flat)phases(canvas,data.images(),"OEM-Wuling",{200,900,1400,1770,2200});
+        else if(view==Opening::failed) {
+            if(!data.modelError())throw std::runtime_error("Expected offline Old Dam failure");
+            phases(canvas,data.images(),"OEM-failed",{4000});
+        } else {
+            if(data.modelError() || !data.images().mapBinding("oem:scene"))throw std::runtime_error("Missing Wuling frame");
+            // The late build starts at delivery minus the 1.15 s commence cue.
+            if(view==Opening::delayed)phases(canvas,data.images(),"OEM-delayed",{250,620,1050,2350});
+            else phases(canvas,data.images(),city?"OEM-city":"OEM-overview",{1770,2200},commence);
+        }
+        canvas.setActive(false,time);
+    }
 }
 }
 int wmain(int argc,wchar_t** argv) {
+    const bool timestamps=argc==8 && std::wstring_view(argv[7])==L"--gpu-timestamps";
+    if(timestamps) --argc;
     const bool intro=argc==7 && std::wstring_view(argv[6])==L"--intro";
     const bool batch=argc==7 && std::wstring_view(argv[6])==L"--motion-batch";
     const bool motion=batch || (argc==7 && std::wstring_view(argv[6])==L"--motion");
-    if((argc!=6 && !intro && !motion) || FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
+    if((timestamps && !motion) || (argc!=6 && !intro && !motion) || FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
     int result=0;
-    try{capture(argv[1],argv[2],argv[3],argv[4],argv[5],intro,motion,batch);}
+    try{capture(argv[1],argv[2],argv[3],argv[4],argv[5],intro,motion,batch,timestamps);}
     catch(const std::exception& error){std::cerr<<error.what()<<'\n';result=1;}
     CoUninitialize();
     return result;

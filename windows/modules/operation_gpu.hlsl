@@ -7,8 +7,8 @@ float4 OpScreen(uint id : SV_VertexID) : SV_Position {
 // The world is flat or tilted around x. Unprojecting the four corners in
 // Rust gives a projective transform, including any country enlargement.
 struct Emblem {
-    int4 rect; // left, top, length, mask start
-    int4 crop; // crop x, crop y, width, height
+    float4 rect;  // left, top, side, hard-shadow offset
+    float4 style; // opacity and ink
 };
 cbuffer Terra : register(b0) {
     float4 corners;               // top left, weighted bottom left
@@ -17,28 +17,24 @@ cbuffer Terra : register(b0) {
     float4 clouds;                // origin, inverse stride, box size
     float4 countryUV;             // static country art in original world units
     float4 transition;            // country opacity and slab drop
-    float4 player;                // beam centre and pin scale
     float4 warp;                  // centroid for the enlarged fog field
-    float4 opening;               // survey layers and player opacity
+    float4 opening;               // survey layer opacity
     uint4 masks;                  // held, cloudy, prior cloudy, selected country
-    uint4 counts;                 // sectors, emblem source side
-    float4 colors[32];            // x: label opacity, w: emblem ink
+    uint4 counts;                 // number of emblems
     Emblem badges[32];
 };
 Texture2D<float4> relief : register(t0);
 Texture2D<uint> owners : register(t1);
 Texture2D<float4> fog : register(t2);
-Buffer<float> symbols : register(t3);
+Texture2DArray<float> symbols : register(t3);
 
 Texture2D<float4> countryArt : register(t4);
-Texture2D<float4> halo : register(t5);
-Texture2D<float4> beam : register(t6);
-Buffer<int2> fieldWarp : register(t7);
-Texture2D<float4> clearing : register(t8);
-Texture2D<float4> outlines : register(t9);
-Texture2D<float> cloud : register(t10);
-Texture2D<float> priorCloud : register(t11);
-Texture2D<float4> edgeCells : register(t12);
+Buffer<int2> fieldWarp : register(t5);
+Texture2D<float4> clearing : register(t6);
+Texture2D<float4> outlines : register(t7);
+Texture2D<float> cloud : register(t8);
+Texture2D<float> priorCloud : register(t9);
+Texture2D<float4> edgeCells : register(t10);
 SamplerState linearArt : register(s0);
 
 float3 countryColor(float2 pos) {
@@ -73,22 +69,6 @@ float3 countryColor(float2 pos) {
         result = lerp(result,255.,gain);
     }
     return result;
-}
-
-// Ground light from WorldMapPinMarker, with the tinted
-// beam screened over the terrain. Local coordinates are v1.2.0 pin units.
-float3 drawPlayer(float3 scene,float2 box) {
-    if (player.z<=0 || opening.y<=0) return scene;
-    float2 p = (box-player.xy)/player.z;
-    if (abs(p.x)>24 || p.y < -106 || p.y>26) return scene;
-    float3 terrain = scene;
-    float4 h = halo.SampleLevel(linearArt,p/float2(48,52)+.5,0);
-    scene = lerp(scene,h.rgb,h.a*.149);
-    float ring = saturate(.5+player.z*(.275-abs(length(p)-8)));
-    scene = lerp(scene,float3(1,.9898965,.3056604),.65*ring);
-    float4 b = beam.SampleLevel(linearArt,(p+float2(3,106))/float2(6,102),0);
-    scene += (1-scene)*b.rgb*(b.a*.72);
-    return lerp(terrain,scene,opening.y);
 }
 
 float4 OpTerra(float4 p : SV_Position) : SV_Target {
@@ -151,47 +131,32 @@ float4 OpTerra(float4 p : SV_Position) : SV_Target {
     float knee = world.w - 35 * clouds.w / 850;
     float end = world.w + 142 * clouds.w / 850;
     float veil = y < knee ? lerp(1.,.88,y/knee) : .88*saturate((end-y)/(end-knee));
-    float3 composed = drawPlayer(lerp(scene/255,.04,veil),uv*clouds.w);
+    float3 composed = lerp(scene/255,.04,veil);
     return float4(saturate(composed),1);
 }
 
-// Two small quads per emblem, shade then ink. The blend state preserves the
-// disc's existing alpha. The immutable masks stay in their native packed order.
+// Two small quads per emblem, shade then ink. Filter each mask at
+// its actual onscreen scale, keeping the original terrain alpha.
 struct EmblemVertex {
     float4 position : SV_Position;
-    nointerpolation uint instance : TEXCOORD0;
-    nointerpolation int2 origin : TEXCOORD1;
+    float3 uv : TEXCOORD0;
+    nointerpolation float2 style : TEXCOORD1;
 };
 EmblemVertex OpEmblem(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     EmblemVertex v;
-    int4 rect = badges[instance / 2].rect;
-    int shift = (instance & 1) ? 0 : max(1,rect.z / 12);
-    v.origin = rect.xy + int2(-shift,shift);
-    v.instance = instance;
+    uint index = instance / 2;
+    Emblem e = badges[index];
+    float shift = (instance & 1) ? 0 : e.rect.w;
     float2 corner = float2(id == 1 || id == 4 || id == 5, id == 2 || id == 3 || id == 5);
-    float2 screen = (v.origin + corner * rect.z) * view.z;
+    float2 screen = (e.rect.xy + float2(-shift,shift) + corner * e.rect.z) * view.z;
     v.position = float4(screen * float2(2,-2) + float2(-1,1),0,1);
+    v.uv = float3(corner,index);
+    v.style = float2(e.style.x * (1-transition.x),(instance & 1) ? e.style.y : 0);
     return v;
 }
-float emblemCoverage(Emblem e, int2 coord) {
-    coord -= e.crop.xy;
-    if (any(coord < 0) || any(coord >= e.crop.zw)) return 0;
-    return symbols[e.rect.w + coord.y * e.crop.z + coord.x];
-}
 float4 OpEmblemColor(EmblemVertex v) : SV_Target {
-    uint id = v.instance / 2;
-    Emblem e = badges[id];
-    // The trimmed mask is a packed buffer. Sample the pixel footprint
-    // symmetrically so thin emblem strokes survive minification.
-    float stepSize = float(counts.y) / e.rect.z;
-    float2 center = (v.position.xy - v.origin) * stepSize;
-    int2 lo = int2(floor(center - stepSize * .25));
-    int2 hi = int2(floor(center + stepSize * .25));
-    float a = .25 * (emblemCoverage(e,lo) + emblemCoverage(e,hi) +
-                     emblemCoverage(e,int2(lo.x,hi.y)) + emblemCoverage(e,int2(hi.x,lo.y)));
-    a *= (1-transition.x)*colors[id].x;
-    float ink = (v.instance & 1) ? colors[id].w : 0;
-    return float4(ink.xxx * a,a);
+    float a = symbols.Sample(linearArt,v.uv) * v.style.x;
+    return float4(v.style.yyy * a,a);
 }
 
 // DEPLOY. A single draw instances the original hexagonal land and three

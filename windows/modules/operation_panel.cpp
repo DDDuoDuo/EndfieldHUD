@@ -304,6 +304,7 @@ void OperationCanvas::buildPanel(d::Page& page,bool opening) {
     auto& body=page.makeLayer("map.panel");
     panelLayer_=&body;
     body.setAnimatable();
+    body.setGroupsParts(true); // Fade the moving plate and its rows as one image.
     body.setFrame({panel_.x-mask.frame().x,panel_.y-mask.frame().y,panel_.width,panel_.height});
     mask.add(body); page.stagger(body);
     const auto& p=env().palette;

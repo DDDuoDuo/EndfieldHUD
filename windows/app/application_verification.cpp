@@ -9,6 +9,8 @@
 #include "core/source_native_labels.hpp"
 #include "app/areas/calendar_reminder_module.hpp"
 #include "native/display_center_logo.hpp"
+#include "native/activity_gpu.hpp"
+#include "modules/map_canvas.hpp"
 #include "native/module_scene.hpp" // NativeModuleSurface: coverage projection probes
 #include "modules/hud_design_controls.hpp"
 #include "modules/notes_canvas.hpp"
@@ -944,11 +946,12 @@ int Application::Impl::runAnimationTrace(){
     std::optional<double> rc139Density;
     const auto density=[&]{return designOverlay?designOverlay->context().boxScale():0.;};
     WakeSpinCheck spins;
-    const auto pump=[&](double duration,const std::function<bool()>&until,const std::function<void()>&onFrame){
+    const auto pump=[&](double duration,const std::function<bool()>&until,const std::function<void()>&onFrame,
+                        HANDLE inputClock=nullptr){
         const double end=OverlayHost::clockNow()+duration;
         for(;;){const double left=end-OverlayHost::clockNow();if(left<=0||(until&&until()))return;
             const auto frames=host.stats().frames;
-            need(host.pumpOnce(static_cast<std::uint32_t>(std::ceil(left*1000))),"The traced host stopped");
+            need(host.pumpOnce(static_cast<std::uint32_t>(std::ceil(left*1000)),inputClock),"The traced host stopped");
             spins.sample(host.stats(),OverlayHost::clockNow());
             if(host.stats().frames==frames)continue;
             if(rc139Density&&chromePlan&&chromePlan->projection().center&&session->phase()!=core::VisibilityPhase::concealed)
@@ -1015,6 +1018,7 @@ int Application::Impl::runAnimationTrace(){
     // One opening or closing as the summon hotkey asks for it, recorded until
     // it completes (and `tail` seconds more, outside the statistics).
     const auto segment=[&](const std::string&name,bool opening,double tail){
+        auto priorMaterials=materialPresentation->stats();
         auto previous=snapshot();const auto first=previous;auto timings=probe.timings;auto owners=probe.owners;std::size_t ownerCount=probe.ownerCount;
         const double densityBefore=density();std::int64_t densitySteps{};double densityAt=densityBefore;
         // Between the summon and the first frame: plane resolutions, rasterizations.
@@ -1036,7 +1040,13 @@ int Application::Impl::runAnimationTrace(){
             if(!after){intervals.push_back(interval);busy.push_back(cpu);present.push_back(presentMS);}
             const auto&a=previous;const auto&b=next;
             if(firstResolves<0){firstResolves=std::int64_t(designDensityResolves-resolvesBefore);firstRasterizations=std::int64_t(b.raster.rasterizations-first.raster.rasterizations);}
+            const auto currentMaterials=materialPresentation->stats();
             rows.push_back(Json::Object{{"atMS",(now-start)*1000},{"intervalMS",interval},{"busyMS",cpu},{"presentMS",presentMS},{"afterDone",after},{"stages",std::move(stages)},{"owners",std::move(byOwner)},
+                {"materialRebuilds",std::int64_t(currentMaterials.structuralCommits-priorMaterials.structuralCommits)},
+                {"geometryChanges",std::int64_t(currentMaterials.geometryUpdates-priorMaterials.geometryUpdates)},
+                {"sourceUploadMS",1000*(b.graphics.uploadSeconds-a.graphics.uploadSeconds)},
+                {"sourceMeshes",std::int64_t(b.graphics.geometryUploads-a.graphics.geometryUploads)},
+                {"sourceUniforms",std::int64_t(b.graphics.uniformUploads-a.graphics.uniformUploads)},
                 {"textureUploads",std::int64_t(b.renderer.textureUploads-a.renderer.textureUploads)},{"textureUploadMS",(b.renderer.textureUploadSeconds-a.renderer.textureUploadSeconds)*1000},
                 {"meshUploads",std::int64_t(b.renderer.meshUploads-a.renderer.meshUploads)},{"nativeGroupRenders",std::int64_t(b.renderer.nativeGroupRenders-a.renderer.nativeGroupRenders)},
                 {"groupTargetAllocations",std::int64_t(b.renderer.nativeGroupTargetAllocations-a.renderer.nativeGroupTargetAllocations)},{"groupBytes",std::int64_t(b.renderer.nativeGroupBytes)},
@@ -1047,7 +1057,7 @@ int Application::Impl::runAnimationTrace(){
                 {"designDensity",designOverlay?designOverlay->context().boxScale():0.}});
             // (The concealment may derive the next opening's density: nothing shows then.)
             if(session->phase()!=core::VisibilityPhase::concealed){densitySteps+=density()!=densityAt;densityAt=density();}
-            at=now;busyAt=c;faultsAt=f;previous=next;timings=probe.timings;owners=probe.owners;ownerCount=probe.ownerCount;
+            at=now;busyAt=c;faultsAt=f;priorMaterials=currentMaterials;previous=next;timings=probe.timings;owners=probe.owners;ownerCount=probe.ownerCount;
             if(finished()&&doneAt<0)doneAt=now;
         });
         if(!opening)pump(.05,{},{}); // the concealment's own work after the last frame
@@ -1065,6 +1075,11 @@ int Application::Impl::runAnimationTrace(){
             {"lateFrames",late},{"droppedRefreshes",dropped},
             {"textureUploads",std::int64_t(last.renderer.textureUploads-first.renderer.textureUploads)},{"rasterizations",std::int64_t(last.raster.rasterizations-first.raster.rasterizations)},
             {"deviceResumes",std::int64_t(last.renderer.deviceResumes-first.renderer.deviceResumes)},
+            {"deviceCreateMS",1000*(last.renderer.deviceCreateSeconds-first.renderer.deviceCreateSeconds)},
+            {"pipelineCreateMS",1000*(last.renderer.pipelineCreateSeconds-first.renderer.pipelineCreateSeconds)},
+            {"resourceRestoreMS",1000*(last.renderer.resourceRestoreSeconds-first.renderer.resourceRestoreSeconds)},
+            {"sourceRestoreMS",1000*(last.renderer.sourceRestoreSeconds-first.renderer.sourceRestoreSeconds)},
+            {"deviceResumeMS",1000*(last.renderer.deviceResumeSeconds-first.renderer.deviceResumeSeconds)},
             {"densityBefore",densityBefore},{"density",density()},{"rc139Density",rc139Density.value_or(0.)},{"densitySteps",densitySteps},
             {"planeResolvesToFirstFrame",firstResolves},{"rasterizationsToFirstFrame",firstRasterizations},{"planeResolveMilliseconds",designDensityResolveMilliseconds-resolveMSBefore},{"rows",std::move(rows)}});
     };
@@ -1134,6 +1149,97 @@ int Application::Impl::runAnimationTrace(){
             for(const double start:{1.,1.5,2.,2.5,3.})need(tools::designDensity(core::source::designBoxWorld(*settled),metrics.scale,start)==
                 tools::designDensity(core::source::designBoxWorld(*chromePlan->projection().center),metrics.scale,start),"Reduce Motion's settled step is RC 139's");
             pump(1,{},{});segment("reduce-check-"+std::to_string(dpi)+"-close",false,0);}}
+    // Optional paced input in the complete offscreen shell, including
+    // chrome, module routing, publication and the production frame clock.
+    Json::Array mapWindows;
+    if(GetEnvironmentVariableW(L"EHUD_TRACE_MAP_MOTION",nullptr,0)){
+        need(operation&&oem&&oemData,"Map timing needs both offline fixtures");
+        std::unique_ptr<void,decltype(&CloseHandle)> wheelClock(
+            CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_MODIFY_STATE|SYNCHRONIZE),CloseHandle);
+        need(bool(wheelClock),"Create high-resolution map input clock");
+        segment("motion-open",true,.25);
+        const std::array<std::uint32_t,1> self{GetCurrentProcessId()};
+        const auto gpuReading=[&]{
+            return std::async(std::launch::async,[&]{return gpu::readWindowsActivityGPU(self);}).get();
+        };
+        const auto window=[&](std::string name,modules::design::Canvas* canvas){
+            constexpr auto centre=modules::MapCanvas::mapCenter;
+            const auto gpuBefore=gpuReading();
+            const auto before=snapshot();
+            const auto cpu=processUsage().cpuSeconds;
+            const auto start=OverlayHost::clockNow();
+            double previous=start;
+            std::vector<double> intervals;
+            if(canvas){
+                need(canvas->isActive()&&!canvas->inputLocked(),"Gesture requires a settled active canvas");
+                constexpr unsigned frames=90;
+                const auto viewport=gpu::layerViewportProjection(metrics.pixelWidth,metrics.pixelHeight)*
+                    core::Matrix4::scale(metrics.scale,metrics.scale);
+                const auto box=core::source::designBoxWorld(*chromePlan->projection().center);
+                const auto point=core::Projection::viewport(viewport*box,metrics.pixelWidth,metrics.pixelHeight).project(centre);
+                need(point.has_value(),"Map centre must project into the HUD");
+                const auto recordFrame=[&]{
+                    const auto at=OverlayHost::clockNow();
+                    intervals.push_back(1000*(at-previous));
+                    previous=at;
+                };
+                // Pace four wheel samples per tick independently of rendering.
+                // A slow draw must not slow the input stream or hide missed frames.
+                for(unsigned n=0;n<frames;++n){
+                    clock();
+                    const double steps=(n<frames/2?1.:-1.)/48;
+                    for(int j=0;j<4;++j)
+                        need(onWheel({point->x/metrics.scale,point->y/metrics.scale,steps,false,0,1}),"Map wheel input rejected");
+                    const double until=start+(n+1)*period/1000.;
+                    const double left=until-OverlayHost::clockNow();
+                    if(left<=0)continue;
+                    LARGE_INTEGER due{};
+                    due.QuadPart=-static_cast<LONGLONG>(std::ceil(left*1e7));
+                    need(SetWaitableTimer(wheelClock.get(),&due,0,nullptr,nullptr,FALSE)!=FALSE,"Schedule map input");
+                    pump(until-OverlayHost::clockNow(),{},recordFrame,wheelClock.get());
+                }
+                need(!intervals.empty(),"No presentation during map gesture");
+            } else pump(2,{},{});
+            const double elapsed=OverlayHost::clockNow()-start;
+            const double cpuTime=processUsage().cpuSeconds-cpu;
+            const auto next=snapshot();
+            const auto gpuAfter=gpuReading();
+            std::optional<double> percent;
+            if(gpuBefore&&gpuAfter) percent=modules::activityGPUPercent(*gpuAfter,*gpuBefore,self);
+            Json::Object row{{"window",name},{"seconds",elapsed},{"cpuPercentOfOneCore",100*cpuTime/elapsed},
+                {"gpuPercent",percent?Json(*percent):Json{}},{"rasters",std::int64_t(next.raster.rasterizations-before.raster.rasterizations)},
+                {"uploads",std::int64_t(next.renderer.textureUploads-before.renderer.textureUploads)},
+                {"draws",std::int64_t(next.renderer.drawCalls-before.renderer.drawCalls)}};
+            if(canvas){
+                row["frames"]=int(intervals.size());
+                row["p95MS"]=quantile(intervals,.95);
+                row["maxMS"]=quantile(intervals,1);
+                row["over25"]=int(std::count_if(intervals.begin(),intervals.end(),[](double v){return v>25;}));
+            }
+            mapWindows.emplace_back(std::move(row));
+        };
+        for(const auto m:{core::Module::map,core::Module::oem}){
+            if(notes->selected()!=m){perform(lifecycle.selectModule(m),clock());refresh(clock());}
+            pump(4.5,{},{});
+            const bool terra=m==core::Module::map;
+            modules::design::Canvas* page=terra?static_cast<modules::design::Canvas*>(operation):oem;
+            if(!terra){
+                need(oem->performAccessibilityAction("oem.mapView:1",clock()),"Open the offline 2D map");
+                refresh(clock());pump(2,{},{});
+            }
+            const auto& images=terra?*operationImages:oemData->images();
+            const auto published=images.stats().publications;
+            window(terra?"Operation zoom":"OEM 2D zoom",page);
+            const auto updates=images.stats().publications-published;
+            mapWindows.back()["publications"]=std::int64_t(updates);
+            std::cout<<core::moduleIdentifier(m)<<" paced map publications "<<updates<<std::endl;
+            need(updates>0,"Paced gesture never updated the map");
+            pump(1,{},{});window(terra?"Operation idle":"OEM idle",nullptr);
+        }
+        segment("motion-close",false,0);
+        pump(1,{},{});window("closed",nullptr);
+        gpu::releaseWindowsActivityGPU();
+    }
     // Each module: opened on Map, switched to it, closed, then two traced reopenings on it.
     if(args.animationTraceModules)for(const auto module:{core::Module::clipboard,core::Module::eventLog,core::Module::notes,core::Module::volume,core::Module::workMode,core::Module::system,
             core::Module::archive,core::Module::calendar,core::Module::activityMonitor,core::Module::storage,core::Module::fileShelf,core::Module::power,core::Module::profile,core::Module::nowPlaying}){
@@ -1148,7 +1254,7 @@ int Application::Impl::runAnimationTrace(){
     }
     const Json report=Json::Object{{"schema",1},
         {"scope","EndfieldHUD hidden animation trace: every frame of the openings and closings on the real clock through the production frame scheduling; numbers, owner and module names only"},
-        {"device",renderer.deviceInfo().name},{"refreshHz",args.idleTraceRefreshRate},{"motionHz",1000./period},{"closedGraphicsGraceSeconds",closedGraphicsGrace()},{"cyclesPerMillisecond",cyclesPerMS},
+        {"mapWindows",std::move(mapWindows)},{"device",renderer.deviceInfo().name},{"refreshHz",args.idleTraceRefreshRate},{"motionHz",1000./period},{"closedGraphicsGraceSeconds",closedGraphicsGrace()},{"cyclesPerMillisecond",cyclesPerMS},
         {"logicalWidth",metrics.width},{"logicalHeight",metrics.height},{"dpiScale",metrics.scale},{"contentScale",contentScale},{"densityReplayMilliseconds",replayMS},{"launchStartUnderDefaults",launchStartDefault},{"launchStart",launchStart},{"cutRecorded",cutRecorded.value_or(0.)},{"cutLive",cutLive.value_or(0.)},{"cutSteps",cutSteps},{"firstPoseRawUnderDefaults",firstRawDefault},{"firstPoseRaw",firstRaw},{"densityPlaneResolves",std::int64_t(designDensityResolves)},{"densityPlaneResolveMilliseconds",designDensityResolveMilliseconds},{"segments",std::move(segments)}};
     const std::size_t bound=32*1024*1024;ehud::data::detail::replaceFile(args.animationTrace,std::nullopt,report.encode(bound),bound);
     std::cout<<"Wrote hidden animation trace\n"<<"Animation trace peak deadline wakes in a second: "<<spins.peak()<<"\n";

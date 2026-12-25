@@ -244,10 +244,12 @@ void MapIntro::animate() {
         d::motion::keyframes(*crt_,C::opacity,flash,visible,.5,clock,d::easing::linear,1,false,delay);
     }
     if (buildStart_) {
-        // At reveal the loader vanishes. Only the black cover fades over
-        // the moving scan, not the completed plate or its count.
-        const std::array show{0.,0.,1.,1.},times{0.,loaderStart/hold,loaderStart/hold,1.};
-        d::motion::keyframes(*loader_,C::opacity,show,times,hold,clock,d::easing::linear,1,false,delay);
+        // The discrete plate includes the reveal key itself. The moving
+        // scan then shows through the fading black cover.
+        const double span=hold+coverFade;
+        const std::array show{0.,0.,1.,1.,0.,0.};
+        const std::array times{0.,loaderStart/span,loaderStart/span,hold/span,hold/span,1.};
+        d::motion::keyframes(*loader_,C::opacity,show,times,span,clock,d::easing::linear,1,false,delay);
     } else constant(*loader_,0,loaderStart,0);
     // Same additive deployment dropout as the HUD charge badge.
     const auto flicker=deploymentFlickerSequence(true,{},0,std::bit_cast<std::uint64_t>(*start_));
@@ -258,7 +260,7 @@ void MapIntro::animate() {
             d::easing::linear,1,true,delay+loaderStart+flicker.delay+begin*flicker.duration,i!=1);
     }
     const std::array move{0.,2*stripePitch};
-    d::motion::keyframes(*stripes_,C::translateX,move,{},travel,clock,d::easing::linear,hold/travel,false,delay);
+    d::motion::keyframes(*stripes_,C::translateX,move,{},travel,clock,d::easing::linear,static_cast<float>(hold/travel),false,delay);
 
     const auto change=buildStart_.value_or(*start_)+commenceStart-*start_;
     const auto switchLine=[&](d::Layer& line,bool from,bool to) {
@@ -303,24 +305,30 @@ void MapIntro::playBuild(double delay) {
     auto& picture=*targets_.picture;
     d::motion::wipe(picture,d::WipeOrigin::bottom,buildTime,clock,d::easing::standard,at);
     if (module_==core::Module::map) {
-        // The scan follows a world-space line. Project the wipe's leading
-        // edge with the same samples so the two cannot drift apart.
+        // Mac sweeps a line in the tilted world. A fixed world width
+        // projects as 1/W. Use that ratio to project the clock too, so
+        // both the wipe and its edge stay on the plane between samples.
+        const auto& lines=targets_.projected;
+        const double weight=lines.back().width>0 && lines.front().width>0 ? lines.front().width/lines.back().width : 1;
         auto& wipe=picture.editTracks().slots[std::size_t(d::MotionSlot::wipe)][0];
         std::array<double,d::Track::maximumKeys> x{},y{},width{},height{};
-        wipe.keys=std::uint8_t(targets_.projected.size());
-        for (std::size_t i=0;i<targets_.projected.size();++i) {
-            const auto& line=targets_.projected[i];
+        wipe.keys=std::uint8_t(lines.size());
+        wipe.endWeight=weight;
+        for (std::size_t i=0;i<lines.size();++i) {
+            const auto& line=lines[i];
             x[i]=line.x-side/2;
             y[i]=line.y;
             width[i]=line.width/scan_->bounds().width;
             height[i]=line.height/scan_->bounds().height;
             wipe.values[i]=1-line.y/side;
-            wipe.keyTimes[i]=double(i)/double(wipe.keys-1);
+            const double t=double(i)/double(wipe.keys-1);
+            wipe.keyTimes[i]=wipe.projectProgress(t);
         }
-        d::motion::keyframes(*scan_,C::translateX,x,{},buildTime,clock,d::easing::standard,1,false,at);
-        d::motion::keyframes(*scan_,C::translateY,y,{},buildTime,clock,d::easing::standard,1,false,at);
-        d::motion::keyframes(*scan_,C::scaleX,width,{},buildTime,clock,d::easing::standard,1,false,at);
-        d::motion::keyframes(*scan_,C::scaleY,height,{},buildTime,clock,d::easing::standard,1,false,at);
+        d::motion::keyframes(*scan_,C::translateX,x,wipe.keyTimes,buildTime,clock,d::easing::standard,1,false,at);
+        d::motion::keyframes(*scan_,C::translateY,y,wipe.keyTimes,buildTime,clock,d::easing::standard,1,false,at);
+        d::motion::keyframes(*scan_,C::scaleX,width,wipe.keyTimes,buildTime,clock,d::easing::standard,1,false,at);
+        d::motion::keyframes(*scan_,C::scaleY,height,wipe.keyTimes,buildTime,clock,d::easing::standard,1,false,at);
+        for (auto& axis:scan_->editTracks().slots[std::size_t(d::MotionSlot::effect)]) axis.endWeight=weight;
     } else {
         const std::array y{side,0.};
         d::motion::keyframes(*scan_,C::translateY,y,{},buildTime,clock,d::easing::standard,1,false,at);

@@ -102,7 +102,7 @@ struct OEMData::Impl {
     std::condition_variable_any wake;
     std::stop_source session;
     Snapshot base, next;
-    bool load{}, loading{}, loaded{};
+    bool load{}, loading{}, loaded{}, preparing{};
     std::deque<Request> queue;
     std::set<std::string,std::less<>> pending;
     std::deque<Completion> ready;
@@ -129,6 +129,11 @@ struct OEMData::Impl {
         wake.notify_all();
     }
 
+    void ensureWorkers(std::size_t count) {
+        while (pool.size()<count)
+            pool.emplace_back([this](std::stop_token token){work(token);});
+    }
+
     void work(std::stop_token quitting) {
         for (;;) {
             std::unique_lock lock(mutex);
@@ -141,18 +146,19 @@ struct OEMData::Impl {
                 load = false;
                 auto snapshot = base;
                 lock.unlock();
-                if (!snapshot) {
-                    try { snapshot=store.open(); } catch (...) {}
-                    if (snapshot && !stop.stop_requested()) {
-                        std::lock_guard guard(mutex);
-                        if (!stop.stop_requested()) next=snapshot;
-                    }
-                }
-                try {
-                    auto updated = store.update(snapshot,stop);
-                    if (updated) snapshot=std::move(updated);
-                } catch (...) {}
+                if (!snapshot) try { snapshot=store.open(); } catch (...) {}
                 lock.lock();
+                // Activation can catch the local read in flight. Continue the
+                // same request and let the UI use the installed snapshot first.
+                if (!preparing && !stop.stop_requested()) {
+                    next=snapshot;
+                    lock.unlock();
+                    try {
+                        auto updated=store.update(snapshot,stop);
+                        if (updated) snapshot=std::move(updated);
+                    } catch (...) {}
+                    lock.lock();
+                }
                 if (!stop.stop_requested()) {
                     next=std::move(snapshot);
                     loaded=true;
@@ -266,24 +272,37 @@ OEMData::OEMData(std::filesystem::path resources, std::filesystem::path cache, b
     : impl_(std::make_unique<Impl>(std::move(resources),std::move(cache),online)) {}
 OEMData::~OEMData() = default;
 
+void OEMData::prepareRelease() {
+    auto& i=*impl_;
+    if (i.current || i.active) return;
+    std::lock_guard lock(i.mutex);
+    if (i.loading || i.load || i.loaded || i.next) return;
+    i.ensureWorkers(1);
+    i.session=std::stop_source{};
+    i.load=i.preparing=true;
+    i.wake.notify_one();
+}
+
 void OEMData::start() {
     auto& i=*impl_;
     if (i.active) return;
     i.active=true;
     i.failed=false;
     const auto now=std::chrono::steady_clock::now();
-    if (i.current && (!i.store.online || (i.checked!=decltype(i.checked){} && now-i.checked < std::chrono::hours(24)))) {
-        std::lock_guard lock(i.mutex);
-        i.session=std::stop_source{};
-        return;
-    }
-    i.checked=now;
-    if (i.pool.empty()) {
-        for (std::size_t n=0; n<workers; ++n)
-            i.pool.emplace_back([state=&i](std::stop_token token){state->work(token);});
-    }
     std::lock_guard lock(i.mutex);
+    i.ensureWorkers(workers);
+    if (i.preparing) {
+        i.preparing=false;
+        if (i.loading || i.load) {
+            i.checked=now;
+            return;
+        }
+        if (i.next) i.current=std::move(i.next);
+        i.loaded=false;
+    }
     i.session=std::stop_source{};
+    if (i.current && (!i.store.online || (i.checked!=decltype(i.checked){} && now-i.checked < std::chrono::hours(24)))) return;
+    i.checked=now;
     i.load=true;
     i.base=i.current;
     i.wake.notify_one();
@@ -302,7 +321,7 @@ void OEMData::idle() {
     // for didActivate(), even when the next check is still a day away.
     if (i.next) i.current=std::move(i.next);
     i.resetModel();
-    i.load=false;
+    i.load=i.preparing=false;
     i.loaded=false;
     i.base.reset();
     i.pending.clear();

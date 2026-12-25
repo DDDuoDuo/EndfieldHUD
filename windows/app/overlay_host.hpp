@@ -425,7 +425,9 @@ public:
     void suspendCursor(bool suspended); // bracket native dialogs/OLE drag sessions
     // false means stop/destroy/WM_QUIT. INFINITE is the ordinary idle wait.
     // The pump dispatches this thread's messages, as required for child/IME windows.
-    bool pumpOnce(std::uint32_t timeoutMilliseconds = 0xffffffffu);
+    // A diagnostic input clock can wake this single wait without changing
+    // the owner's deadlines, frame demand or system timer resolution.
+    bool pumpOnce(std::uint32_t timeoutMilliseconds = 0xffffffffu, void* inputClock = nullptr);
     int run();
     void requestStop(); // UI thread only; cancels pending work, no PostQuitMessage
     // True only during OverlayCallbacks::frame when the pump already waited

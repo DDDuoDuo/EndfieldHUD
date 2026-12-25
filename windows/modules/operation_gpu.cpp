@@ -1,8 +1,6 @@
 #include "modules/operation_gpu.hpp"
 #include "modules/operation_country.hpp"
 #include "modules/hud_design_page.hpp"
-#include "modules/map_presentation.hpp"
-#include "modules/operation_player.hpp"
 #include "native/map_d3d.hpp"
 #include <algorithm>
 #include <cmath>
@@ -67,18 +65,17 @@ struct Pipeline {
     }
 };
 
-struct Badge { std::array<int,4> rect{},crop{}; };
+struct Badge { Vector rect{},style{}; };
 struct TerraConstants {
-    Vector corners{},view{},world{},clouds{},countryUV{},transition{},player{},warp{},opening{};
+    Vector corners{},view{},world{},clouds{},countryUV{},transition{},warp{},opening{};
     std::array<unsigned,4> masks{},counts{};
-    std::array<Vector,32> colors{};
     std::array<Badge,32> badges{};
 };
-static_assert(sizeof(TerraConstants)==(11+32*3)*16);
+static_assert(sizeof(TerraConstants)==(10+32*2)*16);
 
 struct TerraLayers : Pipeline {
     std::weak_ptr<const TerraResources> source;
-    View relief,owners,fog,symbols,halo,beam,warp,edge;
+    View relief,owners,fog,symbols,warp,edge;
     std::optional<SurveyArt> survey;
     struct Cloud { std::uint32_t mask{}; View field; };
     std::array<Cloud,2> fogCache{};
@@ -105,18 +102,21 @@ struct TerraLayers : Pipeline {
     }
     ComPtr<ID3D11BlendState> shadow;
     TerraConstants fixed;
-    TerraLayers(ID3D11Device* device,const std::shared_ptr<const TerraResources>& resources)
-        :Pipeline(device,"OpTerra","OpEmblem","OpEmblemColor",sizeof(TerraConstants)),source(resources) {
+    TerraLayers(MapTarget& targetMap,const std::shared_ptr<const TerraResources>& resources)
+        :Pipeline(targetMap.device,"OpTerra","OpEmblem","OpEmblemColor",sizeof(TerraConstants)),source(resources) {
+        auto* device=targetMap.device;
         const auto& image=resources->relief;
         const auto& surface=resources->surface;
         const auto& grid=surface.hover;
         const auto& grain=surface.fog;
         const auto& atlas=surface.emblems;
         const auto& map=surface.map;
-        if (map.sectors_len>fixed.colors.size() || image.rgba.empty()) throw std::runtime_error("Invalid Terra surface");
+        if (!atlas.side || !atlas.emblems_len || atlas.emblems_len>fixed.badges.size() ||
+            map.sectors_len+map.cities_len!=atlas.emblems_len || image.rgba.empty())
+            throw std::runtime_error("Invalid Terra surface");
         D3D11_SAMPLER_DESC sampler{};
         sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_BORDER;
-        sampler.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        sampler.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sampler.ComparisonFunc=D3D11_COMPARISON_NEVER;
         sampler.MaxLOD=D3D11_FLOAT32_MAX;
         mapCheck(device->CreateSamplerState(&sampler,&sampling),"Create Terra sampler");
@@ -126,11 +126,6 @@ struct TerraLayers : Pipeline {
         for (std::size_t i=0;i<planes.size();++i)
             planes[i]={grain.noise[i],grain.light[i],grain.fine[i],grain.delay[i]};
         fog=native::mapTexture(device,grain.width,grain.height,planes.data());
-        symbols=bufferView(device,DXGI_FORMAT_R8_UNORM,atlas.mask_data,atlas.mask_data_len);
-        // Original WorldMapPinArtwork pixels, straight RGBA8 in top-left order.
-        static_assert(sizeof(operation_player::halo)==191*208*4 && sizeof(operation_player::beam)==256*256*4);
-        halo=native::mapTexture(device,191,208,operation_player::halo);
-        beam=native::mapTexture(device,256,256,operation_player::beam);
         std::vector<std::array<std::int8_t,2>> offsets(grain.pixel_count);
         for (std::size_t i=0;i<offsets.size();++i) offsets[i]={grain.warp_x[i],grain.warp_y[i]};
         warp=bufferView(device,DXGI_FORMAT_R8G8_SINT,offsets.data(),offsets.size());
@@ -146,16 +141,36 @@ struct TerraLayers : Pipeline {
         }
         edge=native::mapTexture(device,cut.columns,cut.rows,cells.data());
         fixed.warp={0,0,float(cut.origin.x),float(cut.origin.y)};
-        fixed.counts={unsigned(std::min(fixed.badges.size(),map.sectors_len+map.cities_len)),atlas.side};
+        // TerraLabelEmblem clips the original mask with high-quality
+        // interpolation. Upload only each trimmed rectangle, then build
+        // the coverage levels once on the GPU, independent of camera zoom.
+        D3D11_TEXTURE2D_DESC masks{};
+        masks.Width=masks.Height=atlas.side;
+        masks.ArraySize=UINT(atlas.emblems_len);
+        masks.Format=DXGI_FORMAT_R8_UNORM;
+        masks.SampleDesc.Count=1;
+        masks.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        masks.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        ComPtr<ID3D11Texture2D> texture;
+        mapCheck(device->CreateTexture2D(&masks,nullptr,&texture),"Allocate Terra emblem masks");
+        mapCheck(device->CreateShaderResourceView(texture.Get(),nullptr,&symbols),"Sample Terra emblem masks");
+        ComPtr<ID3D11RenderTargetView> slices;
+        mapCheck(device->CreateRenderTargetView(texture.Get(),nullptr,&slices),"Clear Terra emblem borders");
+        constexpr float clear[4]{};
+        targetMap.context->ClearRenderTargetView(slices.Get(),clear);
+        texture->GetDesc(&masks);
+        fixed.counts[0]=masks.ArraySize;
         const auto id=[](hud_str_t value) { return std::string_view(reinterpret_cast<const char*>(value.data),value.len); };
-        for (std::size_t i=0;i<fixed.counts[0];++i) {
+        for (UINT i=0;i<masks.ArraySize;++i) {
             const auto label=i<map.sectors_len ? map.sectors[i].id : map.cities[i-map.sectors_len].id;
             for (const auto& entry:std::span(atlas.emblems,atlas.emblems_len)) if (id(entry.id)==id(label)) {
-                fixed.badges[i].rect[3]=int(entry.mask-atlas.mask_data);
-                fixed.badges[i].crop={entry.x,entry.y,entry.width,entry.height};
+                const D3D11_BOX crop{entry.x,entry.y,0,UINT(entry.x+entry.width),UINT(entry.y+entry.height),1};
+                targetMap.context->UpdateSubresource(texture.Get(),D3D11CalcSubresource(0,i,masks.MipLevels),&crop,
+                                                      entry.mask,entry.width,0);
                 break;
             }
         }
+        targetMap.context->GenerateMips(symbols.Get());
         // Preserve the circular clip in the terrain pass. Multiplying
         // emblem ink by it also clips shadow edges extending past the disc.
         D3D11_BLEND_DESC blend{};
@@ -197,21 +212,8 @@ double projectTerrain(TerraConstants& out,const Terrain& frame,unsigned outputSi
         inverse=(disc[1].x-disc[0].x)/(corners[1].x-corners[0].x);
         if (frame.camera.is_flat) std::copy_n(disc,4,corners);
     }
-    if (frame.home) {
-        auto home=resources.surface.map.sectors[*frame.home].home;
-        home.y+=resources.surface.map.cell_radius*.45;
-        if (frame.home==frame.country && frame.camera.is_flat) {
-            const auto stored=home;
-            if (hud_terra_country_points(resources.view,*frame.home,&stored,1,0,&home)!=HUD_STATUS_OK)
-                throw std::runtime_error("Terra home point");
-        }
-        hud_terra_projection_t p{};
-        if (hud_terra_project(frame.camera,&home,1,&p)==HUD_STATUS_OK && p.depth_scale>0) {
-            out.player={float(p.point.x),float(p.point.y),float(MapSurfaceGeometry::unitScale*1.2*p.depth_scale),0};
-        }
-    }
     out.transition={frame.countryAlpha,float(5*inverse),float(inverse),0};
-    out.opening={frame.opening.outlines,frame.opening.player,0,0};
+    out.opening={frame.opening.outlines,0,0,0};
     if (frame.country) {
         const auto c=resources.surface.map.sectors[*frame.country].centroid;
         out.warp[0]=float(c.x);out.warp[1]=float(c.y);
@@ -234,18 +236,17 @@ double projectTerrain(TerraConstants& out,const Terrain& frame,unsigned outputSi
         if (p.point.y+design::centreBackdropCentre.y-side*.5<design::metric::headerHeight+16 ||
             std::hypot(p.point.x-side*.5,p.point.y-side*.5)>side*.5) continue;
         auto& badge=out.badges[i];
-        if (!badge.crop[2]) continue;
         const bool active=((frame.held|frame.survey.pickable)&(1u<<sector))!=0;
         const double ds=(side/850.)*std::clamp(frame.camera.zoom,.3,3.4)*p.depth_scale*scale;
         const double k=ds*std::max(1.f,frame.survey.growth[i]);
         const double emblem=(town ? 32 : active ? 54 : 38)*k;
         const double title=(town ? 12 : active ? 19 : 13)*k;
         const double y=p.point.y*scale-((town ? 15 : 17)*ds+title-2*k+emblem);
-        badge.rect[0]=int(std::round(p.point.x*scale+emblem*(24./225-.5)));
-        badge.rect[1]=int(std::round(y+emblem*12/225));
-        badge.rect[2]=std::max(1,int(std::round(emblem*192/225)));
-        out.colors[i][0]=frame.opening.emblems[i];
-        out.colors[i][3]=active ? 1.f : 216.f/255;
+        // The ink and hard shadow share a 192/225 square. Keep the
+        // fractional origins so both follow the text on a moving camera.
+        badge.rect={float(p.point.x*scale+emblem*(24./225-.5)),float(y+emblem*12/225),
+                    float(emblem*192/225),float(emblem*18/225)};
+        badge.style={frame.opening.emblems[i],active ? 1.f : 216.f/255,0,0};
     }
     return inverse;
 }
@@ -297,7 +298,7 @@ struct BriefingLayers : Pipeline {
 void Terrain::draw(MapTarget& t) const {
     auto* layers=static_cast<TerraLayers*>(t.cache.get());
     if (!layers || layers->source.lock()!=resources) {
-        t.cache=std::make_shared<TerraLayers>(t.device,resources);
+        t.cache=std::make_shared<TerraLayers>(t,resources);
         layers=static_cast<TerraLayers*>(t.cache.get());
     }
     auto values=layers->fixed;
@@ -319,7 +320,7 @@ void Terrain::draw(MapTarget& t) const {
         previous=prior==cloudy ? cloud : layers->density(t.device,*this,prior);
     }
     ID3D11ShaderResourceView* inputs[]{layers->relief.Get(),layers->owners.Get(),layers->fog.Get(),layers->symbols.Get(),art,
-        layers->halo.Get(),layers->beam.Get(),layers->warp.Get(),clearing,outline,cloud,previous,layers->edge.Get()};
+        layers->warp.Get(),clearing,outline,cloud,previous,layers->edge.Get()};
     auto* sampler=layers->sampling.Get();
     t.context->PSSetSamplers(0,1,&sampler);
     t.context->PSSetShaderResources(0,UINT(std::size(inputs)),inputs);

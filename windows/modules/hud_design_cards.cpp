@@ -72,7 +72,10 @@ TaskCard::TaskCard(Builder& b, std::string id, std::string title, bool done, boo
         plateLayer->setContent(plate(plateLayer->id(), {0, 0, bodyWidth, height}, colors, {}, 0));
         l.add(*plateLayer);
     }
-    bodyDone_->setAnimatable();
+    // An open task does not need the completed plates or watermark
+    // until its first completion. The fade paints them before they show.
+    const auto completion=done ? SurfaceRole::animated : SurfaceRole::lazy;
+    bodyDone_->setAnimatable(completion);
     side_ = &b.layer(sub(this->id(), "task.side"));
     side_->setFrame({bodyWidth, 0, sideBlockWidth, height});
     side_->setMasksToBounds(true);
@@ -85,13 +88,13 @@ TaskCard::TaskCard(Builder& b, std::string id, std::string title, bool done, boo
     const Rect sideBounds{0, 0, sideBlockWidth, height};
     sideLight_->setFrame(sideBounds); sideLight_->setContent(plate(sideLight_->id(), sideBounds, sideOpen, openStops, 10));
     sideDone_->setFrame(sideBounds); sideDone_->setContent(plate(sideDone_->id(), sideBounds, sideClosed, closedStops, 10));
-    sideDone_->setAnimatable();
+    sideDone_->setAnimatable(completion);
     side_->add(*sideLight_); side_->add(*sideDone_);
     watermark_ = &makeText(b, sub(this->id(), "task.watermark"), "COMPLETED", TextStyle{33, FontWeight::black, black(.08), 1, -.02},
         {-6, height + 9 - 33, 220, 33});
-    watermark_->setAnimatable();
+    watermark_->setAnimatable(completion);
     check_ = &b.layer(sub(this->id(), "task.ring"));
-    check_->setAnimatable();
+    check_->setAnimatable(completion);
     check_->setFrame({18, 7, 46, 46});
     setBorder(*check_, std::nullopt, black(.08), 5, 23);
     side_->add(*watermark_); side_->add(*check_);
@@ -104,7 +107,7 @@ TaskCard::TaskCard(Builder& b, std::string id, std::string title, bool done, boo
         tagLayer->setContent(microTag(tagLayer->id(), {0, 0}, inverted, env().text, p));
         l.add(*tagLayer);
     }
-    tagDone_->setAnimatable();
+    tagDone_->setAnimatable(completion);
     const Rect titleLine{18, 14, bodyWidth - 34, 14.5 * 1.15};
     title_ = &makeText(b, sub(this->id(), "task.title"), title, taskTitleStyle(), titleLine);
     barTrack_ = &b.layer(sub(this->id(), "task.bar"));

@@ -69,6 +69,40 @@ void picking(MapTestDevice& painter) {
     check(painter.read()==image,"Replay the original camera and tier without stale pixels");
 }
 
+void overviewMaterials(MapTestDevice& painter) {
+    auto scene=std::make_shared<OEMModel>();
+    scene->overview=true;
+    scene->minimum={-5,-5,-1};
+    scene->maximum={5,5,1};
+    scene->textures.push_back({1,1,{255,0,0,255},true});
+    // Deliberately insert the light before the dark terrain it belongs on.
+    for (const bool light:{true,false}) {
+        auto& mesh=scene->meshes.emplace_back();
+        mesh.area="level";
+        mesh.texture=0;
+        mesh.vertices={{{-5,-5,0},{0,0,1},.5f},{{5,-5,0},{0,0,1},.5f},{{0,5,0},{0,0,1},.5f}};
+        mesh.indices={0,1,2};
+        auto s=std::make_shared<OEMOverviewStyle>();
+        s->order=light?6:0;
+        s->kind=light?OEMOverviewStyle::Kind::plate:OEMOverviewStyle::Kind::contour;
+        s->additive=light;
+        auto& values=s->values;
+        values.colourA=light?std::array<float,4>{0,.3f,0,1}:std::array<float,4>{.5f,.5f,.5f,1};
+        values.axis={0,0,1,0};
+        values.contourA={1,.8f,.1f,24};
+        values.contourB={0,1,0,0};
+        values.contourC={1,1,1,.4f};
+        values.look={light?.5f:.75f,1,0,0};
+        mesh.overviewStyle=s;
+    }
+    painter.render(OEMFrame3D(scene,OEMOrbit::fit(*scene),{}));
+    const auto frame=painter.read();
+    const auto at=pixelAt({295,304});
+    check(std::abs(frame[at]-38)<=1 && std::abs(frame[at+1]-76)<=2 &&
+          std::abs(frame[at+2]-38)<=1 && std::abs(frame[at+3]-191)<=1,
+          "Contour ramps only tint height lines and additive plates preserve coverage");
+}
+
 void levelLayers(MapTestDevice& painter) {
     auto scene=std::make_shared<OEMModel>();
     scene->minimum={-20,0,-20};
@@ -230,6 +264,7 @@ int main(int argc,char** argv) {
     try {
         MapTestDevice renderer(side,true); // WARP also exercises this on a GPU-less CI host.
         picking(renderer);
+        overviewMaterials(renderer);
         levelLayers(renderer);
         markerSprites(renderer);
         animatedRoutes(renderer);

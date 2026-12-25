@@ -1,5 +1,6 @@
 #pragma once
 #include "core/localization.hpp"
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -20,6 +21,19 @@ struct OEMTexture {
     std::vector<std::uint8_t> rgba;
     bool clamps{};
 };
+// The diorama uses the same vertex stream as the floor map. Contour
+// vertices carry their local height in u and a packed auxiliary normal in rgb.
+struct OEMOverviewStyle {
+    enum class Kind { contour,building,plate,hull } kind{};
+    struct Values {
+        using Vector=std::array<float,4>;
+        Vector colourA{},colourB{},picture{},axis{},contourA{},contourB{},contourC{},contourD{},look{};
+    } values;
+    OEMVec3 origin;
+    int order{};
+    bool additive{},writesDepth{},depthAlways{};
+    unsigned cull{};
+};
 struct OEMMesh {
     std::vector<OEMVertex> vertices;
     std::vector<std::uint32_t> indices;
@@ -31,6 +45,7 @@ struct OEMMesh {
     std::string linkKind;
     bool mechanism{},skirt{};
     std::vector<int> tiers;
+    std::shared_ptr<const OEMOverviewStyle> overviewStyle;
 };
 struct OEMModelLabel {
     std::string id,target,area;

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cmath>
 #include <set>
+#include <numeric>
 #include <bit>
 #include <cstring>
 #include <type_traits>
@@ -31,15 +32,17 @@ struct Camera {
     V up; float span;
     V eye; float ground;
     V centre; float seaLevel;
+    float side; float padding[3];
 };
 struct Surface {
-    enum Kind : unsigned { slab,mechanism,ghost,bridge,rainbow,landmark,overview };
+    enum Kind : unsigned { slab,mechanism,ghost,bridge,rainbow,landmark,overview,contour,building,plate,hull };
     unsigned rgb;
     Kind kind;
     unsigned textured;
     float opacity;
+    OEMOverviewStyle::Values diorama;
 };
-static_assert(sizeof(Camera)==80 && sizeof(Surface)==16);
+static_assert(sizeof(Camera)==96 && sizeof(Surface)==160);
 
 struct Batch {
     ComPtr<ID3D11Buffer> vertices,indices,style,ghost;
@@ -53,7 +56,11 @@ struct Batch {
         const auto kind=overview?Surface::overview:mesh.landmark?Surface::landmark:
             mesh.linkKind=="rainbowBridge"?Surface::rainbow:!mesh.linkKind.empty()?Surface::bridge:
             mesh.mechanism?Surface::mechanism:Surface::slab;
-        Surface material{!mesh.rgb && mesh.texture>=0?0xffffffu:mesh.rgb,kind,unsigned(mesh.texture>=0),mesh.opacity};
+        Surface material{!mesh.rgb && mesh.texture>=0?0xffffffu:mesh.rgb,kind,unsigned(mesh.texture>=0),mesh.opacity,{}};
+        if (const auto& look=mesh.overviewStyle) {
+            material.kind=Surface::Kind(unsigned(Surface::contour)+unsigned(look->kind));
+            material.diorama=look->values;
+        }
         style=mapBuffer(device,D3D11_BIND_CONSTANT_BUFFER,&material,sizeof(material));
         if (kind==Surface::slab) {
             material.kind=Surface::ghost;
@@ -120,6 +127,8 @@ struct Geometry {
     ComPtr<ID3D11DepthStencilView> sunDepth;
     ComPtr<ID3D11ShaderResourceView> shadow;
     std::optional<int> shadowFloor;
+    std::vector<std::size_t> order;
+    V sortedEye{};
 
     Geometry(ID3D11Device* device,const std::shared_ptr<const OEMModel>& scene)
         :model(scene),paths(device,*scene) {
@@ -130,7 +139,13 @@ struct Geometry {
                 throw std::runtime_error("Invalid OEM texture");
             textures.push_back(mapTexture(device,t.width,t.height,t.rgba.data()));
         }
-        if (scene->overview) return;
+        if (scene->overview) {
+            if (!scene->meshes.empty() && scene->meshes.front().overviewStyle) {
+                order.resize(batches.size());
+                std::iota(order.begin(),order.end(),std::size_t{});
+            }
+            return;
+        }
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width=desc.Height=shadowSide;
         desc.ArraySize=desc.SampleDesc.Count=desc.MipLevels=1;
@@ -159,6 +174,7 @@ struct MapStates {
         D3D11_RASTERIZER_DESC raster{};
         raster.FillMode=D3D11_FILL_SOLID;
         raster.CullMode=D3D11_CULL_NONE;
+        raster.FrontCounterClockwise=TRUE;
         raster.DepthClipEnable=TRUE;
         mapCheck(device->CreateRasterizerState(&raster,&bothFaces),"OEM two-sided geometry");
         D3D11_BLEND_DESC blend{};
@@ -325,7 +341,9 @@ struct SceneRenderer : MapStates {
     ComPtr<ID3D11InputLayout> terrain,links;
     ComPtr<ID3D11Buffer> uniforms;
     ComPtr<ID3D11SamplerState> repeat,compare;
-    ComPtr<ID3D11DepthStencilState> solid,overlay;
+    ComPtr<ID3D11DepthStencilState> solid,overlay,always;
+    ComPtr<ID3D11BlendState> additive;
+    ComPtr<ID3D11RasterizerState> frontCull,backCull;
     std::unique_ptr<Geometry> geometry;
     std::unique_ptr<MarkerRenderer> markers;
 
@@ -363,6 +381,20 @@ struct SceneRenderer : MapStates {
         mapCheck(device->CreateDepthStencilState(&depth,&solid),"OEM terrain depth");
         depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
         mapCheck(device->CreateDepthStencilState(&depth,&overlay),"OEM overlay depth");
+        depth.DepthEnable=FALSE;
+        mapCheck(device->CreateDepthStencilState(&depth,&always),"OEM overview without depth");
+        D3D11_BLEND_DESC blend{};
+        over->GetDesc(&blend);
+        auto& color=blend.RenderTarget[0];
+        color.DestBlend=color.DestBlendAlpha=D3D11_BLEND_ONE;
+        color.SrcBlendAlpha=D3D11_BLEND_ZERO;
+        mapCheck(device->CreateBlendState(&blend,&additive),"OEM overview additive light");
+        D3D11_RASTERIZER_DESC raster{};
+        bothFaces->GetDesc(&raster);
+        raster.CullMode=D3D11_CULL_FRONT;
+        mapCheck(device->CreateRasterizerState(&raster,&frontCull),"OEM overview front cull");
+        raster.CullMode=D3D11_CULL_BACK;
+        mapCheck(device->CreateRasterizerState(&raster,&backCull),"OEM overview back cull");
         D3D11_SAMPLER_DESC sampler{};
         clamp->GetDesc(&sampler);
         sampler.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
@@ -386,7 +418,7 @@ struct SceneRenderer : MapStates {
         constexpr auto pixel=2.f/float(MapCanvas::mapFrame.width);
         const Camera camera{frame.camera.target,frame.camera.scale*pixel,b.right,pixel,
             b.up,std::max({delta.x,delta.y,delta.z,1.f}),b.eye,model.minimum.y,
-            (model.minimum+model.maximum)*.5f,model.centre.y};
+            (model.minimum+model.maximum)*.5f,model.centre.y,float(target.side),{}};
         auto* ctx=target.context;
         const auto viewport=[&](unsigned side) {
             const D3D11_VIEWPORT rect{0,0,float(side),float(side),0,1};
@@ -420,20 +452,42 @@ struct SceneRenderer : MapStates {
         ctx->PSSetShaderResources(1,1,scene.shadow.GetAddressOf());
         ctx->PSSetSamplers(1,1,compare.GetAddressOf());
         meshes();
-        for (auto layer:{Layer::solid,Layer::overlay,Layer::ghost,Layer::landmark}) {
-            if (layer==Layer::overlay) ctx->OMSetDepthStencilState(overlay.Get(),0);
-            for (std::size_t i=0;i<scene.batches.size();++i) {
-                const auto& batch=scene.batches[i];
-                if (frame.layers[i]!=layer || !batch.count) continue;
-                const int tex=model.meshes[i].texture;
-                if (tex>=0) {
-                    const auto slot=std::size_t(tex);
-                    ctx->PSSetShaderResources(0,1,scene.textures.at(slot).GetAddressOf());
-                    ctx->PSSetSamplers(0,1,(model.textures[slot].clamps?clamp:repeat).GetAddressOf());
-                }
-                mapConstants(ctx,1,layer==Layer::ghost?batch.ghost.Get():batch.style.Get());
-                batch.draw(ctx);
+        const auto drawMesh=[&](std::size_t i) {
+            const auto& batch=scene.batches[i];
+            const auto tex=model.meshes[i].texture;
+            if (tex>=0) {
+                const auto slot=std::size_t(tex);
+                ctx->PSSetShaderResources(0,1,scene.textures.at(slot).GetAddressOf());
+                ctx->PSSetSamplers(0,1,(model.textures[slot].clamps?clamp:repeat).GetAddressOf());
             }
+            mapConstants(ctx,1,frame.layers[i]==Layer::ghost?batch.ghost.Get():batch.style.Get());
+            batch.draw(ctx);
+        };
+        if (!scene.order.empty()) {
+            // OEMOverviewFrame sorts within each authored order, farthest
+            // first. A pan or zoom preserves the order until the next orbit.
+            if (scene.sortedEye.x!=b.eye.x || scene.sortedEye.y!=b.eye.y || scene.sortedEye.z!=b.eye.z) {
+                scene.sortedEye=b.eye;
+                std::sort(scene.order.begin(),scene.order.end(),[&](auto i,auto j) {
+                    const auto& x=*model.meshes[i].overviewStyle;
+                    const auto& y=*model.meshes[j].overviewStyle;
+                    if (x.order!=y.order) return x.order<y.order;
+                    const auto a=dot(x.origin,b.eye),z=dot(y.origin,b.eye);
+                    return a!=z?a<z:i<j;
+                });
+            }
+            for (auto i:scene.order) {
+                if (frame.layers[i]==Layer::hidden || !scene.batches[i].count) continue;
+                const auto& s=*model.meshes[i].overviewStyle;
+                ctx->OMSetDepthStencilState((s.depthAlways?always:s.writesDepth?solid:overlay).Get(),0);
+                ctx->OMSetBlendState((s.additive?additive:over).Get(),nullptr,UINT32_MAX);
+                ctx->RSSetState((s.cull==1?frontCull:s.cull==2?backCull:bothFaces).Get());
+                drawMesh(i);
+            }
+        } else for (auto layer:{Layer::solid,Layer::overlay,Layer::ghost,Layer::landmark}) {
+            if (layer==Layer::overlay) ctx->OMSetDepthStencilState(overlay.Get(),0);
+            for (std::size_t i=0;i<scene.batches.size();++i)
+                if (frame.layers[i]==layer && scene.batches[i].count) drawMesh(i);
             if (layer==Layer::overlay && scene.paths.instances) {
                 ctx->IASetInputLayout(links.Get());
                 ctx->VSSetShader(linkVS.Get(),nullptr,0);

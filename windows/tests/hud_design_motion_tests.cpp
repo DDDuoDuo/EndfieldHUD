@@ -49,6 +49,10 @@ void tracks() {
         const double x = E.value(at / .38);
         check(near(k.sample(at), std::min(1.0, x / .6)), "Keyframes are linear between key times on the group's eased clock");
     }
+    auto projected = d::Track::basic(20, 80, 0, 1, d::easing::linear);
+    projected.endWeight = 2;
+    check(near(projected.sample(.5), 60) && projected.sample(0)==20 && projected.sample(1)==80,
+          "The projected midpoint divides the screen distance according to homogeneous depth");
     // Group composition: the child's own curve applies after the group's (E(E(t))).
     auto composed = d::Track::basic(20, 0, 0, .38, E); composed.inner = E;
     check(near(composed.sample(.1), 20 * (1 - E.value(E.value(.1 / .38)))), "inner(outer(t))");

@@ -120,10 +120,10 @@ struct DesignOwnerCore::Impl {
     std::optional<core::Point> local(const Slot& s, core::Point logical) const { return s.projection.unproject({logical.x * metrics.scale, logical.y * metrics.scale}); }
     double density() const { return std::clamp(context.boxScale(), 1., 4.); }
     gpu::LayerRasterOptions raster0() const { auto o = options.raster; o.pixelsPerPoint = density(); return o; }
-    void sync(Slot& s) {
+    void sync(Slot& s, bool incoming = false) {
         bind();
         const auto revision = s.canvas->contentRevision();
-        const bool rebuilt = s.scene->syncContent(s.canvas->root(), context.env().text, revision, density(), time);
+        const bool rebuilt = s.scene->syncContent(s.canvas->root(), context.env().text, revision, density(), time, incoming);
         // Content replaced under a still pointer: the highlight follows it
         // (HUDControlHighlightLayer refreshes after a repaint).
         if (rebuilt && s.synced != revision && s.input && pointer) if (const auto q = local(s, *pointer)) s.canvas->pointerMoved(*q, pressed, time);
@@ -291,7 +291,7 @@ void DesignOwnerCore::update(const app::ModuleFrame& frame) {
             const double delay = entrance.delay > 0 ? std::max(0.0, entrance.start + entrance.delay - i.time) : 0.0;
             s.canvas->playEntrance({entrance.offset.x, entrance.offset.y}, i.time, delay);
         }
-        i.sync(s);
+        i.sync(s, present && !attached && !i.closing);
         s.surface.update(frame.center, frame.chrome, *shown, frame.opacity);
         const auto& p = s.surface.pose();
         s.projection = core::Projection::viewport(camera * p.contentWorld, i.metrics.pixelWidth, i.metrics.pixelHeight);

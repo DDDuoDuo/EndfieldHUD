@@ -62,7 +62,7 @@ double Track::sample(double now) const noexcept {
     case Kind::leaveTranslation: return core::DesignMotion::leaveAt(elapsed, {offset, 0}).translation.x;
     case Kind::keyframes: break;
     }
-    const double x = timed(inner, timed(outer, progress(start, duration, repeat, now)));
+    const double x = projectProgress(timed(inner, timed(outer, progress(start, duration, repeat, now))));
     return interpolate(values.data(), keyTimes.data(), keys, x, [](double a, double b, double t) { return a + (b - a) * t; });
 }
 Track Track::basic(double from, double to, double start, double duration, core::CubicTiming timing) {

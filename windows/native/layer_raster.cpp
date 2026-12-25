@@ -401,6 +401,8 @@ struct LayerRasterizer::Impl {
             checked(text->CreateTypography(tabularFigures.GetAddressOf()),"Create tabular figures");
             checked(tabularFigures->AddFontFeature({DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,1}),"Request tabular figures");
             checked(text->CreateTypography(plainFigures.GetAddressOf()),"Create proportional figures");
+            for (auto* style : {plainFigures.Get(),tabularFigures.Get()})
+                checked(style->AddFontFeature({DWRITE_FONT_FEATURE_TAG_KERNING,1}),"Enable OpenType kerning");
             fallback=cascadeFor(language);
             checked(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(wic.GetAddressOf())),"Create local WIC factory");
         }catch(...){BCryptCloseAlgorithmProvider(sha,0);sha={};throw;}
@@ -782,10 +784,15 @@ struct LayerRasterizer::Impl {
         // Keep that layout (and its attributed runs) unless fitting changes
         // its scale or wrapping selects a different substring.
         auto natural=shape(0,length,1,false);
+        const auto origin=[&](double width){
+            const auto extra=box.width-width;
+            return static_cast<float>(box.x+(alignment=="center"?extra/2:alignment=="right"?extra:0.));
+        };
         const auto line=[&](std::uint32_t offset,double scale){
             auto layout=offset==0 && scale==1 ? std::move(natural) : shape(offset,length-offset,scale,false);
             if(truncate&&width(layout.Get())>box.width+.5)checked(layout->SetMaxWidth(static_cast<FLOAT>(std::max(1.,box.width))),"Truncate the line to its box");
-            const auto w=width(layout.Get());return std::pair{layout,static_cast<float>(alignment=="center"?box.x+box.width/2-w/2:alignment=="right"?box.x+box.width-w:box.x)};};
+            return std::pair{layout,origin(width(layout.Get()))};
+        };
         out.natural=width(natural.Get());
         if(single&&minimumScale<1&&out.natural>box.width&&out.natural>0)out.scale=std::max(minimumScale,box.width/out.natural);
         if(single){auto [layout,x]=line(0,out.scale);out.lines=1;out.parts.push_back({layout,{x,0}});}
@@ -794,11 +801,33 @@ struct LayerRasterizer::Impl {
             if((FAILED(probe)&&probe!=HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER))||!count)invalid("Invalid line-box line metrics");
             std::vector<DWRITE_LINE_METRICS> lines(count);checked(layout->GetLineMetrics(lines.data(),count,&count),"Read line-box lines");
             const auto allowed=static_cast<std::size_t>(maximum);
-            if(allowed&&count>allowed){
-                std::uint32_t prefix{};for(std::size_t n=0;n+1<allowed;++n)prefix+=lines[n].length;
-                if(prefix)out.parts.push_back({shape(0,prefix,1,true),{static_cast<float>(box.x),0}});
-                auto [rest,x]=line(prefix,1);out.parts.push_back({rest,{x,static_cast<float>(out.lineHeight*(allowed-1))}});out.lines=allowed;
-            }else{out.parts.push_back({layout,{static_cast<float>(box.x),0}});out.lines=count;}
+            out.lines=allowed ? std::min<std::size_t>(count,allowed) : count;
+            const bool clipped=out.lines<count;
+            const auto whole=out.lines-(clipped?1:0);
+            // DirectWrite excludes trailing spaces when centering a wrapped
+            // line. Core Text includes the break space in its typographic
+            // width. Keep DirectWrite's breaks and align those lines as
+            // individual captions, without changing editor layouts.
+            const bool align=target && alignment!="left" &&
+                std::any_of(lines.begin(),lines.begin()+whole,[](const auto& row){
+                    return row.trailingWhitespaceLength>row.newlineLength;
+                });
+            std::uint32_t offset{};
+            for(std::size_t n=0;n<whole;++n){
+                const auto& row=lines[n];
+                const auto chars=row.length-row.newlineLength;
+                if(align && chars){
+                    auto part=shape(offset,chars,1,false);
+                    out.parts.push_back({part,{origin(width(part.Get())),static_cast<float>(out.lineHeight*n)}});
+                }
+                offset+=row.length;
+            }
+            if(!align && offset)
+                out.parts.push_back({clipped?shape(0,offset,1,true):layout,{static_cast<float>(box.x),0}});
+            if(clipped){
+                auto [rest,x]=line(offset,1);
+                out.parts.push_back({rest,{x,static_cast<float>(out.lineHeight*whole)}});
+            }
         }
         const auto top=static_cast<float>(box.y+(box.height-out.lineHeight*out.lines)/2);for(auto&part:out.parts)part.second.y+=top;
         return out;
@@ -1378,7 +1407,19 @@ std::shared_ptr<const LayerRasterImage> LayerRasterizer::Impl::raster(std::strin
     const auto previousReleased=old!=r.entries.end()&&old->second.image->pixelsReleased()?previous:0,previousHeld=previous-previousReleased;
     if(bytes>maximumResourceBytes-(r.heldBytes()-previousHeld))invalid("Retained layer resource budget exceeded");
     std::vector<ComPtr<IDWriteTextLayout>> layouts;r.memoryImageUsed=false;r.memoryImageMissing=false;r.lineBoxPainted=false;
-    if(!result->isMap()) {
+    // Lazy controls reserve a clear leaf while inactive. Keep its bounds
+    // and cache identity without a Direct2D draw and bitmap readback.
+    D2D1_COLOR_F fill{};
+    const bool clearLeaf = layer["children"].isArray() && layer["children"].array().empty() &&
+        string(layer["kind"])=="layer" && color(layer["backgroundColor"],fill) && fill.a==0 &&
+        std::all_of(layer.object().begin(),layer.object().end(),[](const auto& member){
+            const auto& k=member.first;
+            return k=="id" || k=="kind" || k=="bounds" || k=="position" || k=="anchorPoint" || k=="backgroundColor" || k=="children";
+        });
+    if(clearLeaf) {
+        result->straightRGBA.resize(bytes);
+        ++r.counts.nodesDrawn;
+    } else if(!result->isMap()) {
         const auto bitmap=r.paintRaster(layer,options,*result,layouts);
         straightPixels(bitmap.Get(),result->width,result->height,result->straightRGBA);
     }
@@ -1421,7 +1462,9 @@ std::shared_ptr<const LayerRasterImage> LayerRasterizer::Impl::raster(std::strin
     // Diagnostics: the creating owner (LayerRasterAttribution); a host-side
     // replacement keeps the owner that created the surface.
     std::string owner(LayerRasterAttribution::current());if(owner.empty()&&old!=r.entries.end())owner=std::move(old->second.owner);
+    const auto replacedRecipe=old!=r.entries.end() && !old->second.hasText && old->second.image->recipe_ ? old->second.image->recipe_->bytes : 0;
     r.entries.insert_or_assign(std::move(id),Impl::Entry{revision,options,result,std::move(layouts),std::move(painted),r.fontRevision,hasText,hasText&&!document?std::move(source):nullptr,descriptorBytes,std::move(owner),releasable});
+    r.counts.repaintSourceBytes=r.counts.repaintSourceBytes-replacedRecipe+(!hasText && result->recipe_ ? result->recipe_->bytes : 0);
     r.counts.typographyDescriptorBytes=r.counts.typographyDescriptorBytes-oldDescriptors+descriptorBytes;
     r.counts.resourceBytes=r.counts.resourceBytes-previous+bytes;r.releasedBytes-=previousReleased;r.counts.textMetadataBytes=r.counts.textMetadataBytes-oldMetadata+newMetadata;++r.counts.rasterizations;return result;
 }
@@ -1445,8 +1488,34 @@ std::shared_ptr<const PaintedTextLayout>LayerRasterizer::textLayout(const std::s
 std::shared_ptr<const LayerRasterImage>LayerRasterizer::refreshTypography(const std::string&id,std::uint64_t revision){auto&r=*impl_;r.onThread();const auto it=r.entries.find(id);if(it==r.entries.end()||!it->second.source)return{};
     // Held here: the entry (and its recipe) is replaced while it paints.
     const auto source=it->second.source;const bool releasable=it->second.releasable;return r.raster(id,revision,*source->layer,source->options,releasable,source);}
-bool LayerRasterizer::remove(const std::string& id){auto& r=*impl_;r.onThread();const auto it=r.entries.find(id);if(it==r.entries.end())return false;r.counts.resourceBytes-=it->second.image->pixelBytes();if(it->second.image->pixelsReleased())r.releasedBytes-=it->second.image->pixelBytes();if(it->second.paintedText)r.counts.textMetadataBytes-=it->second.paintedText->metadataBytes();r.counts.typographyDescriptorBytes-=it->second.descriptorBytes;r.entries.erase(it);return true;}
-void LayerRasterizer::clear(){auto& r=*impl_;r.onThread();r.entries.clear();r.images.clear();r.scratchTargets={};r.shadows={};r.counts.resourceBytes=0;r.releasedBytes=0;r.counts.textMetadataBytes=0;r.counts.typographyDescriptorBytes=0;}
+bool LayerRasterizer::remove(const std::string& id){
+    auto& r=*impl_;
+    r.onThread();
+    const auto it=r.entries.find(id);
+    if(it==r.entries.end())return false;
+    const auto& entry=it->second;
+    const auto& image=*entry.image;
+    r.counts.resourceBytes-=image.pixelBytes();
+    if(image.pixelsReleased())r.releasedBytes-=image.pixelBytes();
+    if(entry.paintedText)r.counts.textMetadataBytes-=entry.paintedText->metadataBytes();
+    r.counts.typographyDescriptorBytes-=entry.descriptorBytes;
+    if(!entry.hasText && image.recipe_)r.counts.repaintSourceBytes-=image.recipe_->bytes;
+    r.entries.erase(it);
+    return true;
+}
+void LayerRasterizer::clear(){
+    auto& r=*impl_;
+    r.onThread();
+    r.entries.clear();
+    r.images.clear();
+    r.scratchTargets={};
+    r.shadows={};
+    r.counts.resourceBytes=0;
+    r.releasedBytes=0;
+    r.counts.repaintSourceBytes=0;
+    r.counts.textMetadataBytes=0;
+    r.counts.typographyDescriptorBytes=0;
+}
 void LayerRasterizer::forEachEntry(const std::function<void(const LayerRasterEntryUsage&)>&visit)const{const auto&r=*impl_;r.onThread();
     for(const auto&[id,e]:r.entries)visit({id,e.owner,e.image?e.image->straightRGBA.capacity():0,e.layouts.size(),e.descriptorBytes,e.paintedText?e.paintedText->metadataBytes():0,e.paintedText!=nullptr,
         e.image&&e.image->pixelsReleased()?e.image->pixelBytes():0});}
@@ -1526,8 +1595,15 @@ std::size_t LayerRasterizer::relieve(Renderer&renderer,bool trimAll){auto&r=*imp
     // beats a full cache that fails the shown owner).
     if(last&&last->state==LayerRasterTenant::State::held&&r.above(7))(void)relieves(*last,7);
     return parked;}
-LayerRasterStats LayerRasterizer::stats()const{const auto& r=*impl_;r.onThread();auto result=r.counts;result.entries=r.entries.size();result.decodedImages=r.images.size();
-    for(const auto&[id,e]:r.entries){(void)id;if(e.image->pixelsReleased())result.releasedPixelBytes+=e.image->pixelBytes();if(e.image->recipe_&&!e.hasText)result.repaintSourceBytes+=e.image->recipe_->bytes;}
-    return result;}
+// Preparation checks capacity before each slice. Reading those counters
+// must not walk all retained surfaces on every page.
+LayerRasterStats LayerRasterizer::stats()const{
+    const auto& r=*impl_;r.onThread();
+    auto result=r.counts;
+    result.entries=r.entries.size();
+    result.decodedImages=r.images.size();
+    result.releasedPixelBytes=r.releasedBytes;
+    return result;
+}
 } // namespace endfield::native
 #endif

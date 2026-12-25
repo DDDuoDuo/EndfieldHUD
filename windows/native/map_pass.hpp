@@ -19,6 +19,7 @@ struct MapTarget {
 };
 struct MapPass {
     virtual ~MapPass() = default;
+    virtual bool multisample() const noexcept { return false; }
     virtual void draw(MapTarget&) const = 0;
 };
 }

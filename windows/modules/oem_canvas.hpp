@@ -25,6 +25,7 @@ public:
     void reduceMotionChanged() override;
     void recordingModeChanged() override;
     void dataChanged(); // UI thread, after OEMData::poll
+    void show(double now) override;
     void buildPage(design::Page&) override;
     void didActivate() override;
     void didDeactivate() override;
@@ -32,6 +33,7 @@ public:
     void willLeave() override;
     design::Rect hitBounds() const override;
     bool inputLocked() const override;
+    bool cameraFramePending() const noexcept;
     bool handleKey(const design::KeyInput&) override;
     void handlePointerMoved(std::optional<design::Point>) override;
     bool interceptPointerDown(design::Point, const design::PointerInput&) override;
@@ -73,12 +75,12 @@ private:
     void buildStrips(design::Page&);
     void togglePanel();
     void buildPanel(design::Page&);
-    void buildCard(design::Page&, const OEMPoint&);
+    void buildCard(design::Page&, std::size_t);
     void closeCard();
     std::string pointStatus(const std::string& id) const;
     void changeFilters();
     void activateMarker(std::size_t group, std::size_t point);
-    void activatePoint(std::size_t);
+    void activatePoint(std::size_t, bool tick = false);
     bool onTerrain(design::Point) const;
     void zoom(design::Point at, double factor);
     void moved();

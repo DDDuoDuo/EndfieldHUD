@@ -1,7 +1,7 @@
 #include "native/map_surface.hpp"
 
 namespace endfield::native {
-MapSurface::MapSurface(ID3D11Device* device,unsigned side) : side_(side) {
+MapSurface::MapSurface(ID3D11Device* device,unsigned side,bool multisample) : side_(side) {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width=desc.Height=side;
     desc.SampleDesc.Count=desc.ArraySize=1;
@@ -10,9 +10,16 @@ MapSurface::MapSurface(ID3D11Device* device,unsigned side) : side_(side) {
     desc.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
     ComPtr<ID3D11Texture2D> color,depth;
     mapCheck(device->CreateTexture2D(&desc,nullptr,&color),"Create map colour target");
-    mapCheck(device->CreateRenderTargetView(color.Get(),nullptr,&color_),"Create map target view");
     mapCheck(device->CreateShaderResourceView(color.Get(),nullptr,&view_),"Sample map colour");
     desc.MipLevels=1;
+    if (multisample) {
+        desc.SampleDesc.Count=2;
+        desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+        desc.MiscFlags=0;
+        mapCheck(device->CreateTexture2D(&desc,nullptr,&samples_),"Create map multisample colour");
+        resolved_=std::move(color);
+    }
+    mapCheck(device->CreateRenderTargetView(samples_ ? samples_.Get() : color.Get(),nullptr,&color_),"Create map target view");
     desc.Format=DXGI_FORMAT_D32_FLOAT;
     desc.BindFlags=D3D11_BIND_DEPTH_STENCIL;
     desc.MiscFlags=0;
@@ -32,6 +39,7 @@ void MapSurface::draw(ID3D11Device* device,ID3D11DeviceContext* context,const Ma
     MapTarget target{device,context,color_.Get(),depth_.Get(),side_,cache.resources};
     pass.draw(target);
     context->OMSetRenderTargets(0,nullptr,nullptr);
+    if (samples_) context->ResolveSubresource(resolved_.Get(),0,samples_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
     context->GenerateMips(view_.Get());
 }
 }

@@ -37,6 +37,7 @@ void Application::Impl::constructOperation(modules::OperationOptions cfg){
     auto owner=std::make_unique<tools::DesignOwnerCore>(rasterizer,context,std::move(options));
     owner->add(std::move(canvas));
     mapModuleOwner=std::make_unique<tools::DesignModuleOwner>(std::move(owner));
+    mapModuleOwner->setOverlayVisible(session->phase()!=core::VisibilityPhase::concealed,visibleMode()?now():hostTime(args.benchmarkEpoch));
     registerModule(mapModuleOwner);operation=page;
 }
 
@@ -78,6 +79,7 @@ void Application::Impl::constructOEM(){
     auto owner=std::make_unique<tools::DesignOwnerCore>(rasterizer,context,std::move(options));
     owner->add(std::move(canvas));
     oemModuleOwner=std::make_unique<tools::DesignModuleOwner>(std::move(owner));
+    oemModuleOwner->setOverlayVisible(session->phase()!=core::VisibilityPhase::concealed,visibleMode()?now():hostTime(args.benchmarkEpoch));
     registerModule(oemModuleOwner);oem=page;
 }
 } // namespace endfield::app

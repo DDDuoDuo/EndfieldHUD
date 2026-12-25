@@ -10,9 +10,11 @@ class MapSurface final {
     ComPtr<ID3D11RenderTargetView> color_;
     ComPtr<ID3D11DepthStencilView> depth_;
     ComPtr<ID3D11ShaderResourceView> view_;
+    ComPtr<ID3D11Texture2D> samples_,resolved_;
     unsigned side_;
 public:
-    MapSurface(ID3D11Device* device,unsigned side);
+    MapSurface(ID3D11Device* device,unsigned side,bool multisample=false);
+    bool multisampled() const noexcept { return samples_.Get()!=nullptr; }
     ID3D11ShaderResourceView* view() const {return view_.Get();}
     // Preparations can outlive one surface, but never their D3D device.
     struct Cache {

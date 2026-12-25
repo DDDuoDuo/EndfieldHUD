@@ -343,7 +343,8 @@ struct Application::Impl {
     void recordFrameTrace(Clock::time_point start, const std::array<double, LiveProbe::count>& before, std::string_view module);
     // --- memory trace (app/application_memory.cpp) --------------------------------
     int runMemoryTrace();       // hidden --memory-trace: launch, cold opening, every module, closing, cycles
-    void releaseConcealedGraphics(bool preparePages); // publish, release frame targets, trim
+    void releaseConcealedGraphics(bool preparePages, bool deferTargets = false);
+    std::optional<double> frameTargetsIdleAt;
     // A HUD that stays closed for closedGraphicsGrace() seconds (ten minutes,
     // app/application.hpp closedGraphicsGraceSeconds; hidden traces shorten
     // it) releases its swap chain, composition target and graphics device

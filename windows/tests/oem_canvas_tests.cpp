@@ -185,6 +185,37 @@ void playerProjection(const hud_oem_source_t& source) {
     check(!m::projectPlayer(source,reading,ship,false),"Unknown maps leave no visible arrow");
 }
 
+void incomingRelease(const std::filesystem::path& resources) {
+    endfield::tests::design_oracle::FakeMeasurer text;
+    d::Context context{text,d::asciiUppercase};
+    endfield::native::LayerRasterizer raster;
+    m::OEMData data(resources,{},false);
+    m::OEMCanvas canvas(context,data,raster);
+    double now=1;
+    context.update(d::geometry::baseUnit,2/d::geometry::baseUnit,now);
+    canvas.show(now);
+    check(findLayer(canvas.root(),"map.intro.cover"),"Prepare the survey on the detached page");
+    const auto limit=std::chrono::steady_clock::now()+20s;
+    while (!data.source()) {
+        const auto due=canvas.nextWakeTime(now);
+        check(due && *due>now && std::chrono::steady_clock::now()<limit,"The incoming release finishes");
+        check(due==canvas.nextWakeTime(now+1./240),"A fast monitor cannot postpone a detached map poll");
+        now=*due;
+        context.advance(now);
+        canvas.wake(now);
+        std::this_thread::sleep_for(2ms);
+    }
+    check(!canvas.isActive() && !data.busy() && !canvas.nextWakeTime(now) &&
+          data.images().stats().publications==0 && findLayer(canvas.root(),"oem.area:0"),
+          "Build the installed map controls without fetching tiles, models or live data");
+    canvas.prepareToLeave(now);
+    canvas.show(now+=.2);
+    const auto before=context.pagesBuilt();
+    canvas.setActive(true,now+=.13);
+    check(context.pagesBuilt()==before && canvas.isActive(),"Attachment keeps the prepared incoming page");
+    canvas.setActive(false,now);
+}
+
 void locationFlow(const std::filesystem::path& resources) {
     namespace h=m::hypergryph;
     struct Queue final : h::AccountWorkQueue {
@@ -319,6 +350,8 @@ void exercise(Fixture& f) {
     check(f.item("oem.mapView:2").on,"Switch to satellite");
     f.press("oem.filter");
     check(f.item("oem.filter.lighting").value=="Follow Theme","Default lighting follows appearance");
+    check(f.layer("oem.area.scroll").hidden() && !f.canvas.performAccessibilityAction("oem.area:1",f.now),
+          "The covered area strip keeps its artwork but takes no input");
     const std::string collection="oem.filter.section.collection";
     check(!f.item(collection).on && !findLayer(f.canvas.root(),"oem.kind:aurylene"),"Category cards start collapsed");
     check(f.layer("oem.panel").groupsParts() && f.layer(collection+".fill").role()==d::SurfaceRole::lazy &&
@@ -387,6 +420,7 @@ void exercise(Fixture& f) {
         check(tick.role==d::AccessibilityRole::toggle && !tick.on && tick.rect.width==36 &&
               f.layer("oem.tick.icon").bounds()==d::Size{28,28} && f.item("oem.card.status").value=="Next goal",
               "The selected point shows a bracketed artwork toggle and a separate goal readout");
+        const auto selectedPage=f.context.pagesBuilt();
         f.key(d::key::space);
         check(f.item("oem.card.collected").on && f.item("oem.card.status").value=="Collected",
               "Space advances the card and point together");
@@ -394,7 +428,8 @@ void exercise(Fixture& f) {
         check(!f.item("oem.card.collected").on && f.item("oem.card.status").value=="Not collected",
               "The tick uncollects without making a new goal");
         f.press("oem.card.collected");
-        check(f.item("oem.card.collected").on,"The tick collects directly from neutral");
+        check(f.item("oem.card.collected").on && f.context.pagesBuilt()==selectedPage && &card==&f.layer("oem.card"),
+              "The tick collects directly from neutral and keeps the same card and map");
         f.appearance(Language::english,false);
         const auto pages=f.context.pagesBuilt();
         f.key(d::key::escape);
@@ -403,7 +438,9 @@ void exercise(Fixture& f) {
               !f.canvas.performAccessibilityAction("oem.card.open",f.now),"A folding card leaves no actions and keeps the map");
         f.now+=.33;
         f.context.advance(f.now);
-        check(!findLayer(f.canvas.root(),"oem.card"),"Escape removes the artwork after the fold");
+        check(f.layer("oem.card").presented(d::Channel::opacity,f.now)==0 &&
+              !f.canvas.performAccessibilityAction("oem.card.status",f.now),
+              "Escape leaves the folded artwork invisible and outside the router");
         f.appearance(Language::english);
         selected = true;
         break;
@@ -424,6 +461,9 @@ void exercise(Fixture& f) {
     f.press(collection);
     const auto& plate=f.layer(collection+".plate");
     const auto& caret=f.layer(collection+".caret");
+    check(f.layer("oem.kind:aurylene").partRoot() &&
+          f.layer("oem.kind:aurylene").presented(d::Channel::opacity,f.now)==0,
+          "The cell waits for its own stagger before showing");
     check(plate.presented(d::Channel::scaleY,f.now)<1 && plate.presented(d::Channel::scaleY,f.now+.3)==1 &&
           caret.presented(d::Channel::rotation,f.now)<.01 && caret.presented(d::Channel::rotation,f.now+.3)>3,
           "Opening a category grows its plate and turns its caret");
@@ -460,6 +500,7 @@ int main(int argc,char** argv) {
         }
         {
             loaderStates();
+            incomingRelease(argv[1]);
             locationFlow(argv[1]);
             Fixture f(argv[1],file);
             exercise(f);

@@ -83,7 +83,8 @@ struct NativeDesignScene::Impl {
         std::string id;
         Json full;                          // resolved layers, lazy surfaces with their content
         std::vector<d::PartSurface> surfaces;
-        std::unique_ptr<LayerScene> scene;  // null: outside the visibility window, or parked
+        std::unique_ptr<LayerScene> scene;  // null: outside the visibility window, parked, or awaiting a stagger
+        bool staggered{};
         // Group opacity: while the part fades, a pooled group draws its scene
         // (declared after `scene`: destroyed first). groupLayer: the deepest
         // layer above all its placements; groupWorld/groupOpacity: its pose
@@ -107,7 +108,8 @@ struct NativeDesignScene::Impl {
         std::vector<std::size_t> binding;   // per placement: its binding
         std::vector<float> target;          // per surface: this frame's opacity (a lazy one painted at upload shows at once)
         std::size_t kept{};                 // placements handed to the scene
-        std::size_t needed() const { std::size_t n{}; for (std::size_t s = 0; s < surfaces.size(); ++s) n += !lazy[s]; return n; }
+        // A lazy placeholder occupies one cache entry too.
+        std::size_t needed() const { return surfaces.size(); }
     };
     LayerRasterizer& raster;
     LayerRasterOptions options;
@@ -189,6 +191,7 @@ struct NativeDesignScene::Impl {
         restore();
         need(scene->report().unsupported.empty(), "Design artwork contains unsupported features");
         p.scene = std::move(scene);
+        p.staggered = false;
         ++statistics.partsLoaded;
         bindScene(p);
     }
@@ -319,6 +322,18 @@ struct NativeDesignScene::Impl {
         const auto r = d::convert(core::Rect{0, 0, p.root->bounds().width, p.root->bounds().height}, *p.root, *p.clip);
         return intersects(r, inflated(clip, clip.height * viewports));
     }
+    // A scroll row can own several parts, including its cells. Only an
+    // entrance on a whole part boundary can safely delay all its surfaces.
+    static bool awaitingStagger(const Part& p, double now) {
+        if (!p.clip) return false;
+        for (auto* l = p.root; l && l != p.clip; l = l->parent()) {
+            if (!l->partRoot() || !l->animatable()) continue;
+            const auto& fade = l->tracks().slots[std::size_t(d::MotionSlot::enter)][0];
+            if (fade.kind == d::Track::Kind::enterOpacity && fade.start > now &&
+                l->presented(d::Channel::opacity, now) <= 0) return true;
+        }
+        return false;
+    }
     void refreshEntries() {
         entries.clear();
         bool anchored = !insertion;
@@ -386,7 +401,7 @@ void NativeDesignScene::setMagnification(double value) {
     i.options.magnification = value;
     i.synced = false; i.density = 0; // every part rasterizes again at the next sync
 }
-bool NativeDesignScene::syncContent(const d::Layer& root, const d::TextServices& text, std::uint64_t revision, double pixelsPerPoint, double now) {
+bool NativeDesignScene::syncContent(const d::Layer& root, const d::TextServices& text, std::uint64_t revision, double pixelsPerPoint, double now, bool incoming) {
     auto& i = *impl_;
     i.time(now);
     // layerContentsScale: 1...4 (x the options' magnification for a tree drawn
@@ -396,15 +411,22 @@ bool NativeDesignScene::syncContent(const d::Layer& root, const d::TextServices&
          "Design density outside 1...4 (times the magnification)");
     const bool content = !i.synced || i.revision != revision || i.density != pixelsPerPoint || i.root != &root || i.imagesDirty;
     if (!content) {
+        // A detached page is not interactive. Leave new parts for its
+        // preparation budget until the first attached sync, which must
+        // finish them before updatePose can publish any of the page.
+        if (incoming) return false;
         // A scroll step or glide (no content event): only the visibility
         // window may change which scroll parts are resident.
         bool changed{};
         std::size_t needed{};
-        for (const auto& p : i.parts) if (!p->scene && Impl::within(*p, 1)) needed += p->needed();
+        const auto load = [](const auto& p) { return !p->scene && !p->staggered && Impl::within(*p, 1); };
+        for (const auto& p : i.parts) if (load(p)) needed += p->needed();
         if (needed) need(i.entriesInUse() <= LayerRasterizer::maximumEntries && needed <= LayerRasterizer::maximumEntries - i.entriesInUse(), "Design scroll content exceeds the shared raster budget");
-        for (const auto& p : i.parts) if ((!p->scene && Impl::within(*p, 1)) || (p->scene && !Impl::within(*p, 2))) { i.dropShared(); break; }
+        // New residents have no group owner. updatePose picks up their
+        // membership without disturbing unrelated composites.
+        for (const auto& p : i.parts) if (p->scene && !Impl::within(*p, 2)) { i.dropShared(); break; }
         for (auto& p : i.parts) {
-            if (!p->scene && Impl::within(*p, 1)) { i.load(*p); changed = true; }
+            if (load(p)) { i.load(*p); changed = true; }
             else if (p->scene && !Impl::within(*p, 2)) { i.retire(*p); changed = true; }
         }
         if (changed) i.refreshEntries();
@@ -477,11 +499,40 @@ bool NativeDesignScene::syncContent(const d::Layer& root, const d::TextServices&
     }
     const auto inUse = i.entriesInUse();
     need(inUse <= LayerRasterizer::maximumEntries && needed <= LayerRasterizer::maximumEntries - inUse, "Design generation exceeds the shared raster budget");
-    // Execute: new loads first (they may throw; nothing retained changed yet).
+    // For a visible page, finish new loads before replacing anything.
+    // A detached page can instead paint in prepareIncoming while the
+    // previous one fades. Retained scenes still follow the update path.
     i.options = options;
-    for (auto& plan : plans)
-        if (plan.kind == Plan::Kind::load && Impl::within(*plan.part, plan.old && plan.old->scene ? 2 : 1)) i.load(*plan.part);
-    i.dropShared(); // before the scenes it draws move, update or retire
+    if (!incoming) for (auto& plan : plans) {
+        auto& p = *plan.part;
+        const bool resident = plan.old && plan.old->scene;
+        if (plan.kind != Plan::Kind::load || !Impl::within(p, resident ? 2 : 1)) continue;
+        if (!resident && Impl::awaitingStagger(p, now)) p.staggered = true;
+        else i.load(p);
+    }
+    // A card or a filter can change independently of the masked map. A
+    // reused LayerScene keeps its address when the unique_ptr moves. Carry
+    // that group only if every borrowed scene survived the reuse plan.
+    // updatePose still checks membership, order and scroll clips as usual.
+    const auto keepBackdrop = [&](const Impl::Part& old) {
+        if (!old.group->draws().front().alphaMask) return false;
+        const auto reused = [&](const LayerScene* scene) -> Impl::Part* {
+            for (const auto& plan : plans)
+                if (plan.kind == Plan::Kind::reuse && plan.old->scene.get() == scene) return plan.part.get();
+            return nullptr;
+        };
+        auto* host = reused(old.scene.get());
+        if (!host || !host->root || !host->root->centreBackdropMask()) return false;
+        for (const auto* scene : old.group->moreScenes()) {
+            auto* guest = reused(scene);
+            if (!guest) { host->guests.clear(); return false; }
+            host->guests.push_back(guest);
+        }
+        for (auto* guest : host->guests) guest->host = host;
+        return true;
+    };
+    for (auto& old : i.parts)
+        if (old->group && !old->group->moreScenes().empty() && !keepBackdrop(*old)) i.dropGroup(*old);
     for (auto& plan : plans) {
         auto& p = *plan.part;
         if (plan.kind == Plan::Kind::load) { if (plan.old) i.retire(*plan.old); continue; }
@@ -545,12 +596,23 @@ void NativeDesignScene::prepareIncoming(Renderer& renderer,bool atLaunch) {
     // any outstanding parts on attachment, including late content edits.
     using Clock=std::chrono::steady_clock;
     const auto until=atLaunch ? Clock::time_point::max() : Clock::now()+std::chrono::milliseconds(3);
+    bool loaded = false;
     while (i.preparedParts<i.parts.size()) {
         auto& part=*i.parts[i.preparedParts];
+        if (!part.scene && Impl::within(part, 1)) {
+            // Another module may have claimed the remaining capacity
+            // since syncContent checked this generation.
+            const auto used = i.entriesInUse();
+            if (used >= LayerRasterizer::maximumEntries || part.needed() > LayerRasterizer::maximumEntries - used) break;
+            i.load(part);
+            loaded = true;
+            if (!atLaunch && Clock::now() >= until) break;
+        }
         if (part.scene && !part.scene->uploadResources(renderer,until)) break;
         ++i.preparedParts;
         if (!atLaunch && Clock::now()>=until) break;
     }
+    if (loaded) i.refreshEntries();
 }
 
 void NativeDesignScene::updatePose(const NativeDesignScenePose& pose) {
@@ -567,7 +629,20 @@ void NativeDesignScene::updatePose(const NativeDesignScenePose& pose) {
     std::copy(pose.ownerMasks.begin(), pose.ownerMasks.end(), i.ownerMasks.begin());
     i.ownerMaskCount = pose.ownerMasks.size();
     i.shutter = pose.shutter;
-    for (auto& part : i.parts) { part->host = nullptr; part->guests.clear(); }
+    for (auto& part : i.parts) {
+        part->host = nullptr;
+        part->guests.clear();
+        if (!part->staggered || Impl::awaitingStagger(*part, pose.time)) continue;
+        // The delay has elapsed or the entrance was cancelled. Resolve
+        // before group selection, even if only the pose advanced this frame.
+        part->staggered = false;
+        if (!Impl::within(*part, 1)) continue;
+        const auto used = i.entriesInUse();
+        need(used <= LayerRasterizer::maximumEntries && part->needed() <= LayerRasterizer::maximumEntries - used,
+             "Design stagger exceeds the shared raster budget");
+        i.load(*part);
+        i.entriesChanged = true;
+    }
     for (std::size_t n = 0; n < i.parts.size(); ++n) {
         auto& p = *i.parts[n];
         // Group opacity (CALayer opacity composites the subtree as one image):

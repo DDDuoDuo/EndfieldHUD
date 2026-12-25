@@ -31,6 +31,10 @@ std::string floorName(int tier) {
 }
 constexpr auto centre = MapCanvas::mapCenter;
 constexpr auto disc = MapCanvas::mapFrame;
+// Both OEMOverview3D and OEMSurface3D use the same capped 3D drawable.
+unsigned sceneSide(double density) {
+    return unsigned(std::round(disc.width*std::min(1.6,density)));
+}
 constexpr double demoScale=disc.width/850;
 constexpr auto input = MapCanvas::circleFrame;
 constexpr d::Rect panel{24,132,500,480 - d::metric::rowGap - 132};
@@ -372,7 +376,7 @@ struct OEMCanvas::State {
     std::vector<Annotation> portals;
     std::function<void(std::string_view)> open;
     std::string releaseID, regionID, floorID, areaID, markedArea, card;
-    bool enteringCard{}, togglingTick{};
+    bool enteringCard{};
     std::size_t region{}, floor{}, pointCount{};
     std::map<std::string,OEMView> cameras;
     std::optional<double> saveAt, holdUntil, panelRemoval;
@@ -387,6 +391,7 @@ struct OEMCanvas::State {
         std::string key;
         double offset{};
     } sectionMotion;
+    std::optional<double> incomingAt;
     bool active{}, panelOpen{}, slideIn{}, loadError{}, warned{}, resumeFrame{};
     struct Press {
         d::Point start{};
@@ -438,6 +443,7 @@ struct OEMCanvas::State {
     struct PageLayers {
         d::Page* page{};
         d::Layer *tiles{}, *markers{}, *panel{}, *scene{}, *loading{}, *player{}, *namesHost{};
+        d::Layer* overviewVeil{};
         std::optional<double> playerAt;
         std::vector<Label> labels;
         std::vector<std::pair<std::string,d::Layer*>> controlIcons;
@@ -447,7 +453,15 @@ struct OEMCanvas::State {
         hud_rect_t tileBounds{};
         bool tilesDirty{};
         d::Layer* markerSurface{};
-        d::Layer* pointCard{};
+        struct PointCard {
+            d::Layer *body{}, *check{}, *picture{}, *brackets{};
+            d::Layer *title{}, *detail{}, *area{}, *status{}, *regionCount{}, *areaCount{};
+            d::Button* open{};
+            d::Control* tick{};
+            d::Readout* readout{};
+            std::size_t index{};
+            bool routed{};
+        } card;
         d::Layer* hoverRing{};
         d::Layer* routes{};
         std::optional<std::size_t> hovered;
@@ -589,8 +603,26 @@ OEMCanvas::~OEMCanvas() {
     if (state_->saveAt) state_->progress.save();
 }
 
+void OEMCanvas::show(double time) {
+    auto& s=*state_;
+    if (!s.active) {
+        // OEMCanvas.makeContent also requests the release while the previous
+        // module leaves. idle() may have adopted a snapshot after its last
+        // poll. Build from it now, before the page is attached for input.
+        s.data.prepareRelease();
+        s.data.poll();
+        // The owner asks again on each frame. A relative delay would slide
+        // indefinitely when the monitor refreshes faster than map updates.
+        s.incomingAt.reset();
+        if (!s.data.source() && !s.data.error()) s.incomingAt=time+s.frameInterval();
+        if (s.installedSource!=s.data.source() || s.loadError!=s.data.error()) deferRerender();
+    }
+    Canvas::show(time);
+}
+
 void OEMCanvas::didActivate() {
     auto& s = *state_;
+    s.incomingAt.reset();
     s.active = true;
     if (!s.followDecided) {
         s.following=s.live.sharing();
@@ -610,6 +642,7 @@ void OEMCanvas::didActivate() {
 }
 void OEMCanvas::willLeave() {
     auto& s = *state_;
+    s.incomingAt.reset();
     if (!s.active) return;
     s.active = false;
     s.loaderAt.reset();
@@ -659,8 +692,12 @@ void OEMCanvas::save() {
 
 void OEMCanvas::dataChanged() {
     auto& s = *state_;
-    if (!s.active || swapPending()) { deferRerender(); return; }
+    if (!isShown() || swapPending()) { deferRerender(); return; }
     const auto* source = s.data.source();
+    if (!s.active) {
+        if (source!=s.installedSource || s.loadError!=s.data.error()) rerender();
+        return;
+    }
     if (!source || !source->region_count) {
         if (s.loadError != s.data.error() || !s.regionID.empty()) rerender();
         return;
@@ -762,7 +799,7 @@ void OEMCanvas::buildPage(d::Page& page) {
     if (!ready) {
         label(page,well,"oem.status",s.loadError?text("UPLINK FAILED","连接失败"):text("Loading","加载中"),
               d::type::ruleCounter(env().palette),{0,disc.height/2-8,disc.width,16},d::TextAlignment::center);
-        s.intro.build(page,well,{},s.loadError?MapIntro::Outcome::failed:MapIntro::Outcome::loading);
+        s.intro.build(page,well,{},s.loadError?MapIntro::Outcome::failed:MapIntro::Outcome::loading,!s.active);
         s.syncLoader(now());
         return;
     }
@@ -841,6 +878,12 @@ void OEMCanvas::buildPage(d::Page& page) {
     s.layers.hoverRing=&ring;
     host("oem.focus")->add(ring);
     auto& veil=page.makeLayer("oem.headerVeil");
+    if (s.threeD && s.overview) {
+        // The overview terrain already fades behind the header. Keep the
+        // ordinary veil on the loading and failure backgrounds only.
+        veil.setAnimatable();
+        s.layers.overviewVeil=&veil;
+    }
     picture.add(veil);
     s.layers.namesHost=host("oem.names");
     if (s.progress.names) {
@@ -996,7 +1039,7 @@ void OEMCanvas::buildPage(d::Page& page) {
     if (!s.card.empty()) {
         const auto& points = s.data.points(s.region);
         auto found = std::find_if(points.begin(),points.end(),[&](const auto& p) { return p.id==s.card; });
-        if (found != points.end()) buildCard(page,*found);
+        if (found != points.end()) buildCard(page,std::size_t(found-points.begin()));
         else s.card.clear();
     }
     updateControlIcons();
@@ -1006,7 +1049,10 @@ void OEMCanvas::buildPage(d::Page& page) {
     // Region tabs are the first stagger row and enter with the header.
     // Controls below the tabs follow the build's marks after a slow load.
     intro.controls=page.staggered().subspan(1);
-    intro.outlines={&areas,s.layers.namesHost};
+    // Detailed 3D names share the terrain wipe (OEMSurface3D).
+    // Only the flat map and OEMOverview3D fade their labels in later.
+    intro.outlines={&areas};
+    if (!s.threeD || s.overview) intro.outlines.push_back(s.layers.namesHost);
     if (s.layers.routes) intro.outlines.push_back(s.layers.routes->parent());
     intro.markers.push_back(s.layers.markers);
     if (s.layers.player) intro.markers.push_back(s.layers.player->parent());
@@ -1384,11 +1430,9 @@ void OEMCanvas::drawMarkers() {
     const auto binding=images.mapBinding(key);
     if (s.threeD) {
         // OEMRenderer3D renders geometry and markers in a single pass.
-        // The Mac caps its 3D drawable at 1.6 pixels per HUD point.
-        const auto side=unsigned(std::round(disc.width*std::min(1.6,s.art.density)));
         auto scene=std::make_shared<OEMFrame3D>(*s.frame);
         scene->markers=std::move(frame);
-        images.publishMap(key,++s.revision,side,std::move(scene));
+        images.publishMap(key,++s.revision,sceneSide(s.art.density),std::move(scene));
     } else {
         layer.setHidden(frame->visible.empty());
         if (frame->visible.empty()) return;
@@ -1550,21 +1594,31 @@ void OEMCanvas::buildStrips(d::Page& page) {
         constexpr double pitch=34, gap=4;
         const double height = pitch*double(items.size())-gap;
         const d::Rect frame{x,132,40,std::min(height,8*pitch-gap)};
-        s.layers.chrome.push_back(frame);
+        // Keep the area strip's artwork while the filter covers it, with
+        // no pointer, wheel or accessibility targets beneath the panel.
+        const bool hidden=s.panelOpen && id=="oem.area";
+        if (!hidden) s.layers.chrome.push_back(frame);
         auto& scroll = page.scrollArea(id+".scroll",frame);
+        scroll.layer().setHidden(hidden);
         auto& control = page.make<d::SegmentedControl>(id,name,std::move(items),selected,
             double(spoken.size())*(frame.width+gap)-gap,false,spoken,true);
         control.layer().setFrame({0,0,frame.width,height});
         auto buttons = control.segments();
-        for (std::size_t i=0; i<buttons.size(); ++i) buttons[i]->layer().setOrigin({0,double(i)*pitch});
+        for (std::size_t i=0; i<buttons.size(); ++i) {
+            auto& row=buttons[i]->layer();
+            row.setOrigin({0,double(i)*pitch});
+            row.setPartRoot(true);
+        }
         control.onReselect = onSelect;
         control.onChange = std::move(onSelect);
-        scroll.content().add(control.layer()); page.add(buttons);
+        scroll.content().add(control.layer());
+        if (!hidden) page.add(buttons);
         scroll.setContentHeight(height);
         page.restoreOffset(scroll);
         if (selected>=0 && selected*pitch<scroll.offset()) scroll.setOffset(selected*pitch);
         if (selected>=0 && selected*pitch+30>scroll.offset()+frame.height) scroll.setOffset(selected*pitch+30-frame.height);
-        page.stagger(scroll.layer());
+        if (hidden) scroll.layer().setAnimatable();
+        else page.stagger(scroll.layer());
     };
     std::vector<std::string> floors,spoken;
     const auto& region = *s.current();
@@ -1582,7 +1636,6 @@ void OEMCanvas::buildStrips(d::Page& page) {
         if (state_->threeD) chooseTier(state_->tiers.at(std::size_t(i)));
         else chooseFloor(std::size_t(i));
     });
-    if (s.panelOpen) return;
     std::vector<std::string> shortNames,names;
     int choice=-1;
     for (const auto& area : s.data.areas(s.region)) {
@@ -1853,8 +1906,9 @@ void OEMCanvas::buildPanel(d::Page& page) {
             ++items;
             if (visible(item)) ++shown;
         }
-        auto& eye=page.make<d::IconButton>(id+".all",section.title,shown?d::Icon::eye:d::Icon::eyeoff);
         const bool all=shown && shown==items;
+        auto& eye=page.make<d::IconButton>(id+".all",section.title,shown?d::Icon::eye:d::Icon::eyeoff,
+                                         all?d::IconButton::Style::on:d::IconButton::Style::dark);
         eye.setOn(all);
         eye.setEnabled(!s.progress.readOnly);
         if (items) eye.onActivate=[this,keys=section.all,layer,all] { setFilters(keys,layer,!all); };
@@ -2003,8 +2057,13 @@ std::string OEMCanvas::pointStatus(const std::string& id) const {
     return text("Not collected","未收集");
 }
 
-void OEMCanvas::buildCard(d::Page& page, const OEMPoint& point) {
+// Keep one card with its page. Moving to a different point or changing
+// collection state does not invalidate the map, its clip, or its strips.
+void OEMCanvas::buildCard(d::Page& page,std::size_t index) {
     auto& s=*state_;
+    const auto& point=s.data.points(s.region)[index];
+    auto& view=s.layers.card;
+    view.index=index;
     auto at=s.screen(point.plane);
     auto floor=point.floor.empty()?s.floorID:point.floor;
     if (s.model && s.frame) {
@@ -2028,78 +2087,97 @@ void OEMCanvas::buildCard(d::Page& page, const OEMPoint& point) {
     const double titleHeight=titleStyle.size*titleStyle.lineHeight*(wraps?2:1);
     double top=inset+2+titleHeight+d::metric::rowGap;
     const double bottom=top+(area.empty()?4:5)*(detail.size+gap)-gap;
-    auto& open=page.make<d::Button>("oem.card.open",text("Open in OEM","在 OEM 中打开"),d::Icon::ext,
-                                    d::Button::Kind::secondary,d::Button::Height::compact);
-    const auto link=pointURL(point.id,env().language);
-    open.setEnabled(s.open && !link.empty());
-    open.onActivate=[this,link] { if (state_->open && !link.empty()) state_->open(link); };
+    if (!view.open) {
+        view.open=&page.make<d::Button>("oem.card.open",text("Open in OEM","在 OEM 中打开"),d::Icon::ext,
+                                       d::Button::Kind::secondary,d::Button::Height::compact);
+        view.open->onActivate=[this] {
+            const auto link=pointURL(state_->card,env().language);
+            if (state_->open && !link.empty()) state_->open(link);
+        };
+    }
+    auto& open=*view.open;
+    open.setEnabled(s.open && !pointURL(point.id,env().language).empty());
     open.place({inset,std::max(inset+side,bottom)+inset},width-2*inset);
     const d::Rect bounds{at.x<centre.x?306.:52.,132,width,open.layer().frame().y+open.layer().bounds().height+inset};
+
+    if (!view.body) {
+        view.body=&plate(page,page.layer(),"oem.card",bounds,palette,d::ThemeToken::ringField);
+        view.body->setPartRoot(true);
+        auto& box=page.makeLayer("oem.card.collected");
+        box.setFrame({inset,inset,side,side});
+        view.body->add(box);
+        view.tick=&page.builder().controls.make<d::Control>(env(),"oem.card.collected",text("Collected","已收集"),box);
+        view.tick->setTarget(d::localBounds(box));
+        view.tick->setEnabled(!s.progress.readOnly);
+        if (!view.tick->enabled()) box.setValue(d::Channel::opacity,d::fixed::disabledOpacity);
+        view.tick->onActivate=[this] {activatePoint(state_->layers.card.index,true);};
+        constexpr d::Rect inner{4,4,side-8,side-8};
+        if (palette.isLight()) {
+            auto& well=page.makeLayer("oem.tick.well");
+            well.setFrame(inner);
+            d::setBackground(well,d::rgb(0x1f1f1f,.89));
+            box.add(well);
+        }
+        view.check=&d::makeIcon(page.builder(),"oem.tick.check",d::Icon::check,inner.width,d::white(1));
+        view.check->setPosition({side/2,side/2});
+        view.check->setAnimatable();
+        box.add(*view.check);
+        view.picture=&page.makeLayer("oem.tick.icon");
+        view.picture->setFrame(inner);
+        view.picture->setValue(d::Channel::opacity,.8);
+        box.add(*view.picture);
+        view.brackets=&page.makeLayer("oem.tick.brackets");
+        view.brackets->setFrame(d::localBounds(box));
+        d::PathBuilder corners;
+        for (auto c:{d::topLeft,d::topRight,d::bottomLeft,d::bottomRight})
+            corners.append(d::cornerMark(d::localBounds(box),8,1.5,c));
+        d::setTintedPath(*view.brackets,corners,done?palette.accentInk():caption);
+        box.add(*view.brackets);
+    } else {
+        std::erase(s.layers.chrome,view.body->frame());
+        view.body->setFrame(bounds);
+        d::setBorder(*view.body,palette.token(d::ThemeToken::panel),palette.token(d::ThemeToken::ringField));
+    }
     s.layers.chrome.push_back(bounds);
-    auto& card=plate(page,page.layer(),"oem.card",bounds,palette,d::ThemeToken::ringField);
-    s.layers.pointCard=&card;
+    std::erase_if(s.layers.controlIcons,[&](const auto& item){return item.second==view.picture;});
+    s.layers.controlIcons.emplace_back(point.kind,view.picture);
 
     // OEMPointTick keeps the artwork visible. Only the check changes sides
     // of the artwork, and the existing HUD tick and brackets animate together.
-    auto& box=page.makeLayer("oem.card.collected");
-    box.setBounds({side,side});
-    auto& tick=page.builder().controls.make<d::Control>(env(),"oem.card.collected",text("Collected","已收集"),box);
-    tick.setTarget(d::localBounds(box));
-    tick.setEnabled(!s.progress.readOnly);
-    if (!tick.enabled()) box.setValue(d::Channel::opacity,d::fixed::disabledOpacity);
-    tick.onActivate=[this,id=point.id] {
-        auto& p=state_->progress;
-        p.goals.erase(id);
-        if (!p.collected.erase(id)) p.collected.insert(id);
-        state_->togglingTick=true;
-        changeFilters();
-    };
-    add(page,card,tick,{inset,inset});
-    constexpr d::Rect inner{4,4,side-8,side-8};
-    if (palette.isLight()) {
-        auto& well=page.makeLayer("oem.tick.well");
-        well.setFrame(inner);
-        d::setBackground(well,d::rgb(0x1f1f1f,.89));
-        box.add(well);
-    }
-    auto& check=d::makeIcon(page.builder(),"oem.tick.check",d::Icon::check,inner.width,done?palette.yellow():caption);
-    check.setPosition({side/2,side/2});
-    check.setZPosition(done?1:0);
-    check.setAnimatable();
-    box.add(check);
-    auto& picture=page.makeLayer("oem.tick.icon");
-    picture.setFrame(inner);
-    picture.setValue(d::Channel::opacity,.8);
-    box.add(picture);
-    s.layers.controlIcons.emplace_back(point.kind,&picture);
-    auto& brackets=page.makeLayer("oem.tick.brackets");
-    brackets.setFrame(d::localBounds(box));
-    d::PathBuilder corners;
-    for (auto c:{d::topLeft,d::topRight,d::bottomLeft,d::bottomRight})
-        corners.append(d::cornerMark(d::localBounds(box),8,1.5,c));
-    box.add(brackets);
-    const bool animate=s.togglingTick && !env().reduceMotion;
-    d::setTintedPath(brackets,corners,done!=animate?palette.accentInk():caption);
-    if (animate) d::motion::animateTint(brackets,done?palette.accentInk():caption,d::duration::hover,clock(),d::easing::ease);
-    for (auto channel:{d::Channel::scaleX,d::Channel::scaleY}) {
-        check.setValue(channel,done!=animate?.8:1.);
-        if (animate) d::motion::animate(check,channel,done?.8:1.,d::duration::hover,clock(),d::easing::ease);
-    }
-    s.togglingTick=false;
+    const auto duration=view.routed && !s.enteringCard?d::duration::hover:0;
+    view.check->setTint(done?palette.yellow():caption);
+    view.check->setZPosition(done?1:0);
+    d::motion::animateTint(*view.brackets,done?palette.accentInk():caption,duration,clock(),d::easing::ease);
+    for (auto channel:{d::Channel::scaleX,d::Channel::scaleY})
+        d::motion::animate(*view.check,channel,done?.8:1.,duration,clock(),d::easing::ease);
 
-    auto& title=label(page,card,"oem.card.title",name,titleStyle,{left,inset+2,lineWidth,titleHeight});
-    d::editText(title,[wraps](d::TextBlock& block){if (wraps) block.maximumLines=2; else block.minimumScale=.8;});
-    const auto line=[&](std::string id,std::string value,d::TextStyle style)->d::Layer& {
+    auto& card=*view.body;
+    const auto line=[&](d::Layer*& layer,std::string_view id,std::string value,d::TextStyle style,
+                        d::Rect row,double minScale=1,int lines=1) {
+        if (!layer) {
+            layer=&page.makeLayer(id);
+            card.add(*layer);
+        }
+        d::TextBlock block(std::move(value),style);
+        block.setLineFrame(row);
+        block.minimumScale=minScale;
+        block.maximumLines=lines;
+        layer->setText(std::move(block));
+    };
+    const auto next=[&] {
         const d::Rect row{left,top,lineWidth,detail.size};
         top+=detail.size+gap;
-        return label(page,card,"oem.card."+id,std::move(value),style,row);
+        return row;
     };
+    line(view.title,"oem.card.title",name,titleStyle,{left,inset+2,lineWidth,titleHeight},wraps?1:.8,wraps?2:1);
     if (!category.empty()) category+=" / ";
-    line("detail",category+text("Floor {0}","楼层 {0}",std::array<std::string_view,1>{floor}),detail);
-    if (!area.empty()) line("area",area,detail);
+    line(view.detail,"oem.card.detail",category+text("Floor {0}","楼层 {0}",std::array<std::string_view,1>{floor}),detail,next());
+    if (!area.empty()) line(view.area,"oem.card.area",area,detail,next());
+    if (view.area) view.area->setHidden(area.empty());
     const auto status=pointStatus(point.id);
-    auto& stateLine=line("status.text",status,goal?detail.colored(palette.accentInk()):detail);
-    page.add(page.builder().controls.make<d::Readout>(env(),"oem.card.status",name,status,stateLine));
+    line(view.status,"oem.card.status.text",status,goal?detail.colored(palette.accentInk()):detail,next());
+    if (!view.readout) view.readout=&page.builder().controls.make<d::Readout>(env(),"oem.card.status",name,status,*view.status);
+    else { view.readout->label=name; view.readout->value=status; }
     std::size_t n = 0, total = 0, local = 0, areaTotal = 0;
     for (const auto& p : s.data.points(s.region)) {
         if (p.kind!=point.kind) continue;
@@ -2111,17 +2189,25 @@ void OEMCanvas::buildCard(d::Page& page, const OEMPoint& point) {
             if (collected) ++local;
         }
     }
-    const auto count=[&](std::string id,std::string_view en,std::string_view zh,std::size_t value,std::size_t available) {
+    const auto count=[&](d::Layer*& layer,std::string_view id,std::string_view en,std::string_view zh,
+                         std::size_t value,std::size_t available) {
         const auto current=std::to_string(value),maximum=std::to_string(available);
-        auto& row=line(std::move(id),text(en,zh,std::array<std::string_view,2>{current,maximum}),detail);
-        d::editText(row,[](d::TextBlock& block){block.minimumScale=.8;});
+        line(layer,id,text(en,zh,std::array<std::string_view,2>{current,maximum}),detail,next(),.8);
     };
-    count("region.count","Region {0}/{1}","主区域 {0}/{1}",n,total);
-    count("area.count","Area {0}/{1}","子区域 {0}/{1}",local,areaTotal);
-    card.add(open.layer());
-    page.add(open);
-    if (s.enteringCard && !env().reduceMotion)
+    count(view.regionCount,"oem.card.region.count","Region {0}/{1}","主区域 {0}/{1}",n,total);
+    count(view.areaCount,"oem.card.area.count","Area {0}/{1}","子区域 {0}/{1}",local,areaTotal);
+    if (!open.layer().parent()) card.add(open.layer());
+    if (!view.routed) {
+        page.add(*view.tick);
+        page.add(*view.readout);
+        page.add(open);
+        view.routed=true;
+    }
+    if (s.enteringCard) {
+        card.setValue(d::Channel::opacity,1);
+        card.setValue(d::Channel::translateX,0);
         d::motion::enter(card,{(at.x<centre.x?12.:-12.)*demoScale,0},clock(),.4);
+    }
     s.enteringCard=false;
 }
 
@@ -2129,27 +2215,21 @@ void OEMCanvas::buildCard(d::Page& page, const OEMPoint& point) {
 // Do not rebuild the map or its strips for this gesture.
 void OEMCanvas::closeCard() {
     auto& s=*state_;
-    auto* card=s.layers.pointCard;
-    if (!card || !s.layers.page) return;
-    s.layers.pointCard=nullptr;
-    auto& page=*s.layers.page;
-    for (const auto id:{"oem.card.collected","oem.card.status","oem.card.open"}) {
-        if (auto* control=page.builder().controls.find(id)) {
-            control->clearInteractionState();
-            page.remove(*control);
-        }
+    auto& view=s.layers.card;
+    if (!view.routed || !s.layers.page) return;
+    auto* card=view.body;
+    view.routed=false;
+    for (auto* control:std::array<d::Control*,3>{view.tick,view.readout,view.open}) {
+        control->clearInteractionState();
+        s.layers.page->remove(*control);
     }
     refreshRouter();
     std::erase(s.layers.chrome,card->frame());
-    std::erase_if(s.layers.controlIcons,[card](const auto& item){ return item.second->isDescendant(*card); });
+    std::erase_if(s.layers.controlIcons,[&](const auto& item){return item.second==view.picture;});
     s.card.clear();
     s.groupLevel.reset();
     updateMarkers();
     updateRoutes();
-    if (env().reduceMotion) {
-        card->removeFromParent();
-        return;
-    }
     constexpr double duration=.32;
     const double shift=(card->frame().x<centre.x?-26.:26.)*demoScale;
     const auto alpha=card->presented(d::Channel::opacity,now());
@@ -2159,35 +2239,45 @@ void OEMCanvas::closeCard() {
     card->setValue(d::Channel::translateX,x);
     d::motion::animate(*card,d::Channel::opacity,0,duration,clock());
     d::motion::animate(*card,d::Channel::translateX,shift,duration,clock());
-    d::motion::after(*card,now()+duration,clock(),[card]{card->removeFromParent();});
 }
 
-void OEMCanvas::activatePoint(std::size_t index) {
-    auto& s = *state_;
-    const auto& points = s.data.points(s.region);
+void OEMCanvas::activatePoint(std::size_t index,bool tick) {
+    auto& s=*state_;
+    const auto& points=s.data.points(s.region);
     if (index>=points.size()) return;
-    const auto& id = points[index].id;
-    auto& p = s.progress;
-    s.enteringCard=s.card!=id;
-    s.togglingTick=!s.enteringCard && !p.readOnly && (p.goals.contains(id) || p.collected.contains(id));
+    const auto& point=points[index];
+    auto& p=s.progress;
+    s.enteringCard=s.card!=point.id;
     if (!p.readOnly) {
-        p.hiddenTypes.erase(points[index].kind);
-        if (p.goals.erase(id)) p.collected.insert(id);
-        else if (!p.collected.erase(id) && p.goals.size()+p.collected.size()<OEMProgress::pointLimit)
-            p.goals.insert(id);
+        p.hiddenTypes.erase(point.kind);
+        // A marker cycles goal -> collected -> neutral. The tick alone
+        // always means collect or uncollect, including on a neutral point.
+        if (p.goals.erase(point.id)) p.collected.insert(point.id);
+        else if (!p.collected.erase(point.id) && p.goals.size()+p.collected.size()<OEMProgress::pointLimit)
+            (tick?p.collected:p.goals).insert(point.id);
     }
-    s.panelOpen=false;
-    s.card = id;
-    if (s.threeD) { changeFilters(); return; }
-    const auto& region = *s.current();
-    for (std::size_t i=0; i<region.floor_count; ++i) {
-        if (copy(region.floors[i])==points[index].floor) {
-            s.floor = i;
-            s.floorID = points[index].floor;
+    s.card=point.id;
+    const auto floor=s.floor;
+    if (!s.threeD && !tick) {
+        const auto& region=*s.current();
+        for (std::size_t i=0;i<region.floor_count;++i) {
+            if (copy(region.floors[i])!=point.floor) continue;
+            s.floor=i;
+            s.floorID=point.floor;
             break;
         }
     }
-    changeFilters();
+    const bool replace=s.panelOpen || s.panelRemoval || floor!=s.floor || !s.layers.page || swapPending();
+    s.panelOpen=false;
+    if (replace) { changeFilters(); return; }
+    s.groupLevel.reset();
+    scheduleSave();
+    handlePointerMoved({});
+    updateMarkers();
+    updateRoutes();
+    buildCard(*s.layers.page,index);
+    updateControlIcons();
+    refreshRouter();
 }
 
 // A group click never edits progress. Ask the core where this group first
@@ -2246,6 +2336,7 @@ bool OEMCanvas::onTerrain(d::Point point) const {
     if (!s.active || s.intro.active() || !s.current() || s.regionID.empty() || distance2(point)>input.width*input.width*.25) return false;
     return std::none_of(s.layers.chrome.begin(),s.layers.chrome.end(),[&](auto rect) { return rect.contains(point); });
 }
+bool OEMCanvas::cameraFramePending() const noexcept { return state_->frameAt.has_value(); }
 bool OEMCanvas::inputLocked() const { return Canvas::inputLocked() || state_->press || state_->holdUntil; }
 std::optional<d::Cursor> OEMCanvas::cursor(std::optional<d::Point> point) const {
     if (state_->press) return d::Cursor::closedHand;
@@ -2470,6 +2561,7 @@ bool OEMCanvas::handleKey(const d::KeyInput& key) {
 
 std::optional<double> OEMCanvas::nextWakeTime(double) const {
     const auto& s = *state_;
+    if (s.incomingAt) return s.incomingAt;
     auto first = s.holdUntil;
     if (s.frameAt && (!first || *s.frameAt<*first)) first=s.frameAt;
     for (auto at : {s.saveAt,s.panelRemoval,s.routeAt,s.loaderAt}) if (at && (!first || *at<*first)) first=at;
@@ -2477,6 +2569,12 @@ std::optional<double> OEMCanvas::nextWakeTime(double) const {
 }
 void OEMCanvas::wake(double time) {
     auto& s = *state_;
+    if (s.incomingAt) {
+        if (s.data.poll()) dataChanged();
+        if (s.data.source() || s.data.error()) s.incomingAt.reset();
+        else s.incomingAt=time+s.frameInterval();
+        return;
+    }
     if (s.saveAt && time>=*s.saveAt) save();
     if (s.loaderAt && time>=*s.loaderAt) {
         s.loaderAt.reset();
@@ -2517,10 +2615,8 @@ void OEMCanvas::wake(double time) {
             // label and pick positions. A resting camera requests no more ticks.
             s.orbits[s.modelKey]=s.orbit;
             try {
-                auto next=std::make_shared<OEMFrame3D>(s.model,s.orbit,
+                s.frame=std::make_shared<OEMFrame3D>(s.model,s.orbit,
                     OEMStyle3D{s.tier,s.progress.hidesLandmarks,s.progress.hiddenLinks});
-                if (s.overview) s.data.images().publishMap(modelImage,++s.revision,unsigned(disc.width),next);
-                s.frame=std::move(next);
                 if (s.intro.loading()) {
                     s.intro.loaded();
                     s.syncLoader(time);
@@ -2636,14 +2732,14 @@ void OEMCanvas::reduceMotionChanged() {
 void OEMCanvas::selectView(std::string key) {
     auto& s=*state_;
     if (s.threeD && s.model && !s.overview && key!="3d") {
-        // Carry the orbit's centre back through the SDK transform. The
-        // interiors have their own transform, so name the current area.
+        // Return through the same level transform used for the scene's points.
         const auto game=s.model->game(s.orbit.target);
         hud_oem_projection_t request{};
         request.region=s.region;
         request.space=HUD_OEM_GAME_TO_MAP;
         request.position={game.x,game.z};
         request.subregion={reinterpret_cast<const std::uint8_t*>(s.areaID.data()),s.areaID.size()};
+        request.level_id={reinterpret_cast<const std::uint8_t*>(s.model->level.data()),s.model->level.size()};
         hud_oem_position_t value{};
         if (hud_oem_project(s.data.source(),&request,1,&value)==HUD_STATUS_OK) {
             request.space=HUD_OEM_MAP_TO_PLANE;
@@ -2718,11 +2814,23 @@ void OEMCanvas::displayModel() {
     auto& s=*state_;
     if (!s.layers.scene || !s.layers.loading) return;
     s.layers.loading->setHidden(bool(s.frame));
+    if (s.layers.overviewVeil) s.layers.overviewVeil->setHidden(bool(s.frame));
     if (!s.frame || !s.model) return;
     auto& frame=*s.frame;
     auto& layer=*s.layers.scene;
-    if (!layer.content()) layer.setContent(d::image(layer.id(),d::localBounds(layer),
-        {d::ImageSource::Kind::memory,std::string(modelImage),{},s.data.images().mapBinding(modelImage)},"resize"));
+    if (s.overview) {
+        // A monitor change resizes even a resting scene. Rebind only if
+        // publishMap actually replaced the surface, as in drawMarkers.
+        auto& images=s.data.images();
+        const auto side=sceneSide(d::layerContentsScale(env().text.boxScale,env().text.magnification));
+        const auto binding=images.mapBinding(modelImage);
+        const auto prior=images.bindMap(modelImage,binding);
+        if (!prior || prior->side!=side || prior->pass!=s.frame)
+            images.publishMap(modelImage,++s.revision,side,s.frame);
+        const auto current=images.mapBinding(modelImage);
+        if (!layer.content() || binding!=current) layer.setContent(d::image(layer.id(),d::localBounds(layer),
+            {d::ImageSource::Kind::memory,std::string(modelImage),{},current},"resize"));
+    }
     if (s.fadeMap && !env().reduceMotion) {
         layer.setValue(d::Channel::opacity,0);
         d::motion::animate(layer,d::Channel::opacity,1,switchFade,clock());
@@ -2866,6 +2974,7 @@ void OEMCanvas::locate() {
             for (auto& request:requests) {
                 request.region=region;
                 request.subregion=area;
+                request.level_id={reinterpret_cast<const std::uint8_t*>(place->level.data()),place->level.size()};
                 request.space=HUD_OEM_PLANE_TO_MAP;
                 request.position=p.plane;
             }

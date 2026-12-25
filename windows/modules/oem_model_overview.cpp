@@ -96,6 +96,7 @@ Pack decodePack(const Json& root,std::string_view body,unsigned slots,std::stop_
                     auto value=bounded(next());
                     if (slot==2 && j==0) v.u=value;
                     if (slot==2 && j==1) v.v=value;
+                    if (slot==3 && j==0) v.rgb=std::bit_cast<std::uint32_t>(value);
                 }
             }
         }
@@ -168,51 +169,125 @@ Packed primitive(bool plane) {
     p.groups={6};
     return p;
 }
-std::uint32_t colour(const Json& item) {
-    if (!item.isArray()) return 0xffffff;
-    auto& c=item.array();
-    check(c.size()==4);
-    std::uint32_t result{};
-    for (int i=0;i<3;++i)
-        result=(result<<8)|std::uint32_t(std::lround(std::clamp(number(c[i]),0.f,1.f)*255));
-    return result;
+float linearChannel(float c) {
+    return c<.04045f?c/12.92f:std::pow((c+.055f)/1.055f,2.4f);
 }
-
+using Style=OEMOverviewStyle;
+using Initial=std::map<std::string,std::map<std::string,float,std::less<>>,std::less<>>;
 struct Material {
-    bool contour{},outline{};
-    float opacity{1},sx{1},sy{1},ox{},oy{};
-    std::uint32_t rgb{0xffffff};
+    Style style;
     std::string texture;
 };
-std::optional<Material> material(const std::string& name,const Json& row) {
+int drawOrder(std::string_view name,int sorting) {
+    if (name.starts_with("M_countor_map02_river") || name.starts_with("M_countor_map02_miasma") ||
+        name.starts_with("M_river")) return 6;
+    if (name=="M_countor" || name=="M_countor_map02") return 0;
+    if (name=="M_building" || name.starts_with("M_GreatWall")) return 20;
+    if (name.starts_with("M_Region01_") || name.starts_with("M_Region02_")) name.remove_prefix(11);
+    else if (name.starts_with("M_")) name.remove_prefix(2);
+    if (name=="buildingGlow" || name.starts_with("buildingGlow_")) return 5;
+    if (name.starts_with("buildingGround")) return 6;
+    if (name.starts_with("buildingGlowHover")) return 21;
+    return sorting;
+}
+
+// OEMOverviewScene.styles. Use the authored values for this mounted node,
+// including Unity's linear-colour exceptions and its terrain height axis.
+std::optional<Material> material(const std::string& name,const Json& file,const Transform& world,
+                                 const Initial& initial,const std::string& path,int sorting,bool wuling,bool mirror,bool hull) {
+    const auto& row=file["materials"][name];
     if (!row.isObject() || row["shader"].string().find("MinimapTerrain")==std::string::npos ||
         name=="M_DecoCross" || name=="M_terrain_backGround" || name=="M_map_bg_dot" ||
         name=="M_Region02_fog" || name=="M_mountainGlow") return {};
-    Material result;
-    bool building{};
+    bool contour{},building{},outline{};
     for (auto& key:items(row["keywords"])) {
-        result.contour|=key.string()=="_USE_CONTOUR";
-        result.outline|=key.string()=="_USE_OUTLINE";
+        contour|=key.string()=="_USE_CONTOUR";
+        outline|=key.string()=="_USE_OUTLINE";
         building|=key.string()=="_USE_BUILDING";
     }
     const auto& floats=row["floats"];
-    if (!(building || result.outline || result.contour) || !floats["_Alpha"].isNumber()) return {};
+    if (!(building || outline || contour)) return {};
+    for (auto key:{"_Alpha","_Lightness","_SrcBlend","_DstBlend","_ZTest","_MiniMapZWrite","_CullMode"})
+        if (!floats[key].isNumber()) return {};
     if (floats["_SrcBlend"].integer()!=1 || (floats["_DstBlend"].integer()!=1 &&
-        (result.outline || floats["_DstBlend"].integer()!=10))) return {};
-    result.opacity=std::clamp(number(floats["_Alpha"]),0.f,1.f);
-    if (!result.opacity) return {};
-    if (building) result.rgb=colour(row["colors"]["_InnerColor"]);
-    if (result.outline) result.rgb=colour(row["colors"]["_OutlineColor"]);
-    if (!building) {
-        const auto& info=row["textures"][result.contour?"_ContourRamp":"_BuildingTex"];
-        if (info.isObject() && info["tex"].isString()) {
-            result.texture=info["tex"].string();
-            auto& scale=info["scale"].array();
-            auto& offset=info["offset"].array();
-            check(scale.size()==2 && offset.size()==2);
-            result.sx=number(scale[0]); result.sy=number(scale[1]);
-            result.ox=number(offset[0]); result.oy=number(offset[1]);
+        (outline || floats["_DstBlend"].integer()!=10)) ||
+        (floats["_EnableAlphaTest"].isNumber() && number(floats["_EnableAlphaTest"])>.5f)) return {};
+    const auto settings=initial.find(path);
+    const auto value=[&](const char* key) {
+        if (settings!=initial.end()) {
+            const auto it=settings->second.find(key);
+            if (it!=settings->second.end()) {
+                const auto& scale=row["introScale"][key];
+                return it->second*(scale.isNumber()?number(scale):1.f);
+            }
         }
+        return number(floats[key]);
+    };
+    const bool zeroAux=wuling && (name=="M_countor_map02_miasma" || name=="M_countor_map02_river");
+    const bool linear=zeroAux || (wuling && (name=="M_building" || name=="M_building01" || name=="M_river"));
+    const auto colour=[&](const char* key) {
+        const auto& c=row["colors"][key].array();
+        check(c.size()==4);
+        Style::Values::Vector v{number(c[0]),number(c[1]),number(c[2]),number(c[3])};
+        if (linear) for (unsigned j=0;j<3;++j) v[j]=linearChannel(v[j]);
+        return v;
+    };
+    Material result;
+    auto& style=result.style;
+    style.origin=world.origin;
+    style.order=hull?20:drawOrder(name,sorting);
+    style.additive=floats["_DstBlend"].integer()==1;
+    style.writesDepth=!hull && value("_MiniMapZWrite")>.5f;
+    style.depthAlways=floats["_ZTest"].integer()==8 ||
+        (floats["_DisableZTest"].isNumber() && number(floats["_DisableZTest"])>.5f);
+    const auto cull=floats["_CullMode"].integer();
+    if (!hull && (cull==1 || cull==2)) style.cull=unsigned(cull);
+    auto& s=style.values;
+    s.look={value("_Alpha"),value("_Lightness"),0,0};
+    const auto& info=row["textures"][contour?"_ContourRamp":building?"_MinimapBuildingTex":"_BuildingTex"];
+    if (info.isObject() && info["tex"].isString()) {
+        auto& scale=info["scale"].array();
+        auto& offset=info["offset"].array();
+        check(scale.size()==2 && offset.size()==2);
+        s.picture={number(scale[0]),number(scale[1]),number(offset[0]),number(offset[1])};
+        if (!building) result.texture=info["tex"].string();
+    } else if (!building) return {};
+    if (contour) {
+        style.kind=Style::Kind::contour;
+        const auto direction=colour("_HDir");
+        if (direction[0]!=0 || direction[1]!=1 || direction[2]!=0) return {};
+        s.colourA=colour("_MountainFresnelColor");
+        s.colourB=colour("_MountainFresnelColor2");
+        const auto axis=normalized(world.y);
+        s.axis={axis.x,axis.y,axis.z,float(zeroAux)};
+        s.contourA={value("_HeightInterval"),value("_Width"),value("_MinWidth"),value("_ContourSmooth")};
+        s.contourB={value("_ContourFresnelMin"),value("_ContourFresnelMax"),value("_ContourFresnelIntensity"),value("_TerrainFresnelMin")};
+        s.contourC={value("_TerrainFresnelMax"),value("_TerrainNormalSmoothness"),value("_ContourColorIntensity"),value("_TerrainColorIntensity")};
+        s.contourD={value("_TerrainEdgeBlurIntensity"),value("_TerrainEdgeBlurSmoothness"),value("_RegionMapEditor"),0};
+    } else if (building) {
+        style.kind=hull?Style::Kind::hull:Style::Kind::building;
+        s.look[2]=value("_RimMin");
+        s.look[3]=value("_RimMax");
+        constexpr float grey=100.f/255;
+        s.picture[2]=linearChannel(grey);
+        if (info["tex"].isString()) {
+            const auto& item=file["textures"][info["tex"].string()];
+            if (item.contains("srgb") && !item["srgb"].boolean()) s.picture[2]=grey;
+        }
+        if (hull) {
+            s.colourA={world.x.x,world.x.y,world.x.z,0};
+            s.colourB={world.y.x,world.y.y,world.y.z,0};
+            s.axis={world.z.x,world.z.y,world.z.z,0};
+        } else {
+            s.colourA=colour("_InnerColor");
+            s.colourB=colour("_OuterColor");
+        }
+    } else {
+        style.kind=Style::Kind::plate;
+        const auto content=colour("_ContentColor");
+        if (content[0]!=0 || content[1]!=0 || content[2]!=0) return {};
+        s.colourA=colour("_OutlineColor");
+        if (mirror) s.picture={-1,-1,1,1};
     }
     return result;
 }
@@ -227,12 +302,13 @@ struct Scene {
     std::map<std::string,int,std::less<>> loaded;
     std::size_t textureBytes{},vertices{},indices{};
     Bounds bounds;
+    Initial initial;
 
-    int texture(const Material& style) {
-        if (style.texture.empty()) return -1;
-        auto [it,inserted]=loaded.try_emplace(style.texture,-1);
+    int texture(const Material& mat) {
+        if (mat.texture.empty()) return -1;
+        auto [it,inserted]=loaded.try_emplace(mat.texture,-1);
         if (!inserted) return it->second;
-        const auto& item=file["textures"][style.texture];
+        const auto& item=file["textures"][mat.texture];
         auto name=item["file"].string();
         auto url=std::string(site::overviewPrefix)+"textures/"+name;
         check(name.size()==69 && site::allowed(url));
@@ -243,7 +319,7 @@ struct Scene {
         // Outline textures are masks, while the colour ramp uses all channels.
         // Keep decoded straight RGBA inside the same 10 MiB per-scene budget.
         unsigned step=1;
-        while (!style.contour && std::max(src.width,src.height)/step>256) step*=2;
+        while (mat.style.kind!=Style::Kind::contour && std::max(src.width,src.height)/step>256) step*=2;
         OEMTexture image;
         image.width=std::max(1u,src.width/step);
         image.height=std::max(1u,src.height/step);
@@ -251,14 +327,14 @@ struct Scene {
         // the older boolean. The two named ramps clamp when neither exists.
         if (item.contains("sampler")) image.clamps=count(item["sampler"]["wrapU"],32767)==1;
         else if (item.contains("clamp")) image.clamps=item["clamp"].boolean();
-        else image.clamps=style.texture=="T_contour_ramp" || style.texture=="map_building_light_hover";
+        else image.clamps=mat.texture=="T_contour_ramp" || mat.texture=="map_building_light_hover";
         textureBytes+=std::size_t(image.width)*image.height*4;
         check(textureBytes<=(10u<<20));
         image.rgba.reserve(std::size_t(image.width)*image.height*4);
         bool srgb=true;
         if (item.contains("srgb")) srgb=item["srgb"].boolean();
         else {
-            auto key=style.texture;
+            auto key=mat.texture;
             for (auto& c:key) if (c>='A' && c<='Z') c=static_cast<char>(c+'a'-'A');
             for (auto pattern:{"ramp","bloom","mask","noise","flow","stencil","deco_ring","watch_ring","plus_fx"})
                 if (key.find(pattern)!=key.npos) { srgb=false; break; }
@@ -266,10 +342,10 @@ struct Scene {
         for (unsigned y=0;y<image.height;++y) for (unsigned x=0;x<image.width;++x) {
             auto offset=(std::size_t(y*step)*src.width+x*step)*4;
             const auto* pixel=src.straightRGBA.data()+offset;
-            if (style.contour) image.rgba.insert(image.rgba.end(),pixel,pixel+4);
+            if (mat.style.kind==Style::Kind::contour) image.rgba.insert(image.rgba.end(),pixel,pixel+4);
             else {
                 const auto a=pixel[3]/255.f, red=pixel[0]/255.f;
-                const auto value=!srgb?red:red<.04045f?red/12.92f:std::pow((red+.055f)/1.055f,2.4f);
+                const auto value=srgb?linearChannel(red):red;
                 auto alpha=static_cast<std::uint8_t>(std::lround(255*a*a*value));
                 image.rgba.insert(image.rgba.end(),{255,255,255,alpha});
             }
@@ -279,7 +355,7 @@ struct Scene {
         return it->second;
     }
     void add(const Packed& packed,const Transform& world,const Json::Array& names,
-             const std::string& area,bool mirror=false) {
+             const std::string& area,const std::string& path,int sorting,bool mirror=false) {
         if (names.empty()) return;
         const auto& source=packed.mesh;
         std::size_t begin{};
@@ -287,28 +363,38 @@ struct Scene {
             const auto size=packed.groups[i],start=begin;
             begin+=size;
             const auto& name=names[std::min(i,names.size()-1)].string();
-            auto style=material(name,file["materials"][name]);
-            if (!size || !style) continue;
+            auto mat=material(name,file,world,initial,path,sorting,out.region=="Wuling",mirror,out.region=="Dijiang");
+            if (!size || !mat) continue;
             indices+=size;
             vertices+=source.vertices.size();
             check(indices<=3000000 && vertices<=1000000 && !stop.stop_requested());
             OEMMesh mesh;
             mesh.area=area;
-            mesh.texture=texture(*style);
-            mesh.rgb=style->rgb;
-            mesh.opacity=style->opacity;
+            mesh.texture=texture(*mat);
+            mesh.overviewStyle=std::make_shared<const Style>(mat->style);
+            mesh.opacity=mat->style.values.look[0];
             mesh.indices.assign(source.indices.data()+start,source.indices.data()+begin);
             mesh.vertices.reserve(source.vertices.size());
             for (auto v:source.vertices) {
-                if (style->contour) {
+                if (mat->style.kind==Style::Kind::contour) {
+                    OEMVec3 aux{};
+                    if (packed.sizes[2]>=source.vertices.size()*2 && packed.sizes[3]) {
+                        aux=world.vector({v.u,v.v,-std::bit_cast<float>(v.rgb)});
+                    }
+                    v.rgb=0;
+                    if (dot(aux,aux)>0) {
+                        aux=normalized(aux);
+                        const auto byte=[](float x) {return std::uint32_t(std::lround(x*127.f))&255u;};
+                        v.rgb=byte(aux.x)|(byte(aux.y)<<8)|(byte(aux.z)<<16)|(127u<<24);
+                    }
                     v.u=v.position.y;
                     v.v=.5f;
-                } else if (mirror) {
-                    v.u=1-v.u;
-                    v.v=1-v.v;
+                } else {
+                    const auto& uv=mat->style.values.picture;
+                    v.u=v.u*uv[0]+uv[2];
+                    v.v=1-(v.v*uv[1]+uv[3]);
+                    v.rgb=0;
                 }
-                v.u=v.u*style->sx+style->ox;
-                v.v=1-(v.v*style->sy+style->oy);
                 v.normal=world.normal(v.normal);
                 v.position=world.point(v.position);
                 bounded(v.position.x); bounded(v.position.y); bounded(v.position.z);
@@ -320,7 +406,7 @@ struct Scene {
     }
 
     void place(const Bundle& group,const Json& node,const Transform& parent,const std::string& area,
-               bool ground=false,unsigned depth=0) {
+               const std::string& path,bool ground=false,unsigned depth=0) {
         check(depth<=64 && !stop.stop_requested());
         if (!node["active"].boolean()) return;
         const auto world=parent*local(node);
@@ -330,18 +416,21 @@ struct Scene {
             && node["name"].string()!="Equipring") {
             const auto& names=items(renderer["materials"],16);
             auto kind=mesh["kind"].string();
+            const auto sorting=renderer.contains("sortingOrder")?int(number(renderer["sortingOrder"])):0;
             if (kind=="asset") {
                 auto source=pack.find(mesh["sourcePathId"].string());
-                if (source!=pack.end()) add(source->second,world,names,area);
+                if (source!=pack.end()) add(source->second,world,names,area,path,sorting);
             } else if (kind=="plane" || kind=="quad")
-                add(primitive(kind=="plane"),world,names,area,ground && kind=="plane");
+                add(primitive(kind=="plane"),world,names,area,path,sorting,ground && kind=="plane");
         }
         auto children=group.children.find(node["pathId"].string());
         if (children!=group.children.end())
-            for (auto* child:children->second) place(group,*child,world,area,ground,depth+1);
+            for (auto* child:children->second) place(group,*child,world,area,path+"/"+(*child)["name"].string(),ground,depth+1);
     }
 
     void assemble() {
+        for (const auto& row:items(file["scene"]["initialMaterials"],4096))
+            initial[row["path"].string()][row["property"].string()]=number(row["value"]);
         Table bundles;
         std::size_t nodes{};
         for (auto& row:items(file["scene"]["bundles"],256)) {
@@ -361,14 +450,15 @@ struct Scene {
             Transform turn;
             turn.x={std::cos(angle),0,-std::sin(angle)};
             turn.z={std::sin(angle),0,std::cos(angle)};
-            add(hull,panel.path({"RegionRoot","ZoomRoot"})*turn,Json::Array{"M_building"},"DJ_1");
+            add(hull,panel.path({"RegionRoot","ZoomRoot"})*turn,Json::Array{"M_building"},"DJ_1",{},20);
             anchors.emplace("base01_lv001",bounds);
         } else {
             const bool wuling=out.region=="Wuling";
             const auto mount=wuling?"Region02":"Region01";
             const auto frame=panel.path({"RegionRoot","ZoomRoot","MoveRoot",mount});
             Bundle main(*bundles.at(mount));
-            place(main,*main.root,frame,{});
+            const auto mounted=std::string(mount)+"(Clone)";
+            place(main,*main.root,frame,{},mounted);
             auto root=frame*local(*main.root);
             auto buildings=main.path({"ModelNode","Buildings"},root);
             auto grounds=main.path({"ModelNode","BuildingGround"},root);
@@ -382,7 +472,8 @@ struct Scene {
                 if (fileRef==release.layers.levels.end()) continue;
                 Bundle bundle(*json);
                 auto first=out.meshes.size();
-                place(bundle,*bundle.root,ground?grounds:buildings,fileRef->second.area,ground);
+                const auto path=mounted+(ground?"/ModelNode/BuildingGround/":"/ModelNode/Buildings/")+name+"(Clone)";
+                place(bundle,*bundle.root,ground?grounds:buildings,fileRef->second.area,path,ground);
                 // Prefer the centre of a level's ground plate over the centre
                 // of its white model, which may be high above the footprint.
                 if (out.meshes.size()!=first && (ground || !anchors.contains(level))) {
@@ -420,7 +511,7 @@ void overview(Store& store,const Release& release,OEMModel& output,std::stop_tok
     check(site::allowed(url));
     auto body=store.modelFile({url,binary.substr(binary.size()-16,12)},binaryLimit,stop);
     auto pack=decodePack(file,body,valley?7u:11u,stop);
-    Scene scene{store,release,output,file,pack,stop,{},0,0,0,{}};
+    Scene scene{store,release,output,file,pack,stop,{},0,0,0,{},{}};
     scene.assemble();
     // The scene descriptor itself has no digest. Cache it only once its
     // versioned pack, texture references and complete hierarchy validated.

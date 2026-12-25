@@ -1070,7 +1070,7 @@ void OverlayHost::suspendCursor(bool suspended) {
     p.cursorSuspended = suspended;
     if (suspended) p.releaseCursor();
 }
-bool OverlayHost::pumpOnce(std::uint32_t timeout) {
+bool OverlayHost::pumpOnce(std::uint32_t timeout,void* inputClock) {
     auto& p = *impl_; p.requireThread(); p.rethrow();
     if (!p.window || p.stopped) return false;
     // A frame waiting for the swap chain's admission waits here, with the
@@ -1086,10 +1086,11 @@ bool OverlayHost::pumpOnce(std::uint32_t timeout) {
     }
     DWORD wait = timeout;
     if (gate) wait = std::min<DWORD>(wait, static_cast<DWORD>(std::ceil(std::max(0., p.gatedSince + gateBound - monotonicSeconds()) * 1000)));
-    std::array<HANDLE, 2> handles{}; DWORD count = 0;
+    std::array<HANDLE, 3> handles{}; DWORD count = 0;
     if (gate) handles[count++] = gate;
     const DWORD timerSlot = p.armed ? count : MAXDWORD;
     if (p.armed) handles[count++] = p.timer;
+    if (inputClock) handles[count++] = inputClock;
     const auto status = runGated ? static_cast<DWORD>(WAIT_TIMEOUT) :
         MsgWaitForMultipleObjectsEx(count, count ? handles.data() : nullptr, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     if (status == WAIT_FAILED) fail("MsgWaitForMultipleObjectsEx overlay");

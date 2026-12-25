@@ -47,6 +47,7 @@ struct OEMFrame3D final : native::MapPass {
     std::vector<Layer> layers;
     std::shared_ptr<const OEMMarkerFrame> markers;
 
+    bool multisample() const noexcept override { return true; }
     void draw(native::MapTarget&) const override;
     OEMVec3 pivot(core::Point) const;
     bool visible(OEMVec3,float bias = 2) const;

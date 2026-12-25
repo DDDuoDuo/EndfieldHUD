@@ -56,9 +56,10 @@ std::shared_ptr<const MapPass> command(const m::OperationCanvas& canvas,const en
     const auto frame=images.bindMap(source["memoryImage"].string(),std::uint64_t(source["revision"].integer()));
     const auto stats=images.stats();
     const auto allEmblems=stats.liveImages*102*102*4;
-    const auto oneGlyph=stats.liveImages && stats.liveBytes+102*102*4==allEmblems+90*92*4;
-    check(frame && frame->pass && frame->side==side && (stats.liveBytes==allEmblems || oneGlyph),
-          "Only emblem thumbnails and a single player glyph use CPU pixels, terrain and DEPLOY stay on the GPU");
+    constexpr auto playerBytes=(90*92+191*208+256*256)*4;
+    const auto player=stats.liveImages>=3 && stats.liveBytes+3*102*102*4==allEmblems+playerBytes;
+    check(frame && frame->pass && frame->side==side && (stats.liveBytes==allEmblems || player),
+          "Only emblem thumbnails and the three player images use CPU pixels, terrain and DEPLOY stay on the GPU");
     return frame->pass;
 }
 std::vector<std::uint8_t> picture(MapTestDevice& device,const MapPass& pass) {
@@ -106,7 +107,7 @@ void exercise(m::OperationOptions options) {
     auto appearance = context.appearance();
     appearance.reduceMotion=true;
     context.apply(appearance,1);
-    endfield::native::LayerImageSource images({3,6,24*1024*1024,1024});
+    endfield::native::LayerImageSource images({5,8,24*1024*1024,1024});
     m::WorkModeController work;
     std::vector<std::string> finished;
     options.images=&images;
@@ -122,6 +123,12 @@ void exercise(m::OperationOptions options) {
     check(overviewFrame && overviewFrame->survey.pickable==overviewFrame->resources->surface.map.all_sectors_mask &&
           !overviewFrame->home && findLayer(canvas.root(),"operation.marker.0.status") &&
           findLayer(canvas.root(),"operation.marker.0.name"),"Start shows sector names, cost chips and all pick outlines");
+    const auto* icefield=findLayer(canvas.root(),"operation.place.icefield");
+    check(icefield && !icefield->hidden() && std::abs(icefield->baseTransform().c)>.001,
+          "Ground names follow the tilted projection");
+    auto noEmblems=*overviewFrame;
+    noEmblems.opening.emblems.fill(0);
+    check(picture(device,noEmblems)!=before,"The filtered mask array draws the country emblems");
     std::size_t lightCloud{};
     for (std::size_t i=0;i<before.size();i+=4)
         lightCloud+=before[i]>165 && before[i+1]>165 && before[i+2]>165;
@@ -145,6 +152,13 @@ void exercise(m::OperationOptions options) {
     check(arrow && quiet && arrow->parent()==quiet->parent() && arrow->content() &&
           (*arrow->content())["contents"]["memoryImage"].string()=="operation.player.glyph",
           "The arrow follows the player plane independently from terrain and badges");
+    const auto* beam=findLayer(canvas.root(),"operation.player.beam");
+    const auto* halo=findLayer(canvas.root(),"operation.player.halo");
+    check(beam && halo && beam->parent()==arrow->parent() && halo->parent()==arrow->parent() &&
+          beam->value(d::Channel::opacity)==.72 && halo->value(d::Channel::opacity)==.149 &&
+          std::abs(beam->position().x-arrow->frame().x-arrow->bounds().width*.44578593)<.001 &&
+          std::abs(beam->bounds().height/beam->bounds().width-17)<.001,
+          "The tinted beam shares the player's axis, pose and opacity track with its halo and glyph");
     check(quiet && !quiet->animating(10),"Reduce Motion keeps the player ground rings at rest");
     const auto homePass=std::dynamic_pointer_cast<const m::operation_gpu::Terrain>(command(canvas,images));
     check(homePass && homePass->home==0 && !homePass->survey.pickable && picture(device,*homePass)!=before,
@@ -284,7 +298,7 @@ void exercise(m::OperationOptions options) {
 void motionAndMarkers(m::OperationOptions options,bool benchmark) {
     Metrics metrics;
     d::Context context(metrics,d::asciiUppercase);
-    endfield::native::LayerImageSource images({3,6,24*1024*1024,1024});
+    endfield::native::LayerImageSource images({5,8,24*1024*1024,1024});
     m::WorkModeController work;
     options.images=&images;
     options.workMode=[&]{return &work;};
@@ -447,9 +461,15 @@ void motionAndMarkers(m::OperationOptions options,bool benchmark) {
     check(path && path->animatable() && path->content(),"The assignment route is a retained surface");
     const auto ink=path->contentRevision();
     const auto priorZoom=canvas.camera().zoom;
+    const auto beforeWheel=images.stats().publications;
     check(canvas.handleScroll(d::centreBackdropCentre,{0,1}) && path->contentRevision()==ink,
           "Moving the camera keeps the route artwork");
     if (canvas.camera().zoom!=priorZoom) canvas.handleScroll(d::centreBackdropCentre,{0,-1});
+    check(canvas.cameraFramePending() && images.stats().publications==beforeWheel,
+          "Wheel samples accumulate without publishing intermediate map images");
+    advance(.04);
+    check(!canvas.cameraFramePending() && images.stats().publications<=beforeWheel+1,
+          "One camera tick consumes the whole wheel burst");
     (void)drag("operation.tag:0",{-12,6});
     const auto* route=findLayer(canvas.root(),"operation.route");
     check(route && route->content() && (*route->content())["bounds"].array()[2].number()<860 &&
