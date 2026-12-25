@@ -381,6 +381,7 @@ enum LocalizationCatalog {
         "Active audio apps require macOS 14.2 or later and compatible Core Audio support\u{1F}活跃音频应用需要 macOS 14.2 或更新版本及兼容的 Core Audio 支持": "오디오 재생 중인 앱을 감지하려면 macOS 14.2 이상 및 호환되는 Core Audio 지원이 필요합니다",
         "Active audio app information is unavailable\u{1F}活跃音频应用信息不可用": "오디오 재생 중인 앱 정보를 확인할 수 없습니다",
         "Some audio changes could not be observed. Reopen Volume to refresh\u{1F}无法监听部分音频更改，请重新打开音量模块刷新": "일부 오디오 변경 사항을 감지하지 못했습니다. 음량 모듈을 다시 열어 새로 고치세요",
+        "Some audio changes could not be observed. Reopen Audio to refresh\u{1F}无法监听部分音频更改，请重新打开音频设置刷新": "일부 오디오 변경 사항을 감지하지 못했습니다. 오디오 설정을 다시 열어 새로 고치세요",
         "CHARGE MODE\u{1F}超充模式": "충전 모드",
         "POWER MODE\u{1F}电源模式": "전원 모드",
         "Battery unavailable\u{1F}电量不可用": "배터리 잔량 확인 불가",
@@ -1213,6 +1214,7 @@ enum LocalizationCatalog {
         Entry("Active audio apps require macOS 14.2 or later and compatible Core Audio support", "活跃音频应用需要 macOS 14.2 或更新版本及兼容的 Core Audio 支持", "活躍音訊應用程式需要 macOS 14.2 或更新版本及相容的 Core Audio 支援", "音声を再生中のアプリの検出にはmacOS 14.2以降と対応するCore Audio機能が必要です"),
         Entry("Active audio app information is unavailable", "活跃音频应用信息不可用", "活躍音訊應用程式資訊不可用", "音声を再生中のアプリの情報を取得できません"),
         Entry("Some audio changes could not be observed. Reopen Volume to refresh", "无法监听部分音频更改，请重新打开音量模块刷新", "無法監聽部分音訊更改，請重新開啟音量模組重新整理", "一部のオーディオ設定の変更を検出できませんでした。音量を開き直して更新してください"),
+        Entry("Some audio changes could not be observed. Reopen Audio to refresh", "无法监听部分音频更改，请重新打开音频设置刷新", "無法監聽部分音訊更改，請重新開啟音訊設定以重新整理", "一部のオーディオ設定の変更を検出できませんでした。オーディオ設定を開き直して更新してください"),
         // ChargeIndicatorView.swift
         Entry("CHARGE MODE", "超充模式", "超充模式", "充電モード"),
         Entry("POWER MODE", "电源模式", "電源模式", "電源モード"),

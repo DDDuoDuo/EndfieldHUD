@@ -47,7 +47,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-open.ko.png" alt="열기" width="112"></td>
-<td><kbd>Ctrl</kbd> + <kbd>`</kbd>을 누르면 HUD가 열려요(<a href="docs/system-overlay.md">작동 방식</a>). 단축키는 <b>설정</b>에서 바꿀 수 있어요</td>
+<td><kbd>Ctrl</kbd> + <kbd>`</kbd>을 누르면 HUD가 열려요(<a href="docs/system-overlay.md">작동 방식</a>). 단축키는 <b>설정 → 시스템</b>에서 바꿀 수 있어요</td>
 </tr>
 </table>
 
@@ -77,7 +77,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-open.ko.png" alt="열기" width="112"></td>
-<td>아이콘은 메뉴 막대가 아니라 알림 영역(시스템 트레이)에 있어요. Mac과 마찬가지로 <kbd>Ctrl</kbd> + <kbd>`</kbd>을 누르면 HUD가 열리고, 단축키는 <b>단축키</b>에서 바꿀 수 있어요</td>
+<td>아이콘은 메뉴 막대가 아니라 알림 영역(시스템 트레이)에 있어요. Mac과 마찬가지로 <kbd>Ctrl</kbd> + <kbd>`</kbd>을 누르면 HUD가 열리고, 단축키는 <b>설정 → 시스템</b>에서 바꿀 수 있어요</td>
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-portable.ko.png" alt="포터블" width="112"></td>
@@ -184,7 +184,7 @@
 
 | 도구 | 할 수 있는 일 |
 | --- | --- |
-| [**작업 모드와 음량**](docs/audio-and-work-mode.md) | 집중 모드를 켜고, 오디오 장치를 바꾸고, [지원되는 음량 조절 기능](docs/per-app-audio.md)을 사용해요 |
+| [**작업 모드와 오디오**](docs/audio-and-work-mode.md) | 집중 모드를 켜고, 오디오 장치를 바꾸고, [지원되는 음량 조절 기능](docs/per-app-audio.md)을 사용해요 |
 | [**달력**](docs/calendar.md) | 타이머나 스톱워치를 실행하고, 미리 알림이 있는 일정을 저장해요 |
 | [**배터리, 저장 공간과 활성 상태 보기**](docs/storage-and-activity.md) | 충전 상태, 디스크 공간, CPU, RAM, 실행 중인 앱을 확인해요 |
 

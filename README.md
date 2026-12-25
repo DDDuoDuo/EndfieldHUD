@@ -47,7 +47,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-open.png" alt="Open" width="112"></td>
-<td>Press <kbd>Ctrl</kbd> + <kbd>`</kbd> to open the HUD (<a href="docs/system-overlay.md">how it works</a>). You can change the hotkey in <b>Hotkeys</b>.</td>
+<td>Press <kbd>Ctrl</kbd> + <kbd>`</kbd> to open the HUD (<a href="docs/system-overlay.md">how it works</a>). You can change the hotkey in <b>Settings → System</b>.</td>
 </tr>
 </table>
 
@@ -77,7 +77,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-open.png" alt="Open" width="112"></td>
-<td>Look for its icon in the notification area instead of the menu bar. Press <kbd>Ctrl</kbd> + <kbd>`</kbd> to open the HUD, same as on the Mac. You can change it in <b>Hotkeys</b>.</td>
+<td>Look for its icon in the notification area instead of the menu bar. Press <kbd>Ctrl</kbd> + <kbd>`</kbd> to open the HUD, same as on the Mac. You can change it in <b>Settings → System</b>.</td>
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-portable.png" alt="Portable" width="112"></td>
@@ -184,7 +184,7 @@ Allow permissions when you use the features that need them:
 
 | Tool | What you can do |
 | --- | --- |
-| [**Work Mode & Volume**](docs/audio-and-work-mode.md) | Enter Focus mode, switch audio devices, and [adjust supported volume controls](docs/per-app-audio.md). |
+| [**Work Mode & Audio**](docs/audio-and-work-mode.md) | Enter Focus mode, switch audio devices, and [adjust supported volume controls](docs/per-app-audio.md). |
 | [**Calendar**](docs/calendar.md) | Run a timer or stopwatch, and keep events with reminders. |
 | [**Battery, Storage & Activity Monitor**](docs/storage-and-activity.md) | Check charging status, disk space, CPU, RAM, and running apps. |
 

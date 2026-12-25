@@ -47,7 +47,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-open.zh-cn.png" alt="打开" width="112"></td>
-<td>按 <kbd>Ctrl</kbd> + <kbd>`</kbd> 打开 HUD（<a href="docs/system-overlay.md">原理说明</a>）。快捷键可以到<b>设置</b>里修改</td>
+<td>按 <kbd>Ctrl</kbd> + <kbd>`</kbd> 打开 HUD（<a href="docs/system-overlay.md">原理说明</a>）。快捷键可以到<b>设置 → 系统</b>里修改</td>
 </tr>
 </table>
 
@@ -77,7 +77,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-open.zh-cn.png" alt="打开" width="112"></td>
-<td>图标会在通知区域（系统托盘），不在菜单栏。和 Mac 一样，按 <kbd>Ctrl</kbd> + <kbd>`</kbd> 打开 HUD，快捷键可以到<b>快捷键</b>里修改</td>
+<td>图标会在通知区域（系统托盘），不在菜单栏。和 Mac 一样，按 <kbd>Ctrl</kbd> + <kbd>`</kbd> 打开 HUD，快捷键可以到<b>设置 → 系统</b>里修改</td>
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-portable.zh-cn.png" alt="便携版" width="112"></td>
@@ -184,7 +184,7 @@
 
 | 工具 | 可以做什么 |
 | --- | --- |
-| [**工作模式与音量**](docs/audio-and-work-mode.md) | 进入专注模式，切换音频设备，[调整设备支持的音量选项](docs/per-app-audio.md) |
+| [**工作模式与音频**](docs/audio-and-work-mode.md) | 进入专注模式，切换音频设备，[调整设备支持的音量选项](docs/per-app-audio.md) |
 | [**日历**](docs/calendar.md) | 用倒计时或秒表，记录日程并设置提醒 |
 | [**电源、存储与活动监视器**](docs/storage-and-activity.md) | 查看充电状态、磁盘空间、CPU、RAM 和运行中的应用 |
 

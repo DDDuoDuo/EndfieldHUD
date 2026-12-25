@@ -1,6 +1,6 @@
-# Volume and Work Mode
+# Audio and Work Mode
 
-## Volume
+## Settings → Audio
 
 Choose an output or input device, then adjust volume, mute and stereo balance where the device supports them. Some external outputs have fixed volume and must be adjusted on the device itself.
 

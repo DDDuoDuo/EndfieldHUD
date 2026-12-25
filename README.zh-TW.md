@@ -47,7 +47,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-open.zh-tw.png" alt="開啟" width="112"></td>
-<td>按 <kbd>Ctrl</kbd> + <kbd>`</kbd> 開啟 HUD（<a href="docs/system-overlay.md">運作方式</a>）。快速鍵可以到<b>設定</b>裡修改</td>
+<td>按 <kbd>Ctrl</kbd> + <kbd>`</kbd> 開啟 HUD（<a href="docs/system-overlay.md">運作方式</a>）。快速鍵可以到<b>設定 → 系統</b>裡修改</td>
 </tr>
 </table>
 
@@ -77,7 +77,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-open.zh-tw.png" alt="開啟" width="112"></td>
-<td>圖示會在通知區域（系統匣），不在選單列。跟 Mac 一樣，按 <kbd>Ctrl</kbd> + <kbd>`</kbd> 開啟 HUD，快速鍵可以到<b>快速鍵</b>裡修改</td>
+<td>圖示會在通知區域（系統匣），不在選單列。跟 Mac 一樣，按 <kbd>Ctrl</kbd> + <kbd>`</kbd> 開啟 HUD，快速鍵可以到<b>設定 → 系統</b>裡修改</td>
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-portable.zh-tw.png" alt="免安裝版" width="112"></td>
@@ -184,7 +184,7 @@
 
 | 工具 | 可以做什麼 |
 | --- | --- |
-| [**工作模式與音量**](docs/audio-and-work-mode.md) | 進入專注模式，切換音訊裝置，[調整裝置支援的音量選項](docs/per-app-audio.md) |
+| [**工作模式與音訊**](docs/audio-and-work-mode.md) | 進入專注模式，切換音訊裝置，[調整裝置支援的音量選項](docs/per-app-audio.md) |
 | [**日曆**](docs/calendar.md) | 用倒數計時或碼錶，記錄行程並設定提醒 |
 | [**電源、儲存與活動監視器**](docs/storage-and-activity.md) | 查看充電狀態、磁碟空間、CPU、RAM 和執行中的 App |
 

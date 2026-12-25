@@ -47,7 +47,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-open.ja.png" alt="起動" width="112"></td>
-<td><kbd>Ctrl</kbd> + <kbd>`</kbd> で HUD を開きます（<a href="docs/system-overlay.md">しくみ</a>）。キーは <b>設定</b>で変更できます</td>
+<td><kbd>Ctrl</kbd> + <kbd>`</kbd> で HUD を開きます（<a href="docs/system-overlay.md">しくみ</a>）。キーは <b>設定 → システム</b>で変更できます</td>
 </tr>
 </table>
 
@@ -77,7 +77,7 @@
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-open.ja.png" alt="起動" width="112"></td>
-<td>アイコンはメニューバーではなく、通知領域（システムトレイ）に表示されます。Mac と同じく <kbd>Ctrl</kbd> + <kbd>`</kbd> で HUD を開きます。キーは <b>ショートカット</b>で変更できます</td>
+<td>アイコンはメニューバーではなく、通知領域（システムトレイ）に表示されます。Mac と同じく <kbd>Ctrl</kbd> + <kbd>`</kbd> で HUD を開きます。キーは <b>設定 → システム</b>で変更できます</td>
 </tr>
 <tr>
 <td><img src="docs/media/readme/panels/chip-portable.ja.png" alt="ポータブル版" width="112"></td>
@@ -184,7 +184,7 @@
 
 | ツール | できること |
 | --- | --- |
-| [**作業モード・音量**](docs/audio-and-work-mode.md) | 集中モードへの切り替えや音声デバイスの変更、[対応する音量の調整](docs/per-app-audio.md)ができます |
+| [**作業モード・オーディオ**](docs/audio-and-work-mode.md) | 集中モードへの切り替えや音声デバイスの変更、[対応する音量の調整](docs/per-app-audio.md)ができます |
 | [**カレンダー**](docs/calendar.md) | タイマーやストップウォッチを使い、予定とリマインダーを登録できます |
 | [**バッテリー・ストレージ・アクティビティモニタ**](docs/storage-and-activity.md) | 充電状態、ディスク容量、CPU、RAM、実行中のアプリを確認できます |
 

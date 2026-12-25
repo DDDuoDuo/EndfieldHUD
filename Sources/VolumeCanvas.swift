@@ -119,7 +119,15 @@ final class VolumeCanvas: HUDDesignCanvas {
         if structure != renderedStructure, !isSliding { rerender() } else if !isTransitioning { binders.forEach { $0() } }
         guard isActive else { return }
         let status = controller.statusMessage
-        if let status, status != lastStatus { toast(icon: .warn, "Notice", "提示", detail: status) }
+        if let status, status != lastStatus {
+            // Preserve the audio service's message and use the current
+            // Settings page name when presenting it.
+            let stale = L10n.text("Some audio changes could not be observed. Reopen Volume to refresh", "无法监听部分音频更改，请重新打开音量模块刷新")
+            let detail = status == stale
+                ? L10n.text("Some audio changes could not be observed. Reopen Audio to refresh", "无法监听部分音频更改，请重新打开音频设置刷新")
+                : status
+            toast(icon: .warn, "Notice", "提示", detail: detail)
+        }
         lastStatus = status
     }
 
