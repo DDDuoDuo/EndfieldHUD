@@ -189,19 +189,7 @@ void snapshot(const std::filesystem::path& root) {
     drain(data);
     auto icon=data.icon("aurylene");
     check(icon && data.images().acquire(icon->key,icon->revision),"A worker publishes the packaged icon in the shared image provider");
-    const auto grey=data.icon("aurylene",modules::OEMInk::grey);
-    check(grey && grey->key!=icon->key && data.icon("aurylene",modules::OEMInk::grey)==grey,
-          "Off-floor ink is cached without changing the original picture");
-    const auto greyImage=data.images().acquire(grey->key,grey->revision);
-    const auto original=data.images().acquire(icon->key,icon->revision);
-    check(greyImage && original && greyImage->width()==original->width() && greyImage->height()==original->height(),
-          "Off-floor images preserve the source geometry");
-    const auto monochrome=greyImage->premultipliedBGRA();
-    const auto color=original->premultipliedBGRA();
-    bool correct=true;
-    for (std::size_t i=0;i<color.size();i+=4)
-        correct&=monochrome[i]==monochrome[i+1] && monochrome[i]==monochrome[i+2] && monochrome[i+3]==color[i+3];
-    check(correct,"Off-floor ink desaturates the icon and preserves alpha");
+    check(data.icon("aurylene")==icon,"Marker variants reuse the original provider entry");
     auto ready=data.tiles(index,r.main_floor,HUD_OEM_THEME,true,camera.zoom,bounds);
     check(ready.size()==1 && ready.front().rect.width==800 && ready.front().rect.x==2400 &&
           ready.front().rect.y==4800, "Use the bundled floor beneath an uncached satellite tile");

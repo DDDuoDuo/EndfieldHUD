@@ -69,16 +69,16 @@ struct Pipeline {
 
 struct Badge { std::array<int,4> rect{},crop{}; };
 struct TerraConstants {
-    Vector corners{},view{},world{},clouds{},countryUV{},transition{},player{},warp{};
+    Vector corners{},view{},world{},clouds{},countryUV{},transition{},player{},warp{},opening{};
     std::array<unsigned,4> masks{},counts{};
     std::array<Vector,32> colors{};
     std::array<Badge,32> badges{};
 };
-static_assert(sizeof(TerraConstants)==(10+32*3)*16);
+static_assert(sizeof(TerraConstants)==(11+32*3)*16);
 
 struct TerraLayers : Pipeline {
     std::weak_ptr<const TerraResources> source;
-    View relief,owners,fog,symbols,halo,beam,glyph,warp,edge;
+    View relief,owners,fog,symbols,halo,beam,warp,edge;
     std::optional<SurveyArt> survey;
     struct Cloud { std::uint32_t mask{}; View field; };
     std::array<Cloud,2> fogCache{};
@@ -128,11 +128,9 @@ struct TerraLayers : Pipeline {
         fog=native::mapTexture(device,grain.width,grain.height,planes.data());
         symbols=bufferView(device,DXGI_FORMAT_R8_UNORM,atlas.mask_data,atlas.mask_data_len);
         // Original WorldMapPinArtwork pixels, straight RGBA8 in top-left order.
-        static_assert(sizeof(operation_player::halo)==191*208*4 && sizeof(operation_player::beam)==256*256*4 &&
-                      sizeof(operation_player::glyph)==90*92*4);
+        static_assert(sizeof(operation_player::halo)==191*208*4 && sizeof(operation_player::beam)==256*256*4);
         halo=native::mapTexture(device,191,208,operation_player::halo);
         beam=native::mapTexture(device,256,256,operation_player::beam);
-        glyph=native::mapTexture(device,90,92,operation_player::glyph);
         std::vector<std::array<std::int8_t,2>> offsets(grain.pixel_count);
         for (std::size_t i=0;i<offsets.size();++i) offsets[i]={grain.warp_x[i],grain.warp_y[i]};
         warp=bufferView(device,DXGI_FORMAT_R8G8_SINT,offsets.data(),offsets.size());
@@ -158,7 +156,7 @@ struct TerraLayers : Pipeline {
                 break;
             }
         }
-        // Preserve the radial alpha already in the target. Multiplying
+        // Preserve the circular clip in the terrain pass. Multiplying
         // emblem ink by it also clips shadow edges extending past the disc.
         D3D11_BLEND_DESC blend{};
         auto& target=blend.RenderTarget[0];
@@ -209,12 +207,11 @@ double projectTerrain(TerraConstants& out,const Terrain& frame,unsigned outputSi
         }
         hud_terra_projection_t p{};
         if (hud_terra_project(frame.camera,&home,1,&p)==HUD_STATUS_OK && p.depth_scale>0) {
-            // WorldMapPinArtwork.playerGlyphAxis is the alpha centroid of
-            // glyph.rgba's solid pixels. Centre that axis over the beam.
-            out.player={float(p.point.x),float(p.point.y),float(MapSurfaceGeometry::unitScale*1.2*p.depth_scale),.44578593f};
+            out.player={float(p.point.x),float(p.point.y),float(MapSurfaceGeometry::unitScale*1.2*p.depth_scale),0};
         }
     }
     out.transition={frame.countryAlpha,float(5*inverse),float(inverse),0};
+    out.opening={frame.opening.outlines,frame.opening.player,0,0};
     if (frame.country) {
         const auto c=resources.surface.map.sectors[*frame.country].centroid;
         out.warp[0]=float(c.x);out.warp[1]=float(c.y);
@@ -247,6 +244,7 @@ double projectTerrain(TerraConstants& out,const Terrain& frame,unsigned outputSi
         badge.rect[0]=int(std::round(p.point.x*scale+emblem*(24./225-.5)));
         badge.rect[1]=int(std::round(y+emblem*12/225));
         badge.rect[2]=std::max(1,int(std::round(emblem*192/225)));
+        out.colors[i][0]=frame.opening.emblems[i];
         out.colors[i][3]=active ? 1.f : 216.f/255;
     }
     return inverse;
@@ -321,7 +319,7 @@ void Terrain::draw(MapTarget& t) const {
         previous=prior==cloudy ? cloud : layers->density(t.device,*this,prior);
     }
     ID3D11ShaderResourceView* inputs[]{layers->relief.Get(),layers->owners.Get(),layers->fog.Get(),layers->symbols.Get(),art,
-        layers->halo.Get(),layers->beam.Get(),layers->glyph.Get(),layers->warp.Get(),clearing,outline,cloud,previous,layers->edge.Get()};
+        layers->halo.Get(),layers->beam.Get(),layers->warp.Get(),clearing,outline,cloud,previous,layers->edge.Get()};
     auto* sampler=layers->sampling.Get();
     t.context->PSSetSamplers(0,1,&sampler);
     t.context->PSSetShaderResources(0,UINT(std::size(inputs)),inputs);

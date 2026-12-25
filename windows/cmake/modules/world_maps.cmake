@@ -3,7 +3,7 @@ if(WIN32 AND TARGET hud_application)
   # Keep all map passes on the existing HUD device. The same entry table
   # supports SDK builds with fxc and minimal hosts using D3DCompile.
   set(operation_entries "OpScreen|vs_5_0,OpEmblem|vs_5_0,OpBriefing|vs_5_0,OpTerra|ps_5_0,OpEmblemColor|ps_5_0,OpGrid|ps_5_0,OpRelief|ps_5_0")
-  set(oem_entries "OEMShadowVS|vs_5_0,OEMTerrainVS|vs_5_0,OEMTerrainPS|ps_5_0,OEMLinkVS|vs_5_0,OEMLinkPS|ps_5_0,OEMRouteVS|vs_5_0,OEMRoutePS|ps_5_0")
+  set(oem_entries "OEMShadowVS|vs_5_0,OEMTerrainVS|vs_5_0,OEMTerrainPS|ps_5_0,OEMLinkVS|vs_5_0,OEMLinkPS|ps_5_0,OEMRouteVS|vs_5_0,OEMRoutePS|ps_5_0,OEMMarkerVS|vs_5_0,OEMMarkerPS|ps_5_0")
   foreach(program IN ITEMS operation oem)
     set(source "${CMAKE_CURRENT_SOURCE_DIR}/modules/${program}_gpu.hlsl")
     set(header "${CMAKE_CURRENT_BINARY_DIR}/generated/native/${program}_shaders.hpp")
@@ -17,7 +17,7 @@ if(WIN32 AND TARGET hud_application)
   target_include_directories(hud_native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_sources(hud_native PRIVATE native/map_surface.cpp native/map_shaders.cpp)
   add_library(hud_map_intro modules/map_intro.cpp)
-  target_link_libraries(hud_map_intro PUBLIC hud_design hud_native)
+  target_link_libraries(hud_map_intro PUBLIC hud_design hud_native PRIVATE hud_charge)
   add_library(hud_operation modules/operation_state.cpp modules/operation_canvas.cpp modules/operation_panel.cpp modules/operation_surface.cpp
     modules/operation_gpu.cpp modules/operation_country.cpp modules/operation_motion.cpp modules/operation_briefing.cpp
     modules/operation_cycle.cpp modules/operation_editor.cpp)

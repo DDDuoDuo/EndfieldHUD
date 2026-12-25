@@ -1,10 +1,15 @@
-#include "modules/oem_canvas.hpp"
-#include "modules/oem_canvas_progress.hpp"
 #include "tests/hud_design_oracle.hpp"
+#include "modules/oem_canvas.hpp"
+#include "modules/map_intro.hpp"
+#include "modules/oem_canvas_progress.hpp"
+#include "modules/oem_markers.hpp"
+#include "native/layer_image_source.hpp"
+#include "native/layer_raster.hpp"
 
 #include <chrono>
 #include <iostream>
 #include <thread>
+#include <objbase.h>
 
 namespace {
 namespace m = endfield::modules;
@@ -23,18 +28,88 @@ const d::Layer* findLayer(const d::Layer& node,std::string_view suffix) {
     return nullptr;
 }
 
+void loaderStates() {
+    using C=d::Channel;
+    using Outcome=m::MapIntro::Outcome;
+    endfield::tests::design_oracle::FakeMeasurer text;
+    d::Context context{text,d::asciiUppercase};
+    context.update(d::geometry::baseUnit,2/d::geometry::baseUnit,1);
+    d::Page page(context,"waiting");
+    m::MapIntro intro(endfield::core::Module::oem);
+    intro.build(page,page.layer(),{},Outcome::loading);
+    intro.showInPlace(.2);
+    const auto* cover=findLayer(page.layer(),"map.intro.cover");
+    const auto* crt=findLayer(page.layer(),"map.intro.crt");
+    check(cover && crt && cover->presented(C::opacity,1.1)>.1 && cover->presented(C::opacity,1.1)<.9 &&
+          cover->presented(C::opacity,1.3)==1 && crt->presented(C::opacity,1.1)==0 &&
+          !intro.holdsEntrance() && !intro.skip(true),"A slow in-place load fades in without CRT or blocking controls");
+    context.update(d::geometry::baseUnit,2/d::geometry::baseUnit,4);
+    d::Page failed(context,"failed");
+    intro.build(failed,failed.layer(),{},Outcome::failed);
+    const auto* failure=findLayer(failed.layer(),"map.intro.failed");
+    check(failure && failure->presented(C::opacity,4)==1 && !intro.skip(true),
+          "A late failure keeps its loader visible and controls available");
+    d::Page recovered(context,"recovered");
+    intro.build(recovered,recovered.layer(),{},Outcome::loaded);
+    check(intro.active() && !intro.holdsEntrance() && intro.skip(true) && !intro.active(),
+          "Recovery plays a skippable build without holding controls again");
+    d::Page delayed(context,"delayed");
+    auto& filter=delayed.makeLayer("filter");
+    delayed.stagger(filter);
+    m::MapIntro::Targets targets;
+    targets.controls=delayed.staggered();
+    intro.build(delayed,delayed.layer(),targets,Outcome::loading);
+    intro.play(4);
+    context.update(d::geometry::baseUnit,2/d::geometry::baseUnit,8);
+    check(!intro.holdsHeader() && intro.holdsEntrance() && filter.presented(C::opacity,8)==0,
+          "The header appears before the waiting map controls on a slow first load");
+    intro.loaded();
+    check(filter.presented(C::opacity,9.5)==0 && filter.presented(C::opacity,10.8)==1,
+          "Controls follow the build marks when a late 3D frame arrives");
+    intro.skip();
+    d::Context::Appearance reduced;
+    reduced.reduceMotion=true;
+    context.apply(reduced,11);
+    d::Page still(context,"still");
+    intro.build(still,still.layer(),{},Outcome::loading);
+    intro.showInPlace(.2);
+    const auto* host=findLayer(still.layer(),"map.intro.host");
+    check(host && host->presented(C::opacity,11)==1 && !intro.skip(true),"The still cover cannot be skipped before a frame");
+    intro.loaded();
+    check(!intro.active() && host->presented(C::opacity,11)==0,"Reduce Motion uncovers the first frame without a scan");
+}
+
 struct Fixture {
     endfield::tests::design_oracle::FakeMeasurer text;
     d::Context context{text,d::asciiUppercase};
+    endfield::native::LayerRasterizer raster;
     m::OEMData data;
     std::string opened;
     m::OEMCanvas canvas;
     double now{1};
     Fixture(const std::filesystem::path& resources,const std::filesystem::path& file)
-        : data(resources,{},false), canvas(context,data,file,[this](std::string_view url) { opened=url; }) {
+        : data(resources,{},false), canvas(context,data,raster,file,[this](std::string_view url) { opened=url; }) {
         context.update(d::geometry::baseUnit,2/d::geometry::baseUnit,now);
-        appearance(Language::english);
+        appearance(Language::english,false);
         canvas.setActive(true,now);
+        canvas.playEntrance({},now);
+        check(layer("map.intro.cover").parent()->parent()==&layer("oem.disc") &&
+              layer("oem.disc").centreBackdropMask(),"The OEM loader is inside the masked disc");
+        check(!canvas.keyDown({d::key::leftWindows},now) && !canvas.keyDown({d::key::browserBack},now),
+              "Windows and system commands pass through during the survey intro");
+        check(canvas.interceptKey({d::key::escape}) && !canvas.interceptKey({d::key::escape}),
+              "Skip the shared survey intro once");
+        using C=d::Channel;
+        check(layer("map.intro.host").presented(C::opacity,now+.8)==1 &&
+              layer("map.intro.stripes").presented(C::translateX,now+.8)>0,
+              "Skipping before the first frame leaves the moving survey loader in place");
+        appearance(Language::english);
+        check(layer("map.intro.host").presented(C::opacity,now)==1 &&
+              layer("map.intro.cover").presented(C::opacity,now)==1 &&
+              layer("map.intro.stripes").presented(C::translateX,now+.8)==0 &&
+              layer("map.intro.count.000").presented(C::opacity,now+.8)==1 &&
+              layer("map.intro.ticks").presented(C::opacity,now+.8)==0,
+              "Reduce Motion retains a static loader while the SDK is still loading");
         drain();
         check(data.source() && !data.error(),"Open the packaged SDK without networking");
         check(item("oem.mapView:0").on && findLayer(canvas.root(),"oem.scene"),
@@ -190,6 +265,19 @@ void panPacing(Fixture& f) {
     wake(); // settle the preceding preference write
     const auto& tile=f.layer("oem.tile:0");
     const auto start=tile.position();
+    auto& images=f.data.images();
+    endfield::native::LayerRasterOptions options;
+    options.memoryImages=&images;
+    const auto tilePixels=f.raster.rasterize("test.oem.tile",1,tile.content().value(),options,
+        endfield::native::LayerRasterRetention::releasable);
+    check(tilePixels->bounds==d::localBounds(tile) && tilePixels->width==500 && tilePixels->height==500,
+          "Neighbouring tiles meet without transparent padding in the mip chain");
+    f.raster.remove("test.oem.tile");
+    const auto binding=images.mapBinding("oem:markers");
+    const auto frame=images.bindMap("oem:markers",binding);
+    const auto pass=frame?std::dynamic_pointer_cast<const m::OEMMarkerFrame>(frame->pass):nullptr;
+    check(pass && !pass->visible.empty(),"The 2D map batches visible markers");
+    const auto paints=f.raster.stats().rasterizations;
     const auto centre=d::Point{295,304};
     check(f.canvas.pointerDown(centre,{centre},f.now),"Begin fast pan");
     const auto step=[&](double dx) {
@@ -197,10 +285,12 @@ void panPacing(Fixture& f) {
         f.canvas.pointerDragged({centre.x+dx,centre.y},f.now);
     };
     for (double x:{6.,12.,18.,24.}) step(x);
-    check(tile.position()==start && f.canvas.nextWakeTime(f.now).has_value(),
+    check(tile.position()==start && frame->pass==pass && f.canvas.nextWakeTime(f.now).has_value(),
           "Four pointer samples wait for one frame");
     wake();
     check(std::abs(tile.position().x-start.x-24)<.01,"The latest pan sample reaches the tile");
+    check(images.mapBinding("oem:markers")==binding && frame->pass!=pass &&
+          f.raster.stats().rasterizations==paints,"A pan updates marker instances without repainting their artwork");
     f.canvas.setLive({{},&f.data,[]{return true;}});
     step(12);
     const auto due=f.canvas.nextWakeTime(f.now);
@@ -231,9 +321,12 @@ void exercise(Fixture& f) {
     check(f.item("oem.filter.lighting").value=="Follow Theme","Default lighting follows appearance");
     const std::string collection="oem.filter.section.collection";
     check(!f.item(collection).on && !findLayer(f.canvas.root(),"oem.kind:aurylene"),"Category cards start collapsed");
+    check(f.layer("oem.panel").groupsParts() && f.layer(collection+".fill").role()==d::SurfaceRole::lazy &&
+          f.layer(collection+".fill").value(d::Channel::opacity)==0,"The filter fades as one, without painting hidden hover plates");
     f.press(collection);
     f.drain();
-    check(f.item(collection).on && f.item("oem.kind:aurylene").on && f.layer("oem.kind:aurylene.icon").content(),
+    check(f.item(collection).on && f.item("oem.kind:aurylene").on && f.layer("oem.kind:aurylene").partRoot() &&
+          f.layer("oem.kind:aurylene.icon").content(),
           "Collection opens into cells with resolved marker pictures");
     f.press("oem.kind:aurylene");
     check(!f.item("oem.kind:aurylene").on && !f.item(collection+".all").on,"One hidden type clears the category eye");
@@ -286,9 +379,32 @@ void exercise(Fixture& f) {
     for (const auto& entry : f.items()) {
         if (!entry.id.starts_with("oem.point:") || entry.value.empty()) continue;
         f.press(entry.id);
-        check(findLayer(f.canvas.root(),"oem.card")!=nullptr,"Inspect a real point");
+        const auto& card=f.layer("oem.card");
+        const auto button=f.layer("oem.card.open").frame();
+        check(card.frame().width==232 && card.frame().y==132 && button.x==12 && button.width==208 &&
+              button.y+button.height+12==card.bounds().height,"The card fits its localized lines and open button");
+        const auto tick=f.item("oem.card.collected");
+        check(tick.role==d::AccessibilityRole::toggle && !tick.on && tick.rect.width==36 &&
+              f.layer("oem.tick.icon").bounds()==d::Size{28,28} && f.item("oem.card.status").value=="Next goal",
+              "The selected point shows a bracketed artwork toggle and a separate goal readout");
         f.key(d::key::space);
+        check(f.item("oem.card.collected").on && f.item("oem.card.status").value=="Collected",
+              "Space advances the card and point together");
+        f.press("oem.card.collected");
+        check(!f.item("oem.card.collected").on && f.item("oem.card.status").value=="Not collected",
+              "The tick uncollects without making a new goal");
+        f.press("oem.card.collected");
+        check(f.item("oem.card.collected").on,"The tick collects directly from neutral");
+        f.appearance(Language::english,false);
+        const auto pages=f.context.pagesBuilt();
         f.key(d::key::escape);
+        check(f.context.pagesBuilt()==pages && f.layer("oem.card").value(d::Channel::opacity)==0 &&
+              !f.canvas.performAccessibilityAction("oem.card.collected",f.now) &&
+              !f.canvas.performAccessibilityAction("oem.card.open",f.now),"A folding card leaves no actions and keeps the map");
+        f.now+=.33;
+        f.context.advance(f.now);
+        check(!findLayer(f.canvas.root(),"oem.card"),"Escape removes the artwork after the fold");
+        f.appearance(Language::english);
         selected = true;
         break;
     }
@@ -296,13 +412,10 @@ void exercise(Fixture& f) {
     f.press("oem.region:1");
     check(f.item("oem.region:1").on,"Switch region");
     f.appearance(Language::english,false);
-    f.canvas.playPageEntrance({},0);
+    f.canvas.playEntrance({},f.now);
     check(!f.canvas.scroll({-800,300},{0,36},f.now) && !f.canvas.magnify({-800,300},.1,f.now),
           "A gesture outside OEM passes through to the navigation list");
-    check(!f.canvas.keyDown({d::key::leftWindows},f.now) && !f.canvas.keyDown({d::key::browserBack},f.now),
-          "Windows and system commands pass through during the survey intro");
-    check(f.canvas.interceptKey({d::key::escape}) && !f.canvas.interceptKey({d::key::escape}),
-          "Skip the shared survey intro once");
+    check(!f.canvas.interceptKey({d::key::escape}),"An already loaded map does not reopen the survey loader");
     f.press("oem.filter");
     const auto& mask=f.layer("oem.panelMask");
     check(mask.masksToBounds() && mask.maskCornerRadius()==mask.bounds().width*.5 &&
@@ -336,6 +449,8 @@ void exercise(Fixture& f) {
 
 int main(int argc,char** argv) {
     try {
+        check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)),"Initialize test COM");
+        struct Uninitialize { ~Uninitialize(){CoUninitialize();} } apartment;
         check(argc>=2,"Expected Resources/OEM and an optional scratch directory");
         std::filesystem::path file;
         if (argc>=3) {
@@ -344,6 +459,7 @@ int main(int argc,char** argv) {
             check(!std::filesystem::exists(file),"Use an isolated archive");
         }
         {
+            loaderStates();
             locationFlow(argv[1]);
             Fixture f(argv[1],file);
             exercise(f);

@@ -139,6 +139,7 @@ void OperationCanvas::buildPage(d::Page& page) {
     else panel_ = {left + 438 * demoScale,top,320 * demoScale,481};
     buildSurface(page);
     if (list) buildList(page);
+    if (location_.block) page.stagger(*location_.block);
     if (picking) {
         auto& banner = page.makeLayer("map.pick");
         banner.setFrame({47,d::metric::headerHeight+d::metric::rowGap,496,26});
@@ -149,7 +150,9 @@ void OperationCanvas::buildPage(d::Page& page) {
         banner.add(lead);
         auto& hatch = page.makeLayer("map.pick.hatch");
         hatch.setFrame({3,0,22,26});
-        hatch.setContent(d::hatch("map.pick.stripes",{0,0,22,26},d::Hatch::light,env().palette));
+        hatch.setMasksToBounds(true);
+        hatch.setValue(d::Channel::opacity,.8);
+        d::setPath(hatch,d::hazardBands(hatch.bounds(),6*std::sqrt(2.)),env().palette.yellow());
         banner.add(hatch);
         const auto prompt = unlocking_ ? text("SELECT A BORDERING SECTOR TO UNLOCK","选择一个相邻区域解锁")
                                        : text("SELECT A STARTING SECTOR","选择起始区域");
@@ -161,12 +164,10 @@ void OperationCanvas::buildPage(d::Page& page) {
             cancel.onActivate = [this]{ back(); };
             banner.add(cancel.layer()); page.add(cancel);
         }
-        page.layer().add(banner);
+        page.layer().add(banner); page.stagger(banner);
     } else if (!list) buildPanel(page,opening);
     if (briefing_ && focusing) buildBriefing(page);
     else if (focusing) buildFocusBar(page);
-    intro_.build(page,env(),text("ESTABLISHING UPLINK","正在建立连接"),text("COMMENCE BRIEFING","开始任务简报"),
-                 text("TERRA_CARTOGRAPHY / SURVEY NET","泰拉测绘 / 勘测网络"));
 }
 
 void OperationCanvas::select(std::size_t index) {

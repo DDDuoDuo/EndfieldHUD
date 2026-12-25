@@ -273,3 +273,88 @@ float4 OEMRoutePS(RoutePixel p):SV_TARGET {
     }
     return float4(ink*alpha,alpha);
 }
+
+// OEMPointsPainter and OEMSpriteAtlas. Each instance samples the same
+// uploaded SDK icon at all zooms. Compositing in the shader lets the count
+// change without painting or uploading that icon again.
+cbuffer MarkerView : register(b3) {
+    float3 markerAccent; float atlasUnit;
+    float markerPixel; float screenPixel; float snapAnchor; float markerPadding;
+};
+struct MarkerVertex {
+    float4 origin:TEXCOORD0;
+    float4 plate:TEXCOORD1;
+    float4 plateBox:TEXCOORD2;
+    float4 icon:TEXCOORD3;
+    float4 subIcon:TEXCOORD4;
+    float4 badge:TEXCOORD5;
+    float4 badgeBox:TEXCOORD6;
+    float4 look:TEXCOORD7;
+};
+struct MarkerPixel {
+    float4 position:SV_POSITION;
+    float2 local:TEXCOORD0;
+    nointerpolation float4 plate:TEXCOORD1;
+    nointerpolation float4 plateBox:TEXCOORD2;
+    nointerpolation float4 icon:TEXCOORD3;
+    nointerpolation float4 subIcon:TEXCOORD4;
+    nointerpolation float4 badge:TEXCOORD5;
+    nointerpolation float4 badgeBox:TEXCOORD6;
+    nointerpolation float4 look:TEXCOORD7;
+    nointerpolation float2 flags:TEXCOORD8;
+};
+MarkerPixel OEMMarkerVS(MarkerVertex v,uint id:SV_VertexID) {
+    MarkerPixel o;
+    // OEMRules.Marker: disc, drop shadow, pointer and the optional sub icon.
+    float2 corner=float2(id&1,(id>>1)&1);
+    o.local=lerp(float2(-29,-29),float2(v.subIcon.z>0?56:29,35),corner);
+    // OEM's 3D projection snaps to a device pixel. The flat map and its
+    // accompanying marker plane move continuously through fractional pans.
+    float2 at=snapAnchor>0 ? floor(v.origin.xy/screenPixel+.5)*screenPixel : v.origin.xy;
+    o.position=float4((at+o.local)*float2(markerPixel,-markerPixel),v.look.w,1);
+    o.flags=v.origin.zw;
+    o.plate=v.plate;
+    o.plateBox=v.plateBox;
+    o.icon=v.icon;
+    o.subIcon=v.subIcon;
+    o.badge=v.badge;
+    o.badgeBox=v.badgeBox;
+    o.look=v.look;
+    return o;
+}
+float4 sprite(float4 slot,float2 uv) {
+    float2 texel=clamp(uv*slot.zw,.5,slot.zw-.5);
+    return decal.SampleLevel(decalSampler,(slot.xy+texel)*atlasUnit,0);
+}
+float4 markerArt(float4 slot,float4 box,float2 p) {
+    if (slot.z==0 || any(p<box.xy) || any(p>box.xy+box.zw)) return 0;
+    float4 c=sprite(slot,(p-box.xy)/box.zw);
+    return float4(c.rgb*c.a,c.a);
+}
+float4 markerIcon(float4 slot,float2 p,float box,bool cover) {
+    if (slot.z==0 || any(abs(p)>box*.5)) return 0;
+    float2 fitted=slot.zw*(box/(cover?min(slot.z,slot.w):max(slot.z,slot.w)));
+    if (any(abs(p)>fitted*.5)) return 0;
+    // LayerMemoryImage stores premultiplied BGRA, the device atlas is RGBA.
+    return sprite(slot,.5+p/fitted).bgra;
+}
+float4 overMarker(float4 front,float4 back) {
+    return front+back*(1-front.a);
+}
+float4 OEMMarkerPS(MarkerPixel p):SV_TARGET {
+    bool bare=p.flags.x>0, inverseGoal=bare && p.flags.y>0;
+    float4 c=markerArt(p.plate,p.plateBox,p.local);
+    float4 icon=markerIcon(p.icon,p.local,bare?50:32,!bare);
+    if (inverseGoal) icon.rgb=icon.a-icon.rgb;
+    c=overMarker(icon,c);
+    if (p.look.z>0) {
+        float a=frac(atan2(p.local.x,-p.local.y)/6.2831853+1);
+        float edge=abs(length(p.local)-(bare?27:17));
+        float mask=a<=p.look.z?saturate(.5+(1-edge)/screenPixel):0;
+        c=overMarker(float4(markerAccent,1)*mask,c);
+    }
+    float4 sub=markerIcon(p.subIcon,p.local-float2(36,0),40,false);
+    c=overMarker(sub*(p.look.y<1?.5:1),c);
+    if (p.look.x>0 && !inverseGoal) c.rgb=dot(c.rgb,float3(.30,.59,.11));
+    return overMarker(markerArt(p.badge,p.badgeBox,p.local)*p.look.y,c*p.look.y);
+}

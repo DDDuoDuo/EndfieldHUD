@@ -22,7 +22,8 @@ public:
     void didActivate() override;
     void didInstall(design::Page&) override { updatePulses(); }
     void recordingModeChanged() override;
-    void playPageEntrance(design::Point, double delay) override;
+    using Canvas::playEntrance;
+    void playEntrance(design::Point, double now, double delay) override;
     void willEndInteraction() override;
     void willLeave() override;
     void didDeactivate() override;
@@ -95,7 +96,7 @@ private:
     std::array<std::uint8_t,8> rowParents_{};
     hud_operation_drag_t drop_{};
     std::vector<design::Layer*> dropRings_,dropCorners_;
-    MapIntro intro_;
+    MapIntro intro_{core::Module::map};
     std::optional<Flight> flight_;
     std::optional<double> foldDeadline_;
     std::optional<FogChange> fogChange_;
@@ -138,27 +139,35 @@ private:
         bool flat;
         core::Language language;
         operation_gpu::Survey survey;
+        operation_gpu::Opening opening;
         bool operator==(const RasterKey&) const = default;
     };
     std::optional<RasterKey> painted_;
     std::uint64_t revision_{};
     design::Layer *route_{}, *outline_{}, *panelLayer_{};
     struct Location {
-        design::Layer *nameGroup{}, *name{}, *shadow{}, *symbol{};
+        design::Layer *block{}, *nameGroup{}, *name{}, *shadow{}, *symbol{};
         std::array<design::Chip*,3> chips{};
         std::optional<std::size_t> shown;
     } location_;
 
+    hud_point_t routeOrigin_{};
+    double routeScale_{};
+    void buildRoute();
     void buildSurface(design::Page&);
-    void buildLabels(design::Page&);
+    void buildLabels(design::Page&, design::Layer&);
     void buildTag(design::Page&,Marker&,bool selected);
     void buildPin(design::Page&,Marker&);
     struct Player {
         hud_point_t world{};
+        design::Layer* mark{};
+        design::Layer* glyph{};
         std::array<design::Layer*,2> waves{};
     } player_;
     void updatePulses(bool stop=false);
     void drawSurface();
+    void drawTerrain(hud_terra_camera_t shown);
+    std::optional<double> introFrame_;
     double frameInterval() const { return options_.lowPower && options_.lowPower() ? 1./30 : 1./60; }
     void frame(double duration=.9);
     void startFlight(hud_terra_camera_t previous,double duration);
@@ -182,7 +191,7 @@ private:
     bool terrain(design::Point) const;
     void select(std::size_t);
     std::string sectorName(std::size_t) const;
-    static constexpr double demoScale = design::centreBackdropRadius * 2 / 850;
+    static constexpr double demoScale = MapIntro::demoScale;
     static constexpr double rowGap = 3 * demoScale;
     static CalendarDay due(const Json&);
     struct Panel;

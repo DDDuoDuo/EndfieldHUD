@@ -261,18 +261,15 @@ public:
         if (!faces.empty()) split(scene,0,static_cast<std::uint32_t>(faces.size()),0,stop);
     }
     struct Hit { const OEMMesh* mesh{}; float depth{empty}; };
-    Hit query(const OEMFrame3D& frame,V origin,float beyond=empty) const {
+    Hit trace(const OEMModel& scene,V origin,V dir,float beyond,auto accepts) const {
         using oem_detail::model::cross;
-        const auto dir=frame.camera.basis().eye;
-        const auto& scene=*frame.model;
         Hit hit{nullptr,beyond};
         for (std::size_t i=0;i<nodes.size();) {
             const auto& node=nodes[i++];
             if (!intersects(node.box,origin,dir,hit.depth)) { i=node.after; continue; }
             for (auto j=node.first;j<node.first+node.count;++j) {
                 const auto f=faces[j];
-                const auto layer=frame.layers[f.mesh];
-                if (layer!=OEMFrame3D::Layer::solid && !(scene.overview && layer==OEMFrame3D::Layer::overlay)) continue;
+                if (!accepts(f.mesh)) continue;
                 const auto& mesh=scene.meshes[f.mesh];
                 const auto a=vertex(mesh,f,0).position;
                 const auto b=vertex(mesh,f,1).position-a,c=vertex(mesh,f,2).position-a;
@@ -293,7 +290,23 @@ public:
         }
         return hit;
     }
+    Hit query(const OEMFrame3D& frame,V origin,float beyond=empty) const {
+        return trace(*frame.model,origin,frame.camera.basis().eye,beyond,[&](auto index){
+            const auto layer=frame.layers[index];
+            return layer==OEMFrame3D::Layer::solid || (frame.model->overview && layer==OEMFrame3D::Layer::overlay);
+        });
+    }
 };
+float OEMModel::surfaceHeight(OEMVec3 flat,int tier) const {
+    if (hitIndex) for (bool anyFloor:{false,true}) {
+        const auto hit=hitIndex->trace(*this,flat,{0,1,0},empty,[&](auto index){
+            const auto& mesh=meshes[index];
+            return floorMesh(mesh) && !mesh.skirt && (anyFloor || mesh.floor==tier);
+        });
+        if (hit.mesh) return flat.y+hit.depth;
+    }
+    return flat.y;
+}
 void OEMModel::indexSurfaces(std::stop_token stop) { hitIndex=std::make_shared<OEMHitIndex>(*this,stop); }
 
 V OEMFrame3D::pivot(core::Point point) const {

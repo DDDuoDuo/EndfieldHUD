@@ -108,7 +108,7 @@ void OperationCanvas::buildList(d::Page& page) {
         folded_ ? Icon::right : Icon::left,d::IconButton::Style::dark,false,false,row,9*demoScale);
     fold.layer().setOrigin({left,top});
     fold.onActivate=[this]{toggleList();};
-    page.layer().add(fold.layer()); page.add(fold);
+    page.layer().add(fold.layer()); page.add(fold); page.stagger(fold.layer());
     if (folded_) return;
 
     const auto& assignments=state_->assignments();
@@ -135,20 +135,27 @@ void OperationCanvas::buildList(d::Page& page) {
     const d::TextStyle style{9*demoScale,Weight::bold,d::fixed::microTagText,1,.16,true};
     const auto title=text("ASSIGNMENTS","作战委托");
     const auto titleWidth=std::ceil(env().text.width(title,style));
-    column.add(d::makeText(page.builder(),"map.list.title",title,style,{24*demoScale,(row-style.size)/2,titleWidth+1,style.size}));
+    auto& heading=page.makeLayer("map.list.header");
+    heading.setFrame({0,0,width,row});
+    column.add(heading);
+    page.stagger(heading);
+    heading.add(d::makeText(page.builder(),"map.list.title",title,style,{24*demoScale,(row-style.size)/2,titleWidth+1,style.size}));
     const double countX=30*demoScale+titleWidth;
-    column.add(d::makeText(page.builder(),"map.list.count",d::format::pad2(std::int64_t(picked.size())),
+    heading.add(d::makeText(page.builder(),"map.list.count",d::format::pad2(std::int64_t(picked.size())),
         {8.5*demoScale,Weight::bold,p.yellow(),1,0,false,true},{countX,(row-8.5*demoScale)/2,width-countX,8.5*demoScale}));
     auto& tabs=page.makeTabs("map.list.tab",{{text("ACTIVE","进行中"),{}},{text("CLEARED","已完成"),{}}},
                               cleared_ ? 1 : 0,width,true,true);
     tabs.layer().setOrigin({0,row+8*demoScale});
     tabs.onSelect=[this](int i,double){cleared_=i==1;rerender();};
     page.tabs=&tabs; page.add(tabs.controls()); column.add(tabs.layer());
+    page.stagger(tabs.layer());
     auto& area=page.scrollArea(cleared_ ? "map.list.completed" : "map.list.assignments",
         {0,row+16*demoScale+34,width,214*demoScale},&column);
     if (picked.empty()) {
-        area.content().add(d::makeText(page.builder(),"map.empty",text("NO ASSIGNMENTS","暂无委托"),
-            {8.5*demoScale,Weight::bold,d::white(.78),1,.2,true},{0,16*demoScale,width,12}));
+        auto& empty=d::makeText(page.builder(),"map.empty",text("NO ASSIGNMENTS","暂无委托"),
+            {8.5*demoScale,Weight::bold,d::white(.78),1,.2,true},{0,16*demoScale,width,12});
+        area.content().add(empty);
+        page.stagger(empty);
     }
     double y=12*demoScale;
     const auto today=state_->today();
@@ -176,6 +183,7 @@ void OperationCanvas::buildList(d::Page& page) {
             select(i);
         };
         area.content().add(card.layer()); page.add(card.controls());
+        page.stagger(card.layer());
         y+=d::ListCard::height+7*demoScale;
     }
     area.setContentHeight(y+11*demoScale);
@@ -297,7 +305,7 @@ void OperationCanvas::buildPanel(d::Page& page,bool opening) {
     panelLayer_=&body;
     body.setAnimatable();
     body.setFrame({panel_.x-mask.frame().x,panel_.y-mask.frame().y,panel_.width,panel_.height});
-    mask.add(body);
+    mask.add(body); page.stagger(body);
     const auto& p=env().palette;
     const double inset=30*demoScale,top=4*demoScale;
     const auto background=p.token(Token::panel);

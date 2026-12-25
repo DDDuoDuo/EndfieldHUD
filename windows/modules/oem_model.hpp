@@ -90,6 +90,7 @@ struct OEMModel {
     std::vector<OEMModelLink> links;
     std::shared_ptr<const OEMHitIndex> hitIndex;
     void indexSurfaces(std::stop_token stop = {});
+    float surfaceHeight(OEMVec3 flat,int tier) const;
     OEMVec3 scene(OEMVec3 game) const;
     OEMVec3 game(OEMVec3 scene) const;
 };

@@ -66,7 +66,7 @@ Frame image(o::Store& store, const Request& request, std::stop_token stop) {
 
 struct OEMData::Impl {
     o::Store store;
-    native::LayerImageSource images{{memoryCount+2,memoryCount+16,memoryBytes + (16u<<20),1024}};
+    native::LayerImageSource images{{memoryCount+2,memoryCount+16,memoryBytes + (16u<<20),2048}};
     Snapshot current;
     bool active{}, failed{};
     std::optional<std::size_t> selected;
@@ -425,10 +425,18 @@ std::string OEMData::areaName(std::size_t region,std::string_view area,core::Lan
     }
     return std::string(area);
 }
-std::string OEMData::kindName(std::string_view kind, core::Language language) const {
+std::string OEMData::kindName(std::string_view kind, core::Language language, std::string* category) const {
+    if (category) category->clear();
     if (auto& release=impl_->current) {
         auto found=release->kinds.find(kind);
-        if (found!=release->kinds.end()) return o::localizedName(found->second.names,language,kind);
+        if (found!=release->kinds.end()) {
+            const auto& type=found->second;
+            if (category) {
+                const auto group=release->categories.find(type.category);
+                *category=group==release->categories.end()?type.category:o::localizedName(group->second,language,type.category);
+            }
+            return o::localizedName(type.names,language,kind);
+        }
     }
     return std::string(kind);
 }
@@ -454,7 +462,7 @@ bool OEMData::bare(std::string_view kind) const {
     auto found=choices.find(kind);
     return found!=choices.end() && found->second.bare;
 }
-std::optional<design::ImageSource> OEMData::icon(std::string_view kind,OEMInk ink,bool sub) {
+std::optional<design::ImageSource> OEMData::icon(std::string_view kind,bool sub) {
     if (!source()) return {};
     auto& choices=impl_->current->kinds;
     auto found=choices.find(kind);
@@ -463,35 +471,7 @@ std::optional<design::ImageSource> OEMData::icon(std::string_view kind,OEMInk in
     if (value.url.empty()) return {};
     std::filesystem::path local;
     if (!value.hash.empty()) local=std::filesystem::path("icons")/(value.hash+".png");
-    auto icon=impl_->request({value.url,std::move(local),value.hash,false});
-    if (!icon || ink==OEMInk::normal) return icon;
-    // Mac caches the grey / inverted artwork per icon.
-    // Use the same LRU and byte ceiling as originals, never a separate cache.
-    const auto key=std::string(ink==OEMInk::grey?"oem:grey:":"oem:inverse:")+
-                   (value.hash.empty()?Sha256::hex(value.url):value.hash);
-    if (!impl_->published.contains(key)) {
-        const auto original=impl_->images.acquire(icon->key,icon->revision);
-        if (!original) return icon;
-        auto frame=std::make_shared<native::NotesImageFrame>();
-        frame->width=original->width();
-        frame->height=original->height();
-        const auto src=original->premultipliedBGRA();
-        auto& rgba=frame->straightRGBA;
-        rgba.resize(src.size());
-        for (std::size_t i=0;i<src.size();i+=4) {
-            const unsigned a=src[i+3];
-            if (!a) continue;
-            const unsigned grey=(30u*src[i+2]+59u*src[i+1]+11u*src[i]+50)/100;
-            for (unsigned c=0;c<3;++c) {
-                const auto channel=ink==OEMInk::grey?grey:a-std::min<unsigned>(a,src[i+2-c]);
-                rgba[i+c]=std::uint8_t(std::min(255u,(channel*255+a/2)/a));
-            }
-            rgba[i+3]=src[i+3];
-        }
-        Impl::Completion result{key,std::move(frame),false};
-        impl_->publish(result);
-    }
-    return impl_->request({key,{},{},false});
+    return impl_->request({value.url,std::move(local),value.hash,false});
 }
 
 std::vector<OEMTile> OEMData::tiles(std::size_t region,std::size_t floor,std::uint32_t lighting,

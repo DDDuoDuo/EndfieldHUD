@@ -1,5 +1,7 @@
 #include "modules/oem_3d.hpp"
 #include "modules/oem_routes.hpp"
+#include "modules/oem_markers.hpp"
+#include "native/layer_image_source.hpp"
 #include "tests/oem_model_fixture.hpp"
 
 #include "tests/map_test_device.hpp"
@@ -88,6 +90,9 @@ void levelLayers(MapTestDevice& painter) {
     camera.elevation=std::numbers::pi_v<float>/2;
     camera.scale=10;
     scene->indexSurfaces();
+    check(scene->surfaceHeight({0,3,0},1)==0 && scene->surfaceHeight({0,3,0},2)==6 &&
+          scene->surfaceHeight({0,3,0},-1)==6 && scene->surfaceHeight({30,3,30},1)==3,
+          "Channel-only points use their own tier, then the highest floor, then the flat anchor");
     OEMFrame3D all(scene,camera,{});
     painter.render(all);
     const auto shaded=painter.read();
@@ -102,12 +107,65 @@ void levelLayers(MapTestDevice& painter) {
     check(top[at]>shaded[at]+15,"Ghost slabs stop casting shadows");
     const auto middle=camera.project({});
     check(all.area(middle)=="platform" && first.area(middle)=="floor","Ghost slabs do not capture picks");
+
+    // A 50-point icon beneath a 40-point platform remains visible around
+    // its edge. The hidden anchor must not become interactive.
+    endfield::native::LayerImageSource images;
+    const std::uint8_t red[]={255,0,0,255};
+    auto marks=std::make_shared<OEMMarkerFrame>();
+    auto& icon=marks->visible.emplace_back();
+    icon.center=middle;
+    icon.symbol.bare=true;
+    icon.symbol.icon=images.publish("red",1,1,1,red);
+    icon.anchor=OEMVec3{};
+    auto marked=all;
+    marked.markers=marks;
+    painter.render(marked);
+    const auto clipped=painter.read();
+    const auto center=pixelAt(middle),rim=pixelAt({middle.x+23,middle.y});
+    check(!all.visible(*icon.anchor,1.6f) && clipped[center]==shaded[center] &&
+          clipped[rim]==255 && clipped[rim+1]==0,"Solid floors clip only occluded sprite pixels");
+    icon.anchor.reset();
+    painter.render(marked);
+    check(painter.read()[center]==255,"A spread ring always appears over the floor");
     style.hiddenLinks.insert(path.kind);
     OEMFrame3D hidden(scene,camera,style);
     painter.render(hidden);
     check(painter.read()!=top && hidden.area(middle)==first.area(middle),"Mechanism paths only affect colour");
     painter.render(all);
     check(painter.read()==shaded,"Switching back restores the original shadow map");
+}
+
+void markerSprites(MapTestDevice& renderer) {
+    endfield::native::LayerImageSource images;
+    const std::uint8_t red[]={255,0,0,255}, blue[]={0,0,255,255};
+    OEMMarkerFrame pass;
+    const auto pixel=pixelAt(MapCanvas::mapCenter);
+    OEMMarkerFrame::Symbol symbol;
+    symbol.bare=true;
+    symbol.icon=images.publish("red",1,1,1,red);
+    pass.visible.push_back({MapCanvas::mapCenter,symbol});
+    symbol.icon=images.publish("blue",1,1,1,blue);
+    pass.visible.push_back({MapCanvas::mapCenter,symbol});
+    renderer.render(pass);
+    const auto overlap=renderer.read();
+    check(overlap[pixel]==0 && overlap[pixel+2]==255,"Marker draw order and source channels");
+    pass.visible.pop_back();
+    auto& item=pass.visible.front();
+    item.symbol.grey=true;
+    item.symbol.collected=true;
+    renderer.render(pass);
+    const auto faded=renderer.read();
+    check(faded[pixel]==faded[pixel+1] && faded[pixel+1]==faded[pixel+2] &&
+          std::abs(int(faded[pixel+3])-128)<=1,"Off-floor ink desaturates before collected opacity");
+    item.symbol.collected=false;
+    item.symbol.goal=true;
+    item.center.x+=60;
+    renderer.render(pass);
+    const auto moved=renderer.read();
+    const auto other=pixelAt(item.center);
+    check(moved[pixel+3]==0 && moved[other]==0 && moved[other+1]==255 && moved[other+2]==255,
+          "Moved goal uses the same original icon, inverted, with no stale pixels");
 }
 
 void animatedRoutes(MapTestDevice& renderer) {
@@ -173,6 +231,7 @@ int main(int argc,char** argv) {
         MapTestDevice renderer(side,true); // WARP also exercises this on a GPU-less CI host.
         picking(renderer);
         levelLayers(renderer);
+        markerSprites(renderer);
         animatedRoutes(renderer);
         if (argc==3) packaged(renderer,argv[1],argv[2]);
         std::cout << "OEM 3D checks passed\n";

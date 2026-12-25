@@ -62,14 +62,21 @@ void OperationCanvas::changeFog() {
 
 std::optional<double> OperationCanvas::nextWakeTime(double) const {
     if (!isActive() || transitioning()) return {};
-    if (flight_ || fogChange_ || briefing_) return std::min(nextFrame_,foldDeadline_.value_or(nextFrame_));
-    return foldDeadline_;
+    auto wake=foldDeadline_;
+    if (flight_ || fogChange_ || briefing_) wake=std::min(nextFrame_,wake.value_or(nextFrame_));
+    if (introFrame_) wake=std::min(*introFrame_,wake.value_or(*introFrame_));
+    return wake;
 }
 
 void OperationCanvas::wake(double time) {
     if (!isActive() || transitioning()) return;
     env().now=std::max(env().now,time);
     if (foldDeadline_ && time>=*foldDeadline_) rerender();
+    if (introFrame_ && time>=*introFrame_) {
+        if (intro_.active()) introFrame_=time+frameInterval();
+        else introFrame_.reset();
+        drawTerrain(presentationCamera(now()));
+    }
     if (time<nextFrame_) return;
     nextFrame_=time+frameInterval();
     if (briefing_) {
@@ -95,25 +102,28 @@ void OperationCanvas::toggleList() {
     rerender();
 }
 
-void OperationCanvas::playPageEntrance(d::Point offset,double delay) {
-    if (!state_ || briefing_ || ownsFocus()) { Canvas::playPageEntrance(offset,delay); return; }
-    intro_.play(delay);
-    if (intro_.active()) {
-        d::motion::enter(*surface_,{},clock(),MapIntro::buildTime,delay+MapIntro::reveal);
-        for (std::size_t i=0; i<markers_.size(); ++i)
-            d::motion::enter(*markers_[i].layer,{0,12},clock(),.35,delay+MapIntro::marks+.018*double(std::min<std::size_t>(i,18)));
-        if (panelLayer_) d::motion::enter(*panelLayer_,offset,clock(),.4,delay+MapIntro::marks);
-        delay+=MapIntro::marks;
+void OperationCanvas::playEntrance(d::Point offset,double time,double delay) {
+    const bool opening=state_ && !briefing_ && !ownsFocus() && !env().reduceMotion;
+    Canvas::playEntrance(offset,time,delay+(opening?MapIntro::marks:0));
+    if (opening) {
+        intro_.play(time+delay);
+        // The CRT, loader and scan need only retained compositor tracks.
+        // Update GPU constants only while the baked-in layers fade in.
+        introFrame_=time+delay+MapIntro::outlines;
+        drawTerrain(presentationCamera(now()));
     }
-    Canvas::playPageEntrance(offset,delay);
 }
 
 bool OperationCanvas::skipPresentation() {
     if (briefing_) { finishBriefing(); return true; }
-    if (!intro_.skip()) return false;
-    if (surface_) surface_->removeMotion(d::MotionSlot::enter);
-    if (panelLayer_) panelLayer_->removeMotion(d::MotionSlot::enter);
-    for (const auto& mark:markers_) mark.layer->removeMotion(d::MotionSlot::enter);
+    const bool waiting=intro_.holdsEntrance();
+    const bool skipped=intro_.skip();
+    if (introFrame_) {
+        introFrame_.reset();
+        drawTerrain(presentationCamera(now()));
+    }
+    if (!skipped) return false;
+    if (waiting && isActive()) Canvas::playEntrance({},now(),0);
     return true;
 }
 
@@ -292,7 +302,11 @@ void OperationCanvas::willLeave() {
     briefing_.reset();
     flight_.reset();
     fogChange_.reset();
-    skipPresentation();
+    intro_.skip();
+    if (introFrame_) {
+        introFrame_.reset();
+        drawTerrain(camera_);
+    }
     if (rebuild) deferRerender();
 }
 void OperationCanvas::didDeactivate() { willLeave(); }

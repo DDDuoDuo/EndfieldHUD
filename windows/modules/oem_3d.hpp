@@ -35,6 +35,7 @@ struct OEMStyle3D {
     std::set<std::string> hiddenLinks;
 };
 
+struct OEMMarkerFrame;
 // One immutable GPU submission and its exact picking state. No rendered
 // pixels are copied to the CPU to determine the label visibility or pivot.
 struct OEMFrame3D final : native::MapPass {
@@ -44,6 +45,7 @@ struct OEMFrame3D final : native::MapPass {
     OEMOrbit camera;
     OEMStyle3D style;
     std::vector<Layer> layers;
+    std::shared_ptr<const OEMMarkerFrame> markers;
 
     void draw(native::MapTarget&) const override;
     OEMVec3 pivot(core::Point) const;

@@ -55,8 +55,10 @@ std::shared_ptr<const MapPass> command(const m::OperationCanvas& canvas,const en
     const auto& source=(*layer->content())["contents"];
     const auto frame=images.bindMap(source["memoryImage"].string(),std::uint64_t(source["revision"].integer()));
     const auto stats=images.stats();
-    check(frame && frame->pass && frame->side==side && stats.liveBytes==stats.liveImages*102*102*4,
-          "Only 102 px emblem thumbnails use CPU pixels; terrain and DEPLOY are native GPU commands");
+    const auto allEmblems=stats.liveImages*102*102*4;
+    const auto oneGlyph=stats.liveImages && stats.liveBytes+102*102*4==allEmblems+90*92*4;
+    check(frame && frame->pass && frame->side==side && (stats.liveBytes==allEmblems || oneGlyph),
+          "Only emblem thumbnails and a single player glyph use CPU pixels, terrain and DEPLOY stay on the GPU");
     return frame->pass;
 }
 std::vector<std::uint8_t> picture(MapTestDevice& device,const MapPass& pass) {
@@ -139,6 +141,10 @@ void exercise(m::OperationOptions options) {
     check(canvas.heldMask()==1,"First sector committed");
     const auto* emblem=findLayer(canvas.root(),"map.location.emblem");
     const auto* quiet=findLayer(canvas.root(),"operation.player.wave.0");
+    const auto* arrow=findLayer(canvas.root(),"operation.player.glyph");
+    check(arrow && quiet && arrow->parent()==quiet->parent() && arrow->content() &&
+          (*arrow->content())["contents"]["memoryImage"].string()=="operation.player.glyph",
+          "The arrow follows the player plane independently from terrain and badges");
     check(quiet && !quiet->animating(10),"Reduce Motion keeps the player ground rings at rest");
     const auto homePass=std::dynamic_pointer_cast<const m::operation_gpu::Terrain>(command(canvas,images));
     check(homePass && homePass->home==0 && !homePass->survey.pickable && picture(device,*homePass)!=before,
@@ -156,6 +162,9 @@ void exercise(m::OperationOptions options) {
     const auto country=std::dynamic_pointer_cast<const m::operation_gpu::Terrain>(command(canvas,images));
     check(country && country->country && country->home && country->countryAlpha==1 && country->tilt==0,
           "Reduced motion lands at the full country plate with the home player");
+    const auto* well=findLayer(canvas.root(),"operation.disc");
+    check(well && well->content() && well->centreBackdropMask() && well->groupsParts(),
+          "The country keeps its painted well to composite labels, terrain and route under the same rim");
     const auto terrain=picture(device,*country);
     std::size_t mist{},relief{};
     for (std::size_t i=0;i<terrain.size();i+=4) if (terrain[i+3]==255) {
@@ -338,8 +347,42 @@ void motionAndMarkers(m::OperationOptions options,bool benchmark) {
     };
     canvas.show(t); canvas.setActive(true,t);
     check(canvas.ready() && canvas.heldMask()==1,"Motion session loaded");
+    check(canvas.camera().zoom==1.,"The initial home view uses WorldMapCanvas home zoom");
     canvas.playEntrance({},t);
     check(canvas.introActive(),"Operation entrance starts its survey loader");
+    {
+        const auto layer=[&](const char* id)->const d::Layer& {
+            const auto* item=findLayer(canvas.root(),id);
+            if (!item) throw std::runtime_error(id);
+            return *item;
+        };
+        const auto& disc=layer("operation.disc");
+        const auto& host=layer("map.intro.host");
+        const auto& cover=layer("map.intro.cover");
+        const auto& flash=layer("map.intro.crt");
+        const auto& scan=layer("map.intro.scan");
+        const auto& terrain=layer("operation.surface");
+        using C=d::Channel;
+        check(cover.parent()==&host && scan.parent()==&host && host.parent()==&disc &&
+              terrain.parent()->parent()==&disc && disc.centreBackdropMask() && disc.masksToBounds() &&
+              disc.maskCornerRadius()==d::centreBackdropRadius,"The black cover and scan follow the disc's radial ramp");
+        check(flash.wipeOrigin==d::WipeOrigin::centerX && flash.presented(C::wipe,t+.05)>0 &&
+              flash.presented(C::wipe,t+.05)<1 && flash.presented(C::opacity,t+.51)==0,
+              "The horizontal line opens from the centre, then fades out");
+        check(layer("map.intro.stripes").presented(C::translateX,t+.8)>0 &&
+              layer("map.intro.count.040").presented(C::opacity,t+.8)==1 &&
+              layer("map.intro.commence").presented(C::opacity,t+1.2)==1,
+              "The moving signal, discrete count and commence line keep the reference timing");
+        const auto& loader=layer("map.intro.loader");
+        check(loader.presented(C::opacity,t+.3)==0 && loader.presented(C::opacity,t+1.5)==1 &&
+              loader.presented(C::opacity,t+1.8)==0 && cover.presented(C::opacity,t+1.8)>0,
+              "The completed survey plate leaves before the cover finishes fading");
+        check(terrain.wipeOrigin==d::WipeOrigin::bottom && terrain.presented(C::wipe,t+1.5)<=0 &&
+              terrain.presented(C::wipe,t+3)==1 && scan.presented(C::translateY,t+1.7)>scan.presented(C::translateY,t+2.1),
+              "The reveal follows the scan line up the map");
+        check(layer("map.list.header").presented(C::opacity,t+2.6)==0 &&
+              layer("map.location").presented(C::opacity,t+2.8)==0,"The list follows the marks and LOCATION follows the cards");
+    }
     check(!canvas.scroll({-800,300},{0,36},t) && !canvas.magnify({-800,300},.1,t) && canvas.introActive(),
           "A gesture over the navigation list leaves the Operation intro alone");
     d::KeyInput escape;
@@ -400,6 +443,13 @@ void motionAndMarkers(m::OperationOptions options,bool benchmark) {
 
     click("operation.pin:0");
     advance(1);
+    const auto* path=findLayer(canvas.root(),"operation.route");
+    check(path && path->animatable() && path->content(),"The assignment route is a retained surface");
+    const auto ink=path->contentRevision();
+    const auto priorZoom=canvas.camera().zoom;
+    check(canvas.handleScroll(d::centreBackdropCentre,{0,1}) && path->contentRevision()==ink,
+          "Moving the camera keeps the route artwork");
+    if (canvas.camera().zoom!=priorZoom) canvas.handleScroll(d::centreBackdropCentre,{0,-1});
     (void)drag("operation.tag:0",{-12,6});
     const auto* route=findLayer(canvas.root(),"operation.route");
     check(route && route->content() && (*route->content())["bounds"].array()[2].number()<860 &&

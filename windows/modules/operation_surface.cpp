@@ -1,4 +1,5 @@
 #include "modules/operation_canvas.hpp"
+#include "modules/operation_player.hpp"
 #include "modules/map_presentation.hpp"
 #include "modules/hud_design_format.hpp"
 #include "native/layer_image_source.hpp"
@@ -11,7 +12,7 @@ namespace {
 constexpr d::Point center = d::centreBackdropCentre;
 constexpr double radius = d::centreBackdropRadius, side = radius * 2;
 constexpr d::Rect disc{center.x-radius, center.y-radius, side, side};
-constexpr hud_terra_camera_t overview{{600, 800}, .62, 0};
+constexpr hud_terra_camera_t overview{{600, 800}, MapIntro::overviewZoom, 0};
 hud_point_t local(d::Point p) { return {p.x-disc.x, p.y-disc.y}; }
 
 hud_point_t world(const OperationState& state, const OperationState::Json& op) {
@@ -28,13 +29,18 @@ void OperationCanvas::frame(double duration) {
     if (!country_) {
         camera_ = overview;
         const auto& home = state_->progress()["home"];
-        if (home.isString()) if (const auto i = state_->sectorIndex(home.string()))
-            hud_terra_framing(state_->view(), *i, &camera_);
+        if (home.isString()) if (const auto i=state_->sectorIndex(home.string()); i && state_->progress(*i).held) {
+            // WorldMapCanvas.placeTerraCamera opens at the home centroid.
+            // A later animated return still fits the whole sector.
+            if (duration==0) camera_={state_->sector(*i).centroid,1.,0};
+            else hud_terra_framing(state_->view(),*i,&camera_);
+        }
         const auto initial = camera_;
         hud_terra_constrain(state_->view(), initial, nullptr, nullptr, &camera_);
         startFlight(previous,duration);
         return;
     }
+    if (assignment_ && ownsFocus() && framedCountry_==country_) return;
     std::vector<hud_point_t> points;
     for (const auto& a : state_->assignments()) if (a["sector"].string() == state_->sectorID(*country_))
         points.push_back(world(*state_,a));
@@ -44,6 +50,10 @@ void OperationCanvas::frame(double duration) {
         for (const auto& op : assignment()["operations"].array()) points.push_back(world(*state_, op));
         hud_terra_assignment_framing(state_->view(), *country_, points.data(), points.size(), &camera_);
     }
+    // As in TerraSurface.setCamera, clamp the fitted route to the same
+    // country and floor as a pan. Opening a panel can hit either edge.
+    const auto fitted=camera_;
+    hud_terra_constrain(state_->view(),fitted,&limit_,nullptr,&camera_);
     startFlight(previous,assignment_ ? .7 : 1.);
 }
 
@@ -92,10 +102,12 @@ void OperationCanvas::buildTag(d::Page& page,Marker& marker,bool selected) {
     const d::Rect body{0,9*k,w,26*k};
     auto background=d::solid(id+".body",body,dark.token(locked ? Token::caption : Token::titleText));
     d::addShadow(background,{d::black(1),.45,10*k,{0,4*k},d::PathBuilder().rect({0,0,w,26*k})});
-    d::PathBuilder dots;
-    for (double y=1.5*k;y<26*k;y+=3*k) for (double x=1.5*k;x<w;x+=3*k)
-        dots.ellipse({x-k,y-k,2*k,2*k});
-    d::addChildren(node,{std::move(background),d::shape(id+".dots",body,dots,d::black(.08)),
+    // Keep one CoreGraphics ellipse in the retained tag. Expand the grid only
+    // at the native geometry sink, never into thousands of JSON commands.
+    constexpr double pitch=3*k;
+    auto dots=d::shape(id+".dots",body,d::PathBuilder().ellipse({k/2,k/2,2*k,2*k}),d::black(.08));
+    dots["shape"]["grid"]=Json::Array{std::ceil(w/pitch-.5),std::ceil(body.height/pitch-.5),pitch};
+    d::addChildren(node,{std::move(background),std::move(dots),
         d::solid(id+".band",{0,0,w,9*k},locked ? dark.token(Token::separator) : late ? d::fixed::red : d::fixed::nearBlack)});
     plate.setContent(std::move(node));
     plate.add(d::makeText(page.builder(),id+".kind",band,key,{26*k,1.5*k,w-26*k+1,6*k}));
@@ -191,7 +203,7 @@ void OperationCanvas::buildPin(d::Page& page,Marker& marker) {
 // TerraSurface.fitGrowth. Grow names and emblems in five-percent steps
 // on the reference camera. Badge size is fixed. Compute once per page so
 // panning or zooming only updates the parent transforms.
-void OperationCanvas::buildLabels(d::Page& page) {
+void OperationCanvas::buildLabels(d::Page& page, d::Layer& plane) {
     using Variant=d::Chip::Variant;
     using Token=d::ThemeToken;
     const auto& map=state_->map();
@@ -224,13 +236,14 @@ void OperationCanvas::buildLabels(d::Page& page) {
         plate.setAnimatable();
         plate.setAnchorPoint({.5,1});
         markers_.push_back({index,anchor,anchor,&plate,name});
-        page.layer().add(plate);
+        plane.add(plate);
         auto& badge=page.makeLayer(id+".badge");
         info.badge=&badge;
         std::string code(reinterpret_cast<const char*>(sector.code.data),sector.code.len);
         code+=city ? "_CITY" : sector.has_oval ? "_UNDERSEA" : "_SECTOR";
         auto& tag=page.own<d::Chip>(id+".code",code,Variant::dark);
         if (sector.has_oval) tag.setVariant(Variant::custom,std::pair{d::rgb(0x16466e),d::rgb(0xd6ebfa)});
+        tag.layer().setOrigin({0,0});
         badge.add(tag.layer());
         auto width=tag.layer().bounds().width;
         if (!city) {
@@ -315,11 +328,27 @@ void OperationCanvas::buildLabels(d::Page& page) {
 }
 
 void OperationCanvas::buildSurface(d::Page& page) {
+    // WorldMapCanvas masks the complete stack once. Fading the terrain and
+    // tags independently lets bright country outlines show through the tags.
+    auto& well=page.makeLayer("operation.disc");
+    well.setFrame(disc);
+    well.setAnimatable();
+    well.setPartRoot(true);
+    well.setCentreBackdropMask(true);
+    well.setMasksToBounds(true,radius);
+    // TerraSurface.setWell supplies the background of the masked group
+    // even when the country artwork covers the centre of the disc.
+    d::setTintedBackground(well,country_ ? d::rgb(0xdfe1e3) : d::rgb(0x1f1f1f,.89));
+    page.layer().add(well);
+    auto& plane=page.makeLayer("operation.plane");
+    plane.setFrame({-disc.x,-disc.y,d::metric::boxWidth,d::metric::boxHeight});
+    well.add(plane);
     auto& surface = page.makeLayer("operation.surface");
+    surface.setPartRoot(true);
     surface.setFrame(disc);
     surface.setAnimatable();
     surface_ = &surface;
-    page.layer().add(surface);
+    plane.add(surface);
     player_={};
     const auto& home=state_->progress()["home"];
     if (!unlocking_ && !briefing_ && home.isString()) if (const auto index=state_->sectorIndex(home.string())) {
@@ -327,6 +356,10 @@ void OperationCanvas::buildSurface(d::Page& page) {
         spot.y+=state_->map().cell_radius*.45;
         player_.world=spot;
         if (country_==index) hud_terra_country_points(state_->view(),*index,&spot,1,0,&player_.world);
+        player_.mark=&page.makeLayer("operation.player");
+        player_.mark->setFrame(d::metric::box);
+        player_.mark->setAnimatable();
+        if (country_) plane.add(*player_.mark);
         for (std::size_t i=0;i<player_.waves.size();++i) {
             auto& wave=page.makeLayer("operation.player.wave."+std::to_string(i));
             wave.setAnimatable();
@@ -334,8 +367,22 @@ void OperationCanvas::buildSurface(d::Page& page) {
             const auto frame=d::localBounds(wave);
             wave.setContent(d::shape(wave.id()+".ring",frame,d::PathBuilder().ellipse(frame),{},pinInk(MapPinStyle::yellow),{2*demoScale}));
             wave.setValue(d::Channel::opacity,0);
-            page.layer().add(wave);
+            player_.mark->add(wave);
             player_.waves[i]=&wave;
+        }
+        // The arrow belongs to the pin plane above the sector names, while
+        // the halo and screen-blended beam light the terrain underneath.
+        constexpr auto key="operation.player.glyph";
+        static_assert(sizeof(operation_player::glyph)==90*92*4);
+        if (options_.images && (options_.images->acquire(key,1) ||
+                options_.images->publish(key,1,90,92,operation_player::glyph))) {
+            auto& arrow=page.makeLayer(key);
+            arrow.setAnimatable();
+            arrow.setBounds({90,92});
+            arrow.setAnchorPoint({.44578593,.5}); // WorldMapPinArtwork.playerGlyphAxis
+            arrow.setContent(d::image(key,d::localBounds(arrow),{d::ImageSource::Kind::memory,key,{},1},"resize"));
+            player_.mark->add(arrow);
+            player_.glyph=&arrow;
         }
     }
     hover_.reset();
@@ -344,12 +391,21 @@ void OperationCanvas::buildSurface(d::Page& page) {
     outline_->setMasksToBounds(true,radius);
     outline_->setAnimatable();
     outline_->setHidden(true);
-    page.layer().add(*outline_);
+    plane.add(*outline_);
+    auto* markerPlane=&plane;
     route_ = nullptr;
     if (assignment_) {
-        route_ = &page.makeLayer("operation.route");
-        route_->setFrame(disc);
-        page.layer().add(*route_);
+        auto& window=page.makeLayer("operation.routeDisc");
+        window.setFrame(disc);
+        window.setAnimatable();
+        window.setMasksToBounds(true,radius);
+        window.setPartRoot(true);
+        markerPlane=&window;
+        plane.add(window);
+        route_=&page.makeLayer("operation.route");
+        route_->setAnimatable();
+        route_->setAnchorPoint({0,0});
+        window.add(*route_);
     }
     places_.clear();
     const auto place=[&](hud_str_t raw,hud_point_t point) {
@@ -371,7 +427,7 @@ void OperationCanvas::buildSurface(d::Page& page) {
         label.add(d::makeText(page.builder(),key+".shadow",title,style.colored(d::black(.55)),{-2,2,label.bounds().width,size}));
         label.add(d::makeText(page.builder(),key+".title",title,style,d::localBounds(label)));
         label.setAnimatable();
-        page.layer().add(label);
+        plane.add(label);
         places_.push_back({point,&label});
     };
     const auto& map=state_->map();
@@ -399,10 +455,11 @@ void OperationCanvas::buildSurface(d::Page& page) {
         auto& mark=markers_.emplace_back(Marker{index,point,stored,&plate,std::move(name)});
         if (assignment_) buildTag(page,mark,active);
         else buildPin(page,mark);
-        page.layer().add(plate);
+        markerPlane->add(plate);
     };
     if (!country_) {
-        buildLabels(page);
+        buildLabels(page,plane);
+        if (player_.mark) plane.add(*player_.mark);
     } else if (assignment_) {
         const auto& ops = assignment()["operations"].array();
         const auto& rows = state_->score(*assignment_)["rows"].array();
@@ -452,9 +509,34 @@ void OperationCanvas::buildSurface(d::Page& page) {
             button.onActivate=[this]{switchLocation();};
             block.add(button.layer());page.add(button);
         }
-        page.layer().add(block);page.stagger(block);
+        page.layer().add(block);
+        location_.block=&block;
     }
     drawSurface();
+
+    MapIntro::Targets intro;
+    intro.picture=surface_;
+    intro.outlines.push_back(outline_);
+    for (auto& label:places_) intro.outlines.push_back(label.layer);
+    const bool playerVisible=player_.mark && !player_.waves.front()->hidden();
+    if (playerVisible && country_) intro.markers.push_back(player_.mark);
+    for (auto& mark:markers_) if (!mark.layer->hidden()) intro.markers.push_back(mark.layer);
+    if (playerVisible && !country_) intro.markers.push_back(player_.mark);
+    const auto size=map.world_size;
+    for (std::size_t i=0;i<intro.projected.size();++i) {
+        const double fraction=1-double(i)/double(intro.projected.size()-1);
+        const double y=size.height*fraction;
+        const hud_point_t ends[]{{-MapIntro::overrun,y},{size.width+MapIntro::overrun,y}};
+        hud_terra_projection_t p[2]{};
+        hud_terra_project(camera_,ends,2,p);
+        const double depth=p[0].depth_scale;
+        auto& line=intro.projected[i];
+        if (depth>0) line={(p[0].point.x+p[1].point.x)/2,p[0].point.y,p[1].point.x-p[0].point.x,
+                          MapIntro::scanHeight*camera_.zoom*demoScale*depth*depth};
+        else line={radius,side*fraction,side,MapIntro::scanHeight};
+    }
+    intro_.build(page,well,std::move(intro),MapIntro::Outcome::loaded,!isActive());
+    if (introFrame_) drawTerrain(presentationCamera(now()));
 }
 
 std::optional<std::size_t> OperationCanvas::nearestHeld() const {
@@ -546,8 +628,7 @@ void OperationCanvas::updateLocation() {
     if (changed) d::motion::wipe(*location_.nameGroup,d::WipeOrigin::left,d::duration::titleWipe,clock());
 }
 
-void OperationCanvas::drawSurface() {
-    const auto shown=presentationCamera(now());
+void OperationCanvas::drawTerrain(hud_terra_camera_t shown) {
     if (options_.images) {
         const auto cloudy=showFog_ ? ~heldMask() : 0u;
         const auto prior=fogChange_ ? (fogChange_->shown ? ~fogChange_->held : 0u) : cloudy;
@@ -565,8 +646,22 @@ void OperationCanvas::drawSurface() {
         }
         const auto& home=state_->progress()["home"];
         const auto player=!unlocking_ && home.isString() ? state_->sectorIndex(home.string()) : std::nullopt;
+        operation_gpu::Opening opening;
+        if (introFrame_) {
+            // Emblems and the beam are baked into the terrain pass. Follow
+            // their actual label and player tracks, including the stagger,
+            // without multiplying their settled radial opacity a second time.
+            const auto alpha=[&](const d::Layer& layer) {
+                const auto full=layer.value(d::Channel::opacity);
+                return full>0 ? float(layer.presented(d::Channel::opacity,now())/full) : 0.f;
+            };
+            opening.outlines=alpha(*outline_);
+            if (player_.mark) opening.player=alpha(*player_.mark);
+            if (!country_) for (std::size_t i=0;i<markers_.size();++i)
+                opening.emblems[i]=alpha(*markers_[i].layer);
+        }
         const RasterKey key{shown.center.x,shown.center.y,shown.zoom,art,player,heldMask(),cloudy,prior,dissolve,
-                            countryAlpha,tilt,shown.is_flat!=0,env().language,survey_};
+                            countryAlpha,tilt,shown.is_flat!=0,env().language,survey_,opening};
         const bool changed=painted_!=key || !options_.images->acquireMap("operation.terra",revision_);
         if (changed) {
             auto pass=std::make_shared<operation_gpu::Terrain>();
@@ -579,20 +674,39 @@ void OperationCanvas::drawSurface() {
             if (art) pass->keyText=text("authorisation key","授权密钥");
             pass->held=key.held;
             pass->survey=survey_;
+            pass->opening=opening;
             pass->cloudy=cloudy;
             pass->prior=prior;
             pass->dissolve=dissolve;
             options_.images->publishMap("operation.terra",++revision_,unsigned(side),std::move(pass));
             painted_=key;
         }
-        if (changed || !surface_->content())
+        // A camera update replaces the pass behind the same binding.
+        // Reattach the image only on a fresh page or after retirement.
+        const auto binding=options_.images->mapBinding("operation.terra");
+        const auto& node=surface_->content();
+        if (!node || (*node)["contents"]["revision"].integer()!=std::int64_t(binding))
             surface_->setContent(d::image("operation.terra", {0,0,side,side},
-                {d::ImageSource::Kind::memory,"operation.terra",{},options_.images->mapBinding("operation.terra")},"resize"));
+                {d::ImageSource::Kind::memory,"operation.terra",{},binding},"resize"));
     }
+}
+
+void OperationCanvas::drawSurface() {
+    const auto shown=presentationCamera(now());
+    drawTerrain(shown);
     if (player_.waves[0]) {
         hud_terra_projection_t p{};
         hud_terra_project(shown,&player_.world,1,&p);
         const bool hidden=p.depth_scale<=0 || std::hypot(p.point.x-radius,p.point.y-radius)>MapSurfaceGeometry::radius;
+        if (player_.glyph) {
+            player_.glyph->setHidden(hidden);
+            if (!hidden) {
+                const double scale=24*MapSurfaceGeometry::unitScale*1.2*p.depth_scale/92;
+                player_.glyph->setPosition({disc.x+p.point.x,disc.y+p.point.y});
+                player_.glyph->setValue(d::Channel::scaleX,scale);
+                player_.glyph->setValue(d::Channel::scaleY,scale);
+            }
+        }
         for (auto* wave:player_.waves) {
             wave->setHidden(hidden);
             if (!hidden) wave->setPosition({disc.x+p.point.x,disc.y+p.point.y});
@@ -609,7 +723,6 @@ void OperationCanvas::drawSurface() {
             const auto scale=shown.zoom*projection.depth_scale*demoScale;
             place.layer->setValue(d::Channel::scaleX,scale);
             place.layer->setValue(d::Channel::scaleY,scale*projection.depth_scale);
-            place.layer->setValue(d::Channel::opacity,std::clamp((1-distance)/.48,0.,1.));
         }
     }
     labels_.clear(); pins_.clear(); tags_.clear();
@@ -621,7 +734,10 @@ void OperationCanvas::drawSurface() {
         const auto width = layer.frame().width;
         const auto box = d::Point{disc.x+p.x,disc.y+p.y};
         const bool moving=markDrag_ && &marker==&markers_[markDrag_->marker];
-        const bool outside=std::hypot(p.x-radius,p.y-radius)>(country_ ? MapSurfaceGeometry::radius : radius) || box.y<d::metric::headerHeight+16;
+        // The interactive circle is smaller than the visible disc. A tag
+        // pointing inward still shows when its anchor is outside the hit area.
+        const double reach=country_ && !assignment_ ? MapSurfaceGeometry::radius : radius;
+        const bool outside=std::hypot(p.x-radius,p.y-radius)>reach || box.y<d::metric::headerHeight+16;
         layer.setHidden(projected.depth_scale<=0 || (!moving && outside));
         if (!country_) {
             if (!layer.hidden()) {
@@ -629,70 +745,80 @@ void OperationCanvas::drawSurface() {
                 const auto scale=std::clamp(shown.zoom,.3,3.4)*projected.depth_scale;
                 layer.setValue(d::Channel::scaleX,scale);
                 layer.setValue(d::Channel::scaleY,scale);
-                layer.setValue(d::Channel::opacity,std::clamp((1-std::hypot(p.x-radius,p.y-radius)/radius)/.48,0.,1.));
                 labels_.push_back({marker.index,marker.world,{layer.bounds().width,layer.bounds().height}});
             }
             continue;
         }
-        layer.setOrigin({box.x+marker.offset.x,box.y+marker.offset.y});
+        const auto anchor=assignment_ ? d::Point{p.x,p.y} : box;
+        layer.setOrigin({anchor.x+marker.offset.x,anchor.y+marker.offset.y});
         const hud_rect_t hit{marker.offset.x,marker.offset.y,width,layer.bounds().height};
         if (assignment_) tags_.push_back({marker.world,hit});
         else pins_.push_back({marker.world,2*MapSurfaceGeometry::pinHitRadius(MapPinStyle::yellow),hit});
     }
     updateLocation();
-    if (route_) {
-        const auto& rows=state_->score(*assignment_)["rows"].array();
-        // A drag moves only the route and the tag. Keep the route's backing
-        // store tight to the projected endpoints, including TerraRoute's
-        // 3.2 world-unit squares, instead of repainting the entire disc.
-        const double scale=shown.zoom*demoScale, half=1.6*scale;
-        double left=side,top=side,right=0,bottom=0;
-        const auto anchor=[](const Marker& marker) {
-            const auto r=marker.layer->frame();
-            return d::Point{r.x-marker.offset.x-disc.x,r.y-marker.offset.y-disc.y};
-        };
-        for (const auto& marker:markers_) if (!marker.layer->hidden()) {
-            const auto p=anchor(marker);
-            left=std::min(left,std::floor(p.x-half));top=std::min(top,std::floor(p.y-half));
-            right=std::max(right,std::ceil(p.x+half));bottom=std::max(bottom,std::ceil(p.y+half));
-        }
-        if (right<=left || bottom<=top) { route_->clearContent(); return; }
-        std::array<d::PathBuilder,3> paths;
-        std::array<d::PathBuilder,2> squares;
-        const auto point=[&](const Marker& marker) {
-            const auto p=anchor(marker);
-            return d::Point{p.x-left,p.y-top};
-        };
-        const auto cleared=[&](const Marker& marker) {return rows[marker.index]["status"].integer()==HUD_OPERATION_CLEARED;};
-        for (const auto& marker:markers_) {
-            if (marker.layer->hidden()) continue;
-            const auto p=point(marker);
-            const bool done=cleared(marker);
-            squares[done ? 0 : 1].rect({p.x-half,p.y-half,2*half,2*half});
-            const auto& previous=rows[marker.index]["predecessor"];
-            if (previous.isNull()) continue;
-            const auto before=std::find_if(markers_.begin(),markers_.end(),[&](const Marker& m) {
-                return m.index==std::size_t(previous.integer());
-            });
-            if (before==markers_.end() || before->layer->hidden()) continue;
-            paths[!cleared(*before) ? 2 : done ? 0 : 1].move(point(*before)).line(p);
-        }
-        const auto ink=state_->sector(*country_).has_oval ? d::rgb(0xb9def8,.96) : d::white(.94);
-        const std::array colors{env().palette.yellow(),ink,d::withAlpha(ink,ink.a*.5)};
-        const d::Rect bounds{0,0,right-left,bottom-top};
-        auto node=d::frameNode("operation.route.ink",{left,top,bounds.width,bounds.height});
-        Json::Array children;
-        for (std::size_t i=0;i<paths.size();++i) if (!paths[i].empty()) {
-            d::StrokeStyle stroke;
-            stroke.width=(i==2 ? 1. : 1.3)*scale;stroke.cap="round";
-            if (i==2) stroke.dash={2.4*scale,1.8*scale};
-            children.push_back(d::shape("operation.route."+std::to_string(i),bounds,paths[i],{},colors[i],stroke));
-        }
-        for (std::size_t i=0;i<squares.size();++i) if (!squares[i].empty())
-            children.push_back(d::shape("operation.square."+std::to_string(i),bounds,squares[i],colors[i]));
-        d::addChildren(node,std::move(children));
-        route_->setContent(std::move(node));
+    if (route_ && !markers_.empty()) {
+        if (!route_->content()) buildRoute();
+        hud_terra_projection_t origin{};
+        hud_terra_project(shown,&routeOrigin_,1,&origin);
+        route_->setPosition({origin.point.x,origin.point.y});
+        const double scale=shown.zoom*demoScale/routeScale_;
+        route_->setValue(d::Channel::scaleX,scale);
+        route_->setValue(d::Channel::scaleY,scale);
     }
+}
+
+// TerraRoute lives in the flat country plane. Keep the whole path, even
+// when both endpoints are outside the disc. Only a moved tag or a new
+// page changes the ink. Zoom and translation are compositor transforms.
+void OperationCanvas::buildRoute() {
+    constexpr double halfSquare=1.6;
+    const auto& rows=state_->score(*assignment_)["rows"].array();
+    const auto first=markers_.front().world;
+    double left=first.x,top=first.y,right=first.x,bottom=first.y;
+    for (const auto& marker:markers_) {
+        left=std::min(left,marker.world.x-halfSquare);
+        top=std::min(top,marker.world.y-halfSquare);
+        right=std::max(right,marker.world.x+halfSquare);
+        bottom=std::max(bottom,marker.world.y+halfSquare);
+    }
+    routeOrigin_={left,top};
+    const double scale=std::min(camera_.zoom*demoScale,side/std::max(right-left,bottom-top));
+    routeScale_=scale;
+    const double half=halfSquare*scale;
+    std::array<d::PathBuilder,3> paths;
+    std::array<d::PathBuilder,2> squares;
+    const auto point=[&](const Marker& marker) {
+        return d::Point{(marker.world.x-left)*scale,(marker.world.y-top)*scale};
+    };
+    const auto cleared=[&](const Marker& marker) {return rows[marker.index]["status"].integer()==HUD_OPERATION_CLEARED;};
+    for (const auto& marker:markers_) {
+        const auto p=point(marker);
+        const bool done=cleared(marker);
+        squares[done ? 0 : 1].rect({p.x-half,p.y-half,2*half,2*half});
+        const auto& previous=rows[marker.index]["predecessor"];
+        if (previous.isNull()) continue;
+        const auto before=std::find_if(markers_.begin(),markers_.end(),[&](const Marker& m) {
+            return m.index==std::size_t(previous.integer());
+        });
+        if (before==markers_.end()) continue;
+        paths[!cleared(*before) ? 2 : done ? 0 : 1].move(point(*before)).line(p);
+    }
+    const auto ink=state_->sector(*country_).has_oval ? d::rgb(0xb9def8,.96) : d::white(.94);
+    const std::array colors{env().palette.yellow(),ink,d::withAlpha(ink,ink.a*.5)};
+    const d::Rect bounds{0,0,std::ceil((right-left)*scale),std::ceil((bottom-top)*scale)};
+    route_->setBounds({bounds.width,bounds.height});
+    auto node=d::frameNode("operation.route.ink",bounds);
+    Json::Array children;
+    for (std::size_t i=0;i<paths.size();++i) if (!paths[i].empty()) {
+        d::StrokeStyle stroke;
+        stroke.width=(i==2 ? 1. : 1.3)*scale;stroke.cap="round";
+        if (i==2) stroke.dash={2.4*scale,1.8*scale};
+        children.push_back(d::shape("operation.route."+std::to_string(i),bounds,paths[i],{},colors[i],stroke));
+    }
+    for (std::size_t i=0;i<squares.size();++i) if (!squares[i].empty())
+        children.push_back(d::shape("operation.square."+std::to_string(i),bounds,squares[i],colors[i]));
+    d::addChildren(node,std::move(children));
+    route_->setContent(std::move(node));
 }
 
 d::Rect OperationCanvas::hitBounds() const {
@@ -757,6 +883,7 @@ void OperationCanvas::handlePointerDragged(d::Point p) {
         auto& marker=markers_[held.marker];
         if (hud_terra_country_points(state_->view(),*country_,&held.current,1,0,&marker.world)!=HUD_STATUS_OK) return;
         held.moved=true;
+        if (route_) route_->clearContent();
         drawSurface();
         return;
     }
@@ -773,6 +900,7 @@ void OperationCanvas::cancelDrag() {
     if (markDrag_ && country_) {
         auto& marker=markers_[markDrag_->marker];
         hud_terra_country_points(state_->view(),*country_,&marker.stored,1,0,&marker.world);
+        if (route_) route_->clearContent();
     }
     markDrag_.reset();
     drag_.reset();
@@ -895,6 +1023,7 @@ void OperationCanvas::accessibilityItems(std::vector<d::AccessibilityItem>& out)
         item.id=prefix+std::to_string(marker.index);
         item.label=marker.label;
         item.rect=marker.layer->frame();
+        if (assignment_) { item.rect.x+=disc.x; item.rect.y+=disc.y; }
         out.push_back(std::move(item));
     }
 }

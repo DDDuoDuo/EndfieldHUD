@@ -112,6 +112,18 @@ void fixtures(const fs::path& resources,const fs::path& directory) {
         auto area=o::loadModel(store,*release,place->region,id,{});
         check(!area->overview && area->level==id && !area->points.empty(),"Decoded SDK area with point placement");
         geometry(*area);
+        const bool alone=std::none_of(area->portals.begin(),area->portals.end(),
+            [&](const auto& portal){return portal.area==area->area;});
+        for (const auto& point:release->regions[place->region].points) {
+            if (point.area!=area->area) continue;
+            const auto found=area->points.find(point.id);
+            check(found!=area->points.end() || !alone,"An unambiguous channel point is visible in the level");
+            if (found==area->points.end()) continue;
+            const auto ground=area->game(found->second.position);
+            check(std::abs(ground.x-point.game.x)<.005 && std::abs(ground.z-point.game.y)<.005 &&
+                  (!point.height || std::abs(ground.y-*point.height)<.005),
+                  "3D points track current channel coordinates and elevation");
+        }
         if (area->level=="map02_lv002") {
             check(std::any_of(area->links.begin(),area->links.end(),[](auto& link){
                 return link.kind=="mechanismPaths" && link.positions.size()>1;

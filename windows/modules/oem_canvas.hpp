@@ -5,17 +5,21 @@
 #include "modules/oem_live.hpp"
 #include "modules/oem_3d.hpp"
 
+namespace endfield::native { class LayerRasterizer; }
+
 namespace endfield::modules {
 
 // The service owns the release and image cache. A HUD session owns the
 // selected region, camera and card. Only OEM progress goes into the archive.
 class OEMCanvas final : public design::Canvas {
 public:
-    OEMCanvas(design::Context&, OEMData&, std::filesystem::path progressFile = {},
+    OEMCanvas(design::Context&, OEMData&, native::LayerRasterizer&, std::filesystem::path progressFile = {},
               std::function<void(std::string_view)> openURL = {});
     ~OEMCanvas() override;
     void setLive(OEMLiveHooks);
     void liveChanged();
+    using Canvas::playEntrance;
+    void playEntrance(design::Point offset,double now,double delay) override;
     void playPageEntrance(design::Point offset,double delay) override;
     bool interceptKey(const design::KeyInput&) override;
     void reduceMotionChanged() override;
@@ -50,6 +54,7 @@ private:
     void jumpTo(std::size_t);
     void mapChanged();
     void selectView(std::string);
+    bool skipIntro();
     void syncModel();
     void requestFrame();
     void displayModel();
@@ -60,14 +65,17 @@ private:
     void updatePlayer();
     void drawTiles();
     void updateMarkers();
+    void drawMarkers();
     void updateRoutes();
     void drawRoutes(double time);
-    void updateFilterIcons();
+    void updateControlIcons();
     void setFilters(const std::vector<std::string>& keys,bool layer,bool visible);
     void buildStrips(design::Page&);
     void togglePanel();
     void buildPanel(design::Page&);
     void buildCard(design::Page&, const OEMPoint&);
+    void closeCard();
+    std::string pointStatus(const std::string& id) const;
     void changeFilters();
     void activateMarker(std::size_t group, std::size_t point);
     void activatePoint(std::size_t);

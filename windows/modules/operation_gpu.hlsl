@@ -1,5 +1,5 @@
-// Surface layers use encoded, premultiplied sRGB. The disc fades out in
-// local coordinates so the same texture can be moved by the HUD compositor.
+// Surface layers use encoded, premultiplied sRGB. The compositor masks
+// the complete terrain, route, labels and player with one radial ramp.
 float4 OpScreen(uint id : SV_VertexID) : SV_Position {
     return float4(id == 1 ? 3 : -1, id == 2 ? -3 : 1, 0, 1);
 }
@@ -17,11 +17,12 @@ cbuffer Terra : register(b0) {
     float4 clouds;                // origin, inverse stride, box size
     float4 countryUV;             // static country art in original world units
     float4 transition;            // country opacity and slab drop
-    float4 player;                // beam centre, pin scale and glyph axis
+    float4 player;                // beam centre and pin scale
     float4 warp;                  // centroid for the enlarged fog field
+    float4 opening;               // survey layers and player opacity
     uint4 masks;                  // held, cloudy, prior cloudy, selected country
     uint4 counts;                 // sectors, emblem source side
-    float4 colors[32];            // TerraMap.maximumSectors
+    float4 colors[32];            // x: label opacity, w: emblem ink
     Emblem badges[32];
 };
 Texture2D<float4> relief : register(t0);
@@ -32,13 +33,12 @@ Buffer<float> symbols : register(t3);
 Texture2D<float4> countryArt : register(t4);
 Texture2D<float4> halo : register(t5);
 Texture2D<float4> beam : register(t6);
-Texture2D<float4> glyph : register(t7);
-Buffer<int2> fieldWarp : register(t8);
-Texture2D<float4> clearing : register(t9);
-Texture2D<float4> outlines : register(t10);
-Texture2D<float> cloud : register(t11);
-Texture2D<float> priorCloud : register(t12);
-Texture2D<float4> edgeCells : register(t13);
+Buffer<int2> fieldWarp : register(t7);
+Texture2D<float4> clearing : register(t8);
+Texture2D<float4> outlines : register(t9);
+Texture2D<float> cloud : register(t10);
+Texture2D<float> priorCloud : register(t11);
+Texture2D<float4> edgeCells : register(t12);
 SamplerState linearArt : register(s0);
 
 float3 countryColor(float2 pos) {
@@ -75,20 +75,20 @@ float3 countryColor(float2 pos) {
     return result;
 }
 
-// Same three straight-alpha layers as WorldMapPinMarker, with the tinted
+// Ground light from WorldMapPinMarker, with the tinted
 // beam screened over the terrain. Local coordinates are v1.2.0 pin units.
 float3 drawPlayer(float3 scene,float2 box) {
-    if (player.z<=0) return scene;
+    if (player.z<=0 || opening.y<=0) return scene;
     float2 p = (box-player.xy)/player.z;
     if (abs(p.x)>24 || p.y < -106 || p.y>26) return scene;
+    float3 terrain = scene;
     float4 h = halo.SampleLevel(linearArt,p/float2(48,52)+.5,0);
     scene = lerp(scene,h.rgb,h.a*.149);
     float ring = saturate(.5+player.z*(.275-abs(length(p)-8)));
     scene = lerp(scene,float3(1,.9898965,.3056604),.65*ring);
     float4 b = beam.SampleLevel(linearArt,(p+float2(3,106))/float2(6,102),0);
     scene += (1-scene)*b.rgb*(b.a*.72);
-    float4 arrow = glyph.SampleLevel(linearArt,p/float2(24.*90/92,24)+float2(player.w,.5),0);
-    return lerp(scene,arrow.rgb,arrow.a);
+    return lerp(terrain,scene,opening.y);
 }
 
 float4 OpTerra(float4 p : SV_Position) : SV_Target {
@@ -104,7 +104,7 @@ float4 OpTerra(float4 p : SV_Position) : SV_Target {
             scene = relief.SampleLevel(linearArt,coords,0).rgb*255;
             // TerraFogField. Both ends of a dissolve are cached reduced fields,
             // sampled at the warped coordinate from the packaged noise atlas.
-            if (masks.y | masks.z) {
+            if (opening.x>0 && (masks.y | masks.z)) {
                 float2 f = (pos-clouds.xy)*clouds.z;
                 uint w,h;
                 fog.GetDimensions(w,h);
@@ -119,9 +119,9 @@ float4 OpTerra(float4 p : SV_Position) : SV_Target {
                 float rough = dot(grain.rb-.5,float2(.50,.55))*(1-1.2*abs(density-.5));
                 float a = smoothstep(.26,.74,density+rough);
                 float gray = clamp(200 + dot(grain.rgb-.5,float3(60,290,46)) - (1-a)*20,112,246);
-                scene = lerp(scene,gray.xxx+float3(0,1,5),a);
+                scene = lerp(scene,gray.xxx+float3(0,1,5),a*opening.x);
             }
-            float4 lines = outlines.SampleLevel(linearArt,coords,0);
+            float4 lines = outlines.SampleLevel(linearArt,coords,0)*opening.x;
             scene = scene*(1-lines.a)+255*lines.rgb;
         }
         // The Rust edge grid contains the same broken steps and line reach
@@ -151,9 +151,8 @@ float4 OpTerra(float4 p : SV_Position) : SV_Target {
     float knee = world.w - 35 * clouds.w / 850;
     float end = world.w + 142 * clouds.w / 850;
     float veil = y < knee ? lerp(1.,.88,y/knee) : .88*saturate((end-y)/(end-knee));
-    float alpha = r < .52 ? 1 : r < .74 ? 1 - .45 * (r - .52) / .22 : .55 * (1 - r) / .26;
     float3 composed = drawPlayer(lerp(scene/255,.04,veil),uv*clouds.w);
-    return float4(saturate(composed)*alpha,alpha);
+    return float4(saturate(composed),1);
 }
 
 // Two small quads per emblem, shade then ink. The blend state preserves the
@@ -174,13 +173,23 @@ EmblemVertex OpEmblem(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     v.position = float4(screen * float2(2,-2) + float2(-1,1),0,1);
     return v;
 }
+float emblemCoverage(Emblem e, int2 coord) {
+    coord -= e.crop.xy;
+    if (any(coord < 0) || any(coord >= e.crop.zw)) return 0;
+    return symbols[e.rect.w + coord.y * e.crop.z + coord.x];
+}
 float4 OpEmblemColor(EmblemVertex v) : SV_Target {
     uint id = v.instance / 2;
     Emblem e = badges[id];
-    int2 coord = (int2(v.position.xy) - v.origin) * int(counts.y) / e.rect.z - e.crop.xy;
-    if (any(coord < 0) || any(coord >= e.crop.zw)) return 0;
-    float a = symbols[e.rect.w + coord.y * e.crop.z + coord.x];
-    a *= 1-transition.x;
+    // The trimmed mask is a packed buffer. Sample the pixel footprint
+    // symmetrically so thin emblem strokes survive minification.
+    float stepSize = float(counts.y) / e.rect.z;
+    float2 center = (v.position.xy - v.origin) * stepSize;
+    int2 lo = int2(floor(center - stepSize * .25));
+    int2 hi = int2(floor(center + stepSize * .25));
+    float a = .25 * (emblemCoverage(e,lo) + emblemCoverage(e,hi) +
+                     emblemCoverage(e,int2(lo.x,hi.y)) + emblemCoverage(e,int2(hi.x,lo.y)));
+    a *= (1-transition.x)*colors[id].x;
     float ink = (v.instance & 1) ? colors[id].w : 0;
     return float4(ink.xxx * a,a);
 }

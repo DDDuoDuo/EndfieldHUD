@@ -1,5 +1,7 @@
 #include "modules/oem_3d.hpp"
 #include "modules/oem_routes.hpp"
+#include "modules/oem_markers.hpp"
+#include "native/layer_raster.hpp"
 #include "native/layer_image_source.hpp"
 #include "modules/map_canvas.hpp"
 #include "native/map_d3d.hpp"
@@ -9,6 +11,10 @@
 #include <cstddef>
 #include <cmath>
 #include <set>
+#include <bit>
+#include <cstring>
+#include <type_traits>
+#include <unordered_map>
 
 namespace endfield::modules {
 namespace {
@@ -172,6 +178,147 @@ struct MapStates {
     }
 };
 
+// OEMSpriteAtlas: keep decoded pictures on the device, with the little
+// DirectWrite badges separate from their icons. Only the instance buffer
+// changes while a camera moves or a stack count changes to a known number.
+struct MarkerRenderer : MapStates {
+    using Box=std::array<float,4>;
+    struct Instance {
+        Box position,plate,plateBox,icon,sub,badge,badgeBox,look;
+    };
+    struct Entry { std::weak_ptr<const void> source; Box uv; };
+    static constexpr UINT side=2048,gutter=2; // OEMRules.Scene.atlasMaximumSide and atlasGutter
+    std::unordered_map<const void*,Entry> pictures;
+    UINT x{},y{},shelf{},capacity{};
+    ComPtr<ID3D11Texture2D> atlas;
+    ComPtr<ID3D11ShaderResourceView> view;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11Buffer> instances,uniforms;
+    std::vector<Instance> batch;
+
+    explicit MarkerRenderer(ID3D11Device* device):MapStates(device) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=desc.Height=side;
+        desc.ArraySize=desc.SampleDesc.Count=desc.MipLevels=1;
+        desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        mapCheck(device->CreateTexture2D(&desc,nullptr,&atlas),"Create OEM marker atlas");
+        mapCheck(device->CreateShaderResourceView(atlas.Get(),nullptr,&view),"Sample OEM marker atlas");
+        vs=mapVS(device,"OEMMarkerVS");
+        ps=mapPS(device,"OEMMarkerPS");
+        uniforms=mapBuffer(device,D3D11_BIND_CONSTANT_BUFFER,nullptr,2*sizeof(Box));
+        static_assert(sizeof(Instance)==8*sizeof(Box));
+        D3D11_INPUT_ELEMENT_DESC attributes[8]{};
+        for (UINT i=0;i<std::size(attributes);++i)
+            attributes[i]={"TEXCOORD",i,DXGI_FORMAT_R32G32B32A32_FLOAT,0,UINT(i*sizeof(Box)),D3D11_INPUT_PER_INSTANCE_DATA,1};
+        const auto code=mapShader("OEMMarkerVS");
+        mapCheck(device->CreateInputLayout(attributes,UINT(std::size(attributes)),code.data(),code.size(),&layout),"OEM marker layout");
+    }
+    template<class Image> bool place(ID3D11DeviceContext* ctx,const std::shared_ptr<const Image>& image,Box& uv) {
+        if (!image) return true;
+        if (auto found=pictures.find(image.get());found!=pictures.end() && !found->second.source.expired()) {
+            uv=found->second.uv;
+            return true;
+        }
+        UINT w,h;
+        const std::uint8_t* pixels;
+        if constexpr (std::is_same_v<Image,LayerMemoryImage>) {
+            w=image->width();h=image->height();pixels=image->premultipliedBGRA().data();
+        } else {
+            w=image->width;h=image->height;pixels=image->straightRGBA.data();
+        }
+        if (x+w+gutter>side) { x=0;y+=shelf+gutter;shelf=0; }
+        if (w+gutter>side || y+h+gutter>side) return false;
+        const D3D11_BOX box{x,y,0,x+w,y+h,1};
+        ctx->UpdateSubresource(atlas.Get(),0,&box,pixels,w*4,0);
+        uv={float(x),float(y),float(w),float(h)};
+        pictures[image.get()]={image,uv};
+        x+=w+gutter;
+        shelf=std::max(shelf,h);
+        return true;
+    }
+    void submit(MapTarget& target) {
+        if (batch.empty()) return;
+        auto* ctx=target.context;
+        if (batch.size()>capacity) {
+            capacity=std::bit_ceil(UINT(batch.size()));
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth=UINT(capacity*sizeof(Instance));
+            desc.Usage=D3D11_USAGE_DYNAMIC;
+            desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+            desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            mapCheck(target.device->CreateBuffer(&desc,nullptr,instances.ReleaseAndGetAddressOf()),"Allocate OEM marker instances");
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        mapCheck(ctx->Map(instances.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"Stream OEM marker positions");
+        std::memcpy(mapped.pData,batch.data(),batch.size()*sizeof(Instance));
+        ctx->Unmap(instances.Get(),0);
+        const UINT stride=sizeof(Instance),offset=0;
+        ctx->IASetVertexBuffers(0,1,instances.GetAddressOf(),&stride,&offset);
+        ctx->PSSetShaderResources(0,1,view.GetAddressOf());
+        ctx->DrawInstanced(4,UINT(batch.size()),0,0);
+        ID3D11ShaderResourceView* empty=nullptr;
+        ctx->PSSetShaderResources(0,1,&empty);
+        batch.clear();
+    }
+    void draw(MapTarget& target,const OEMMarkerFrame& frame,const Camera* camera=nullptr) {
+        auto* ctx=target.context;
+        const D3D11_VIEWPORT viewport{0,0,float(target.side),float(target.side),0,1};
+        ctx->RSSetViewports(1,&viewport);
+        ctx->RSSetState(bothFaces.Get());
+        ctx->OMSetRenderTargets(1,&target.color,camera?target.depth:nullptr);
+        ctx->OMSetBlendState(over.Get(),nullptr,UINT32_MAX);
+        ctx->IASetInputLayout(layout.Get());
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ctx->VSSetShader(vs.Get(),nullptr,0);
+        ctx->PSSetShader(ps.Get(),nullptr,0);
+        ctx->PSSetSamplers(0,1,clamp.GetAddressOf());
+        constexpr auto center=MapCanvas::mapCenter;
+        constexpr auto diameter=float(MapCanvas::mapFrame.width);
+        const Box constants[]={{float(frame.accent.r),float(frame.accent.g),float(frame.accent.b),1.f/side},
+                               {2.f/diameter,diameter/float(target.side),camera?1.f:0.f,0}};
+        mapConstants(ctx,3,uniforms.Get(),constants);
+        batch.clear();
+        batch.reserve(frame.visible.size());
+        for (const auto& item:frame.visible) {
+            const auto& m=item.symbol;
+            Instance data{};
+            const auto prepare=[&] {
+                return place(ctx,m.plate,data.plate) && place(ctx,m.icon,data.icon) &&
+                       place(ctx,m.sub,data.sub) && place(ctx,m.badge,data.badge);
+            };
+            if (!prepare()) {
+                // Flush in paint order before reusing the bounded sheet.
+                // A rare oversized source cannot drop the rest of the frame.
+                submit(target);
+                x=y=shelf=0;
+                pictures.clear();
+                if (!prepare()) continue;
+            }
+            data.position={float(item.center.x-center.x),float(item.center.y-center.y),
+                           m.bare?1.f:0.f,m.goal?1.f:0.f};
+            if (m.plate) {
+                const auto b=m.plate->bounds;
+                data.plateBox={float(b.x-25),float(b.y-25),float(b.width),float(b.height)};
+            }
+            if (m.badge) {
+                const auto b=m.badge->bounds;
+                data.badgeBox={float(m.badgeOrigin.x+b.x),float(m.badgeOrigin.y+b.y),float(b.width),float(b.height)};
+            }
+            // project() in oem_gpu.hlsl with OEMRules.Scene.iconPull. All
+            // fragments of a sprite share this depth, including the badge.
+            const float depth=camera && item.anchor
+                ? .5f-(dot(*item.anchor-camera->centre,camera->eye)+1.6f)/(4*camera->span) : 0.f;
+            data.look={m.grey?1.f:0.f,m.collected?(m.bare?.5f:.3f):1.f,m.progress,depth};
+            batch.push_back(data);
+        }
+        submit(target);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    }
+};
+
 struct SceneRenderer : MapStates {
     ComPtr<ID3D11VertexShader> terrainVS,shadowVS,linkVS;
     ComPtr<ID3D11PixelShader> terrainPS,linkPS;
@@ -180,6 +327,7 @@ struct SceneRenderer : MapStates {
     ComPtr<ID3D11SamplerState> repeat,compare;
     ComPtr<ID3D11DepthStencilState> solid,overlay;
     std::unique_ptr<Geometry> geometry;
+    std::unique_ptr<MarkerRenderer> markers;
 
     explicit SceneRenderer(ID3D11Device* device):MapStates(device) {
         terrainVS=mapVS(device,"OEMTerrainVS");
@@ -296,6 +444,13 @@ struct SceneRenderer : MapStates {
         }
         ID3D11ShaderResourceView* clearViews[2]{};
         ctx->PSSetShaderResources(0,2,clearViews);
+        if (frame.markers && !frame.markers->visible.empty()) {
+            // Keep the solid floors' depth, without ever writing icon depth
+            // over a neighbouring icon or reading GPU pixels back to the CPU.
+            if (!markers) markers=std::make_unique<MarkerRenderer>(target.device);
+            ctx->OMSetDepthStencilState(overlay.Get(),0);
+            markers->draw(target,*frame.markers,&camera);
+        }
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
     }
 };
@@ -495,6 +650,11 @@ OEMRoutePlan::OEMRoutePlan(const std::vector<OEMRoute>& records,std::array<std::
         }
         bounds={left,top,right-left,bottom-top};
     }
+}
+
+void OEMMarkerFrame::draw(native::MapTarget& target) const {
+    if (!target.cache) target.cache=std::make_shared<MarkerRenderer>(target.device);
+    static_cast<MarkerRenderer*>(target.cache.get())->draw(target,*this);
 }
 
 void OEMRouteFrame::draw(native::MapTarget& target) const {

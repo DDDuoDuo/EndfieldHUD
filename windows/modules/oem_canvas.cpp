@@ -1,5 +1,7 @@
 #include "modules/oem_canvas.hpp"
 #include "modules/oem_routes.hpp"
+#include "modules/oem_markers.hpp"
+#include "native/layer_raster.hpp"
 #include "modules/oem_canvas_progress.hpp"
 #include "modules/map_intro.hpp"
 #include "native/layer_image_source.hpp"
@@ -12,6 +14,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <ctime>
 #include <numbers>
 #include <limits>
 #include <map>
@@ -22,12 +25,13 @@ namespace d = design;
 namespace {
 constexpr double floorGlide = .44, playerGlide = .9, switchFade = .2, dampingTime = .06;
 constexpr float degree = std::numbers::pi_v<float>/180;
-constexpr std::string_view modelImage = "oem:scene", routeImage="oem:route";
+constexpr std::string_view modelImage = "oem:scene", routeImage="oem:route", markerImage="oem:markers";
 std::string floorName(int tier) {
     return tier==0?"M":std::string(tier<0?"B":"L")+std::to_string(std::abs(tier));
 }
 constexpr auto centre = MapCanvas::mapCenter;
 constexpr auto disc = MapCanvas::mapFrame;
+constexpr double demoScale=disc.width/850;
 constexpr auto input = MapCanvas::circleFrame;
 constexpr d::Rect panel{24,132,500,480 - d::metric::rowGap - 132};
 constexpr double panelInset = 12, panelSlide = .5, panelFade = .3, slideShare = 1.1;
@@ -106,12 +110,13 @@ d::Layer& label(d::Page& page, d::Layer& parent, std::string id, std::string tit
     parent.add(layer);
     return layer;
 }
-d::Layer& plate(d::Page& page, d::Layer& parent, std::string id, d::Rect frame, const d::Palette& palette) {
+d::Layer& plate(d::Page& page, d::Layer& parent, std::string id, d::Rect frame, const d::Palette& palette,
+                d::ThemeToken edge=d::ThemeToken::ringMenu) {
     auto& layer = page.makeLayer(id);
     layer.setFrame(frame);
     layer.setAnimatable();
     layer.setContent(d::bordered(layer.id(),d::localBounds(layer),palette.token(d::ThemeToken::panel),
-                                 palette.token(d::ThemeToken::ringMenu)));
+                                 palette.token(edge)));
     parent.add(layer);
     return layer;
 }
@@ -122,7 +127,6 @@ class FilterControl final:public d::Control {
     d::Layer &fill_,*caret_{};
     bool selected_;
     d::Color color() const {
-        if (caret_) return palette().foreground(hovered()?.06:0);
         return selected_?palette().token(hovered()?d::ThemeToken::secondaryButtonHover:d::ThemeToken::secondaryButton):d::black(0);
     }
 public:
@@ -136,15 +140,23 @@ public:
             caret_=&d::Dropdown::caretLayer(b,id+".caret",{9,6},{size.width-panelInset-4.5,size.height/2});
             caret_->setValue(d::Channel::rotation,selected?std::numbers::pi:0);
             layer().add(*caret_);
-        }
-        d::setTintedBackground(fill_,color());
+            // A header has no resting fill. As in the HUD's long menus,
+            // give its full-width hover surface pixels only while showing.
+            d::setTintedBackground(fill_,palette().foreground(1));
+            fill_.setAnimatable(d::SurfaceRole::lazy);
+            fill_.setValue(d::Channel::opacity,0);
+        } else d::setTintedBackground(fill_,color());
         setTarget(d::localBounds(layer()));
     }
     d::Layer* caret() const {return caret_;}
     void hoverChanged() override {
-        d::motion::animateTint(fill_,color(),d::duration::hover,clock(),d::easing::ease);
-        if (caret_) d::Dropdown::renderCaret(*caret_,selected_,hovered(),clock());
-        else pressChanged();
+        if (caret_) {
+            d::motion::animate(fill_,d::Channel::opacity,hovered()?.06:0,d::duration::hover,clock(),d::easing::ease);
+            d::Dropdown::renderCaret(*caret_,selected_,hovered(),clock());
+        } else {
+            d::motion::animateTint(fill_,color(),d::duration::hover,clock(),d::easing::ease);
+            pressChanged();
+        }
     }
     void pressChanged() override {
         if (!caret_) d::applyHoverMotion(*this,1,1,.965,nullptr);
@@ -207,56 +219,67 @@ void layerSwatch(d::Page& page,d::Layer& host,const std::string& key) {
     }
 }
 
-// OEMPointsPainter.draw and badgeRect. Keep the count, pill and image in one
-// fixed surface. Static text children can change the oversampling split when
-// a group is culled, forcing a whole batch to be loaded on the next update.
+// OEMPointsPainter separates a reusable marker from its floor or count
+// badge. Reuse the HUD font resolver and path drawing only for those small
+// independent pictures. The SDK icon itself is already a decoded texture.
 struct MarkerIcons {
-    std::optional<d::ImageSource> icon,sub;
-    bool operator==(const MarkerIcons&) const = default;
+    OEMMarkerFrame::Icon icon,sub;
 };
-struct MarkerLook {
-    std::size_t count{};
-    bool bare{},collected{},goal{},grey{};
-    std::string floor;
-    auto operator<=>(const MarkerLook&) const = default;
-};
-d::Json markerSprite(const d::Layer& layer,const MarkerLook& look,
-                     const MarkerIcons& assets,const d::TextServices& text,d::Color accent) {
-    const auto& icon=assets.icon;
-    const auto& id=layer.id();
-    auto node=d::frameNode(id,{0,0,assets.sub?81.:50.,look.bare?50.:55.});
-    d::Json::Array art;
-    const auto white=d::rgb(0xf8f8f8);
-    if (!look.bare) {
-        if (look.grey) {
-            const auto value=.3*accent.r+.59*accent.g+.11*accent.b;
-            accent={value,value,value,1};
-        }
-        const auto ring=look.goal?accent:white;
-        art.push_back(d::solid(id+".disc",{11,11,28,28},look.collected?accent:white,14));
+struct MarkerArt {
+    native::LayerRasterizer& raster;
+    struct Stamp { OEMMarkerFrame::Picture image; d::Point origin; };
+    std::map<std::pair<std::string,bool>,Stamp> badges;
+    std::map<std::array<bool,3>,OEMMarkerFrame::Picture> plates;
+    d::Color accent;
+    double density{};
+    std::uint64_t font{};
+    explicit MarkerArt(native::LayerRasterizer& source):raster(source){}
+
+    void prepare(d::Color next,double scale) {
+        if (accent==next && density==scale && font==raster.fontRevision()) return;
+        plates.clear();
+        badges.clear();
+        accent=next;
+        density=scale;
+        font=raster.fontRevision();
+    }
+    OEMMarkerFrame::Picture paint(const d::Json& node) {
+        native::LayerRasterOptions options;
+        options.pixelsPerPoint=density;
+        options.textContentsScale=true;
+        // The immutable frame keeps the pixels for GPU replay. It has no
+        // independent layer in the shared retained scene.
+        const std::string key="oem.marker.art";
+        auto image=raster.rasterize(key,1,node,options);
+        raster.remove(key);
+        return image;
+    }
+    OEMMarkerFrame::Picture plate(bool collected,bool goal,bool sub) {
+        auto& cached=plates[{collected,goal,sub}];
+        if (cached) return cached;
+        const auto white=d::rgb(0xf8f8f8);
+        const auto ring=goal?accent:white;
+        d::Json::Array art;
+        auto node=d::frameNode("oem.plate",{0,0,50,55});
+        art.push_back(d::solid("oem.disc",{11,11,28,28},collected?accent:white,14));
         d::addShadow(art.back(),{d::black(1),1,10,{0,0},d::PathBuilder().ellipse({0,0,28,28})});
-        art.push_back(d::bordered(id+".ring",{7,7,36,36},{},ring,2,18));
-        if (look.goal) art.push_back(d::bordered(id+".halo",{3,3,44,44},{},white,2,22));
-        const d::Rect pointer{20,look.goal && !assets.sub?45.:43.,10,7};
+        art.push_back(d::bordered("oem.ring",{7,7,36,36},{},ring,2,18));
+        if (goal) art.push_back(d::bordered("oem.halo",{3,3,44,44},{},white,2,22));
+        const d::Rect pointer{20,goal && !sub?45.:43.,10,7};
         const auto tip=d::triangleDown(10,7);
-        art.push_back(d::shape(id+".tip",pointer,tip,ring));
+        art.push_back(d::shape("oem.tip",pointer,tip,ring));
         d::addShadow(art.back(),{d::black(1),.7,4,{0,0},tip});
+        d::addChildren(node,std::move(art));
+        cached=paint(node);
+        return cached;
     }
-    if (icon) {
-        auto image=d::image(id+".image",look.bare?d::localBounds(layer):d::Rect{9,9,32,32},
-                            *icon,look.bare?"resizeAspect":"resizeAspectFill");
-        if (!look.bare) image["masksToBounds"]=true;
-        art.push_back(std::move(image));
-    } else art.push_back(d::solid(id+".pin",{19,19,12,12},d::fixed::counterBackground,6));
-    if (assets.sub) {
-        auto sub=d::image(id+".sub",{41,5,40,40},*assets.sub);
-        if (look.collected) sub["opacity"]=.5;
-        art.push_back(std::move(sub));
-    }
-    const bool cluster=look.count>1;
-    if (cluster || (look.floor.size()>1 && (look.floor[0]=='L' || look.floor[0]=='B'))) {
-        const auto digits=cluster?std::to_string(look.count):look.floor;
-        auto ink=d::fixed::nearBlack, fill=d::withAlpha(accent,look.bare?.9:1);
+    Stamp badge(std::size_t count,bool bare,const std::string& floor,const d::TextServices& text) {
+        const bool cluster=count>1;
+        if (!cluster && !(floor.size()>1 && (floor[0]=='L' || floor[0]=='B'))) return {};
+        const auto digits=cluster?std::to_string(count):floor;
+        const auto key=std::make_pair(digits,bare);
+        if (auto it=badges.find(key);it!=badges.end()) return it->second;
+        auto ink=d::fixed::nearBlack,fill=d::withAlpha(accent,bare?.9:1);
         if (!cluster) {
             // OEMRules.FloorBadge: high and underground ramps saturate at
             // their last tier. The SDK's main floor has no badge.
@@ -267,29 +290,47 @@ d::Json markerSprite(const d::Layer& layer,const MarkerLook& look,
             const bool basement=digits[0]=='B';
             fill=d::rgb(basement?lower[std::clamp(tier,std::size_t(1),lower.size())-1]:
                                   upper[std::clamp(tier,std::size_t(1),upper.size())-1]);
-            ink=basement || tier>=5 ? white : d::black(1);
+            ink=basement || tier>=5 ? d::rgb(0xf8f8f8) : d::black(1);
         }
         const auto style=d::type::chip().sized(cluster?11.5:10.5).colored(ink);
         const double height=cluster?18:16;
-        const auto width=std::max(height,std::ceil(text.width(digits,style)+(cluster?8:6)));
-        const double edge=cluster?(look.bare?23:24):23.2;
-        const d::Rect box=look.bare && !cluster ? d::Rect{25-width/2,0,width,height} :
-                                                 d::Rect{25+edge-width,25-edge,width,height};
-        art.push_back(d::solid(id+".pill",box,fill,height/2));
+        const double width=std::max(height,std::ceil(text.width(digits,style)+(cluster?8:6)));
+        const double edge=cluster?(bare?23:24):23.2;
+        const d::Point origin=bare && !cluster ? d::Point{-width/2,-25} : d::Point{edge-width,-edge};
+        const d::Rect box{0,0,width,height};
+        auto node=d::frameNode("oem.badge",box);
         d::TextBlock title(digits,style,d::TextAlignment::center);
         title.setLineFrame(box);
-        art.push_back(d::textNode(id+".count",title,text));
+        d::addChildren(node,{d::solid("oem.pill",box,fill,height/2),d::textNode("oem.count",title,text)});
+        Stamp value{paint(node),origin};
+        if (badges.size()>=256) badges.clear();
+        badges.emplace(key,value);
+        return value;
     }
-    d::addChildren(node,std::move(art));
-    return node;
-}
+};
 }
 
 struct OEMCanvas::State {
     OEMData& data;
+    MarkerArt art;
     OEMProgress progress;
     OEMLive live;
-    MapIntro intro;
+    MapIntro intro{core::Module::oem};
+    std::optional<double> loaderAt;
+    int openingDay{};
+    static int today() {
+        const auto now=std::time(nullptr);
+        std::tm local{};
+        localtime_s(&local,&now);
+        return local.tm_year*366+local.tm_yday;
+    }
+    void syncLoader(double now) {
+        if (!active) return;
+        if (!intro.loading()) openingDay=today();
+        if (intro.active() || !intro.loading()) loaderAt.reset();
+        else if (!loaderAt) loaderAt=now+d::duration::entrance; // OEMRules.Scene.preparingDelay
+        if (intro.failed() && !intro.active()) intro.showInPlace(switchFade);
+    }
     bool followDecided{},following{},flatForPlayer{},threeD{},overview{},has3D{},modelFailed{},fadeMap{},floorPicked{};
     bool displayedLinked{},displayedSharing{},displayedAvailability{},displayedPending{},displayedRecording{};
     const hud_oem_source_t* installedSource{}; // identity only, never dereferenced
@@ -331,6 +372,7 @@ struct OEMCanvas::State {
     std::vector<Annotation> portals;
     std::function<void(std::string_view)> open;
     std::string releaseID, regionID, floorID, areaID, markedArea, card;
+    bool enteringCard{}, togglingTick{};
     std::size_t region{}, floor{}, pointCount{};
     std::map<std::string,OEMView> cameras;
     std::optional<double> saveAt, holdUntil, panelRemoval;
@@ -358,6 +400,8 @@ struct OEMCanvas::State {
     hud_terra_gestures_t gestures{};
     // Keep Rust's owned result until a zoom bucket, filter or release changes.
     hud_oem_clusters_t groups{};
+    std::vector<hud_oem_marker_t> markerInput;
+    std::string groupedCard;
     std::optional<double> groupLevel;
     std::optional<std::size_t> spread;
     std::vector<hud_oem_position_t> groupPositions;
@@ -375,12 +419,11 @@ struct OEMCanvas::State {
         std::string target;
     };
     struct Mark {
-        d::Layer* layer{};
-        MarkerLook look;
-        std::size_t identity{}, group{vacant};
-        MarkerIcons assets;
-        std::string kind;
-        bool selected{};
+        std::size_t identity{},group{},count{};
+        OEMMarkerFrame::Symbol symbol;
+        d::Point at;
+        bool selected{},draw{};
+        double lift() const {return count>1?2.5:5;}
     };
     struct Hit {
         std::size_t group, index;
@@ -397,13 +440,14 @@ struct OEMCanvas::State {
         d::Layer *tiles{}, *markers{}, *panel{}, *scene{}, *loading{}, *player{}, *namesHost{};
         std::optional<double> playerAt;
         std::vector<Label> labels;
-        std::vector<std::pair<std::string,d::Layer*>> panelIcons;
+        std::vector<std::pair<std::string,d::Layer*>> controlIcons;
         std::map<std::string,SectionView> sections;
         std::unordered_map<std::string,MarkerIcons> icons;
         double plannedAt{-1},tileLevel{};
         hud_rect_t tileBounds{};
         bool tilesDirty{};
-        d::Layer* markerBatch{};
+        d::Layer* markerSurface{};
+        d::Layer* pointCard{};
         d::Layer* hoverRing{};
         d::Layer* routes{};
         std::optional<std::size_t> hovered;
@@ -419,8 +463,8 @@ struct OEMCanvas::State {
         bool hasSub{};
     } layers;
 
-    State(OEMData& value,std::filesystem::path path,std::function<void(std::string_view)> url)
-        : data(value), progress(std::move(path)), open(std::move(url)) {
+    State(OEMData& value,native::LayerRasterizer& raster,std::filesystem::path path,std::function<void(std::string_view)> url)
+        : data(value), art(raster), progress(std::move(path)), open(std::move(url)) {
         hud_terra_gesture_factors(0,0,&gestures);
     }
     ~State() { hud_oem_clusters_free(&groups); }
@@ -509,6 +553,12 @@ struct OEMCanvas::State {
         for (const auto& portal:portals) if (portal.box.contains(point)) return &portal;
         return nullptr;
     }
+    // OEMSurface3D.markerIndex tests floor visibility on hit candidates.
+    // The GPU already performs per-pixel occlusion while the camera moves.
+    bool pickable(const Hit& row) const {
+        return !threeD || spread==row.group ||
+               (frame && row.group<anchors.size() && frame->visible(anchors[row.group],1.6f));
+    }
     std::optional<Hit> hit(d::Point point) const {
         if (portalAt(point)) return std::nullopt;
         // OEMPointsPainter.Hit: square targets, then nearest centre. At equal
@@ -518,11 +568,11 @@ struct OEMCanvas::State {
         for (const auto& row:hits) {
             if (std::abs(point.x-row.at.x)>row.radius || std::abs(point.y-row.at.y)>row.radius) continue;
             const auto distance=distance2(row.at,point);
-            if (best && distance>closest) continue;
+            if ((best && distance>closest) || !pickable(row)) continue;
             if (best && distance==closest) {
-                const auto& prior=layers.marks[best->slot].look;
-                const auto& next=layers.marks[row.slot].look;
-                if (prior.collected!=next.collected ? next.collected : prior.count>1 && next.count==1) continue;
+                const auto& prior=layers.marks[best->slot];
+                const auto& next=layers.marks[row.slot];
+                if (prior.symbol.collected!=next.symbol.collected ? next.symbol.collected : prior.count>1 && next.count==1) continue;
             }
             best=row;
             closest=distance;
@@ -531,10 +581,11 @@ struct OEMCanvas::State {
     }
 };
 
-OEMCanvas::OEMCanvas(d::Context& context, OEMData& data, std::filesystem::path progressFile,
+OEMCanvas::OEMCanvas(d::Context& context, OEMData& data, native::LayerRasterizer& raster, std::filesystem::path progressFile,
                      std::function<void(std::string_view)> openURL)
-    : Canvas(core::Module::oem,context), state_(std::make_unique<State>(data,std::move(progressFile),std::move(openURL))) {}
+    : Canvas(core::Module::oem,context), state_(std::make_unique<State>(data,raster,std::move(progressFile),std::move(openURL))) {}
 OEMCanvas::~OEMCanvas() {
+    state_->data.images().retire(markerImage);
     if (state_->saveAt) state_->progress.save();
 }
 
@@ -548,6 +599,7 @@ void OEMCanvas::didActivate() {
     s.data.start();
     if (s.current() && !s.regionID.empty()) s.data.select(s.region);
     dataChanged();
+    s.syncLoader(now());
     liveChanged();
     if (s.resumeFrame && s.threeD && s.model) requestFrame();
     s.resumeFrame=false;
@@ -560,6 +612,7 @@ void OEMCanvas::willLeave() {
     auto& s = *state_;
     if (!s.active) return;
     s.active = false;
+    s.loaderAt.reset();
     s.intro.skip();
     s.live.visibility(false,s.following && !env().recordingMode);
     // OEMSurface3D.deactivate stops work but keeps the shown area for a
@@ -626,18 +679,8 @@ void OEMCanvas::dataChanged() {
         rerender();
         return;
     }
-    // Hidden slots can survive a pan longer than the image LRU. Never leave
-    // an evicted memory descriptor in the emitted tree.
-    const auto retired=[&](const auto& icon){return icon && !s.data.images().acquire(icon->key,icon->revision);};
-    for (auto& mark:s.layers.marks) {
-        if (retired(mark.assets.icon) || retired(mark.assets.sub)) {
-            mark.layer->clearContent();
-            mark.assets={};
-            mark.kind.clear();
-        }
-    }
     s.layers.icons.clear();
-    updateFilterIcons();
+    updateControlIcons();
     s.layers.tilesDirty=true;
     mapChanged();
 }
@@ -655,10 +698,6 @@ void OEMCanvas::buildPage(d::Page& page) {
     s.displayedAvailability=s.live.available();
     s.displayedPending=s.live.pending();
     s.displayedRecording=env().recordingMode;
-    const auto intro=[&] {
-        s.intro.build(page,env(),text("ESTABLISHING UPLINK","正在建立连接"),
-                      text("COMMENCE SURVEY","开始勘测"),text("TALOS_II_CARTOGRAPHY / SURVEY NET","塔卫二测绘 / 勘测网络"));
-    };
     auto* source = s.data.source();
     const bool ready = source && source->region_count;
     std::vector<d::Control*> actions;
@@ -712,6 +751,7 @@ void OEMCanvas::buildPage(d::Page& page) {
 
     auto& well = page.makeLayer("oem.disc");
     well.setFrame(disc);
+    well.setAnimatable();
     // Composite the well, map, markers and place names through the shared
     // HUDCentreBackdrop ramp once. The interactive chrome stays outside.
     well.setPartRoot(true);
@@ -719,18 +759,22 @@ void OEMCanvas::buildPage(d::Page& page) {
     well.setMasksToBounds(true,d::centreBackdropRadius);
     d::setBackground(well,d::rgb(0x1f1f1f,.89));
     page.layer().add(well);
-    page.stagger(well);
     if (!ready) {
-        label(page,page.layer(),"oem.status",s.loadError?text("UPLINK FAILED","连接失败"):text("Loading","加载中"),
-              d::type::ruleCounter(env().palette),{0,centre.y-8,d::metric::boxWidth,16},d::TextAlignment::center);
-        intro();
+        label(page,well,"oem.status",s.loadError?text("UPLINK FAILED","连接失败"):text("Loading","加载中"),
+              d::type::ruleCounter(env().palette),{0,disc.height/2-8,disc.width,16},d::TextAlignment::center);
+        s.intro.build(page,well,{},s.loadError?MapIntro::Outcome::failed:MapIntro::Outcome::loading);
+        s.syncLoader(now());
         return;
     }
+    auto& picture=page.makeLayer("oem.picture");
+    picture.setFrame(d::localBounds(well));
+    picture.setAnimatable();
+    well.add(picture);
     const auto host = [&](const char* id) {
         auto& layer = page.makeLayer(id);
         layer.setFrame({-disc.x,-disc.y,d::metric::boxWidth,d::metric::boxHeight});
         layer.setAnimatable();
-        well.add(layer);
+        picture.add(layer);
         return &layer;
     };
     s.layers.tiles = host("oem.tiles");
@@ -783,6 +827,12 @@ void OEMCanvas::buildPage(d::Page& page) {
         s.layers.routes=&route;
     }
     s.layers.markers = host("oem.markers");
+    auto& pointsLayer=page.makeLayer("oem.points");
+    pointsLayer.setFrame(disc);
+    pointsLayer.setPartRoot(true);
+    pointsLayer.setAnimatable();
+    s.layers.markers->add(pointsLayer);
+    s.layers.markerSurface=&pointsLayer;
     auto& ring=page.makeLayer("oem.hover");
     ring.setAnimatable();
     ring.setBounds({48,48});
@@ -791,7 +841,7 @@ void OEMCanvas::buildPage(d::Page& page) {
     s.layers.hoverRing=&ring;
     host("oem.focus")->add(ring);
     auto& veil=page.makeLayer("oem.headerVeil");
-    well.add(veil);
+    picture.add(veil);
     s.layers.namesHost=host("oem.names");
     if (s.progress.names) {
         const auto placeName=[&](const std::string& id,const std::string& title,bool sub)->d::Layer& {
@@ -880,7 +930,6 @@ void OEMCanvas::buildPage(d::Page& page) {
     });
     auto& tabs = page.makeTabs("oem.region",std::move(titles),int(s.region),d::metric::boxWidth,true,compact,true,logoSize);
     // WorldMapCanvas.headerScrim with the denser MapOperationMetric shoulder.
-    constexpr double demoScale=disc.width/850;
     const auto bottom=d::metric::headerHeight+tabs.layer().bounds().height-disc.y;
     const auto height=bottom+142*demoScale;
     const std::array<double,3> stops{0,(bottom-35*demoScale)/height,1};
@@ -920,7 +969,7 @@ void OEMCanvas::buildPage(d::Page& page) {
             }
         };
         followButton.setEnabled(!s.live.pending());
-        page.layer().add(followButton.layer()); page.add(followButton);
+        page.layer().add(followButton.layer()); page.add(followButton); page.stagger(followButton.layer());
         s.layers.chrome.push_back(followButton.layer().frame());
     } else if (!env().recordingMode) {
         const auto message=s.displayedLinked?text("No Endfield role on this account","此账号没有终末地角色"):
@@ -950,7 +999,21 @@ void OEMCanvas::buildPage(d::Page& page) {
         if (found != points.end()) buildCard(page,*found);
         else s.card.clear();
     }
-    intro();
+    updateControlIcons();
+    MapIntro::Targets intro;
+    intro.picture=&picture;
+    intro.view=s.threeD?s.modelKey:s.regionID;
+    // Region tabs are the first stagger row and enter with the header.
+    // Controls below the tabs follow the build's marks after a slow load.
+    intro.controls=page.staggered().subspan(1);
+    intro.outlines={&areas,s.layers.namesHost};
+    if (s.layers.routes) intro.outlines.push_back(s.layers.routes->parent());
+    intro.markers.push_back(s.layers.markers);
+    if (s.layers.player) intro.markers.push_back(s.layers.player->parent());
+    const auto outcome=s.threeD && s.modelFailed ? MapIntro::Outcome::failed :
+                       s.threeD && !s.frame ? MapIntro::Outcome::loading : MapIntro::Outcome::loaded;
+    s.intro.build(page,well,std::move(intro),outcome,!s.active && outcome==MapIntro::Outcome::loading);
+    s.syncLoader(now());
 }
 
 void OEMCanvas::drawTiles() {
@@ -982,6 +1045,15 @@ void OEMCanvas::drawTiles() {
                                   s.progress.lighting=="day" ? HUD_OEM_DAY : HUD_OEM_THEME;
         const auto images = s.data.tiles(s.region,s.floor,mode,!env().palette.isLight(),s.layers.tileLevel,bounds);
         const auto slots=matchLayers(pool,images,[](const OEMTile& row){return row.image.revision;});
+        // Depth order matters only while a detailed tile and its fallback
+        // overlap. Changing it in a single-level view rebuilds the disc.
+        const bool mixed=std::any_of(images.begin(),images.end(),[&](const OEMTile& tile) {
+            return tile.backing!=images.front().backing;
+        });
+        // Keep up to one perimeter row in the existing slots for a reverse
+        // pan or zoom. Never grow the pool or pin decoded images to do it.
+        constexpr unsigned maxHidden=8;
+        unsigned hidden=0;
         for (std::size_t i=0;i<slots.size();++i) {
             if (i==pool.size()) {
                 auto& tile = s.layers.page->makeLayer("oem.tile:"+std::to_string(i));
@@ -999,7 +1071,7 @@ void OEMCanvas::drawTiles() {
             auto& tile=*entry.layer;
             tile.setHidden(slots[i]==vacant);
             if (slots[i]==vacant) {
-                if (entry.identity) {
+                if (entry.identity && ++hidden>maxHidden) {
                     tile.clearContent();
                     entry.identity=0;
                 }
@@ -1007,9 +1079,11 @@ void OEMCanvas::drawTiles() {
             }
             const auto& image=images[slots[i]];
             entry.rect=image.rect;
-            tile.setZPosition(image.backing?-1:0);
+            if (mixed) tile.setZPosition(image.backing?-1:0);
             if (entry.identity!=image.image.revision) {
-                tile.setContent(d::image(tile.id(),d::localBounds(tile),image.image,"resize"));
+                auto content=d::image(tile.id(),d::localBounds(tile),image.image,"resize");
+                content["edgeAntialiasingMask"]=0;
+                tile.setContent(std::move(content));
                 entry.identity=image.image.revision;
             }
         }
@@ -1046,7 +1120,7 @@ void OEMCanvas::updateMarkers() {
     const auto& points = s.data.points(s.region);
     if (s.threeD && (!s.frame || s.overview)) {
         s.hits.clear();
-        for (auto& mark:s.layers.marks) mark.layer->setHidden(true);
+        s.layers.markerSurface->setHidden(true);
         return;
     }
     // OEMSurface3D.settle: pan and Follow do not change marker spacing.
@@ -1063,38 +1137,46 @@ void OEMCanvas::updateMarkers() {
         hud_oem_clusters_free(&s.groups);
         s.groupPositions.clear();
         s.anchors.clear();
-        std::unordered_map<std::string,std::uint32_t> kinds;
-        std::vector<hud_oem_marker_t> inputMarkers;
-        inputMarkers.reserve(points.size());
-        std::set<std::string> ends;
-        if (!s.threeD && !s.card.empty()) {
-            for (const auto& route:s.data.routes(s.region)) {
-                if (route.anchor==s.card && !route.target.empty()) ends.insert(route.target);
-                else if (route.target==s.card) ends.insert(route.anchor);
-            }
-        }
-        for (const auto& point : points) {
-            const bool extra=point.id==s.card || ends.contains(point.id);
-            const bool stand=extra || s.progress.goals.contains(point.id);
-            auto position=point.position;
-            auto key=stand?'\x1e'+point.id:point.kind;
-            if (s.threeD) {
-                const auto found=s.model->points.find(point.id);
-                if (found==s.model->points.end() || (s.tier && found->second.tier!=s.tier && !extra)) {
-                    inputMarkers.push_back({position,0,0});
-                    continue;
+        // A 2D zoom changes the grouping radius alone. Reuse the input
+        // until a filter, region, release or active card invalidates it.
+        auto& inputMarkers=s.markerInput;
+        if (s.threeD || !s.groupLevel || s.groupedCard!=s.card) {
+            s.groupedCard=s.card;
+            std::unordered_map<std::string,std::uint32_t> kinds;
+            inputMarkers.clear();
+            inputMarkers.reserve(points.size());
+            std::set<std::string> ends;
+            if (!s.threeD && !s.card.empty()) {
+                for (const auto& route:s.data.routes(s.region)) {
+                    if (route.anchor==s.card && !route.target.empty()) ends.insert(route.target);
+                    else if (route.target==s.card) ends.insert(route.anchor);
                 }
-                if (!stand) { key+='\x1f'; key+=std::to_string(found->second.tier); }
-                const auto at=s.frame->camera.project(found->second.position);
-                position={at.x,-at.y};
             }
-            const auto kind = kinds.try_emplace(key,std::uint32_t(kinds.size())).first->second;
-            std::uint32_t flags = 0;
-            if (!s.progress.hiddenTypes.contains(point.kind)) flags |= HUD_OEM_SHOWN;
-            if (s.progress.collected.contains(point.id)) flags |= HUD_OEM_COLLECTED;
-            if (s.data.bare(point.kind)) flags |= HUD_OEM_BARE;
-            if (extra) flags |= HUD_OEM_EXTRA;
-            inputMarkers.push_back({position,kind,flags});
+            for (const auto& point : points) {
+                const bool extra=point.id==s.card || ends.contains(point.id);
+                const bool stand=extra || s.progress.goals.contains(point.id);
+                auto position=point.position;
+                auto key=stand?'\x1e'+point.id:point.kind;
+                if (s.threeD) {
+                    const auto found=s.model->points.find(point.id);
+                    if (found==s.model->points.end() || (s.tier && found->second.tier!=s.tier && !extra)) {
+                        inputMarkers.push_back({position,0,0});
+                        continue;
+                    }
+                    if (!stand) { key+='\x1f'; key+=std::to_string(found->second.tier); }
+                    if (s.progress.stacks) {
+                        const auto at=s.frame->camera.project(found->second.position);
+                        position={at.x,-at.y};
+                    }
+                }
+                const auto kind = kinds.try_emplace(key,std::uint32_t(kinds.size())).first->second;
+                std::uint32_t flags = 0;
+                if (!s.progress.hiddenTypes.contains(point.kind)) flags |= HUD_OEM_SHOWN;
+                if (s.progress.collected.contains(point.id)) flags |= HUD_OEM_COLLECTED;
+                if (s.data.bare(point.kind)) flags |= HUD_OEM_BARE;
+                if (extra) flags |= HUD_OEM_EXTRA;
+                inputMarkers.push_back({position,kind,flags});
+            }
         }
         if (hud_oem_group(inputMarkers.data(),inputMarkers.size(),zoom,s.threeD?0.:s.current()->min_zoom,
                 s.progress.stacks,s.progress.hidesCollected,&s.groups)==HUD_STATUS_OK && s.groups.len) {
@@ -1163,160 +1245,159 @@ void OEMCanvas::updateMarkers() {
     auto& pool=s.layers.marks;
     s.hits.clear();
     const auto pose=[&](std::size_t slot,d::Point at) {
-        const auto& mark=pool[slot];
+        auto& mark=pool[slot];
         const auto i=mark.group;
-        const bool visible=distance2(at)<=radius*radius && (!s.threeD || s.spread==i || s.frame->visible(s.anchors[i],1.6f));
-        mark.layer->setHidden(!visible);
-        if (!visible) return;
-        if (!mark.look.bare) at.y-=16;
-        mark.layer->setPosition(at);
-        s.hits.push_back({i,mark.identity,at,mark.look.bare?25.:16.,slot});
+        // Clip a partially visible sprite at the rim or a floor edge on
+        // the GPU. The center must still be in sight for a click, as on Mac.
+        mark.draw=distance2(at)<=(radius+markerReach)*(radius+markerReach);
+        if (!mark.draw) return;
+        if (!mark.symbol.bare) at.y-=16;
+        mark.at=at;
+        s.hits.push_back({i,mark.identity,at,mark.symbol.bare?25.:16.,slot});
     };
-    // The common camera path only projects positions and visibility. Avoid
-    // hashing point ids, looking up artwork and touching the text engine.
+    // Within a bucket only projection and hit geometry change. An image
+    // completion may replace icons but never requires repainting a badge.
     if (!refresh && !s.spread && !s.layers.spreadShown && !s.layers.icons.empty()) {
-        for (std::size_t i=0;i<pool.size();++i)
-            if (pool[i].group!=vacant) pose(i,position(pool[i].group));
+        for (std::size_t i=0;i<pool.size();++i) pose(i,position(pool[i].group));
+        drawMarkers();
         return;
     }
     s.layers.spreadShown=s.spread.has_value();
     std::vector<State::Hit> rows;
     rows.reserve(covered.size());
     for (const auto i:covered) {
-        const auto group = s.groups.groups[i];
+        const auto group=s.groups.groups[i];
         if (group.count && s.spread!=i) rows.push_back({i,s.groups.members[group.start],position(i),0});
     }
-    // OEMPointsPainter: collected below singles, stacks over singles, the
-    // card and goals on top. Assign in paint order once per page. Preserve
-    // the layer-to-point bindings when a gesture brings new points into view.
-    if (pool.empty()) {
-        for (auto& hit:rows) {
-            const auto& point=points[hit.index];
-            const auto group=s.groups.groups[hit.group];
-            const auto* first=s.groups.members+group.start;
-            const bool collected=!s.progress.collected.empty() &&
-                std::all_of(first,first+group.count,[&](auto i){return s.progress.collected.contains(points[i].id);});
-            hit.paintOrder=point.id==s.card || s.progress.goals.contains(point.id)?3u:
-                           collected?0u:group.count>1?2u:1u;
-        }
-        const auto eye=s.threeD?s.frame->camera.basis().eye:OEMVec3{};
-        std::stable_sort(rows.begin(),rows.end(),[&](const auto& a,const auto& b){
-            if (a.paintOrder!=b.paintOrder) return a.paintOrder<b.paintOrder;
-            if (s.threeD) return dot(s.anchors[a.group],eye)<dot(s.anchors[b.group],eye);
-            return a.at.y<b.at.y;
-        });
-    }
-    if (s.spread && *s.spread<total) {
-        const auto group = s.groups.groups[*s.spread];
-        const auto at = position(*s.spread);
-        constexpr double turn = 2*std::numbers::pi;
-        std::size_t start = 0;
-        for (std::size_t ring=1; start<group.count && start<visibleLimit; ++ring) {
-            const auto n = std::min(group.count-start,ring*8);
-            for (std::size_t j=0; j<n; ++j) {
-                const double angle = turn*double(j)/double(n), r = 50*double(ring);
-                rows.push_back({*s.spread,s.groups.members[group.start+start+j],
-                                {at.x+r*std::cos(angle),at.y+r*std::sin(angle)},0});
-            }
-            start += n;
-        }
-    }
-    std::vector<MarkerLook> looks;
-    looks.reserve(rows.size());
-    for (const auto& hit:rows) {
-        const auto& point = points[hit.index];
-        const auto count = s.spread == hit.group ? 1 : s.groups.groups[hit.group].count;
-        const bool bare = s.data.bare(point.kind);
-        const auto group=s.groups.groups[hit.group];
-        const auto all=[&](const auto& matches) {
-            if (count==1) return matches(point);
-            const auto first=s.groups.members+group.start;
-            return std::all_of(first,first+count,[&](std::size_t index){return matches(points[index]);});
-        };
-        const bool collected=!s.progress.collected.empty() &&
-            all([&](const OEMPoint& p){return s.progress.collected.contains(p.id);});
-        const int tier=s.threeD?s.model->points.at(point.id).tier:0;
-        const bool offFloor=s.threeD?tier!=s.tier:all([&](const OEMPoint& p){return !p.floor.empty() && p.floor!=s.floorID;});
-        const bool goal=count==1 && s.progress.goals.contains(point.id);
-        looks.push_back({count,bare,collected,goal,offFloor,count==1?(s.threeD?floorName(tier):point.floor):std::string{}});
-    }
-    auto slots=matchLayers(pool,rows,[](const State::Hit& hit){return hit.index;});
-    if (!pool.empty() && !s.threeD && !s.spread) {
-        // A change of zoom bucket can split one stack and merge another.
-        // Leave unchanged bindings in place. Reuse the other painted symbols
-        // by appearance, then repaint only the shortfall for each symbol.
-        using Symbol=std::pair<std::string_view,MarkerLook>;
-        std::map<Symbol,std::vector<std::size_t>> free;
-        std::vector<std::size_t> moved;
-        for (std::size_t slot=0;slot<slots.size();++slot) {
-            const auto row=slots[slot];
-            if (slot<pool.size()) {
-                const auto& mark=pool[slot];
-                if (row!=vacant && mark.kind==points[rows[row].index].kind && mark.look==looks[row]) continue;
-                free[{mark.kind,mark.look}].push_back(slot);
-            }
-            if (row!=vacant) moved.push_back(row);
-            slots[slot]=vacant;
-        }
-        std::erase_if(moved,[&](std::size_t row) {
-            auto match=free.find({points[rows[row].index].kind,looks[row]});
-            if (match==free.end() || match->second.empty()) return false;
-            slots[match->second.back()]=row;
-            match->second.pop_back();
-            return true;
-        });
-        auto next=moved.begin();
-        for (auto& row:slots) if (row==vacant && next!=moved.end()) row=*next++;
-    }
-    for (std::size_t used=0;used<slots.size();++used) {
-        if (slots[used]==vacant) {
-            pool[used].group=vacant;
-            pool[used].layer->setHidden(true);
-            continue;
-        }
-        auto hit=rows[slots[used]];
+    // Reestablish Mac paint order after each split or merge, not just on
+    // entry. Reusing the previous texture slots must not change stacking.
+    for (auto& hit:rows) {
         const auto& point=points[hit.index];
-        const auto& look=looks[slots[used]];
-        const bool collected=look.collected, bare=look.bare, goal=look.goal, offFloor=look.grey;
-        if (used==pool.size()) {
-            const auto id = "oem.marker:"+std::to_string(used);
-            auto& layer = s.layers.page->makeLayer(id);
-            layer.setAnimatable();
-            layer.setBounds({50,50});
-            // Split dense marker grids into independently retained parts.
-            // A single native raster part has a hard 4096-node budget.
-            if (used%96==0) {
-                auto& batch=s.layers.page->makeLayer("oem.markerBatch:"+std::to_string(used/96));
-                batch.setFrame({0,0,d::metric::boxWidth,d::metric::boxHeight});
-                batch.setPartRoot(true);
-                s.layers.markers->add(batch);
-                s.layers.markerBatch=&batch;
-            }
-            s.layers.markerBatch->add(layer);
-            pool.emplace_back().layer = &layer;
-        }
-        auto& mark = pool[used];
-        mark.identity=hit.index;
-        auto& layer = *mark.layer;
-        mark.group=hit.group;
-        const double fade=collected?(bare?.5:.3):1;
-        layer.setValue(d::Channel::opacity,fade);
-        const auto ink=bare && goal?OEMInk::inverted:offFloor?OEMInk::grey:OEMInk::normal;
-        auto [asset,inserted]=s.layers.icons.try_emplace(char(ink)+point.kind);
-        if (inserted) {
-            asset->second.icon=s.data.icon(point.kind,ink);
-            asset->second.sub=s.data.icon(point.kind,offFloor?OEMInk::grey:OEMInk::normal,true);
-        }
-        const auto& icon=asset->second;
-        mark.selected=s.card==point.id;
-        if (mark.kind!=point.kind || mark.assets!=icon || mark.look!=look) {
-            layer.setContent(markerSprite(layer,look,icon,env().text,env().palette.yellow()));
-            mark.assets=icon;
-            mark.kind=point.kind;
-            mark.look=look;
-        }
-        pose(used,hit.at);
+        const auto group=s.groups.groups[hit.group];
+        const auto* first=s.groups.members+group.start;
+        const bool collected=!s.progress.collected.empty() &&
+            std::all_of(first,first+group.count,[&](auto i){return s.progress.collected.contains(points[i].id);});
+        hit.paintOrder=point.id==s.card?4u:s.progress.goals.contains(point.id)?3u:
+                       collected?0u:group.count>1?2u:1u;
     }
+    const auto eye=s.threeD?s.frame->camera.basis().eye:OEMVec3{};
+    std::stable_sort(rows.begin(),rows.end(),[&](const auto& a,const auto& b){
+        if (a.paintOrder!=b.paintOrder) return a.paintOrder<b.paintOrder;
+        if (s.threeD) return dot(s.anchors[a.group],eye)<dot(s.anchors[b.group],eye);
+        return a.at.y<b.at.y;
+    });
+    if (s.spread && *s.spread<total) {
+        const auto group=s.groups.groups[*s.spread];
+        const auto at=position(*s.spread);
+        constexpr double turn=2*std::numbers::pi;
+        // OEMPointsPainter.ringOffsets starts at twelve o'clock, preserving
+        // a full marker width and a standard row gap between neighbours.
+        const double width=(s.data.bare(points[s.groups.members[group.start]].kind)?50:36)+d::metric::rowGap;
+        auto capacity=std::min<std::size_t>(group.count,8);
+        double reach=std::max(width,width/(2*std::sin(std::numbers::pi/double(std::max<std::size_t>(capacity,2)))));
+        for (std::size_t start=0;start<group.count && start<visibleLimit;) {
+            const auto n=std::min(group.count-start,capacity);
+            for (std::size_t j=0;j<n;++j) {
+                const double angle=turn*(double(j)/double(n)-.25);
+                rows.push_back({*s.spread,s.groups.members[group.start+start+j],
+                                {at.x+reach*std::cos(angle),at.y+reach*std::sin(angle)},0});
+            }
+            start+=n;
+            reach+=width;
+            capacity=std::size_t(turn*reach/width);
+        }
+    }
+    const auto density=d::layerContentsScale(env().text.boxScale,env().text.magnification);
+    s.art.prepare(env().palette.yellow(),density);
+    // Hold immutable images only for types in this working set. A change of
+    // floor or region cannot leave hidden slots pinning evicted cache entries.
+    const auto hovered=s.layers.hovered ? pool[*s.layers.hovered].identity : vacant;
+    s.layers.hovered.reset();
+    pool.clear();
+    pool.reserve(rows.size());
+    s.layers.icons.clear();
+    for (const auto& hit:rows) {
+        const auto& point=points[hit.index];
+        const auto group=s.groups.groups[hit.group];
+        const auto count=s.spread==hit.group?1:group.count;
+        auto& mark=pool.emplace_back();
+        mark.identity=hit.index;
+        mark.group=hit.group;
+        mark.count=count;
+        mark.selected=point.id==s.card;
+        auto& symbol=mark.symbol;
+        symbol.bare=s.data.bare(point.kind);
+        symbol.goal=count==1 && s.progress.goals.contains(point.id);
+        const int tier=s.threeD?s.model->points.at(point.id).tier:0;
+        symbol.grey=s.threeD?tier!=s.tier:true;
+        std::size_t checked=0;
+        for (std::size_t n=0;n<count;++n) {
+            const auto& member=count==1?point:points[s.groups.members[group.start+n]];
+            if (!s.threeD && (member.floor.empty() || member.floor==s.floorID)) symbol.grey=false;
+            if (s.progress.collected.contains(member.id)) ++checked;
+        }
+        symbol.collected=checked==count;
+        symbol.progress=count>1?float(checked)/float(count):0;
+        auto [asset,inserted]=s.layers.icons.try_emplace(point.kind);
+        if (inserted) {
+            const auto image=[&](bool sub)->OEMMarkerFrame::Icon {
+                const auto source=s.data.icon(point.kind,sub);
+                return source?s.data.images().acquire(source->key,source->revision):nullptr;
+            };
+            asset->second={image(false),image(true)};
+        }
+        symbol.icon=asset->second.icon;
+        symbol.sub=asset->second.sub;
+        if (!symbol.bare) symbol.plate=s.art.plate(symbol.collected,symbol.goal,bool(symbol.sub));
+        const auto stamp=s.art.badge(count,symbol.bare,s.threeD?floorName(tier):point.floor,env().text);
+        symbol.badge=stamp.image;
+        symbol.badgeOrigin=stamp.origin;
+        if (hovered==hit.index) s.layers.hovered=pool.size()-1;
+        pose(pool.size()-1,hit.at);
+    }
+    if (hovered!=vacant && !s.layers.hovered) s.layers.hoverRing->setHidden(true);
+    drawMarkers();
+}
+
+void OEMCanvas::drawMarkers() {
+    auto& s=*state_;
+    if (s.threeD && (!s.frame || s.overview)) return;
+    auto& layer=s.threeD?*s.layers.scene:*s.layers.markerSurface;
+    auto frame=std::make_shared<OEMMarkerFrame>();
+    frame->accent=s.art.accent;
+    frame->visible.reserve(s.hits.size());
+    const auto append=[&](const State::Mark& mark,double lift) {
+        if (!mark.draw) return;
+        auto& sprite=frame->visible.emplace_back();
+        sprite.center={mark.at.x,mark.at.y-lift};
+        sprite.symbol=mark.symbol;
+        if (s.threeD && s.spread!=mark.group) sprite.anchor=s.anchors[mark.group];
+    };
+    const auto& marks=s.layers.marks;
+    for (std::size_t i=0;i<marks.size();++i) if (s.layers.hovered!=i) append(marks[i],0);
+    if (s.layers.hovered) {
+        const auto& mark=marks[*s.layers.hovered];
+        append(mark,mark.lift());
+    }
+    auto& images=s.data.images();
+    const auto key=s.threeD?modelImage:markerImage;
+    const auto binding=images.mapBinding(key);
+    if (s.threeD) {
+        // OEMRenderer3D renders geometry and markers in a single pass.
+        // The Mac caps its 3D drawable at 1.6 pixels per HUD point.
+        const auto side=unsigned(std::round(disc.width*std::min(1.6,s.art.density)));
+        auto scene=std::make_shared<OEMFrame3D>(*s.frame);
+        scene->markers=std::move(frame);
+        images.publishMap(key,++s.revision,side,std::move(scene));
+    } else {
+        layer.setHidden(frame->visible.empty());
+        if (frame->visible.empty()) return;
+        const auto side=std::min(images.limits().dimension,unsigned(std::ceil(disc.width*s.art.density)));
+        images.publishMap(key,++s.revision,side,std::move(frame));
+    }
+    const auto current=images.mapBinding(key);
+    if (!layer.content() || binding!=current) layer.setContent(d::image(layer.id(),d::localBounds(layer),
+        {d::ImageSource::Kind::memory,std::string(key),{},current},"resize"));
 }
 
 // The line geometry and map binding are immutable over a draw-in. A route
@@ -1334,7 +1415,7 @@ void OEMCanvas::updateRoutes() {
     std::array<std::string,2> ids{s.card,{}};
     if (layers.hovered) {
         const auto& mark=layers.marks[*layers.hovered];
-        if (mark.look.count==1 && mark.identity<points.size()) ids[1]=points[mark.identity].id;
+        if (mark.count==1 && mark.identity<points.size()) ids[1]=points[mark.identity].id;
     }
     if (ids[0].empty() && ids[1].empty()) {
         s.routes.reset();
@@ -1405,16 +1486,18 @@ void OEMCanvas::drawRoutes(double time) {
 void OEMCanvas::mapChanged() {
     if (!state_->layers.tiles || !state_->current()) return;
     auto& s=*state_;
-    if (s.threeD) displayModel();
-    else {
+    if (s.threeD) {
+        updateMarkers();
+        displayModel();
+    } else {
         drawTiles();
         if (s.fadeMap && !env().reduceMotion && !s.layers.tilesShown.empty()) {
             s.layers.tiles->setValue(d::Channel::opacity,0);
             d::motion::animate(*s.layers.tiles,d::Channel::opacity,1,switchFade,clock());
         }
         if (!s.layers.tilesShown.empty()) s.fadeMap=false;
+        updateMarkers();
     }
-    updateMarkers();
     updateRoutes();
     updatePlayer();
 }
@@ -1516,6 +1599,13 @@ void OEMCanvas::togglePanel() {
     auto& state = *state_;
     state.panelOpen = !state.panelOpen;
     state.slideIn = state.panelOpen;
+    if (state.panelOpen) {
+        state.spread.reset();
+        if (!state.card.empty()) {
+            state.card.clear();
+            state.groupLevel.reset();
+        }
+    }
     if (!state.panelOpen && !env().reduceMotion && state.layers.panel) {
         d::motion::animate(*state.layers.panel,d::Channel::translateX,-panel.width*slideShare,panelSlide,clock());
         d::motion::animate(*state.layers.panel,d::Channel::opacity,0,panelFade,clock());
@@ -1531,6 +1621,7 @@ void OEMCanvas::buildPanel(d::Page& page) {
     mask.setMasksToBounds(true,input.width*.5);
     page.layer().add(mask);
     auto& body = plate(page,mask,"oem.panel",{panel.x-input.x,panel.y-input.y,panel.width,panel.height},env().palette);
+    body.setGroupsParts(true); // One composite for the sliding plate and its rows.
     s.layers.panel = &body;
     s.layers.chrome.push_back(panel);
     const bool entering=s.slideIn && !env().reduceMotion;
@@ -1794,6 +1885,9 @@ void OEMCanvas::buildPanel(d::Page& page) {
             const auto digits=std::to_string(count.done)+"/"+std::to_string(count.total);
             auto& cell=page.make<FilterControl>(cellID,layer?name:name+" "+digits,d::Size{cellWidth,cellHeight},on,false);
             auto& host=cell.layer();
+            // Expanding a section keeps its header and eye artwork resident.
+            // Cells beyond the scroll window can wait until they approach it.
+            host.setPartRoot(true);
             view.cells.push_back(&host);
             const d::Point origin{gap+double(i%3)*(cellWidth+gap),headerHeight+double(i/3)*(cellHeight+gap)};
             if (closing) {
@@ -1830,7 +1924,7 @@ void OEMCanvas::buildPanel(d::Page& page) {
             }
             host.add(picture);
             if (layer) layerSwatch(page,picture,item);
-            else s.layers.panelIcons.emplace_back(item,&picture);
+            else s.layers.controlIcons.emplace_back(item,&picture);
             const auto digitsStyle=d::type::readout().colored(complete?palette.foreground(1):palette.token(d::ThemeToken::caption));
             const auto w=cellWidth-50;
             const double nameHeight=style.size*(layer && env().text.width(name,style)>w?2:1);
@@ -1845,7 +1939,6 @@ void OEMCanvas::buildPanel(d::Page& page) {
             });
         } else if (toggled && !env().reduceMotion) d::motion::stagger(view.cells,{},clock());
     }
-    updateFilterIcons();
     page.restoreOffset(area);
     if (reveal) area.reveal(*reveal);
     if (!motion.shown.empty()) {
@@ -1870,8 +1963,8 @@ void OEMCanvas::buildPanel(d::Page& page) {
     }
 }
 
-void OEMCanvas::updateFilterIcons() {
-    for (const auto& [key,picture]:state_->layers.panelIcons) {
+void OEMCanvas::updateControlIcons() {
+    for (const auto& [key,picture]:state_->layers.controlIcons) {
         const auto image=state_->data.icon(key);
         if (image) picture->setContent(d::image(picture->id(),d::localBounds(*picture),*image));
         else picture->clearContent();
@@ -1904,40 +1997,109 @@ void OEMCanvas::changeFilters() {
     rerender();
 }
 
+std::string OEMCanvas::pointStatus(const std::string& id) const {
+    if (state_->progress.collected.contains(id)) return text("Collected","已收集");
+    if (state_->progress.goals.contains(id)) return text("Next goal","下一个目标");
+    return text("Not collected","未收集");
+}
+
 void OEMCanvas::buildCard(d::Page& page, const OEMPoint& point) {
-    auto& s = *state_;
+    auto& s=*state_;
     auto at=s.screen(point.plane);
-    if (s.model && s.frame)
-        if (auto it=s.model->points.find(point.id);it!=s.model->points.end()) at=s.frame->camera.project(it->second.position);
-    const d::Rect bounds{at.x<centre.x ? 306. : 52.,132,232,176};
+    auto floor=point.floor.empty()?s.floorID:point.floor;
+    if (s.model && s.frame) {
+        if (auto it=s.model->points.find(point.id);it!=s.model->points.end()) {
+            at=s.frame->camera.project(it->second.position);
+            floor=floorName(it->second.tier);
+        }
+    }
+    const auto& palette=env().palette;
+    const auto titleStyle=d::type::toastTitle(palette);
+    const auto caption=palette.token(d::ThemeToken::caption);
+    const auto detail=d::type::labelCJK(palette).colored(caption);
+    const bool done=s.progress.collected.contains(point.id);
+    const bool goal=s.progress.goals.contains(point.id);
+    std::string category;
+    const auto name=s.data.kindName(point.kind,env().language,&category);
+    const auto area=s.data.areaName(s.region,point.area,env().language);
+    constexpr double inset=12,width=232,side=36,left=2*inset+side,lineWidth=width-left-inset;
+    constexpr double gap=d::metric::rowGap/2;
+    const bool wraps=env().text.width(name,titleStyle)*.8>lineWidth;
+    const double titleHeight=titleStyle.size*titleStyle.lineHeight*(wraps?2:1);
+    double top=inset+2+titleHeight+d::metric::rowGap;
+    const double bottom=top+(area.empty()?4:5)*(detail.size+gap)-gap;
+    auto& open=page.make<d::Button>("oem.card.open",text("Open in OEM","在 OEM 中打开"),d::Icon::ext,
+                                    d::Button::Kind::secondary,d::Button::Height::compact);
+    const auto link=pointURL(point.id,env().language);
+    open.setEnabled(s.open && !link.empty());
+    open.onActivate=[this,link] { if (state_->open && !link.empty()) state_->open(link); };
+    open.place({inset,std::max(inset+side,bottom)+inset},width-2*inset);
+    const d::Rect bounds{at.x<centre.x?306.:52.,132,width,open.layer().frame().y+open.layer().bounds().height+inset};
     s.layers.chrome.push_back(bounds);
-    auto& card = plate(page,page.layer(),"oem.card",bounds,env().palette);
-    const bool done = s.progress.collected.contains(point.id);
-    const bool goal = s.progress.goals.contains(point.id);
-    auto& tick = page.make<d::IconButton>("oem.card.collected",text("Collected","已收集"),d::Icon::check);
-    tick.setOn(done);
+    auto& card=plate(page,page.layer(),"oem.card",bounds,palette,d::ThemeToken::ringField);
+    s.layers.pointCard=&card;
+
+    // OEMPointTick keeps the artwork visible. Only the check changes sides
+    // of the artwork, and the existing HUD tick and brackets animate together.
+    auto& box=page.makeLayer("oem.card.collected");
+    box.setBounds({side,side});
+    auto& tick=page.builder().controls.make<d::Control>(env(),"oem.card.collected",text("Collected","已收集"),box);
+    tick.setTarget(d::localBounds(box));
     tick.setEnabled(!s.progress.readOnly);
-    tick.onActivate = [this,id=point.id] {
-        auto& p = state_->progress;
+    if (!tick.enabled()) box.setValue(d::Channel::opacity,d::fixed::disabledOpacity);
+    tick.onActivate=[this,id=point.id] {
+        auto& p=state_->progress;
         p.goals.erase(id);
         if (!p.collected.erase(id)) p.collected.insert(id);
+        state_->togglingTick=true;
         changeFilters();
     };
-    add(page,card,tick,{12,12});
-    auto& close = page.make<d::IconButton>("oem.card.close",text("Close","关闭"),d::Icon::x);
-    close.onActivate = [this] {
-        state_->card.clear();
-        state_->groupLevel.reset();
-        rerender();
+    add(page,card,tick,{inset,inset});
+    constexpr d::Rect inner{4,4,side-8,side-8};
+    if (palette.isLight()) {
+        auto& well=page.makeLayer("oem.tick.well");
+        well.setFrame(inner);
+        d::setBackground(well,d::rgb(0x1f1f1f,.89));
+        box.add(well);
+    }
+    auto& check=d::makeIcon(page.builder(),"oem.tick.check",d::Icon::check,inner.width,done?palette.yellow():caption);
+    check.setPosition({side/2,side/2});
+    check.setZPosition(done?1:0);
+    check.setAnimatable();
+    box.add(check);
+    auto& picture=page.makeLayer("oem.tick.icon");
+    picture.setFrame(inner);
+    picture.setValue(d::Channel::opacity,.8);
+    box.add(picture);
+    s.layers.controlIcons.emplace_back(point.kind,&picture);
+    auto& brackets=page.makeLayer("oem.tick.brackets");
+    brackets.setFrame(d::localBounds(box));
+    d::PathBuilder corners;
+    for (auto c:{d::topLeft,d::topRight,d::bottomLeft,d::bottomRight})
+        corners.append(d::cornerMark(d::localBounds(box),8,1.5,c));
+    box.add(brackets);
+    const bool animate=s.togglingTick && !env().reduceMotion;
+    d::setTintedPath(brackets,corners,done!=animate?palette.accentInk():caption);
+    if (animate) d::motion::animateTint(brackets,done?palette.accentInk():caption,d::duration::hover,clock(),d::easing::ease);
+    for (auto channel:{d::Channel::scaleX,d::Channel::scaleY}) {
+        check.setValue(channel,done!=animate?.8:1.);
+        if (animate) d::motion::animate(check,channel,done?.8:1.,d::duration::hover,clock(),d::easing::ease);
+    }
+    s.togglingTick=false;
+
+    auto& title=label(page,card,"oem.card.title",name,titleStyle,{left,inset+2,lineWidth,titleHeight});
+    d::editText(title,[wraps](d::TextBlock& block){if (wraps) block.maximumLines=2; else block.minimumScale=.8;});
+    const auto line=[&](std::string id,std::string value,d::TextStyle style)->d::Layer& {
+        const d::Rect row{left,top,lineWidth,detail.size};
+        top+=detail.size+gap;
+        return label(page,card,"oem.card."+id,std::move(value),style,row);
     };
-    add(page,card,close,{190,12});
-    label(page,card,"oem.card.title",s.data.kindName(point.kind,env().language),d::type::dropdownValue(env().palette),
-          {48,19,136,16});
-    const auto detail = d::type::labelCJK(env().palette);
-    const auto status = done?text("Collected","已收集"):goal?text("Next goal","下一个目标"):text("Not collected","未收集");
-    const auto floor = s.frame && s.model && s.model->points.contains(point.id)
-        ? floorName(s.model->points.at(point.id).tier) : point.floor.empty()?s.floorID:point.floor;
-    label(page,card,"oem.card.detail",text("Floor","楼层")+" "+floor+" / "+status,detail,{12,48,208,16});
+    if (!category.empty()) category+=" / ";
+    line("detail",category+text("Floor {0}","楼层 {0}",std::array<std::string_view,1>{floor}),detail);
+    if (!area.empty()) line("area",area,detail);
+    const auto status=pointStatus(point.id);
+    auto& stateLine=line("status.text",status,goal?detail.colored(palette.accentInk()):detail);
+    page.add(page.builder().controls.make<d::Readout>(env(),"oem.card.status",name,status,stateLine));
     std::size_t n = 0, total = 0, local = 0, areaTotal = 0;
     for (const auto& p : s.data.points(s.region)) {
         if (p.kind!=point.kind) continue;
@@ -1949,20 +2111,55 @@ void OEMCanvas::buildCard(d::Page& page, const OEMPoint& point) {
             if (collected) ++local;
         }
     }
-    const auto count = [&](std::string id,std::string name,double top,std::size_t value,std::size_t available) {
-        label(page,card,"oem.card."+id,std::move(name),detail,{12,top,126,16});
-        label(page,card,"oem.card."+id+".count",std::to_string(value)+" / "+std::to_string(available),detail,
-              {138,top,82,16},d::TextAlignment::right);
+    const auto count=[&](std::string id,std::string_view en,std::string_view zh,std::size_t value,std::size_t available) {
+        const auto current=std::to_string(value),maximum=std::to_string(available);
+        auto& row=line(std::move(id),text(en,zh,std::array<std::string_view,2>{current,maximum}),detail);
+        d::editText(row,[](d::TextBlock& block){block.minimumScale=.8;});
     };
-    count("region",s.data.regionName(s.region,env().language),72,n,total);
-    if (!point.area.empty()) count("area",s.data.areaName(s.region,point.area,env().language),94,local,areaTotal);
-    auto& open = page.make<d::Button>("oem.card.open",text("Open in OEM","在 OEM 中打开"),d::Icon::ext,
-                                      d::Button::Kind::secondary,d::Button::Height::compact);
-    auto link = pointURL(point.id,env().language);
-    open.setEnabled(s.open && !link.empty());
-    open.onActivate = [this,link] { if (state_->open && !link.empty()) state_->open(link); };
-    open.place({12,132},208);
-    card.add(open.layer()); page.add(open);
+    count("region.count","Region {0}/{1}","主区域 {0}/{1}",n,total);
+    count("area.count","Area {0}/{1}","子区域 {0}/{1}",local,areaTotal);
+    card.add(open.layer());
+    page.add(open);
+    if (s.enteringCard && !env().reduceMotion)
+        d::motion::enter(card,{(at.x<centre.x?12.:-12.)*demoScale,0},clock(),.4);
+    s.enteringCard=false;
+}
+
+// Mac removes the card's controls immediately and folds only its artwork.
+// Do not rebuild the map or its strips for this gesture.
+void OEMCanvas::closeCard() {
+    auto& s=*state_;
+    auto* card=s.layers.pointCard;
+    if (!card || !s.layers.page) return;
+    s.layers.pointCard=nullptr;
+    auto& page=*s.layers.page;
+    for (const auto id:{"oem.card.collected","oem.card.status","oem.card.open"}) {
+        if (auto* control=page.builder().controls.find(id)) {
+            control->clearInteractionState();
+            page.remove(*control);
+        }
+    }
+    refreshRouter();
+    std::erase(s.layers.chrome,card->frame());
+    std::erase_if(s.layers.controlIcons,[card](const auto& item){ return item.second->isDescendant(*card); });
+    s.card.clear();
+    s.groupLevel.reset();
+    updateMarkers();
+    updateRoutes();
+    if (env().reduceMotion) {
+        card->removeFromParent();
+        return;
+    }
+    constexpr double duration=.32;
+    const double shift=(card->frame().x<centre.x?-26.:26.)*demoScale;
+    const auto alpha=card->presented(d::Channel::opacity,now());
+    const auto x=card->presented(d::Channel::translateX,now());
+    card->removeMotion(d::MotionSlot::enter);
+    card->setValue(d::Channel::opacity,alpha);
+    card->setValue(d::Channel::translateX,x);
+    d::motion::animate(*card,d::Channel::opacity,0,duration,clock());
+    d::motion::animate(*card,d::Channel::translateX,shift,duration,clock());
+    d::motion::after(*card,now()+duration,clock(),[card]{card->removeFromParent();});
 }
 
 void OEMCanvas::activatePoint(std::size_t index) {
@@ -1971,12 +2168,15 @@ void OEMCanvas::activatePoint(std::size_t index) {
     if (index>=points.size()) return;
     const auto& id = points[index].id;
     auto& p = s.progress;
+    s.enteringCard=s.card!=id;
+    s.togglingTick=!s.enteringCard && !p.readOnly && (p.goals.contains(id) || p.collected.contains(id));
     if (!p.readOnly) {
         p.hiddenTypes.erase(points[index].kind);
         if (p.goals.erase(id)) p.collected.insert(id);
         else if (!p.collected.erase(id) && p.goals.size()+p.collected.size()<OEMProgress::pointLimit)
             p.goals.insert(id);
     }
+    s.panelOpen=false;
     s.card = id;
     if (s.threeD) { changeFilters(); return; }
     const auto& region = *s.current();
@@ -2043,7 +2243,7 @@ d::Rect OEMCanvas::hitBounds() const {
 }
 bool OEMCanvas::onTerrain(d::Point point) const {
     const auto& s = *state_;
-    if (!s.active || !s.current() || s.regionID.empty() || distance2(point)>input.width*input.width*.25) return false;
+    if (!s.active || s.intro.active() || !s.current() || s.regionID.empty() || distance2(point)>input.width*input.width*.25) return false;
     return std::none_of(s.layers.chrome.begin(),s.layers.chrome.end(),[&](auto rect) { return rect.contains(point); });
 }
 bool OEMCanvas::inputLocked() const { return Canvas::inputLocked() || state_->press || state_->holdUntil; }
@@ -2061,19 +2261,16 @@ void OEMCanvas::handlePointerMoved(std::optional<d::Point> point) {
     if (point && !s.press && !s.holdUntil && !s.flight && !s.spin && onTerrain(*point))
         if (const auto hit=s.hit(*point);hit && !layers.marks[hit->slot].selected) next=hit->slot;
     if (layers.hovered==next) return;
-    if (layers.hovered) layers.marks[*layers.hovered].layer->setValue(d::Channel::translateY,0);
     layers.hovered=next;
+    drawMarkers();
     updateRoutes();
     auto& ring=*layers.hoverRing;
     ring.setHidden(true);
     if (!next) return;
     auto& mark=layers.marks[*next];
-    const bool group=mark.look.count>1;
-    const double lift=group?2.5:5;
-    mark.layer->setValue(d::Channel::translateY,-lift);
-    if (mark.look.goal || mark.look.bare) return;
-    auto p=mark.layer->position();
-    ring.setPosition({p.x,p.y-lift});
+    const bool group=mark.count>1;
+    if (mark.symbol.goal || mark.symbol.bare) return;
+    ring.setPosition({mark.at.x,mark.at.y-mark.lift()});
     ring.setValue(d::Channel::scaleX,group?26./24:1);
     ring.setValue(d::Channel::scaleY,group?26./24:1);
     ring.setValue(d::Channel::opacity,group?.6:.4);
@@ -2081,7 +2278,7 @@ void OEMCanvas::handlePointerMoved(std::optional<d::Point> point) {
 }
 bool OEMCanvas::interceptPointerDown(d::Point point,const d::PointerInput&) {
     if (distance2(point)>input.width*input.width*.25) return false;
-    return state_->intro.skip() || (state_->panelRemoval && panel.contains(point));
+    return skipIntro() || (state_->panelRemoval && panel.contains(point));
 }
 bool OEMCanvas::handlePointerDown(d::Point point,const d::PointerInput& event) {
     if (!onTerrain(point)) return false;
@@ -2149,10 +2346,9 @@ void OEMCanvas::handlePointerUp(d::Point point) {
     if (!press.moved && onTerrain(point)) {
         if (const auto* portal=s.portalAt(press.start)) enterArea(portal->target);
         else if (const auto hit=s.hit(press.start)) activateMarker(hit->group,hit->index);
-        else if (s.spread || !s.card.empty()) {
-            s.spread.reset(); s.card.clear(); s.groupLevel.reset();
-            rerender();
-        } else if (s.panelOpen) togglePanel();
+        else if (!s.card.empty()) closeCard();
+        else if (s.spread) { s.spread.reset(); updateMarkers(); }
+        else if (s.panelOpen) togglePanel();
         else if (s.frame && s.overview) enterArea(s.frame->area(point));
     }
     if (context().onInputStateChange) context().onInputStateChange();
@@ -2200,16 +2396,16 @@ void OEMCanvas::zoom(d::Point at,double factor) {
     moved();
 }
 bool OEMCanvas::handleScroll(d::Point point,d::Point delta) {
+    if (distance2(point)<=input.width*input.width*.25 && skipIntro()) return true;
     if (!onTerrain(point)) return false;
-    if (state_->intro.skip()) return true;
     hud_terra_gestures_t values{};
     if (delta.y && hud_terra_gesture_factors(-delta.y/12,0,&values)==HUD_STATUS_OK)
         zoom(point,values.wheel_factor);
     return true;
 }
 bool OEMCanvas::handleMagnify(d::Point point,double magnification) {
+    if (distance2(point)<=input.width*input.width*.25 && skipIntro()) return true;
     if (!onTerrain(point)) return false;
-    if (state_->intro.skip()) return true;
     hud_terra_gestures_t values{};
     if (magnification && hud_terra_gesture_factors(0,magnification,&values)==HUD_STATUS_OK)
         zoom(point,values.pinch_factor);
@@ -2254,7 +2450,7 @@ bool OEMCanvas::handleKey(const d::KeyInput& key) {
         return true;
     }
     case d::key::escape:
-        if (!s.card.empty()) { s.card.clear(); s.groupLevel.reset(); rerender(); }
+        if (!s.card.empty()) closeCard();
         else if (s.spread) { s.spread.reset(); updateMarkers(); }
         else if (s.panelOpen) togglePanel();
         else return false;
@@ -2276,12 +2472,16 @@ std::optional<double> OEMCanvas::nextWakeTime(double) const {
     const auto& s = *state_;
     auto first = s.holdUntil;
     if (s.frameAt && (!first || *s.frameAt<*first)) first=s.frameAt;
-    for (auto at : {s.saveAt,s.panelRemoval,s.routeAt}) if (at && (!first || *at<*first)) first=at;
+    for (auto at : {s.saveAt,s.panelRemoval,s.routeAt,s.loaderAt}) if (at && (!first || *at<*first)) first=at;
     return first;
 }
 void OEMCanvas::wake(double time) {
     auto& s = *state_;
     if (s.saveAt && time>=*s.saveAt) save();
+    if (s.loaderAt && time>=*s.loaderAt) {
+        s.loaderAt.reset();
+        if (s.active && s.intro.loading() && !s.intro.active()) s.intro.showInPlace(switchFade);
+    }
     if (s.holdUntil && time>=*s.holdUntil) {
         s.holdUntil.reset();
         if (!s.threeD) requestFrame();
@@ -2319,8 +2519,12 @@ void OEMCanvas::wake(double time) {
             try {
                 auto next=std::make_shared<OEMFrame3D>(s.model,s.orbit,
                     OEMStyle3D{s.tier,s.progress.hidesLandmarks,s.progress.hiddenLinks});
-                s.data.images().publishMap(modelImage,++s.revision,unsigned(disc.width),next);
+                if (s.overview) s.data.images().publishMap(modelImage,++s.revision,unsigned(disc.width),next);
                 s.frame=std::move(next);
+                if (s.intro.loading()) {
+                    s.intro.loaded();
+                    s.syncLoader(time);
+                }
             } catch (const std::exception&) {
                 s.modelFailed=true;
                 rerender();
@@ -2345,6 +2549,10 @@ void OEMCanvas::accessibilityItems(std::vector<d::AccessibilityItem>& out) const
     Canvas::accessibilityItems(out);
     const auto& s = *state_;
     if (!s.active || transitioning() || !s.current()) return;
+    if (!s.card.empty()) for (auto& item:out) if (item.id=="oem.card.collected") {
+        item.role=d::AccessibilityRole::toggle;
+        item.on=s.progress.collected.contains(s.card);
+    }
     // A category eye is a toggle, unlike an ordinary HUD icon button.
     if (s.panelOpen && s.layers.page) for (auto& item:out) {
         if (!item.id.starts_with("oem.filter.section.") || !item.id.ends_with(".all")) continue;
@@ -2356,16 +2564,14 @@ void OEMCanvas::accessibilityItems(std::vector<d::AccessibilityItem>& out) const
     const auto& points = s.data.points(s.region);
     std::size_t n = 0;
     for (const auto& hit : s.hits) {
-        if (!onTerrain(hit.at) || hit.index>=points.size()) continue;
+        if (!onTerrain(hit.at) || hit.index>=points.size() || !s.pickable(hit)) continue;
         const auto& p = points[hit.index];
         d::AccessibilityItem item;
         item.id = "oem.point:"+p.id;
         item.label = s.data.kindName(p.kind,env().language);
         const auto count = s.groups.groups[hit.group].count;
         if (s.spread!=hit.group && count>1) item.label += " "+std::to_string(count);
-        else if (s.progress.collected.contains(p.id)) item.value = text("Collected","已收集");
-        else if (s.progress.goals.contains(p.id)) item.value = text("Next goal","下一个目标");
-        else item.value = text("Not collected","未收集");
+        else item.value = pointStatus(p.id);
         const auto r = hit.radius;
         item.rect = {hit.at.x-r,hit.at.y-r,2*r,2*r};
         out.push_back(std::move(item));
@@ -2378,7 +2584,7 @@ bool OEMCanvas::accessibilityAction(std::string_view id) {
     id.remove_prefix(10);
     const auto& points = s.data.points(s.region);
     for (const auto& hit : s.hits) {
-        if (hit.index<points.size() && id==points[hit.index].id && onTerrain(hit.at)) {
+        if (hit.index<points.size() && id==points[hit.index].id && onTerrain(hit.at) && s.pickable(hit)) {
             activateMarker(hit.group,hit.index);
             return true;
         }
@@ -2388,16 +2594,35 @@ bool OEMCanvas::accessibilityAction(std::string_view id) {
 } // namespace endfield::modules
 
 namespace endfield::modules {
-void OEMCanvas::playPageEntrance(d::Point offset,double delay) {
-    state_->intro.play(delay);
-    Canvas::playPageEntrance(offset,delay);
-}
-bool OEMCanvas::interceptKey(const d::KeyInput&) { return state_->intro.skip(); }
-void OEMCanvas::reduceMotionChanged() {
-    if (state_->active && state_->routes) drawRoutes(now());
-    if (!env().reduceMotion) return;
+void OEMCanvas::playEntrance(d::Point offset,double time,double delay) {
     auto& s=*state_;
-    s.intro.skip();
+    const bool opening=!env().reduceMotion && s.intro.loading() && s.openingDay!=State::today();
+    if (opening) {
+        s.loaderAt.reset();
+        s.intro.play(time+delay,offset);
+    }
+    Canvas::playEntrance(offset,time,delay+(opening?MapIntro::marks:0));
+}
+void OEMCanvas::playPageEntrance(d::Point offset,double delay) {
+    const auto& s=*state_;
+    if (!s.intro.opening()) Canvas::playPageEntrance(offset,delay);
+    else if (auto* tabs=s.layers.page->tabs)
+        d::motion::enter(tabs->layer(),offset,clock(),d::duration::entrance,delay);
+}
+bool OEMCanvas::skipIntro() {
+    auto& intro=state_->intro;
+    const bool waiting=intro.holdsHeader();
+    if (!intro.skip(true)) return false;
+    if (waiting && isActive()) Canvas::playEntrance({},now(),0);
+    return true;
+}
+bool OEMCanvas::interceptKey(const d::KeyInput&) { return skipIntro(); }
+void OEMCanvas::reduceMotionChanged() {
+    auto& s=*state_;
+    if (s.active && s.routes) drawRoutes(now());
+    if (s.intro.active() && (s.intro.loading() || s.intro.failed())) s.intro.showInPlace(switchFade);
+    else if (env().reduceMotion) s.intro.skip();
+    if (!env().reduceMotion) return;
     if (s.spin) { s.spin.reset(); requestFrame(); }
     if (s.flight) {
         s.orbit=s.flight->to;

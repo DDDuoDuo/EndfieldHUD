@@ -16,7 +16,9 @@ namespace endfield::native { class LayerImageSource; }
 namespace endfield::modules {
 struct OEMPoint {
     std::string id, kind, area, floor;
-    hud_point_t position{}, plane{};
+    hud_point_t position{}, plane{}, game{};
+    std::optional<float> height;
+    int tier{};
 };
 struct OEMLabel {
     std::string id;
@@ -33,7 +35,6 @@ struct OEMRoute {
     std::string anchor,target;
     std::vector<Line> lines;
 };
-enum class OEMInk { normal,grey,inverted };
 struct OEMView { hud_point_t center{}; double zoom{}; };
 struct OEMTile { hud_rect_t rect{}; design::ImageSource image; bool backing{}; };
 
@@ -68,11 +69,11 @@ public:
     OEMView initial(std::size_t region) const;
     std::string regionName(std::size_t region, core::Language) const;
     std::string areaName(std::size_t region, std::string_view area, core::Language,bool abbreviated=false) const;
-    std::string kindName(std::string_view kind, core::Language) const;
+    std::string kindName(std::string_view kind, core::Language, std::string* category=nullptr) const;
     std::vector<OEMCategory> categories(core::Language) const;
     const std::vector<OEMRoute>& routes(std::size_t region) const;
     bool bare(std::string_view kind) const;
-    std::optional<design::ImageSource> icon(std::string_view kind,OEMInk ink=OEMInk::normal,bool sub=false);
+    std::optional<design::ImageSource> icon(std::string_view kind,bool sub=false);
     std::vector<OEMTile> tiles(std::size_t region, std::size_t floor, std::uint32_t lighting,
                                bool dark, double zoom, hud_rect_t planeRect);
 

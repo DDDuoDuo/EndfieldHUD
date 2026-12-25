@@ -587,6 +587,25 @@ void buildLevel(Store& store,OEMModel& model,const Region& region,const Level& f
     }
     annotations(model,region,root,extra,floors,budget);
 }
+
+// OEMScene3D.place uses current channel locations, including points moved
+// since the 3D export. Only the level knows its own floor assignment.
+void placePoints(OEMModel& model,const Region& region) {
+    const bool alone=std::none_of(model.portals.begin(),model.portals.end(),
+                                  [&](const auto& p){return p.area==model.area;});
+    decltype(model.points) listed;
+    listed.swap(model.points);
+    for (const auto& point:region.points) {
+        if (point.area!=model.area) continue;
+        const auto found=listed.find(point.id);
+        if (found==listed.end() && !alone) continue;
+        const int tier=found==listed.end()?point.tier:found->second.tier;
+        auto anchor=model.scene({float(point.game.x),point.height.value_or(model.centre.y),float(point.game.y)});
+        if (!point.height) anchor.y=found==listed.end()?model.surfaceHeight(anchor,tier):found->second.position.y;
+        if (std::isfinite(anchor.x) && std::isfinite(anchor.y) && std::isfinite(anchor.z))
+            model.points.emplace(point.id,OEMModel::Point{anchor,tier});
+    }
+}
 }
 
 std::shared_ptr<const OEMModel> loadModel(Store& store,const Release& release,std::size_t region,
@@ -605,6 +624,7 @@ std::shared_ptr<const OEMModel> loadModel(Store& store,const Release& release,st
     }
     check(!stop.stop_requested() && !value->meshes.empty());
     value->indexSurfaces(stop);
+    if (!value->overview) placePoints(*value,release.regions[region]);
     return value;
 }
 }

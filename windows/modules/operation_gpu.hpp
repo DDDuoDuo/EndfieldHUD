@@ -15,6 +15,15 @@ struct Survey {
     bool operator==(const Survey&) const=default;
 };
 
+// These values only affect the draw constants. Survey is the immutable
+// illustration cache key, so an opening never invalidates that artwork.
+struct Opening {
+    float outlines{1}, player{1};
+    std::array<float,32> emblems{};
+    Opening() { emblems.fill(1); }
+    bool operator==(const Opening&) const=default;
+};
+
 // The composited layer may outlive its page or be replayed after a device
 // reset. Keep immutable assets and camera values here, never a canvas pointer.
 struct Terrain final : native::MapPass {
@@ -23,6 +32,7 @@ struct Terrain final : native::MapPass {
     std::optional<std::size_t> country,home;
     std::uint32_t held{}, cloudy{}, prior{};
     Survey survey;
+    Opening opening;
     float dissolve{},countryAlpha{},tilt{};
     std::string keyText;
     void draw(native::MapTarget&) const override;

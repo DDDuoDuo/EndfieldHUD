@@ -311,13 +311,19 @@ void projectPoints(Release& release, std::size_t region, const std::vector<hud_o
         auto kind = text(p.kind);
         if (!release.kinds.contains(kind)) continue;
         auto floor = p.tier == 0 ? "M" : (p.tier < 0 ? "B" : "L") + std::to_string(std::abs(p.tier));
-        rows.push_back({text(p.id), std::move(kind), text(p.subregion), std::move(floor), p.position, {}});
+        rows.push_back({text(p.id),std::move(kind),text(p.subregion),std::move(floor),p.position,{},{},
+                        p.has_height?std::optional<float>(float(p.height)):std::nullopt,p.tier});
         input.push_back({region, p.subregion, {}, {}, p.position, HUD_OEM_MAP_TO_PLANE});
     }
     if (rows.empty()) return;
     std::vector<hud_oem_position_t> projected(rows.size());
     require(hud_oem_project(&release.source, input.data(), rows.size(), projected.data()) == HUD_STATUS_OK);
     for (std::size_t i = 0; i < rows.size(); ++i) rows[i].plane = projected[i].position;
+    // The same channel coordinates feed both views. Resolve subregion
+    // transforms here while the Rust point file still owns its string views.
+    for (auto& request:input) request.space=HUD_OEM_MAP_TO_GAME;
+    require(hud_oem_project(&release.source,input.data(),rows.size(),projected.data())==HUD_STATUS_OK);
+    for (std::size_t i=0;i<rows.size();++i) rows[i].game=projected[i].position;
 }
 bool acceptTables(Release& release, const std::string& tables) {
     if (tables.empty() || hud_oem_satellite_replace(&release.source, bytes(tables), tables.size()) != HUD_STATUS_OK)
