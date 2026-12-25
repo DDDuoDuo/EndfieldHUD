@@ -69,7 +69,9 @@ enum hud_oem_space {
     HUD_OEM_LOCATE_GAME = 6
 };
 
-/* Map and game use (x,z). Plane uses (x,y), with y increasing down. */
+/* Map and game use (x,z). Plane uses (x,y), with y increasing down.
+ * For GAME_TO_MAP and MAP_TO_GAME, level_id selects Wuling's level-specific
+ * transform. With no level, or outside Wuling, subregion selects it as before. */
 typedef struct hud_oem_projection {
     size_t region;
     hud_str_t subregion, map_id, level_id;

@@ -228,7 +228,31 @@ fn zoom(value: &Value) -> Option<u8> {
         .filter(|&level| level <= MAX_ZOOM)
 }
 
+// OEMLevelTable.scenes is shared by live readings and map asset placement.
+fn scene(id: &str) -> Option<&'static str> {
+    [
+        ("map02_lv010", "WL_10"),
+        ("map02_lv011", "WL_11"),
+        ("indie_dg005", "WL_2"),
+        ("indie_dg007", "WL_4"),
+        ("indie_dg016", "WL_16"),
+    ]
+    .into_iter()
+    .find_map(|(level, area)| id.eq_ignore_ascii_case(level).then_some(area))
+}
+
 impl Region {
+    /// Wuling's open city and its interior belong to the same area, but only
+    /// the interior uses the area's transform. Older callers supply no level.
+    pub fn projection_area<'a>(&self, level: &str, area: &'a str) -> &'a str {
+        let level = level.trim();
+        if self.id == "Wuling" && !level.is_empty() {
+            scene(level).unwrap_or_default()
+        } else {
+            area
+        }
+    }
+
     fn parse(v: &Value) -> Option<Self> {
         let id = v["id"].as_str().filter(|s| identifier(s))?.to_owned();
         let [w, h] = v["dimensions"].as_array()?.as_slice() else {
@@ -342,16 +366,6 @@ impl Manifest {
     ) -> Option<(usize, Point, Point)> {
         let map = map.trim().to_ascii_lowercase();
         let level = level.trim().to_ascii_lowercase();
-        fn scene(id: &str) -> Option<&'static str> {
-            match id {
-                "map02_lv010" => Some("WL_10"),
-                "map02_lv011" => Some("WL_11"),
-                "indie_dg005" => Some("WL_2"),
-                "indie_dg007" => Some("WL_4"),
-                "indie_dg016" => Some("WL_16"),
-                _ => None,
-            }
-        }
         fn region(id: &str) -> Option<&'static str> {
             [
                 ("map01", "Valley_4"),

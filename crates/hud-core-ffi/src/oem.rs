@@ -250,7 +250,10 @@ pub unsafe extern "C" fn hud_oem_project(
                     .unwrap_or((usize::MAX, Point::new(0., 0.)))
             } else {
                 let r = m.regions.get(p.region).ok_or(Status::InvalidArgument)?;
-                let area = unsafe { hud_str_to_rust(p.subregion) }?;
+                let mut area = unsafe { hud_str_to_rust(p.subregion) }?;
+                if matches!(p.space, 2 | 3) && p.level_id.len != 0 {
+                    area = r.projection_area(unsafe { hud_str_to_rust(p.level_id) }?, area);
+                }
                 let result = match p.space {
                     0 => r.plane(point),
                     1 => r.map(point),
@@ -666,6 +669,56 @@ mod tests {
             hud_oem_tiles_free(&mut tiles);
             hud_oem_tiles_free(&mut tiles);
             assert!(tiles.tiles.is_null());
+        }
+    }
+
+    #[test]
+    fn oem_projection_distinguishes_the_city_from_its_interior() {
+        let field = |s: &str| HudStr {
+            data: s.as_ptr(),
+            len: s.len(),
+        };
+        for name in ["Wuling", "Valley_4"] {
+            let manifest = std::str::from_utf8(MANIFEST).unwrap().replace(
+                r#""id":"Map""#,
+                &format!(
+                    r#""id":"{name}","subregions":[{{"id":"WL_2","gameTransform":{{
+                        "scaleX":2,"scaleZ":3,"offsetX":10,"offsetZ":20}}}}]"#
+                ),
+            );
+            unsafe {
+                let mut source = HudOemSource::default();
+                assert_eq!(
+                    hud_oem_source_decode(manifest.as_ptr(), manifest.len(), &mut source),
+                    0
+                );
+                for level in ["map02_lv002", "indie_dg005", ""] {
+                    let mut request = HudOemProjection {
+                        region: 0,
+                        subregion: field("WL_2"),
+                        map_id: HudStr::default(),
+                        level_id: field(level),
+                        space: 2,
+                        position: HudPoint { x: 3., y: 7. },
+                    };
+                    let mut out = HudOemPosition {
+                        region: 0,
+                        position: HudPoint::default(),
+                    };
+                    assert_eq!(hud_oem_project(&source, &request, 1, &mut out), 0);
+                    let expected = if name == "Wuling" && level == "map02_lv002" {
+                        (3., 7.)
+                    } else {
+                        (16., 41.)
+                    };
+                    assert_eq!((out.position.x, out.position.y), expected);
+                    request.space = 3;
+                    request.position = out.position;
+                    assert_eq!(hud_oem_project(&source, &request, 1, &mut out), 0);
+                    assert_eq!((out.position.x, out.position.y), (3., 7.));
+                }
+                hud_oem_source_free(&mut source);
+            }
         }
     }
 
