@@ -3,6 +3,7 @@
 // production EndfieldHUD.exe never contains this harness. Every input is an
 // explicit synthetic fixture in a new temporary data root; nothing is shown.
 #include "app/application_impl.hpp"
+#include "tools/snapshot_png.hpp"
 #include "app/process_diagnostics.hpp"
 #include "core/source_layout.hpp"
 #include "core/source_native_labels.hpp"
@@ -147,17 +148,38 @@ int Application::Impl::runStartupTrace(){
     }
     need(startupTrace->complete(),"Both traced openings completed");
     writeStartupTrace();
-    if(GetEnvironmentVariableW(L"EHUD_TRACE_SELECTIONS",nullptr,0)){
+    // Read back only in this synthetic, offscreen harness, after all
+    // measured openings. Capture the actual shell and all its owners.
+    if(GetEnvironmentVariableW(L"EHUD_TRACE_MAPS",nullptr,0)){
+        perform(lifecycle.reopen(),t);
+        for(auto m:{core::Module::map,core::Module::oem}){
+            if (notes->selected()!=m) selectModule(m,t);
+            for(unsigned frame=1;frame<=270;++frame){
+                t=hostTime(t+1./60);
+                present(t,true);
+                settle(t);
+                if(frame%12 && frame!=1)continue;
+                const auto shot=renderer.readback();
+                const auto name=std::string(core::moduleIdentifier(m))+"-"+std::to_string(frame)+".png";
+                tools::writePNG(shot,args.startupTrace.parent_path()/name,0,0,shot.width,shot.height,64);
+            }
+        }
+    }else if(GetEnvironmentVariableW(L"EHUD_TRACE_SELECTIONS",nullptr,0)){
         perform(lifecycle.reopen(),t);
         for(unsigned frame=0;frame<90;++frame){t=hostTime(t+1./60);present(t,true);settle(t);}
         for(int pass=0;pass<2;++pass)for(auto m:{core::Module::notes,core::Module::calendar,core::Module::profile,core::Module::addApp,
             core::Module::display,core::Module::system,core::Module::oem,core::Module::map}){
             double first=0,peak=0,sum=0;
             for(unsigned frame=0;frame<36;++frame){
-                t=hostTime(t+1./60);auto start=Clock::now();
+                t=hostTime(t+1./60);
+                const auto rasters=rasterizer.stats().rasterizations;
+                const auto uploads=renderer.stats().textureUploads;
+                auto start=Clock::now();
                 if(!frame)selectModule(m,t);
                 present(t,true);settle(t);
                 const auto cost=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+                if(cost>1000./60)std::cout<<"late "<<core::moduleIdentifier(m)<<" "<<pass<<" "<<frame<<" "<<cost
+                    <<" rasters="<<rasterizer.stats().rasterizations-rasters<<" uploads="<<renderer.stats().textureUploads-uploads<<"\n";
                 if(!frame)first=cost;
                 peak=std::max(peak,cost);sum+=cost;
             }
