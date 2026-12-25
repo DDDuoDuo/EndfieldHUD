@@ -342,6 +342,7 @@ final class HUDSourceWatchView: NSView {
     private var lastReducedMotion = HUDRuntimeAppearance.reduceMotion
     private var lastAmbientEnabled = HUDRuntimeAppearance.ambientEnabled
     private var lastMotionConfiguration: AppConfiguration?
+    private var motionPreview: AppConfiguration?
     /// Low Power in effect at the last refresh: On battery changes it with no configuration change
     private var lastLowPower = HUDRuntimeAppearance.lowPower
     private(set) var diagnostics: [String] = []
@@ -825,7 +826,16 @@ final class HUDSourceWatchView: NSView {
         }
         return image
     }
+    /// Use the existing frame clock and backdrop for a live sample. Profile,
+    /// selection, glow and capture state reconcile only with the final edit.
+    func previewMotionPreferences(_ configuration: AppConfiguration) {
+        motionPreview = configuration
+        settledRenderPacket = nil
+        if timer == nil { refreshPlaybackScheduling() }
+    }
+
     func refreshMotionPreferences() {
+        if motionPreview != nil { motionPreview = nil; settledRenderPacket = nil }
         let reduce = HUDRuntimeAppearance.reduceMotion
         let ambient = HUDRuntimeAppearance.ambientEnabled, lowPower = HUDRuntimeAppearance.lowPower
         if desktopMode, lastMotionConfiguration == HUDRuntimeAppearance.configuration,
@@ -1078,7 +1088,7 @@ final class HUDSourceWatchView: NSView {
             if !reduce, (isOnScreen || canAdvanceTransition), window != nil, isDesktopPointerLocked?() != true {
                 guard let p = pointerPoint else { throw HUDSourceError.invalid("Source Watch pointer conversion failed") }
                 let mouse = SIMD2(Double(p.x), Double(bounds.height - p.y))
-                let c = HUDRuntimeAppearance.configuration
+                let c = motionPreview ?? HUDRuntimeAppearance.configuration
                 let euler = try desktopMode
                     ? cameraModel.gyro.desktopTarget(mouseUnity: mouse, screenSize: screen,
                         parallax: c.appliedParallaxIntensity, perspective: c.appliedPerspectiveIntensity)
@@ -1173,7 +1183,7 @@ final class HUDSourceWatchView: NSView {
             var gpuVP = HUDSourceGeometry.floatMatrix(camera.camera.viewProjection)
             for column in 0..<4 { gpuProjection[column].y = -gpuProjection[column].y; gpuVP[column].y = -gpuVP[column].y }
             var batches = frame.batches
-            let blurAmount = desktopMode ? Float(HUDRuntimeAppearance.configuration.blurAmount) : 1
+            let blurAmount = desktopMode ? Float((motionPreview ?? HUDRuntimeAppearance.configuration).blurAmount) : 1
             if let background = sourceBackdrop?.batch(alpha: backdropAlpha(at: time, reduceMotion: reduce) * blurAmount) {
                 // Source WatchBlur's UI3D category sorts before Watch's Window
                 // category; its screen-space batch uses its own projection.

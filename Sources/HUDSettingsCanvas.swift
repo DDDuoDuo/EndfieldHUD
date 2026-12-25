@@ -836,8 +836,8 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         rows.append(row("method", L10n.text("Display method", "显示方式"), [method], page))
         rows.append(sliderRow("duration", L10n.text("Display duration", "显示时长"), value: c.displayDuration,
                               range: HUDSlider.Range(minimum: 1, maximum: 60, step: 1), format: .seconds, page: page,
-                              read: { $0.displayDuration }) { [weak self] value, _ in
-            self?.controller.update { $0.displayDuration = value }
+                              read: { $0.displayDuration }) { [weak self] value, final in
+            self?.controller.updateSlider(\.displayDuration, value: value, final: final)
         })
         let placement = dropdown("placement", L10n.text("Display position", "显示位置"), placementTitle(c.placement)) { [weak self] anchor in
             guard let self else { return }
@@ -1341,6 +1341,7 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
         if let enabled { slider.isEnabled = enabled(config) }
         HUDMotion.perform { slider.layer.frame.origin = area.origin; plate.layer.addSublayer(slider.layer) }
         hostBubble(slider)
+        slider.onCancelDrag = { [weak self] in self?.controller.finishSlider() }
         slider.onChange = { [weak self] value, final in
             change(value, final)
             if final { self?.context.onInputStateChange?() }
@@ -1361,8 +1362,8 @@ final class HUDSettingsCanvas: HUDDesignCanvas {
     private func percentRow(_ id: String, _ title: String, maximum: Double, _ key: WritableKeyPath<AppConfiguration, Double>,
                             _ page: HUDDesignPage, enabled: ((AppConfiguration) -> Bool)? = nil) -> HUDRowPlate {
         sliderRow(id, title, value: config[keyPath: key] * 100, range: HUDSlider.Range(minimum: 0, maximum: maximum, step: 1),
-                  format: .percent, page: page, enabled: enabled, read: { $0[keyPath: key] * 100 }) { [weak self] value, _ in
-            self?.controller.update { $0[keyPath: key] = value / 100 }
+                  format: .percent, page: page, enabled: enabled, read: { $0[keyPath: key] * 100 }) { [weak self] value, final in
+            self?.controller.updateSlider(key, value: value / 100, final: final)
         }
     }
 

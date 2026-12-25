@@ -67,6 +67,11 @@ final class HUDSettingsController {
             configuration.hudScale = scale; configuration.hudOffsetX = x; configuration.hudOffsetY = y
         }
     }
+    typealias SliderKey = WritableKeyPath<AppConfiguration, Double>
+    private static let liveSliders: Set<SliderKey> = [
+        \.parallaxIntensity, \.perspectiveIntensity, \.backgroundBrightness, \.blurAmount, \.displayDuration
+    ]
+    private var sliderPreview: (key: SliderKey, value: Double)?
     private var layoutPreview: Layout?
     private var layoutDeadline: TimeInterval?
     private var layoutTimer: HUDSettingsTimer?
@@ -74,6 +79,7 @@ final class HUDSettingsController {
     private var isWritingStore = false
     private var lastPublishedConfiguration: AppConfiguration
 
+    var onSliderPreview: ((SliderKey, AppConfiguration) -> Void)?
     var onConfigurationChange: ((AppConfiguration) -> Void)?
     var onChange: (() -> Void)?
     /// Return an error string on failure. The previous preference is retained.
@@ -96,6 +102,13 @@ final class HUDSettingsController {
     private(set) var isCapturingShortcut = false
 
     var configuration: AppConfiguration {
+        var result = publishedConfiguration
+        if let sliderPreview { result[keyPath: sliderPreview.key] = sliderPreview.value }
+        return result
+    }
+
+    // An unrelated status change during a drag must not publish the live sample.
+    private var publishedConfiguration: AppConfiguration {
         var result = store.configuration
         layoutPreview?.apply(to: &result)
         return result
@@ -148,6 +161,28 @@ final class HUDSettingsController {
     }
 
     func removeObserver(_ token: UUID) { observers.removeValue(forKey: token) }
+
+    /// The slider already snaps and clamps pointer samples. Preview only the
+    /// affected layers until release. Keyboard and accessibility edits are final.
+    func updateSlider(_ key: SliderKey, value: Double, final: Bool) {
+        guard !final, value.isFinite, Self.liveSliders.contains(key) else {
+            update { $0[keyPath: key] = value }
+            return
+        }
+        if let sliderPreview {
+            if sliderPreview.key != key { finishSlider() }
+            else if sliderPreview.value == value { return }
+        }
+        sliderPreview = (key, value)
+        onSliderPreview?(key, configuration)
+    }
+
+    /// Interrupted live edits keep the last visible value. Scale and position
+    /// are staged separately by the canvas and still require confirmation.
+    func finishSlider() {
+        guard let sliderPreview else { return }
+        updateSlider(sliderPreview.key, value: sliderPreview.value, final: true)
+    }
 
     /// General edits may accompany a layout preview. Save those edits while
     /// keeping confirmed scale and position on disk, even if the app exits abruptly.
@@ -301,6 +336,7 @@ final class HUDSettingsController {
 
     /// Called when the overlay closes, including focus loss and shortcut close.
     func close() {
+        finishSlider()
         revertLayout()
         endShortcutCapture()
     }
@@ -323,12 +359,14 @@ final class HUDSettingsController {
             status = error
         }
         candidate = candidate.normalized
+        let hadPreview = sliderPreview != nil
+        sliderPreview = nil
         isWritingStore = true
         store.update(candidate)
         isWritingStore = false
         loginStatus = loginStatusProvider?()
         shortcutRegistrationStatus = shortcutRegistrationStatusProvider?()
-        publish()
+        publish(reconcileSlider: hadPreview)
     }
 
     private func clearLayoutPreview() {
@@ -339,9 +377,9 @@ final class HUDSettingsController {
         lastLayoutSecond = nil
     }
 
-    private func publish() {
-        let next = configuration
-        if next != lastPublishedConfiguration {
+    private func publish(reconcileSlider: Bool = false) {
+        let next = publishedConfiguration
+        if reconcileSlider || next != lastPublishedConfiguration {
             lastPublishedConfiguration = next
             onConfigurationChange?(next)
         }

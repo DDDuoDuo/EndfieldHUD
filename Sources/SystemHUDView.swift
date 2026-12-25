@@ -590,9 +590,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             }
         HUDStartupTrace.end("native.interactions", since: &startupPhase)
         headerClock.setFormat(configuration.clockFormat)
-        motion.configure(parallax: CGFloat(configuration.appliedParallaxIntensity),
-                         perspective: CGFloat(configuration.appliedPerspectiveIntensity),
-                         ambient: HUDRuntimeAppearance.ambientEnabled)
+        configureMotion(configuration)
         // Install the configured appearance once, then build only the requested
         // center. Production no longer constructs with defaults and repaints it
         // immediately before the first frame can be presented.
@@ -723,6 +721,25 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         updateContent()
     }
 
+    private func configureMotion(_ configuration: AppConfiguration) {
+        motion.configure(parallax: CGFloat(configuration.appliedParallaxIntensity),
+                         perspective: CGFloat(configuration.appliedPerspectiveIntensity),
+                         ambient: HUDRuntimeAppearance.ambientEnabled)
+    }
+
+    func previewSlider(_ key: HUDSettingsController.SliderKey, configuration: AppConfiguration) {
+        // Keep self.configuration at the last full update so release still
+        // reconciles navigation geometry and the rest of the retained views.
+        if key == \AppConfiguration.parallaxIntensity || key == \AppConfiguration.perspectiveIntensity {
+            configureMotion(configuration)
+        } else {
+            withoutActions { self.updateBackdrop(configuration, dark: self.currentDark) }
+        }
+        if key != \AppConfiguration.backgroundBrightness {
+            sourceWatch?.previewMotionPreferences(configuration)
+        }
+    }
+
     func set(snapshot: BatterySnapshot, configuration: AppConfiguration) {
         let old = self.configuration
         let previousReduceMotion = HUDRuntimeAppearance.reduceMotion
@@ -762,9 +779,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         // The canvas and the top plane (the title, Sanity and the power bar) glide together to a new UI scale or HUD position
         let glided = [canvas, topLayout]
         let previousPlacements = glided.map { ($0.presentation()?.transform ?? $0.transform, $0.presentation()?.position ?? $0.position) }
-        motion.configure(parallax: CGFloat(configuration.appliedParallaxIntensity),
-                         perspective: CGFloat(configuration.appliedPerspectiveIntensity),
-                         ambient: HUDRuntimeAppearance.ambientEnabled)
+        configureMotion(configuration)
         if previousReduceMotion != HUDRuntimeAppearance.reduceMotion {
             motion.stop(freezePresentation: false)
             moduleContent?.settle()
@@ -3005,6 +3020,13 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
+    private func updateBackdrop(_ configuration: AppConfiguration, dark: Bool) {
+        backdrop.backgroundColor = NSColor(white: dark ? 0.015 : 0.90, alpha: CGFloat(configuration.backgroundDarkness)).cgColor
+        let blur = HUDRuntimeAppearance.lowPower ? 0 : configuration.blurAmount
+        backgroundBlur.alphaValue = CGFloat(blur)
+        backgroundBlur.isHidden = blur == 0
+    }
+
     private func updateContent() {
         withoutActions {
             let dark: Bool
@@ -3020,11 +3042,7 @@ final class SystemHUDView: NSView, HUDControlFeedbackHost {
             let contrast = dark ? NSColor.black : NSColor.white
             self.moduleContrast.colors = [contrast.withAlphaComponent(0.58).cgColor,
                 contrast.withAlphaComponent(0.40).cgColor, contrast.withAlphaComponent(0).cgColor]
-            self.backdrop.backgroundColor = (dark ? NSColor(white: 0.015, alpha: CGFloat(self.configuration.backgroundDarkness))
-                : NSColor(white: 0.90, alpha: CGFloat(self.configuration.backgroundDarkness))).cgColor
-            let blur = HUDRuntimeAppearance.lowPower ? 0 : self.configuration.blurAmount
-            self.backgroundBlur.alphaValue = CGFloat(blur)
-            self.backgroundBlur.isHidden = blur == 0
+            self.updateBackdrop(self.configuration, dark: dark)
             self.backgroundBlur.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             self.vignette.colors = [NSColor.clear.cgColor,
                 NSColor.black.withAlphaComponent(dark ? 0.06 : 0.02).cgColor,

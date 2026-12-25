@@ -30,6 +30,7 @@ final class HUDSlider: HUDControl {
     private(set) var isDragging = false
     /// (value, final): final is true on release and for keyboard/accessibility steps.
     var onChange: ((Double, Bool) -> Void)?
+    var onCancelDrag: (() -> Void)?
     /// The canvas's top layer (z 40) that hosts the bubble.
     weak var bubbleHost: CALayer?
     private let track = HUDLayer.plain("slider.track")
@@ -146,6 +147,7 @@ final class HUDSlider: HUDControl {
     func cancelDrag() {
         guard isDragging else { return }
         isDragging = false; renderThumbGrowth(); hideBubble()
+        onCancelDrag?()
     }
 
     override func hoverChanged() { renderThumbGrowth() }

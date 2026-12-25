@@ -716,6 +716,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HUDRuntimeAppearance.configuration = hudSettings.configuration
         SummonShortcut.active = hudSettings.configuration.summonShortcut
         hudSettings.onConfigurationChange = { [weak self] in self?.configurationChanged($0) }
+        hudSettings.onSliderPreview = { [weak self] key, configuration in
+            guard let self, !self.suspended else { return }
+            self.overlay.previewSlider(key, configuration: configuration)
+        }
         hudSettings.onShortcutChange = { [weak self] candidate in
             guard let self else { return nil }
             // While hotkey opening is off a new shortcut is only validated and stored.

@@ -465,6 +465,12 @@ final class OverlayController: NSObject {
         cancelClosedHeapCleanup()
     }
 
+    func previewSlider(_ key: HUDSettingsController.SliderKey, configuration: AppConfiguration) {
+        // The charging bar is hidden while the settings page is open.
+        if key == \AppConfiguration.displayDuration { requestedDuration = configuration.displayDuration }
+        else { systemView?.previewSlider(key, configuration: configuration) }
+    }
+
     func update(snapshot: BatterySnapshot, configuration: AppConfiguration, preview: Bool = false) {
         latestBatterySnapshot = snapshot
         let displayChanged = self.configuration.hudDisplayUUID != configuration.hudDisplayUUID
