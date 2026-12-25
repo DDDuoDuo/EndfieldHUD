@@ -175,15 +175,23 @@ public:
 VOID CALLBACK processExited(PVOID context,BOOLEAN)noexcept{static_cast<EventRoute*>(context)->notify();}
 class NativeBackend final:public AudioSessionBackend {
     struct Entry{ComPtr<IAudioSessionControl2>control;ComPtr<ISimpleAudioVolume>volume;ComPtr<SessionEvents>events;bool registered{};AudioSessionRecord record;std::unique_ptr<Handle>process;std::wstring processName;HANDLE exitWait{};bool exitReported{};};
-    static void unwatch(Entry&e)noexcept{if(e.exitWait){UnregisterWaitEx(e.exitWait,INVALID_HANDLE_VALUE);e.exitWait=nullptr;}}
     // A process whose last session expired (its app closed its stream but
     // runs on): its handle and exit wake stay while the routes keep asking
     // processRunning after each read (an owned route outlives its sessions,
     // source 74a7935). One not asked since the previous read is released.
     struct Idle{std::unique_ptr<Handle>process;HANDLE exitWait{};};
     AudioIdleProcesses<Idle>idle{capacity};
-    static void unwatch(Idle&i)noexcept{if(i.exitWait){UnregisterWaitEx(i.exitWait,INVALID_HANDLE_VALUE);i.exitWait=nullptr;}}
-    void watch(Idle&i)noexcept{if(route&&!i.exitWait&&i.process&&i.process->value&&i.process->synchronize&&!RegisterWaitForSingleObject(&i.exitWait,i.process->value,processExited,route.get(),INFINITE,WT_EXECUTEONLYONCE|WT_EXECUTEINWAITTHREAD))i.exitWait=nullptr;}
+    template<class Session> static void unwatch(Session& session)noexcept{
+        if(session.exitWait){UnregisterWaitEx(session.exitWait,INVALID_HANDLE_VALUE);session.exitWait=nullptr;}
+    }
+    // A query-only process still owns its audio route. Registering a wait on
+    // it can succeed here and then fail fatally on a Windows thread-pool thread.
+    template<class Session> void watch(Session& session)noexcept{
+        if(!route || session.exitWait || !session.process || !session.process->synchronize)return;
+        HANDLE wait{};
+        if(RegisterWaitForSingleObject(&wait,session.process->value,processExited,route.get(),INFINITE,
+                                       WT_EXECUTEONLYONCE|WT_EXECUTEINWAITTHREAD))session.exitWait=wait;
+    }
     // A handle without SYNCHRONIZE cannot be waited on: its exit code tells.
     static bool running(HANDLE process)noexcept{
         const auto wait=WaitForSingleObject(process,0);if(wait==WAIT_OBJECT_0)return false;if(wait==WAIT_TIMEOUT)return true;
@@ -234,7 +242,7 @@ class NativeBackend final:public AudioSessionBackend {
                 // SYNCHRONIZE lets termination be observed; a process whose DACL
                 // refuses it is still listed, only without the exit wake.
                 process->value=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);
-                if(process->value)process->synchronize=true;
+                if(process->value)process->synchronize=audioProcessWaitable(process->value);
                 else process->value=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
                 if(const auto stamp=readWindowsProcessCreation(process->value)){
                     next.record.pid=pid;next.record.processKey=std::to_string(pid)+":"+std::to_string(*stamp);next.process=std::move(process);
@@ -281,7 +289,7 @@ class NativeBackend final:public AudioSessionBackend {
         }
         auto&e=found->second;if(route&&!e.registered){e.events.Attach(new SessionEvents(route));hr=e.control->RegisterAudioSessionNotification(e.events.Get());e.registered=SUCCEEDED(hr);if(FAILED(hr)){e.events.Reset();return hr;}}
         // A paused player's session raises no event when its process quits.
-        if(route&&!e.exitWait&&e.process&&e.process->value&&e.process->synchronize&&!e.exitReported&&!RegisterWaitForSingleObject(&e.exitWait,e.process->value,processExited,route.get(),INFINITE,WT_EXECUTEONLYONCE|WT_EXECUTEINWAITTHREAD))e.exitWait=nullptr;
+        if(!e.exitReported)watch(e);
         return S_OK;
     }
     HRESULT collect(){if(!route)return S_OK;batchProcesses.reset();if(route->overflow.load(std::memory_order_acquire))return HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW);HRESULT first=S_OK;
@@ -346,6 +354,14 @@ public:
 };
 }
 AudioSessionWorker::Factory nativeAudioSessionBackendFactory(){return []{return std::make_unique<NativeBackend>();};}
+bool audioProcessWaitable(void* process)noexcept{
+    // Check the granted handle. A protected process can strip SYNCHRONIZE
+    // even if the open requesting it succeeded. Never probe on the pool.
+    if(!process)return false;
+    const auto status=WaitForSingleObject(process,0);
+    return status==WAIT_TIMEOUT || status==WAIT_OBJECT_0;
+}
+
 std::vector<AudioProcessImage>readWindowsAudioAncestors(std::uint32_t pid,const std::map<std::uint32_t,std::uint32_t>&parents,const std::set<std::uint32_t>&windows){
     std::vector<AudioProcessImage>out;
     try{

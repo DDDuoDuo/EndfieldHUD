@@ -218,6 +218,15 @@ void ancestorReader(){
     struct Reap{PROCESS_INFORMATION&p;~Reap(){TerminateProcess(p.hProcess,0);WaitForSingleObject(p.hProcess,5000);CloseHandle(p.hThread);CloseHandle(p.hProcess);}}reap{child};
     std::vector<WindowsProcessEntry>all;check(readWindowsProcesses(all),"One process snapshot");std::map<std::uint32_t,std::uint32_t>parents;for(const auto&e:all)if(e.pid&&e.pid!=e.parent)parents.emplace(e.pid,e.parent);
     std::set<std::uint32_t>windows;check(readWindowsApplicationWindows(windows),"The app windows read in session 0");windows.erase(GetCurrentProcessId());
+    const auto queryOnly=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,child.dwProcessId);
+    check(queryOnly!=nullptr,"Open the hidden child for process queries alone");
+    const bool waitable=audioProcessWaitable(queryOnly);
+    DWORD status{};
+    const bool running=GetExitCodeProcess(queryOnly,&status)&&status==STILL_ACTIVE;
+    CloseHandle(queryOnly);
+    check(running&&!waitable,"An audio process can be queried without permitting an exit wait");
+    check(audioProcessWaitable(child.hProcess)&&!audioProcessWaitable(nullptr),
+          "A waitable process remains eligible and an absent handle is ignored");
     const auto ancestors=readWindowsAudioAncestors(child.dwProcessId,parents,windows);
     check(!ancestors.empty()&&ancestors[0].pid==GetCurrentProcessId(),"The child's nearest ancestor is this process");
     const auto created=readWindowsProcessCreation(child.hProcess);const auto path=readWindowsProcessPath(child.hProcess);check(created&&path,"Read the child's creation time and path");

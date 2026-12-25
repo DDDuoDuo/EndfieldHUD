@@ -214,6 +214,8 @@ private:class Impl;std::unique_ptr<Impl>impl_;
 // Constructed on the worker MTA only. Merely obtaining the factory does not
 // activate COM/audio; tests must inject their own backend rather than invoke it.
 AudioSessionWorker::Factory nativeAudioSessionBackendFactory();
+// Check permission synchronously before installing an active or idle exit wait.
+bool audioProcessWaitable(void* process)noexcept;
 // The ancestry audioHelperOwner reads for a live process: nearest parent
 // first, at most audioHelperAncestorLimit, from one process snapshot's
 // parent PIDs (`parents`: PID to parent PID). An ancestor is an app in its
