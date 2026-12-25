@@ -24,6 +24,12 @@ string(FIND "${text}" ")hlsl\"" clash)
 if(NOT clash EQUAL -1)
   message(FATAL_ERROR "${SOURCE} contains the raw string delimiter )hlsl\"")
 endif()
+# MSVC limits each string literal to 16 KiB. Join raw literals at line
+# boundaries to keep the compiler input identical, including UTF-8 comments.
+string(LENGTH "${text}" length)
+if(length GREATER 12000)
+  string(REPLACE "\n" "\n)hlsl\"\nR\"hlsl(" text "${text}")
+endif()
 # The map programs share this bytecode generator and its run-time fallback.
 if(NOT SHADER_SET)
   set(SHADER_SET media_assembly)
