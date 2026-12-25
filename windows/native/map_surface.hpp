@@ -10,12 +10,17 @@ class MapSurface final {
     ComPtr<ID3D11RenderTargetView> color_;
     ComPtr<ID3D11DepthStencilView> depth_;
     ComPtr<ID3D11ShaderResourceView> view_;
-    std::type_index kind_{typeid(void)};
-    std::shared_ptr<void> cache_;
     unsigned side_;
 public:
     MapSurface(ID3D11Device* device,unsigned side);
     ID3D11ShaderResourceView* view() const {return view_.Get();}
-    void draw(ID3D11Device*,ID3D11DeviceContext*,const MapPass&);
+    // Preparations can outlive one surface, but never their D3D device.
+    struct Cache {
+        std::type_index kind{typeid(void)};
+        std::shared_ptr<void> resources;
+    };
+    void draw(ID3D11Device*,ID3D11DeviceContext*,const MapPass&,Cache* prepared=nullptr);
+private:
+    Cache local_;
 };
 }

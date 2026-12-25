@@ -169,7 +169,7 @@ bool LayerScene::refreshMapFrames(){
     if(changed)++resourceRevision_;
     return changed;
 }
-void LayerScene::uploadResources(Renderer& renderer){
+bool LayerScene::uploadResources(Renderer& renderer,std::chrono::steady_clock::time_point until){
     need(!resourceOwner_||resourceOwner_==&renderer,"A native scene must release its previous renderer resources first");
     need(renderer.stats().initialized,"Native scene resources require an initialized renderer");
     resourceOwner_=&renderer;
@@ -177,7 +177,9 @@ void LayerScene::uploadResources(Renderer& renderer){
     std::vector<std::uint8_t> repainted; // a released surface whose texture and copy are gone
     const auto retained=uploaded_.size();
     std::size_t position{};
-    for(auto&s:surfaces_){const auto&b=s.image->bounds;const auto x=float(b.x),y=float(b.y),right=float(b.x+b.width),bottom=float(b.y+b.height);
+    for(auto&s:surfaces_){
+        if(until!=std::chrono::steady_clock::time_point::max() && position && std::chrono::steady_clock::now()>=until)return false;
+        const auto&b=s.image->bounds;const auto x=float(b.x),y=float(b.y),right=float(b.x+b.width),bottom=float(b.y+b.height);
         const std::array<Vertex,4> vertices{{{{x,y,0},{0,0},{1,1,1,1}},{{right,y,0},{1,0},{1,1,1,1}},{{right,bottom,0},{1,1},{1,1,1,1}},{{x,bottom,0},{0,1},{1,1,1,1}}}};
         // After first upload the resident array is in surface order. Search
         // only when a generation changed that order or retained old entries.
@@ -208,6 +210,7 @@ void LayerScene::uploadResources(Renderer& renderer){
         (void)rasterizer_->releasePixels(s.id,s.image);
     }
     uploadedRevision_=resourceRevision_;
+    return true;
 }
 bool LayerScene::release(Renderer& renderer,bool onlyRetired){
     need(!resourceOwner_||resourceOwner_==&renderer,"Native scene resources belong to another renderer");

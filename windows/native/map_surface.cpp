@@ -19,7 +19,7 @@ MapSurface::MapSurface(ID3D11Device* device,unsigned side) : side_(side) {
     mapCheck(device->CreateTexture2D(&desc,nullptr,&depth),"Create map depth");
     mapCheck(device->CreateDepthStencilView(depth.Get(),nullptr,&depth_),"Create map depth view");
 }
-void MapSurface::draw(ID3D11Device* device,ID3D11DeviceContext* context,const MapPass& pass) {
+void MapSurface::draw(ID3D11Device* device,ID3D11DeviceContext* context,const MapPass& pass,Cache* prepared) {
     // Only called by the render owner, before the HUD binds its draw state.
     // Release every binding, including the previous frame's map SRV.
     context->ClearState();
@@ -27,11 +27,9 @@ void MapSurface::draw(ID3D11Device* device,ID3D11DeviceContext* context,const Ma
     const float transparent[4]{};
     context->ClearRenderTargetView(color_.Get(),transparent);
     context->ClearDepthStencilView(depth_.Get(),D3D11_CLEAR_DEPTH,1,0);
-    if(kind_!=typeid(pass)) {
-        cache_.reset();
-        kind_=typeid(pass);
-    }
-    MapTarget target{device,context,color_.Get(),depth_.Get(),side_,cache_};
+    auto& cache=prepared && prepared->kind==typeid(pass) ? *prepared : local_;
+    if (cache.kind!=typeid(pass)) cache={typeid(pass),{}};
+    MapTarget target{device,context,color_.Get(),depth_.Get(),side_,cache.resources};
     pass.draw(target);
     context->OMSetRenderTargets(0,nullptr,nullptr);
     context->GenerateMips(view_.Get());

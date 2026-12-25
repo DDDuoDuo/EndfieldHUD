@@ -2,6 +2,7 @@
 #include "core/data/json.hpp"
 #include "native/layer_raster.hpp"
 #include "native/renderer.hpp"
+#include <chrono>
 #include <optional>
 #include <string_view>
 
@@ -53,7 +54,9 @@ public:
     // texture whose copy is gone (the renderer's ten-minute release, a new
     // device) is uploaded from pixels painted again, byte for byte, from the
     // surface's retained local layer (LayerRasterizer::repaint).
-    void uploadResources(Renderer&);
+    // An incoming page can stop at a surface boundary. Only a complete
+    // upload publishes the revision. Visible compositions always finish.
+    bool uploadResources(Renderer&,std::chrono::steady_clock::time_point until=std::chrono::steady_clock::time_point::max());
     void collectRetiredResources(Renderer&);
     // Release only this scene's unused resident assets. In-use assets remain
     // retained; false tells the caller that its published references must first

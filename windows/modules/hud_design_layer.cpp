@@ -426,14 +426,17 @@ void pop(Layer& l, const Clock& clock, double duration, double delay) {
 // Effects share the `effect` slot, one entry per channel (a new effect on a
 // channel replaces the old one); release(effect) stops them all.
 void keyframes(Layer& l, Channel c, std::span<const double> values, std::span<const double> keyTimes, double duration,
-    const Clock& clock, core::CubicTiming timing, double repeat, bool additive, double delay) {
+    const Clock& clock, core::CubicTiming timing, double repeat, bool additive, double delay, bool appendPulse) {
     requireAnimatable(l); requireTime(clock);
     need(values.size() >= 2 && values.size() <= Track::maximumKeys && (keyTimes.empty() || keyTimes.size() == values.size()), "Keyframes need 2...6 values and matching key times");
     need(duration > 0 && repeat > 0, "Keyframes need a positive duration and repeat count");
     auto& slot = l.editTracks().slots[std::size_t(MotionSlot::effect)];
     auto& channels = l.editTracks().slotChannels[std::size_t(MotionSlot::effect)];
     std::size_t at = slot.size();
-    for (std::size_t i = 0; i < slot.size() && at == slot.size(); ++i) if (slot[i].present() && channels[i] == c) at = i;
+    // A deployment dropout is a sequence of additive pulses. Reuse spare
+    // effect slots for its pulses instead of enlarging every animation track.
+    if (!appendPulse) for (std::size_t i = 0; i < slot.size(); ++i)
+        if (slot[i].present() && channels[i] == c) { slot[i] = {}; at = i; }
     for (std::size_t i = 0; i < slot.size() && at == slot.size(); ++i) if (!slot[i].present()) at = i;
     need(at < slot.size(), "At most four keyframe effects per layer");
     slot[at] = {};
@@ -559,14 +562,17 @@ private:
     // a raster holding a text leaf is painted at the text density
     // (LayerRasterOptions::textContentsScale), so a shown text leaf never
     // shares a surface with plates, rules or icons: consecutive text leaves
-    // compact into text runs, everything else into box-density runs. Hidden
-    // text paints nothing and stays with its neighbours. No split where the
-    // two densities agree (box density 4).
+    // compact into text runs, everything else into box-density runs. Only
+    // static hidden layers paint nothing. An animatable placement's hidden
+    // flag is pose-only: culling it must never change its surface layout
+    // when another part of the page (e.g. the location name) re-emits.
     bool oversampled(const Layer& l, const Run& run) const {
-        if (!l.text() || l.hidden() || !options_.text) return false;
+        if (!l.text() || (!l.animatable() && l.hidden()) || !options_.text) return false;
         const double s = options_.text->boxScale, m = options_.text->magnification;
         if (!(textContentsScale(s, m) > layerContentsScale(s, m))) return false;
-        return std::none_of(run.levels.begin(), run.levels.end(), [](const Level& v) { return v.layer->hidden(); });
+        return std::none_of(run.levels.begin(), run.levels.end(), [](const Level& v) {
+            return !v.layer->animatable() && v.layer->hidden();
+        });
     }
     // Before `l`'s own drawing joins the run: closes it on a density change.
     void density(const Layer& l, Run& run) {
@@ -674,6 +680,7 @@ Rect wipeRect(const Layer& l, double s) noexcept {
     const auto b = l.bounds();
     switch (l.wipeOrigin) {
     case WipeOrigin::top: return {0, 0, b.width, b.height * s};
+    case WipeOrigin::bottom: return {0, b.height * (1 - s), b.width, b.height * s};
     case WipeOrigin::centerX: return {b.width / 2 - b.width * s / 2, 0, b.width * s, b.height};
     case WipeOrigin::left: break;
     }

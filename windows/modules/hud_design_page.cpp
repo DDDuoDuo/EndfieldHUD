@@ -310,7 +310,7 @@ void Canvas::completeSwap() {
     swapToken_ = 0; swapDeadline_.reset();
     finishLeave();
     install(std::move(pending_), true);
-    playEntrance(swapOffset_, env().now);                // self.playEntrance(from:) (:330)
+    Canvas::playEntrance(swapOffset_, env().now);        // a sub-page always uses the standard entrance
     notifyInput();
 }
 // settleSwap(concealed:) (:342-353, 5c8a905). Concealed (a module leaving or

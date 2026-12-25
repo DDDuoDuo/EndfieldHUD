@@ -377,6 +377,12 @@ void emission() {
     check(textRun.size() == 2 && textRun[0]["id"].string() == "t.title" && textRun[1]["id"].string() == "t.value", "The labels share one run");
     d::TextServices densest{&measurer, {}, d::TextRegion::simplifiedChinese, 4};
     check(d::emit(card, {&densest, ""}).parts[0].surfaces.size() == 1, "No split where text and box densities agree");
+    card.setAnimatable();
+    const auto visibleCard = d::emit(card, {&text, ""});
+    card.setHidden(true);
+    const auto culledCard = d::emit(card, {&text, ""});
+    check(culledCard.parts[0].surfaces.size() == 3 && culledCard.parts[0].layers == visibleCard.parts[0].layers,
+          "Hiding a moving label cannot merge text and plate rasters on a later content refresh");
     // Text without services, and the node budget.
     rejects([&] { d::emit(root, {}); }, "Text emission needs TextServices");
     d::LayerArena big("big");

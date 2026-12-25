@@ -412,21 +412,40 @@ struct LayerRasterizer::Impl {
         if(std::none_of(image.unsupported.begin(),image.unsupported.end(),[&](const auto& item){return item.node==id&&item.feature==feature;}))
             image.unsupported.push_back({id,std::move(feature)});
     }
-    ComPtr<ID2D1PathGeometry> path(const Json& commands,std::string_view fillRule){
+    ComPtr<ID2D1PathGeometry> path(const Json& commands,std::string_view fillRule,const Json& grid={}){
         ComPtr<ID2D1PathGeometry> geometry;checked(d2d->CreatePathGeometry(geometry.GetAddressOf()),"Create source path");
         ComPtr<ID2D1GeometrySink> sink;checked(geometry->Open(sink.GetAddressOf()),"Open source path");
         sink->SetFillMode(fillRule=="even-odd"||fillRule=="evenOdd"?D2D1_FILL_MODE_ALTERNATE:D2D1_FILL_MODE_WINDING);
-        bool open=false;
-        if(!commands.isNull())for(const auto& command:array(commands,65536)){
-            const auto op=string(command["op"]);const auto& points=array(command["points"],3);
-            if(op=="move") {if(points.size()!=1)invalid("Invalid move command");if(open)sink->EndFigure(D2D1_FIGURE_END_OPEN);sink->BeginFigure(point(points[0]),D2D1_FIGURE_BEGIN_FILLED);open=true;}
-            else if(op=="line"){if(!open||points.size()!=1)invalid("Invalid line command");sink->AddLine(point(points[0]));}
-            else if(op=="quadratic"){if(!open||points.size()!=2)invalid("Invalid quadratic command");sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(point(points[0]),point(points[1])));}
-            else if(op=="cubic"){if(!open||points.size()!=3)invalid("Invalid cubic command");sink->AddBezier(D2D1::BezierSegment(point(points[0]),point(points[1]),point(points[2])));}
-            else if(op=="close"){if(!open||!points.empty())invalid("Invalid close command");sink->EndFigure(D2D1_FIGURE_END_CLOSED);open=false;}
-            else invalid("Unknown retained path command");
+        const auto* items=commands.isNull()?nullptr:&array(commands,65536);
+        unsigned columns=1,rows=1;
+        double pitch=0;
+        if(!grid.isNull()){
+            const auto& spec=array(grid,3);
+            if(spec.size()!=3||!items||items->empty())invalid("Invalid shape grid");
+            const auto x=number(spec[0]),y=number(spec[1]);
+            pitch=number(spec[2]);
+            if(x<1||y<1||x!=std::floor(x)||y!=std::floor(y)||pitch<=0||
+               x*y*items->size()>65536||std::max(x,y)*pitch>1e8)invalid("Shape grid exceeds path bounds");
+            columns=static_cast<unsigned>(x);rows=static_cast<unsigned>(y);
         }
-        if(open)sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        if(items)for(unsigned row=0;row<rows;++row)for(unsigned col=0;col<columns;++col){
+            const auto translated=[&](const Json& value){
+                auto p=point(value);
+                p.x+=static_cast<float>(col*pitch);p.y+=static_cast<float>(row*pitch);
+                return p;
+            };
+            bool open=false;
+            for(const auto& command:*items){
+                const auto op=string(command["op"]);const auto& points=array(command["points"],3);
+                if(op=="move") {if(points.size()!=1)invalid("Invalid move command");if(open)sink->EndFigure(D2D1_FIGURE_END_OPEN);sink->BeginFigure(translated(points[0]),D2D1_FIGURE_BEGIN_FILLED);open=true;}
+                else if(op=="line"){if(!open||points.size()!=1)invalid("Invalid line command");sink->AddLine(translated(points[0]));}
+                else if(op=="quadratic"){if(!open||points.size()!=2)invalid("Invalid quadratic command");sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(translated(points[0]),translated(points[1])));}
+                else if(op=="cubic"){if(!open||points.size()!=3)invalid("Invalid cubic command");sink->AddBezier(D2D1::BezierSegment(translated(points[0]),translated(points[1]),translated(points[2])));}
+                else if(op=="close"){if(!open||!points.empty())invalid("Invalid close command");sink->EndFigure(D2D1_FIGURE_END_CLOSED);open=false;}
+                else invalid("Unknown retained path command");
+            }
+            if(open)sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        }
         checked(sink->Close(),"Complete source path");return geometry;
     }
     ComPtr<ID2D1StrokeStyle> stroke(const Json& shape){
@@ -460,7 +479,7 @@ struct LayerRasterizer::Impl {
         if(!node.isObject())invalid("Layer is not an object");
         auto bounds=rectangle(node["bounds"]);auto measured=transformBounds(bounds,world);
         if(string(node["kind"],"layer")=="shape"&&!node["shape"]["path"].isNull()){
-            auto g=path(node["shape"]["path"],string(node["shape"]["fillRule"]));D2D1_RECT_F r{};
+            auto g=path(node["shape"]["path"],string(node["shape"]["fillRule"]),node["shape"]["grid"]);D2D1_RECT_F r{};
             if(!node["shape"]["strokeColor"].isNull()&&real(node["shape"]["lineWidth"],1)>0){auto s=stroke(node["shape"]);checked(g->GetWidenedBounds(real(node["shape"]["lineWidth"],1),s.Get(),&world,.1f,&r),"Measure stroke extent");}
             else checked(g->GetBounds(&world,&r),"Measure source path");
             if(r.right>=r.left&&r.bottom>=r.top)measured=unite(measured,{r.left,r.top,r.right-r.left,r.bottom-r.top});
@@ -943,7 +962,7 @@ struct LayerRasterizer::Impl {
             const auto& mask=node["mask"];Matrix transform;
             if(string(mask["kind"])=="shape"&&placement(mask,transform)&&mask["shape"]["strokeColor"].isNull()
                &&(mask["children"].isNull()||array(mask["children"],maximumNodes).empty())){
-                auto geometry=path(mask["shape"]["path"],string(mask["shape"]["fillRule"]));D2D1_COLOR_F fill{};
+                auto geometry=path(mask["shape"]["path"],string(mask["shape"]["fillRule"]),mask["shape"]["grid"]);D2D1_COLOR_F fill{};
                 const float alpha=color(mask["shape"]["fillColor"],fill)?fill.a*std::clamp(real(mask["opacity"],1),0.f,1.f):0;
                 push(geometry.Get(),transform,flag(mask["hidden"])?0:alpha);
             }else issue(result,node,"only local filled-shape alpha masks are implemented");
@@ -968,7 +987,7 @@ struct LayerRasterizer::Impl {
         if(background){auto geometry=boundsGeometry(node);target->FillGeometry(geometry.Get(),background.Get());}
         const auto kind=string(node["kind"],"layer");
         if(kind=="shape"){
-            const auto& shape=node["shape"];auto geometry=path(shape["path"],string(shape["fillRule"]));
+            const auto& shape=node["shape"];auto geometry=path(shape["path"],string(shape["fillRule"]),shape["grid"]);
             auto fill=brush(target,shape["fillColor"],paintOpacity);if(fill)target->FillGeometry(geometry.Get(),fill.Get());
             auto outline=brush(target,shape["strokeColor"],paintOpacity);const auto width=real(shape["lineWidth"],1);
             if(real(shape["strokeStart"])!=0||real(shape["strokeEnd"],1)!=1)issue(result,node,"partial stroke ranges are not implemented");
@@ -1064,11 +1083,18 @@ struct LayerRasterizer::Impl {
         target->SetTransform(world*pixels);while(pushes>0){--pushes;target->PopLayer();}
     }
     // A local raster's padded bounds and pixel size (rasterize and repaint).
-    void measureRaster(const Json& layer,const LayerRasterOptions& options,LayerRasterImage& result){
+    void measureRaster(const Json& layer,const LayerRasterOptions& options,LayerRasterImage& result,bool tile=false){
         std::size_t visited=0;auto bounds=measure(layer,Matrix::Identity(),result,visited,0);
-        bounds.x-=options.paddingPoints;bounds.y-=options.paddingPoints;bounds.width+=options.paddingPoints*2;bounds.height+=options.paddingPoints*2;
+        // Adjoining map tiles opt out of edge antialiasing. A transparent
+        // gutter would otherwise bleed into their mip levels at every join.
+        const double padding=tile?0:options.paddingPoints;
+        bounds.x-=padding;bounds.y-=padding;bounds.width+=padding*2;bounds.height+=padding*2;
         const double density=rasterDensity(layer,options);
-        const double w=std::ceil(std::max(1.0/density,bounds.width)*density),h=std::ceil(std::max(1.0/density,bounds.height)*density);
+        const auto pixels=[&](double extent) {
+            const double size=std::max(1.0/density,extent)*density;
+            return tile?std::round(size):std::ceil(size);
+        };
+        const double w=pixels(bounds.width),h=pixels(bounds.height);
         if(w>8192||h>8192||w*h>maximumPixels)invalid("Local raster exceeds its pixel limit");
         result.width=static_cast<unsigned>(w);result.height=static_cast<unsigned>(h);bounds.width=w/density;bounds.height=h/density;result.bounds=bounds;
     }
@@ -1079,18 +1105,24 @@ struct LayerRasterizer::Impl {
         ComPtr<IWICBitmap> bitmap;
         ComPtr<ID2D1RenderTarget> target;
     };
-    static constexpr std::array<unsigned,4> scratchSides{64,128,256,512};
-    std::array<PaintTarget,scratchSides.size()> scratchTargets;
+    // Text, rows and header plates are usually wide and shallow. Pick the
+    // smallest fitting area to avoid clearing a large square for each row.
+    static constexpr std::array<D2D1_SIZE_U,7> scratchSizes{{
+        {64,64},{128,128},{256,64},{512,96},{256,256},{1024,128},{512,512}
+    }};
+    std::array<PaintTarget,scratchSizes.size()> scratchTargets;
     ComPtr<IWICBitmap> paintRaster(const Json& layer,const LayerRasterOptions& options,LayerRasterImage& result,std::vector<ComPtr<IDWriteTextLayout>>& layouts){
-        const auto side=std::lower_bound(scratchSides.begin(),scratchSides.end(),std::max(result.width,result.height));
-        auto* slot=side==scratchSides.end()?nullptr:&scratchTargets[side-scratchSides.begin()];
+        const auto size=std::find_if(scratchSizes.begin(),scratchSizes.end(),[&](auto box){
+            return result.width<=box.width && result.height<=box.height;
+        });
+        auto* slot=size==scratchSizes.end()?nullptr:&scratchTargets[size-scratchSizes.begin()];
         // Take the target out until EndDraw succeeds. A failed draw may
         // have left a clip or transform on it and must never be reused.
         PaintTarget pass;
         if(slot)pass=std::move(*slot);
         auto& target=pass.target;
         if(!target){
-            checked(wic->CreateBitmap(slot?*side:result.width,slot?*side:result.height,
+            checked(wic->CreateBitmap(slot?size->width:result.width,slot?size->height:result.height,
                 GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,pass.bitmap.GetAddressOf()),"Create bounded local bitmap");
             checked(d2d->CreateWicBitmapRenderTarget(pass.bitmap.Get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96),target.GetAddressOf()),"Create offscreen local layer target");
@@ -1319,6 +1351,7 @@ std::shared_ptr<const LayerRasterImage> LayerRasterizer::Impl::raster(std::strin
     // Design artwork wraps a standalone animatable image in one placement
     // layer. Keep that placement (pose, mask and opacity) on the compositor,
     // and bypass WIC/Direct2D only for a complete map image.
+    bool tile=false;
     if(options.memoryImages && releasable) {
         const auto& nodes=layer["children"];
         const auto& node=nodes.isArray() && nodes.array().size()==1 ? nodes.array().front() : layer;
@@ -1326,6 +1359,7 @@ std::shared_ptr<const LayerRasterImage> LayerRasterizer::Impl::raster(std::strin
         if(contents["memoryImage"].isString() && contents["revision"].isNumber() &&
            string(node["contentsGravity"],"resize")=="resize" && !node.contains("contentsSourceInTint") &&
            contents["revision"].integer()>0) {
+            tile=node["edgeAntialiasingMask"].isNumber() && node["edgeAntialiasingMask"].number()==0;
             unsigned side{};
             const auto& key=contents["memoryImage"].string();
             const auto mapID=static_cast<std::uint64_t>(contents["revision"].integer());
@@ -1338,7 +1372,7 @@ std::shared_ptr<const LayerRasterImage> LayerRasterizer::Impl::raster(std::strin
             }
         }
     }
-    if(!result->isMap()) r.measureRaster(layer,options,*result);
+    if(!result->isMap()) r.measureRaster(layer,options,*result,tile);
     const auto bytes=result->pixelBytes(),previous=old==r.entries.end()?0:old->second.image->pixelBytes();
     // What the replaced entry holds now (nothing once its pixels were given back).
     const auto previousReleased=old!=r.entries.end()&&old->second.image->pixelsReleased()?previous:0,previousHeld=previous-previousReleased;

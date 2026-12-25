@@ -71,6 +71,8 @@ PathBuilder buttonBar(bool arrow);
 // while x < w + period. Redaction: band 3 sqrt2, period 6 sqrt2. hatch()
 // draws the same shape with HUDArtwork.drawHatch's range (:100-114).
 PathBuilder diagonalStripes(Size, double band, double period);
+// HUDShape.hazardBands: bands end at multiples of period along the top edge.
+PathBuilder hazardBands(Size, double period, std::optional<double> band = {}, double lean = -1);
 
 // ---------------------------------------------------------------------------
 // Nodes

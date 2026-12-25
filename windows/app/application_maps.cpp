@@ -46,7 +46,7 @@ void Application::Impl::constructOEM(){
     oemData=std::make_unique<modules::OEMData>(args.oemAssets,
         online&&!folder.empty()?folder/"cache":fs::path{},online);
     auto& context=designOverlay->context();
-    auto canvas=std::make_unique<modules::OEMCanvas>(context,*oemData,
+    auto canvas=std::make_unique<modules::OEMCanvas>(context,*oemData,rasterizer,
         folder.empty()?fs::path{}:folder/"progress.json",
         [this](std::string_view url){openAfterClose(std::string(url),areaClock());});
     auto* page=canvas.get();

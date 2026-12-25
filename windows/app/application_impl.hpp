@@ -499,7 +499,8 @@ struct Application::Impl {
     // once, while the HUD is still closed and idle after launch.
     void prewarm();
     bool prewarmed{};
-    static constexpr std::array artworkPages{core::Module::profile,core::Module::display,core::Module::system,core::Module::calendar};
+    static constexpr std::array artworkPages{core::Module::oem,core::Module::profile,core::Module::display,
+                                             core::Module::system,core::Module::calendar,core::Module::addApp};
     void prewarmNextPage(double time);
     std::optional<double> artworkPrewarmAt;
     std::size_t artworkPrewarmIndex{};

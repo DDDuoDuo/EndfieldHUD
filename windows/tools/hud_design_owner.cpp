@@ -329,7 +329,7 @@ void DesignOwnerCore::prewarm(const app::ModuleFrame& frame) {
         if (!s->canvas->renderedLanguage()) s->canvas->rerender();
     } else s->canvas->show(i.time);
     i.sync(*s);
-    s->awaitingFirstShow = frame.inactiveArtwork;
+    s->awaitingFirstShow = true;
 }
 bool DesignOwnerCore::requiresFrames(double t) const {
     const auto& i = *impl_;
@@ -382,7 +382,12 @@ bool DesignOwnerCore::deadline(double t) {
 void DesignOwnerCore::upload(gpu::Renderer& r) {
     auto& i = *impl_;
     i.renderer = &r;
-    for (auto& s : i.slots) if (s->pose) s->scene->uploadAnimations(r);
+    for (auto& s : i.slots) {
+        if (s->pose) s->scene->uploadAnimations(r);
+        else if (s->shown && !i.closing) s->scene->prepareIncoming(r);
+        else if (!i.overlay && s->awaitingFirstShow && s->canvas->isShown())
+            s->scene->prepareIncoming(r,true);
+    }
     if (i.fields) i.fields->upload(r);
 }
 std::span<const gpu::LayerCompositionEntry> DesignOwnerCore::entries(core::Module m) {
@@ -400,7 +405,7 @@ void DesignOwnerCore::collected(gpu::Renderer& r) {
     if (i.fields) need(i.fields->collectRetired(r), "Design field artwork still published");
     for (auto& s : i.slots) {
         need(s->scene->collectRetired(r), "Design artwork still published");
-        if (s->pose) continue;
+        if (s->pose || (s->shown && !i.closing) || (s->awaitingFirstShow && s->canvas->isShown())) continue;
         // Not composed: a module switched away keeps its scenes (textures
         // parked); a module closed elsewhere keeps no artwork at all. In a
         // crowded shared cache the pages switched away park later, once every

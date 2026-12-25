@@ -69,7 +69,7 @@ inline constexpr std::size_t channelCount = std::size_t(Channel::count);
 // The Mac animation keys a layer can hold at once (later-started absolute
 // tracks override earlier ones; additive tracks add to the result).
 enum class MotionSlot : std::uint8_t { enter, leave, hold, wipe, fade, pop, grow, effect, count };
-enum class WipeOrigin : std::uint8_t { left, top, centerX };
+enum class WipeOrigin : std::uint8_t { left, top, centerX, bottom };
 // A set of motion slots (one of the Mac's animation key sets).
 struct MotionSlots {
     std::uint16_t bits{};
@@ -324,7 +324,7 @@ void leave(Layer&, Point toward, const Clock&);
 void hold(Layer&);
 void release(Layer&, MotionSlot);
 // clip-path wipe: a mask grows from `origin` (scaleX for left/centerX, scaleY
-// for top) and is REMOVED when done (no settled masking); optional opacity
+// for top or bottom) and is REMOVED when done (no settled masking); optional opacity
 // fade from fadeFrom x opacity. `completion` (if any) runs at the end.
 void wipe(Layer&, WipeOrigin, double duration, const Clock&, core::CubicTiming = easing::standard, double delay = 0,
     std::optional<double> fadeFrom = {});
@@ -345,7 +345,8 @@ void pop(Layer&, const Clock&, double duration = duration::pop, double delay = 0
 // Keyframe effects (shake, pulse, blink, scan): one channel, linear between
 // keys on `timing`, `repeat` cycles (infinity: until removed), additive or not.
 void keyframes(Layer&, Channel, std::span<const double> values, std::span<const double> keyTimes, double duration,
-    const Clock&, core::CubicTiming timing = easing::linear, double repeat = 1, bool additive = false, double delay = 0);
+    const Clock&, core::CubicTiming timing = easing::linear, double repeat = 1, bool additive = false, double delay = 0,
+    bool appendPulse = false);
 void colorKeyframes(Layer&, std::span<const Color> values, std::span<const double> keyTimes, double duration,
     const Clock&, core::CubicTiming timing, double repeat, double delay = 0);
 // A completion block (CATransaction completion): runs at `time` unless the

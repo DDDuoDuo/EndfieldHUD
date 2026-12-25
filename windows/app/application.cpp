@@ -2665,7 +2665,17 @@ void Application::Impl::prewarm(){
                     if(!designDensityStart)designDensityStart=tools::designDensity(source::designBoxWorld(*chromePlan->projection().center),metrics.scale,2);
                     holdDesignDensity(); // the first opening's pages rasterize at the settled density
                     const auto prewarmChrome=chromeSettings(notes->selected());
-                    registry.forEach([&](ModuleOwner&o){const ModuleFrame frame{*chromePlan->projection().center,prewarmChrome,notes->modulePresentation(),0.f,hostTime(time),false};o.prewarm(frame);},"prewarm");
+                    // The last posed sample still names Notes until the first
+                    // update. Warm the actual selection, as the idle pass does.
+                    auto sample=notes->modulePresentation();
+                    sample.requested=notes->selected();
+                    const ModuleFrame frame{*chromePlan->projection().center,prewarmChrome,sample,0.f,hostTime(time),false};
+                    registry.forEach([&](ModuleOwner&o){o.prewarm(frame);},"prewarm");
+                    if (operationImages && sample.requested==core::Module::map && !settings.lowPower) {
+                        constexpr auto key="operation.terra";
+                        if (const auto map=operationImages->bindMap(key,operationImages->mapBinding(key)))
+                            renderer.prewarmMap(map->side,*map->pass);
+                    }
                 }
                 materials->flush(renderer.sourceGraphics());publishNative();composition.present(renderer);
                 renderer.setCamera(gpu::layerViewportProjection(metrics.pixelWidth,metrics.pixelHeight)*core::Matrix4::scale(metrics.scale,metrics.scale,1));

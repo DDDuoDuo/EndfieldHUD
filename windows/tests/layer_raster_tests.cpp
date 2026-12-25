@@ -219,6 +219,17 @@ void run(){
     check(changed!=first&&raster.stats().rasterizations==before.rasterizations+1,"Content revision redraws once");
     pixel(*changed,16,16,{0,255,0,255},0,"Changed source content replaces retained color");
 
+    {
+        auto dots=shape("grid",2,2);
+        dots["shape"]["grid"]=Json::Array{3,2,5};
+        const auto repeated=raster.rasterize("grid",1,dots,options);
+        pixel(*repeated,11,6,{255,0,0,255},0,"Repeated paths extend ink bounds through the last cell");
+        pixel(*repeated,8,6,{0,0,0,0},0,"Cells do not fill their gaps");
+        dots["shape"]["grid"]=Json::Array{400,400,1};
+        rejects([&]{raster.rasterize("oversize-grid",1,dots,options);},"Repeated geometry obeys the expanded command limit");
+        raster.remove("grid");
+    }
+
     auto hole=shape("evenodd");auto path=rectanglePath(0,0,32,32);const auto inner=rectanglePath(8,8,16,16);path.insert(path.end(),inner.begin(),inner.end());
     hole["shape"]["path"]=path;hole["shape"]["fillRule"]="even-odd";
     auto image=raster.rasterize("hole",1,hole,options);

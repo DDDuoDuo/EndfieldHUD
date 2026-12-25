@@ -449,7 +449,7 @@ public:
     // the entrance (offset and start) until the module leaves, so a page
     // re-rendered in place while it plays carries it on (rerender).
     void playEntrance(Point offset, double now) { playEntrance(offset, now, 0); }
-    void playEntrance(Point offset, double now, double delay);
+    virtual void playEntrance(Point offset, double now, double delay);
     // HUDDesignCanvas.playPageEntrance(from:delay:): the page's part of the
     // entrance (the header keeps its own), the row stagger plus a subclass's
     // extras built with the page (Work Mode's inner title wipe, the File

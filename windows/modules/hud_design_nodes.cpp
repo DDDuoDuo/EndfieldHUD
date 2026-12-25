@@ -193,6 +193,16 @@ PathBuilder diagonalStripes(Size size, double band, double period) {
     return stripes(size, band, period, -size.height - period, size.width + period);
 }
 
+PathBuilder hazardBands(Size size, double period, std::optional<double> band, double lean) {
+    PathBuilder path;
+    const auto width = band.value_or(period / 2), shift = lean * size.height;
+    if (!(period > 0)) return path;
+    for (double x = (std::floor(-std::max(0.,shift) / period) - 1) * period;
+         x - width + std::min(0.,shift) <= size.width + period; x += period)
+        path.move({x - width, 0}).line({x, 0}).line({x + shift, size.height}).line({x + shift - width, size.height}).close();
+    return path;
+}
+
 // Members are emplaced: an initializer list copies every one (the node
 // builders run for every layer of every emitted page).
 Json color(Color c) { Json::Object n; n.emplace("sRGB", Json::Array{c.r, c.g, c.b, c.a}); return n; }

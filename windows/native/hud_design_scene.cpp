@@ -6,6 +6,7 @@
 #include <atomic>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -158,6 +159,7 @@ struct NativeDesignScene::Impl {
     const d::Layer* root{};
     std::uint64_t revision{};
     double density{};
+    std::size_t preparedParts{};
     bool synced{}, imagesDirty{}, posed{}, keepsDeparted{};
     double lastTime{};
     Matrix boxWorld;
@@ -521,6 +523,7 @@ bool NativeDesignScene::syncContent(const d::Layer& root, const d::TextServices&
     next.reserve(plans.size());
     for (auto& plan : plans) next.push_back(std::move(plan.part));
     i.parts = std::move(next);
+    i.preparedParts=0;
     i.artwork = std::move(artwork);
     i.root = &root;
     i.options = options;
@@ -534,6 +537,20 @@ bool NativeDesignScene::syncContent(const d::Layer& root, const d::TextServices&
     i.rebuildSlots();
     i.refreshEntries();
     return true;
+}
+
+void NativeDesignScene::prepareIncoming(Renderer& renderer,bool atLaunch) {
+    auto& i=*impl_;
+    // Never publish a hidden page. The regular composition pass finishes
+    // any outstanding parts on attachment, including late content edits.
+    using Clock=std::chrono::steady_clock;
+    const auto until=atLaunch ? Clock::time_point::max() : Clock::now()+std::chrono::milliseconds(3);
+    while (i.preparedParts<i.parts.size()) {
+        auto& part=*i.parts[i.preparedParts];
+        if (part.scene && !part.scene->uploadResources(renderer,until)) break;
+        ++i.preparedParts;
+        if (!atLaunch && Clock::now()>=until) break;
+    }
 }
 
 void NativeDesignScene::updatePose(const NativeDesignScenePose& pose) {
@@ -713,6 +730,7 @@ bool NativeDesignScene::collectRetired(Renderer& r) {
 }
 bool NativeDesignScene::releaseResources(Renderer& r) {
     auto& i = *impl_;
+    i.preparedParts=0;
     for (const auto& p : i.parts) if (p->group && p->group->published()) return false; // still composed
     for (auto& p : i.parts) i.dropGroup(*p);
     i.dropKept();

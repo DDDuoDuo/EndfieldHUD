@@ -99,6 +99,17 @@ std::vector<std::vector<std::uint8_t>> mipChain(std::span<const std::uint8_t> le
             for(std::uint32_t x=0;x<nw;++x){const auto x0=std::min(2*x,w-1),x1=std::min(2*x+1,w-1);
                 const std::size_t taps[4]{(std::size_t(y0)*w+x0)*bytesPerTexel,(std::size_t(y0)*w+x1)*bytesPerTexel,(std::size_t(y1)*w+x0)*bytesPerTexel,(std::size_t(y1)*w+x1)*bytesPerTexel};
                 auto*out=next.data()+(std::size_t(y)*nw+x)*bytesPerTexel;
+                // Uniform interiors and transparent margins survive the
+                // linear-light average unchanged, including byte rounding.
+                if(bytesPerTexel==4){
+                    const auto* first=source.data()+taps[0];
+                    if(!std::memcmp(first,source.data()+taps[1],4) &&
+                       !std::memcmp(first,source.data()+taps[2],4) &&
+                       !std::memcmp(first,source.data()+taps[3],4)){
+                        std::memcpy(out,first,4);
+                        continue;
+                    }
+                }
                 for(unsigned c=0;c<bytesPerTexel;++c){
                     if(sRGBStorage&&c<3){std::uint32_t sum{};for(const auto t:taps)sum+=decode[source[t+c]];out[c]=encode[(sum+2)/4];}
                     else{unsigned sum{};for(const auto t:taps)sum+=source[t+c];out[c]=static_cast<std::uint8_t>((sum+2)/4);}
@@ -640,6 +651,7 @@ struct Renderer::Impl {
     ComPtr<ID3D11SamplerState> nearestSampler, linearSampler;
     std::map<std::string, Mesh> meshes;
     std::map<std::string, Texture> textures;
+    MapSurface::Cache preparedMap;
     Texture white;
     std::vector<Draw> draws;
     std::vector<ObjectUniform> stagedObjectValues;
@@ -1135,6 +1147,7 @@ struct Renderer::Impl {
     // Every D3D11 object of the device (the retained records keep their
     // identities, values and system-memory copies).
     void releaseDeviceObjects() noexcept {
+        preparedMap={};
         for (auto& [id, mesh] : meshes) { (void)id; mesh.vertices.Reset(); mesh.indices.Reset(); }
         for (auto& [id, texture] : textures) { (void)id; texture.view.Reset(); texture.resource.Reset(); texture.map.reset(); }
         for (auto& [id, group] : groups) { (void)id; group->camera.Reset(); group->target.Reset(); for (auto& draw : group->draws) draw.constants.Reset(); }
@@ -1369,6 +1382,18 @@ bool Renderer::setTexture(std::string sourceID, std::uint64_t revision, TextureD
     r.counters.resourceBytes = r.counters.resourceBytes - previousBytes + nativeBytes; ++r.counters.textureUploads;
     return true;
 }
+// Prepare the launch map once. The scratch target goes away immediately.
+// Recreated surfaces reuse the same shaders, atlas and survey on this device.
+void Renderer::prewarmMap(unsigned side,const MapPass& pass) {
+    require(impl_ && side && side<=2048,"Invalid map target");
+    auto& r=*impl_; r.thread();
+    if (!r.device || r.suspended || r.preparedMap.resources) return;
+    MapSurface::Cache cache{typeid(pass),{}};
+    MapSurface target(r.device.Get(),side);
+    target.draw(r.device.Get(),r.context.Get(),pass,&cache);
+    r.preparedMap=std::move(cache);
+}
+
 bool Renderer::setMapTexture(std::string id, std::uint64_t revision, unsigned side, const MapPass& pass) {
     require(impl_ && side && side<=2048, "Invalid map target");
     auto& r=*impl_; r.thread(); identity(id);
@@ -1386,7 +1411,7 @@ bool Renderer::setMapTexture(std::string id, std::uint64_t revision, unsigned si
     Impl::Texture texture;
     if(!fresh && it->second.width==side) texture.map=it->second.map;
     if(!texture.map) texture.map=std::make_shared<MapSurface>(r.device.Get(),side);
-    texture.map->draw(r.device.Get(),r.context.Get(),pass);
+    texture.map->draw(r.device.Get(),r.context.Get(),pass,&r.preparedMap);
     texture.view=texture.map->view();
     texture.filter=filter; texture.colorSpace=encoded; texture.encodedSRGB=true;
     texture.width=texture.height=side; texture.revision=revision; texture.bytes=bytes;

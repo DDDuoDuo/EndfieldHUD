@@ -136,6 +136,8 @@ public:
     // the next syncContent re-rasterizes every part for it (its density is
     // then layerContentsScale(s, magnification)).
     void setMagnification(double);
+    // Spread an incoming page's uploads over the departing page's exit.
+    void prepareIncoming(Renderer&,bool atLaunch=false);
     void updatePose(const NativeDesignScenePose&);
     // Uploads lazily painted surfaces and group targets (attaches the groups
     // of fades that start, updates their children); releases faded lazy
